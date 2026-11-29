@@ -10,6 +10,26 @@
  *   - `end`, either side: `{ v, outcome, code?, summary? }`.
  *
  * Records carry no `name` (it would be visible to the service): it is always empty.
+ *
+ * Rules the page must keep too (increment 4 implements them against this file):
+ *   - Context: `projectId` is '' when there is none; `purpose` is 'setup' (the only one until MUST 4 and 5 exist);
+ *     `transportId` is this device's, as `GET /flows/:id/conversation` returns it.
+ *   - Padding: both sides pad the plaintext with spaces to a multiple of PAD_BLOCK.
+ *   - Answers: every field of the question must be present, including ones with a default, and nothing else. A value
+ *     is one of the field's option values, or, when the field has no options or has `other: true`, matches its
+ *     `pattern` (Unicode regex). At most 4,096 characters each. The record's ack must be at least the question
+ *     record's number (MUST 6), or the answer is counted and ignored. A question id is `q-<its record number>`.
+ *   - Only the latest question is open: a new question turn withdraws the one before it. An answer that does not fit
+ *     is followed by a `display` turn saying so, then the question again.
+ *   - `display` is plain text, shown as is. A `note` is the agent's plain text (see cleanNote): the page labels it as
+ *     written by the agent, never shows it beside a secret field, and never renders it as markup.
+ *   - A goal turn carries the whole goal list each time. Statuses: pending, started, succeeded, skipped, failed,
+ *     cancelled.
+ *   - End: the page's `outcome` is `cancelled` when the person stops, `failed` on an error. The CLI chooses what the
+ *     agent is told from the outcome alone, never from the page's `code`. The CLI's end carries `summary`
+ *     (org, project, branch, setup, discovery), names and ids only.
+ *   - A p2c kind the CLI does not know is counted and ignored. `confirm` answers (`yes`) are defined for later turns;
+ *     setup sends no confirm question yet.
  */
 import type { ElicitationConfirm, ElicitationField, ElicitationForm } from '../ui/elicitation';
 
@@ -133,17 +153,33 @@ const safeMatch = (pattern: string, value: string): boolean => {
   }
 };
 
+/** File endings an agent's note may name ("package.json", ".env.local"); any other "word.word" may be a web address. */
+const FILE_ENDINGS = new Set(['env', 'local', 'json', 'lock', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'yml', 'yaml', 'toml', 'md', 'txt', 'py', 'rb', 'go', 'rs', 'sh', 'sql', 'xml', 'ini', 'cfg', 'conf']);
+
 /**
- * A note from the agent, as Keep will show it: plain text only. Control characters (other than newlines) and markup
- * are removed, links are refused, and it is cut to MAX_NOTE_CHARS. Returns null when nothing is left or it links.
+ * A note from the agent, as Keep will show it: plain text only. Returns null when nothing is left, or when it could
+ * point anywhere. The agent may be steered by whatever it read, so a note must not be able to pose as Keep:
+ *   - It is NFKC-normalised (fullwidth letters become plain ones), then every control and format character except a
+ *     newline is removed (zero-width, bidi, soft hyphen, BOM, word joiner).
+ *   - Markup characters are removed: < > [ ] ( ) { } # * ` ~ | and a leading >.
+ *   - It is refused if it holds a scheme ("x:" not followed by a space), "//", "www.", or a dotted name whose ending
+ *     is two or more letters and not a file ending (a bare domain). "1.2.3" and "e.g." pass.
+ *   - It is cut to MAX_NOTE_CHARS characters.
+ * Keep must still show it as plain text, labelled as written by the agent.
  */
 export function cleanNote(raw: string): string | null {
   const text = raw
+    .normalize('NFKC')
     .replace(/\r\n?/g, '\n')
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, '')
-    .replace(/<[^>]*>/g, '')
-    .replace(/[`*]/g, '')
+    .replace(/[^\S\n]+/gu, ' ')
+    .replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, '')
+    .replace(/[<>\[\](){}#*`~|]/g, '')
     .trim();
-  if (text.length === 0 || /\b(?:https?|ftp|file|javascript|data):|\bwww\./i.test(text)) return null;
+  if (text.length === 0) return null;
+  if (/(?<![\p{L}\p{N}+.-])\p{L}[\p{L}\p{N}+.-]*:(?!\s|$)/u.test(text) || /\/\/|\\\\|www\./iu.test(text)) return null;
+  for (const match of text.matchAll(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu)) {
+    const ending = match[0].split('.').pop()!.toLowerCase();
+    if (ending.length >= 2 && !/^\d+$/.test(ending) && !FILE_ENDINGS.has(ending)) return null;
+  }
   return [...text].slice(0, MAX_NOTE_CHARS).join('');
 }

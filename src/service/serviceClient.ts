@@ -414,6 +414,33 @@ export function rateInfoOf(res: Response, now: number = Date.now()): RateInfo | 
  * connection and the headers; this covers a server that answers and then stalls
  * mid-body, which would otherwise wait forever.
  */
+/** A conversation read holds a few padded records: anything past this is not an answer the CLI will use. */
+const CONVERSATION_MAX_RESPONSE_BYTES = 1024 * 1024;
+
+/** The body as JSON, refused past `maxBytes` or `timeoutMs`, without reading the rest. */
+async function readJsonCapped(res: Response, timeoutMs: number, maxBytes: number): Promise<unknown> {
+  if (!res.body) return {};
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const timer = setTimeout(() => { void reader.cancel().catch(() => undefined); }, timeoutMs);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new CapyError('Response too large', ERROR_CODES.SERVICE_ERROR);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+}
+
 function readJsonWithin(res: Response, timeoutMs: number): Promise<unknown> {
   return new Promise<unknown>((resolve, reject) => {
     const timer = setTimeout(
@@ -625,7 +652,7 @@ export class ServiceClient {
       if (retry && retry.access_token !== token?.access_token) res = await attempt(retry);
     }
     if (res.status === 204) return { status: 204, data: {} };
-    const data = await readJsonWithin(res, timeoutMs).catch(() => ({})) as unknown;
+    const data = await readJsonCapped(res, timeoutMs, CONVERSATION_MAX_RESPONSE_BYTES).catch(() => ({})) as unknown;
     return { status: res.status, data: data !== null && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : {} };
   }
 

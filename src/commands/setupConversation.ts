@@ -56,9 +56,12 @@ export interface WaitOptions {
 
 export type ConversationOutcome = SetupOutcome;
 
-/** The elicitation field each setup answer comes from, and the flag it becomes. */
+/**
+ * The elicitation field each setup answer comes from, and the flag it becomes. The org is not one: it is chosen in
+ * chat before the conversation, which is bound to it (3m decision Q3), so a form that asks it stays in chat.
+ */
 const ANSWER_KEYS: Readonly<Record<string, keyof FolderAnswers>> = {
-  folder: 'folder', org: 'org', project: 'project', name: 'name', branch: 'branch',
+  folder: 'folder', project: 'project', name: 'name', branch: 'branch',
   protected: 'protectedAnswer', share: 'shareAnswer', encrypt: 'encryptAnswer',
 };
 
@@ -66,7 +69,7 @@ const ANSWER_KEYS: Readonly<Record<string, keyof FolderAnswers>> = {
 const GOALS: ReadonlyArray<{ readonly id: string; readonly name: string; readonly fields: readonly string[] }> = [
   { id: 'pair', name: 'Unlock this device', fields: [] },
   { id: 'folder', name: 'Choose the folder', fields: ['folder'] },
-  { id: 'project', name: 'Choose the project and branch', fields: ['org', 'project', 'name', 'branch', 'protected'] },
+  { id: 'project', name: 'Choose the project and branch', fields: ['project', 'name', 'branch', 'protected'] },
   { id: 'sharing', name: 'Choose how the setup is shared', fields: ['share'] },
   { id: 'encrypt', name: 'Encrypt the .env', fields: ['encrypt'] },
   { id: 'apply', name: 'Set up the folder', fields: [] },
@@ -112,10 +115,17 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
   if (identity === null) return refusal(question);
   const bin = binName(deps.devMode === true);
   const typed = Object.fromEntries(Object.entries({
-    folder: answers.folder, org: answers.org, project: answers.project, name: answers.name, branch: answers.branch,
+    folder: answers.folder, project: answers.project, name: answers.name, branch: answers.branch,
     protected: answers.protectedAnswer, share: answers.shareAnswer, encrypt: answers.encryptAnswer,
   }).filter(([, value]) => value !== undefined)) as Record<string, string>;
-  const state = await openConversation(deps.engine, { ...identity, projectId: null, purpose: 'setup', folder: deps.folder, answers: typed });
+  let state: ConversationState;
+  try {
+    state = await openConversation(deps.engine, { ...identity, projectId: null, purpose: 'setup', folder: deps.folder, answers: typed });
+  } catch (error) {
+    // The service would not open one we can trust (no K_local, or deadlines that are not dates): ask in chat as before.
+    if (error instanceof ConversationStop) return refusal(question);
+    throw error;
+  }
   const goals = initialGoals();
   deps.engine.store.save({ ...state, goals });
   const fingerprint = conversationFingerprint(state.k);
@@ -147,7 +157,12 @@ function pick(deps: ConversationSetupDeps, userId: string, flow: string | undefi
   const bin = binName(deps.devMode === true);
   if (flow !== undefined) {
     const state = deps.engine.store.load(userId, flow);
-    return state ?? { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation ${flow} on this machine. Run \`${bin} setup --json\` to start again.`, exitCode: 1, extra: { next_command: `${bin} setup --json` } }; // COPY-FLAG
+    if (state === null) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation ${flow} on this machine. Run \`${bin} setup --json\` to start again.`, exitCode: 1, extra: { next_command: `${bin} setup --json` } }; // COPY-FLAG
+    // Setup runs in the folder it was opened in, never in another one the wait happens to run from.
+    if (state.folder !== deps.folder) {
+      return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `This conversation sets up another folder. Run the wait from ${state.folder}.`, exitCode: 1, extra: { flow_id: flow, folder: state.folder, next_command: waitCommand(bin, flow) } }; // COPY-FLAG
+    }
+    return state;
   }
   const here = deps.engine.store.list(userId).filter((state) => state.folder === deps.folder);
   if (here.length === 1) return here[0]!;
@@ -164,6 +179,7 @@ function pick(deps: ConversationSetupDeps, userId: string, flow: string | undefi
 function stopRefusal(stop: ConversationStop, bin: string, id: string): Refusal {
   const again = `${bin} setup --json`;
   const messages: Readonly<Record<string, string>> = {
+    CONVERSATION_CANCELLED: 'The human cancelled setup in Keep, so nothing more was answered. Ask them before you start again.', // COPY-FLAG
     CONVERSATION_EXPIRED: 'The conversation ran out of time, so nothing more was answered. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_NOT_OPENED: 'This request expired before it was opened, so nothing was answered. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_ENDED: 'The conversation has ended. Run setup again to start a new one.', // COPY-FLAG
@@ -173,14 +189,41 @@ function stopRefusal(stop: ConversationStop, bin: string, id: string): Refusal {
     CONVERSATION_REFUSED: 'The conversation failed a security check and was ended. Nothing it sent was used. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_LOCAL_KEY_MISSING: 'This machine no longer holds the key this conversation needs. Run setup again to start a new one.', // COPY-FLAG
   };
-  const code = Object.hasOwn(ERROR_CODES, stop.code) ? stop.code : ERROR_CODES.CONVERSATION_UNAVAILABLE;
-  const lease = code === ERROR_CODES.CONVERSATION_LEASE_INVALID;
-  return {
-    code,
-    message: messages[stop.code] ?? 'The conversation could not continue. Run setup again to start a new one.', // COPY-FLAG
-    exitCode: 1,
-    extra: { flow_id: id, ...(lease ? {} : { next_command: again }) },
-  };
+  const message = messages[stop.code];
+  if (message === undefined || stop.code === ERROR_CODES.CONVERSATION_LEASE_INVALID) {
+    // Anything else is the service saying "not now" (rate limits, a wait still held, a lost connection): the
+    // conversation is still open, so the next step is the same wait.
+    return {
+      code: stop.code === ERROR_CODES.CONVERSATION_LEASE_INVALID ? ERROR_CODES.CONVERSATION_LEASE_INVALID : ERROR_CODES.CONVERSATION_UNAVAILABLE,
+      message: 'Keep could not be reached just now, or an earlier wait still holds the conversation. Run `answer.wait` again in a moment.', // COPY-FLAG
+      exitCode: 3,
+      extra: { flow_id: id, ...(stop.code !== ERROR_CODES.CONVERSATION_LEASE_INVALID ? { service_code: stop.code } : {}), answer: { wait: waitCommand(bin, id) } },
+    };
+  }
+  return { code: stop.code, message, exitCode: 1, extra: { flow_id: id, ...(stop.code === ERROR_CODES.CONVERSATION_CANCELLED ? {} : { next_command: again }) } };
+}
+
+/** The CLI code for an end that came from the page or the service. The page's own `code` never picks it. */
+const endedCode = (event: { readonly outcome: string; readonly code?: string }, fromCli: boolean): string => {
+  if (event.outcome === 'expired') return fromCli && event.code === 'CONVERSATION_NOT_OPENED' ? 'CONVERSATION_NOT_OPENED' : 'CONVERSATION_EXPIRED';
+  return event.outcome === 'cancelled' ? 'CONVERSATION_CANCELLED' : 'CONVERSATION_ENDED';
+};
+
+const LEASE_RETRY_MS = 2_000;
+
+/** Takes the conversation, waiting within this run's budget while an earlier (perhaps killed) wait still holds it. */
+async function startRun(deps: ConversationSetupDeps, picked: ConversationState, waitSeconds: number, deadline: number): Promise<ConversationRun> {
+  const now = deps.now ?? Date.now;
+  const sleep = deps.engine.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (;;) {
+    try {
+      return await ConversationRun.start(deps.engine, picked, waitSeconds);
+    } catch (error) {
+      const busy = error instanceof ConversationStop && error.code === ERROR_CODES.CONVERSATION_LEASE_INVALID;
+      if (!busy || now() + LEASE_RETRY_MS >= deadline) throw error;
+      await sleep(LEASE_RETRY_MS);
+    }
+  }
 }
 
 const fingerprintOf = (form: ElicitationForm): string =>
@@ -205,9 +248,16 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
   const picked = pick(deps, identity.userId, options.flow);
   if ('code' in picked) return refusal(picked);
   const id = picked.id;
+  const now = deps.now ?? Date.now;
   if (options.cancel === true) {
-    await deps.engine.api.cancel(id).catch(() => undefined);
-    deps.engine.store.erase(picked.userId, id);
+    // The page hears it from the CLI in an authenticated end (MUST 8), not only from the service.
+    try {
+      const run = await startRun(deps, picked, 5, now() + 10_000);
+      try { await run.end('cancelled', undefined, ERROR_CODES.CONVERSATION_CANCELLED); } finally { await run.release(); }
+    } catch {
+      await deps.engine.api.cancel(id).catch(() => undefined);
+      deps.engine.store.erase(picked.userId, id);
+    }
     return { kind: 'done', result: { ok: true, conversation: { flow_id: id, code: ERROR_CODES.CONVERSATION_CANCELLED, state: 'cancelled' } } };
   }
   const note = options.note === undefined ? undefined : cleanNote(options.note);
@@ -215,20 +265,24 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
     return refusal({ code: ERROR_CODES.CONVERSATION_NOTE_INVALID, message: 'A note must be plain text with no links. Nothing was sent.', exitCode: 1, extra: { flow_id: id } }); // COPY-FLAG
   }
   const waitSeconds = Math.max(1, Math.min(MAX_WAIT_SECONDS, Math.floor(options.waitSeconds ?? DEFAULT_WAIT_SECONDS)));
-  const now = deps.now ?? Date.now;
   const deadline = now() + waitSeconds * 1000;
+  const stopped = (error: unknown): ConversationOutcome => {
+    if (error instanceof ConversationStop) return refusal(stopRefusal(error, bin, id));
+    // A lost connection: the conversation is still open, so the next step is the same wait.
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === ERROR_CODES.NETWORK_ERROR) return refusal(stopRefusal(new ConversationStop(ERROR_CODES.NETWORK_ERROR, false), bin, id));
+    throw error;
+  };
   let run: ConversationRun;
   try {
-    run = await ConversationRun.start(deps.engine, picked, waitSeconds);
+    run = await startRun(deps, picked, waitSeconds, deadline);
   } catch (error) {
-    if (error instanceof ConversationStop) return refusal(stopRefusal(error, bin, id));
-    throw error;
+    return stopped(error);
   }
   try {
     return await steps(run, options, deps, deadline, note ?? undefined);
   } catch (error) {
-    if (error instanceof ConversationStop) return refusal(stopRefusal(error, bin, id));
-    throw error;
+    return stopped(error);
   } finally {
     await run.release();
   }
@@ -247,14 +301,14 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
   for (;;) {
     if (!run.helloDone) {
       const event = await run.next(deadline);
-      if (event.kind === 'timeout') return waiting({ opened: false });
-      if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(event.code ?? (event.outcome === 'expired' ? 'CONVERSATION_EXPIRED' : 'CONVERSATION_ENDED'), true), bin, id));
+      if (event.kind === 'timeout') return waiting({ opened: false, ...(note !== undefined ? { note_sent: false } : {}) });
+      if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id));
       continue;
     }
     if (note !== undefined && noteSent === undefined) {
       // A note is refused while a secret turn is open (R7). Setup asks no secret question, so this only guards the rule.
       if (run.state.secretSince !== null) return refusal({ code: ERROR_CODES.CONVERSATION_NOTE_BLOCKED, message: 'A note cannot be sent while Keep is asking for a secret. Nothing was sent.', exitCode: 1, extra: { flow_id: id } }); // COPY-FLAG
-      await run.send('turn', { v: 1, turn: { kind: 'note', id: `note-${run.state.sent + 1}`, text: note } });
+      await run.send('turn', { v: 1, turn: { kind: 'note', id: `note-${run.nextNumber}`, text: note } });
       noteSent = note;
     }
     const echo = noteSent === undefined ? {} : { note: noteSent };
@@ -268,24 +322,24 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     const goal = goalOf(form.fields[0]!.name);
     const fingerprint = fingerprintOf(form);
     if (run.state.pending?.fingerprint !== fingerprint) {
-      const questionId = `q-${run.state.sent + 1}`;
       const goals = withGoal(run.state.goals, goal, 'started');
-      run.update((s) => ({ ...s, goals }));
-      await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } });
-      const n = run.state.sent + 1;
-      run.update((s) => ({ ...s, pending: { id: questionId, n, goal, fingerprint, kind: 'form', fields: form.fields as unknown as Readonly<Record<string, unknown>>[] } }));
-      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form) } });
+      await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } }, (s) => ({ ...s, goals }));
+      // The question's id is its own record number, and it is open from the same save that seals it.
+      const n = run.nextNumber;
+      const questionId = `q-${n}`;
+      const pending = { id: questionId, n, goal, fingerprint, kind: 'form' as const, fields: form.fields as unknown as Readonly<Record<string, unknown>>[] };
+      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form) } }, (s) => ({ ...s, pending }));
     }
     const event = await run.next(deadline);
     if (event.kind === 'timeout') return waiting({ step: goal, ...echo });
-    if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(event.code ?? (event.outcome === 'expired' ? 'CONVERSATION_EXPIRED' : 'CONVERSATION_ENDED'), true), bin, id));
+    if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id));
     if (event.kind !== 'answer') continue;
     let values: Readonly<Record<string, string>>;
     try {
       values = formValues(event.question.fields as unknown as ElicitationField[], event.answer);
     } catch {
-      // The page sent an answer that doesn't fit the question: ask it again.
-      run.update((s) => ({ ...s, pending: null }));
+      // The page sent an answer that doesn't fit the question: say so in Keep, then ask it again.
+      await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: 'That answer did not fit the question, so it is asked again.' } }, (s) => ({ ...s, pending: null })); // COPY-FLAG
       continue;
     }
     const answeredGoals = new Set(Object.keys(values).map(goalOf));

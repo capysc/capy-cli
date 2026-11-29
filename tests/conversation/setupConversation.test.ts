@@ -279,7 +279,10 @@ describe('capy setup through the Keep conversation', () => {
     page.hello();
     service.failPosts(1);
     await expect(wait()).rejects.toThrow('network');
-    expect(store.load(USER, state.id)!.outbox).toHaveLength(1);
+    // The page's point and the cli-hello were saved together, so a rerun can't skip the cli-hello.
+    const saved = store.load(USER, state.id)!;
+    expect(saved.pagePub).not.toBeNull();
+    expect(saved.outbox.map((o) => [o.n, o.kind])).toEqual([[1, 'cli-hello']]);
     await wait();
     expect(store.load(USER, state.id)!.outbox).toHaveLength(0);
     await wait();
@@ -287,12 +290,53 @@ describe('capy setup through the Keep conversation', () => {
     expect(kinds).toEqual(['cli-hello', 'goal', 'question']);
   });
 
-  test('one run holds the lease; a second is told to stop', async () => {
+  test('one run holds the conversation; a second waits, then is told to run the wait again (exit 3)', async () => {
     const state = await open();
     service.flows.get(state.id)!.lease = randomUUID();
-    const outcome = await wait();
+    const outcome = await wait({ waitSeconds: 5 });
     expect(codeOf(outcome)).toBe('CONVERSATION_LEASE_INVALID');
+    if (outcome.kind !== 'refusal') throw new Error('expected a refusal');
+    expect(outcome.refusal.exitCode).toBe(3);
+    expect(outcome.refusal.extra?.answer).toEqual({ wait: `capy setup --wait --flow ${state.id} --json` });
     expect(store.files.size).toBe(1);
+    // The service's lease lapses while the next run waits: it takes it.
+    service.flows.get(state.id)!.lease = null;
+    expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
+  });
+
+  test('two runs on this machine never both send: the local lock holds even when the service grants every lease', async () => {
+    const state = await open();
+    const release = store.lock(USER, state.id)!;
+    expect(codeOf(await wait())).toBe('CONVERSATION_LEASE_INVALID');
+    expect(service.flows.get(state.id)!.lease).toBeNull();
+    release();
+    expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
+  });
+
+  test('the deadlines are the CLI own: a service can shorten them, never extend them, and a date that is not one is refused', async () => {
+    const create = service.api.create;
+    deps = { ...deps, engine: { ...deps.engine, api: { ...service.api, create: async (input) => ({ ...(await create(input)), openBy: '2099-01-01T00:00:00Z', endsAt: '2099-01-01T00:00:00Z' }) } } };
+    const state = await open();
+    expect(Date.parse(state.openBy)).toBe(now + 15 * 60_000);
+    expect(Date.parse(state.endsAt)).toBe(now + 60 * 60_000);
+    now += 16 * 60_000;
+    expect(codeOf(await waitSetupConversation({ answers: {} }, deps))).toBe('CONVERSATION_NOT_OPENED');
+    deps = { ...deps, engine: { ...deps.engine, api: { ...service.api, create: async (input) => ({ ...(await create(input)), endsAt: 'garbage' }) } } };
+    expect(await openSetupConversation(folderForm, deps, {})).toEqual({ kind: 'refusal', refusal: folderForm });
+    expect(store.files.size).toBe(0);
+  });
+
+  test('a form that asks the org stays in chat: the conversation is bound to one org', async () => {
+    const orgForm: Refusal = { ...folderForm, extra: { elicitation: { kind: 'form', question: 'Which org?', fields: [{ name: 'org', type: 'string', pattern: '^.+$', options: [{ value: 'a', label: 'A' }] }], answer: { rerun: 'x' } } } };
+    expect(await openSetupConversation(orgForm, deps, {})).toEqual({ kind: 'refusal', refusal: orgForm });
+  });
+
+  test('a wait for a conversation opened in another folder does not run setup here', async () => {
+    const state = await open();
+    deps = { ...deps, folder: '/elsewhere' };
+    const outcome = await wait({ flow: state.id });
+    expect(codeOf(outcome)).toBe('CONVERSATION_NOT_FOUND');
+    expect(calls).toHaveLength(0);
   });
 
   test('a note is cleaned, sent once and echoed; one with a link is refused; cancel ends it', async () => {
@@ -306,7 +350,9 @@ describe('capy setup through the Keep conversation', () => {
     expect(page.read().find((r) => r.body.turn?.kind === 'note')!.body.turn.text).toBe('Found DATABASE_URL in src/db.ts');
     const cancelled = await wait({ cancel: true });
     expect(codeOf(cancelled)).toBe('CONVERSATION_CANCELLED');
-    expect(service.flows.get(state.id)!.state).toBe('cancelled');
+    // The page hears it from the CLI, sealed, not only from the service (MUST 8).
+    expect(page.read().at(-1)).toMatchObject({ kind: 'end', body: { outcome: 'cancelled', code: 'CONVERSATION_CANCELLED' } });
+    expect(service.flows.get(state.id)!.state).toBe('done');
     expect(store.files.size).toBe(0);
   });
 
@@ -316,8 +362,14 @@ describe('capy setup through the Keep conversation', () => {
     page.hello();
     await wait();
     page.read();
-    page.send('end', { v: 1, outcome: 'cancelled' });
-    expect(codeOf(await wait())).toBe('CONVERSATION_ENDED');
+    // The person cancels while a wait is reading. The page's own code never picks the agent's: an end that names a
+    // CLI code is still a cancel.
+    let ended = false;
+    deps = { ...deps, engine: { ...deps.engine, api: { ...service.api, read: async (id, after, ms) => {
+      if (!ended) { ended = true; page.send('end', { v: 1, outcome: 'cancelled', code: 'CONVERSATION_DONE' }); }
+      return service.api.read(id, after, ms);
+    } } } };
+    expect(codeOf(await wait())).toBe('CONVERSATION_CANCELLED');
     expect(store.files.size).toBe(0);
   });
 
@@ -357,5 +409,31 @@ describe('the recovery file', () => {
       files.erase(USER, id);
       expect(readdirSync(dir)).toEqual([]);
     }
+  });
+
+  test('a conversation nobody resumed is purged when the store is listed, and ids cannot climb out of the folder', () => {
+    const home = mkdtempSync(join(tmpdir(), 'capy-conv-'));
+    const key = randomBytes(32);
+    let at = Date.parse('2026-11-29T06:00:00Z');
+    const files = fileRecoveryStore(() => key, () => join(home, 'conversations'), () => at);
+    const id = randomUUID();
+    const pair = w.newKeyPair();
+    const state: ConversationState = {
+      v: 1, id, userId: USER, orgId: ORG, projectId: '', purpose: 'setup', transportId: TRANSPORT, k: w.b64u(w.pinFor(id, pair.publicKey)),
+      cliPrivate: w.b64u(pair.privateKey), cliPub: w.b64u(pair.publicKey), pagePub: null, unlock: null, protection: null,
+      openBy: new Date(at + 15 * 60_000).toISOString(), endsAt: new Date(at + 60 * 60_000).toISOString(), folder: '/repo', sent: 0, received: 0, peerAck: 0, outbox: [],
+      goals: [], pending: null, answers: {}, secretSince: null,
+    };
+    files.save(state);
+    expect(files.list(USER).map((s) => s.id)).toEqual([id]);
+    at += 16 * 60_000;
+    expect(files.list(USER)).toEqual([]);
+    expect(readdirSync(join(home, 'conversations', USER))).toEqual([]);
+    expect(() => files.save({ ...state, userId: '..' })).toThrow('CONVERSATION_INVALID');
+    expect(files.load('..', id)).toBeNull();
+    const release = files.lock(USER, id)!;
+    expect(files.lock(USER, id)).toBeNull();
+    release();
+    expect(files.lock(USER, id)).not.toBeNull();
   });
 });

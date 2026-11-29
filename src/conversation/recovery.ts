@@ -8,7 +8,7 @@
  * (Security doc MUST 10).
  */
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { getGlobalCapyDir } from '../config/globalConfig';
 import { b64u, lp, unb64u } from '../crypto/conversationWire';
@@ -16,6 +16,19 @@ import type { Goal, Protection, Unlock } from './protocol';
 
 const RECOVERY_INFO = 'capy.conv.c.v1/recovery';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** User and org ids name folders: nothing that could climb out of them ('..', '/'). */
+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** A file not written for this long belongs to a conversation that is over (it lasts at most an hour). */
+const STALE_MS = 2 * 60 * 60 * 1000;
+/** A run holds its lock for at most its wait plus the setup it runs. A lock older than this was left by a killed run. */
+const LOCK_STALE_MS = 10 * 60 * 1000;
+
+/** The deadline that has passed, if any. A date that is not a date counts as passed. */
+export function stateExpired(state: Pick<ConversationState, 'endsAt' | 'openBy' | 'pagePub'>, now: number): boolean {
+  const ends = Date.parse(state.endsAt);
+  const openBy = Date.parse(state.openBy);
+  return !Number.isFinite(ends) || now >= ends || (state.pagePub === null && (!Number.isFinite(openBy) || now >= openBy));
+}
 
 /** A record sealed and numbered but not yet confirmed stored by the service: resent as is on the next run. */
 export interface Outgoing { readonly n: number; readonly ack: number; readonly kind: string; readonly record: string }
@@ -70,6 +83,11 @@ export interface RecoveryStore {
   /** The open conversations of this user, newest first. */
   readonly list: (userId: string) => readonly ConversationState[];
   readonly erase: (userId: string, id: string) => void;
+  /**
+   * Holds this conversation for one run on this machine, so two runs can't seal different records under the same
+   * number. Returns the release, or null when another run holds it. The service's lease is the second guard.
+   */
+  readonly lock: (userId: string, id: string) => (() => void) | null;
 }
 
 const keyFor = (kLocal: Buffer, id: string): Buffer => Buffer.from(hkdfSync('sha256', kLocal, Buffer.from(id, 'utf8'), RECOVERY_INFO, 32));
@@ -79,8 +97,15 @@ const aadFor = (id: string, orgId: string, userId: string): Buffer => lp(RECOVER
  * The store on disk. `localRoot` returns this machine's K_local for an org and user; without it nothing can be read,
  * which is the point: a copied recovery file is useless on another machine.
  */
-export function fileRecoveryStore(localRoot: (orgId: string, userId: string) => Buffer | null, root: () => string = () => join(getGlobalCapyDir(), 'conversations')): RecoveryStore {
-  const directory = (userId: string): string => join(root(), encodeURIComponent(userId));
+export function fileRecoveryStore(
+  localRoot: (orgId: string, userId: string) => Buffer | null,
+  root: () => string = () => join(getGlobalCapyDir(), 'conversations'),
+  now: () => number = Date.now,
+): RecoveryStore {
+  const directory = (userId: string): string => {
+    if (!SAFE_ID.test(userId)) throw new Error('CONVERSATION_INVALID');
+    return join(root(), userId);
+  };
   const pathOf = (userId: string, id: string): string => join(directory(userId), `${id}.json`);
   const seal = (state: ConversationState): string => {
     const kLocal = localRoot(state.orgId, state.userId);
@@ -110,7 +135,7 @@ export function fileRecoveryStore(localRoot: (orgId: string, userId: string) => 
   };
   return {
     save: (state) => {
-      if (!UUID.test(state.id)) throw new Error('CONVERSATION_INVALID');
+      if (!UUID.test(state.id) || !SAFE_ID.test(state.orgId)) throw new Error('CONVERSATION_INVALID');
       const dir = directory(state.userId);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const path = pathOf(state.userId, state.id);
@@ -119,21 +144,47 @@ export function fileRecoveryStore(localRoot: (orgId: string, userId: string) => 
       renameSync(temporary, path);
     },
     load: (userId, id) => {
-      if (!UUID.test(id)) return null;
+      if (!UUID.test(id) || !SAFE_ID.test(userId)) return null;
       const path = pathOf(userId, id);
       return existsSync(path) ? open(readFileSync(path, 'utf8'), userId, id) : null;
     },
     list: (userId) => {
+      if (!SAFE_ID.test(userId)) return [];
       const dir = directory(userId);
       if (!existsSync(dir)) return [];
-      return readdirSync(dir)
-        .filter((name) => name.endsWith('.json') && UUID.test(name.slice(0, -5)))
-        .map((name) => open(readFileSync(join(dir, name), 'utf8'), userId, name.slice(0, -5)))
-        .filter((state): state is ConversationState => state !== null)
-        .sort((a, b) => Date.parse(b.endsAt) - Date.parse(a.endsAt));
+      const at = now();
+      const live: ConversationState[] = [];
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        const age = (() => { try { return at - statSync(path).mtimeMs; } catch { return 0; } })();
+        // Leftovers of a killed save, and files no run has touched since their conversation must have ended (MUST 10).
+        if ((name.endsWith('.tmp') && age > LOCK_STALE_MS) || (name.endsWith('.json') && age > STALE_MS)) { rmSync(path, { force: true }); continue; }
+        if (!name.endsWith('.json') || !UUID.test(name.slice(0, -5))) continue;
+        const state = open(readFileSync(path, 'utf8'), userId, name.slice(0, -5));
+        if (state === null) continue;
+        if (stateExpired(state, at)) { rmSync(path, { force: true }); continue; }
+        live.push(state);
+      }
+      return live.sort((a, b) => Date.parse(b.endsAt) - Date.parse(a.endsAt));
     },
     erase: (userId, id) => {
-      if (UUID.test(id)) rmSync(pathOf(userId, id), { force: true });
+      if (UUID.test(id) && SAFE_ID.test(userId)) rmSync(pathOf(userId, id), { force: true });
+    },
+    lock: (userId, id) => {
+      if (!UUID.test(id) || !SAFE_ID.test(userId)) return null;
+      const dir = directory(userId);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const path = join(dir, `${id}.lock`);
+      const take = (): boolean => {
+        try { closeSync(openSync(path, 'wx', 0o600)); return true; } catch { return false; }
+      };
+      if (!take()) {
+        const age = (() => { try { return now() - statSync(path).mtimeMs; } catch { return 0; } })();
+        if (age <= LOCK_STALE_MS) return null;
+        rmSync(path, { force: true });
+        if (!take()) return null;
+      }
+      return () => { rmSync(path, { force: true }); };
     },
   };
 }
@@ -141,6 +192,7 @@ export function fileRecoveryStore(localRoot: (orgId: string, userId: string) => 
 /** An in-memory store for tests. */
 export function memoryRecoveryStore(): RecoveryStore & { readonly files: Map<string, ConversationState> } {
   const files = new Map<string, ConversationState>();
+  const locks = new Set<string>();
   const key = (userId: string, id: string): string => `${userId}/${id}`;
   return {
     files,
@@ -148,5 +200,10 @@ export function memoryRecoveryStore(): RecoveryStore & { readonly files: Map<str
     load: (userId, id) => files.get(key(userId, id)) ?? null,
     list: (userId) => [...files.values()].filter((state) => state.userId === userId).sort((a, b) => Date.parse(b.endsAt) - Date.parse(a.endsAt)),
     erase: (userId, id) => { files.delete(key(userId, id)); },
+    lock: (userId, id) => {
+      if (locks.has(key(userId, id))) return null;
+      locks.add(key(userId, id));
+      return () => { locks.delete(key(userId, id)); };
+    },
   };
 }

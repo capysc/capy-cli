@@ -1334,8 +1334,15 @@ async function conversationFlagsFrom(options: Record<string, unknown>): Promise<
   if (!waiting) return options.conversation === true ? { conversation: true } : {};
   let note = typeof options.note === 'string' ? options.note : undefined;
   if (note === '-') {
+    // Read at most 64 KiB: the note is cut to 2,000 characters anyway, and stdin may never end.
     const chunks: Buffer[] = [];
-    for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk as Buffer));
+    let size = 0;
+    for await (const chunk of process.stdin) {
+      const piece = Buffer.from(chunk as Buffer);
+      chunks.push(piece);
+      size += piece.length;
+      if (size >= 64 * 1024) break;
+    }
     note = Buffer.concat(chunks).subarray(0, 64 * 1024).toString('utf8');
   }
   const seconds = typeof options.waitSeconds === 'string' ? Number(options.waitSeconds) : undefined;

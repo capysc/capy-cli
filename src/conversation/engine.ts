@@ -17,9 +17,12 @@ import {
 } from '../crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
 import { decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
-import type { ConversationState, PendingQuestion, RecoveryStore } from './recovery';
+import { stateExpired, type ConversationState, type Outgoing, type PendingQuestion, type RecoveryStore } from './recovery';
 
 export const SECRET_TURN_SECONDS = 15 * 60;
+/** The person has this long to open the link, and the conversation lasts this long in all (MUST 9). */
+export const OPEN_SECONDS = 15 * 60;
+export const LIFETIME_SECONDS = 60 * 60;
 
 /** Every way a conversation can stop a run. `code` is the CLI's refusal code. */
 export class ConversationStop extends Error {
@@ -45,7 +48,8 @@ export interface OpenInput {
   readonly userId: string;
   readonly orgId: string;
   readonly projectId: string | null;
-  readonly purpose: 'setup' | 'add' | 'edit' | 'rotate';
+  /** Only setup until MUST 4 and 5 (the Transport's protection, fresh-passkey turns) are built: it asks no secret. */
+  readonly purpose: 'setup';
   readonly transportId: string;
   readonly folder: string;
   readonly answers?: Readonly<Record<string, string>>;
@@ -64,13 +68,24 @@ export function conversationFingerprint(k: string): string {
 
 /** Creates the conversation at the service and saves its recovery file before anything else can use it. */
 export async function openConversation(deps: EngineDeps, input: OpenInput): Promise<ConversationState> {
+  if (input.purpose !== 'setup') throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
   if (!deps.localRoot(input.orgId, input.userId)) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
   const pair = newKeyPair();
+  const startedAt = (deps.now ?? Date.now)();
   const created = await deps.api.create({ cliPub: b64u(pair.publicKey), purpose: input.purpose, projectId: input.projectId });
+  // The deadlines are the CLI's own (MUST 9): the service's can only shorten them, and one that is not a date is refused.
+  const serviceOpenBy = Date.parse(created.openBy);
+  const serviceEndsAt = Date.parse(created.endsAt);
+  if (!Number.isFinite(serviceOpenBy) || !Number.isFinite(serviceEndsAt) || serviceOpenBy <= startedAt || serviceEndsAt <= startedAt) {
+    await deps.api.cancel(created.id).catch(() => undefined);
+    throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
+  }
+  const endsAt = new Date(Math.min(serviceEndsAt, startedAt + LIFETIME_SECONDS * 1000)).toISOString();
+  const openBy = new Date(Math.min(serviceOpenBy, Date.parse(endsAt), startedAt + OPEN_SECONDS * 1000)).toISOString();
   const state: ConversationState = {
     v: 1, id: created.id, userId: input.userId, orgId: input.orgId, projectId: input.projectId ?? '', purpose: input.purpose,
     transportId: input.transportId, k: b64u(pinFor(created.id, pair.publicKey)), cliPrivate: b64u(pair.privateKey),
-    cliPub: b64u(pair.publicKey), pagePub: null, unlock: null, protection: null, openBy: created.openBy, endsAt: created.endsAt,
+    cliPub: b64u(pair.publicKey), pagePub: null, unlock: null, protection: null, openBy, endsAt,
     folder: input.folder, sent: 0, received: 0, peerAck: 0, outbox: [], goals: [], pending: null, answers: input.answers ?? {},
     secretSince: null,
   };
@@ -93,7 +108,7 @@ export type Event =
 export class ConversationRun {
   private keys: SessionKeys | null = null;
 
-  private constructor(private readonly deps: EngineDeps, private current: ConversationState, private readonly lease: Lease) {}
+  private constructor(private readonly deps: EngineDeps, private current: ConversationState, private readonly lease: Lease, private readonly releaseLock: () => void) {}
 
   get state(): ConversationState { return this.current; }
   get helloDone(): boolean { return this.current.pagePub !== null; }
@@ -121,26 +136,46 @@ export class ConversationRun {
 
   /** The deadline that has passed, if any (MUST 9). */
   static expiredCode(state: ConversationState, now: number): string | null {
-    if (now >= Date.parse(state.endsAt)) return 'CONVERSATION_EXPIRED';
-    if (state.pagePub === null && now >= Date.parse(state.openBy)) return 'CONVERSATION_NOT_OPENED';
+    if (!stateExpired(state, now)) {
+      if (state.secretSince !== null && !(now < Date.parse(state.secretSince) + SECRET_TURN_SECONDS * 1000)) return 'CONVERSATION_EXPIRED';
+      return null;
+    }
+    const ends = Date.parse(state.endsAt);
+    if (!Number.isFinite(ends) || now >= ends) return 'CONVERSATION_EXPIRED';
+    if (state.pagePub === null) return 'CONVERSATION_NOT_OPENED';
     if (state.secretSince !== null && now >= Date.parse(state.secretSince) + SECRET_TURN_SECONDS * 1000) return 'CONVERSATION_EXPIRED';
     return null;
   }
 
   /** Takes the lease for one rerun. A second rerun gets CONVERSATION_LEASE_INVALID until this one releases it or it lapses. */
-  static async start(deps: EngineDeps, state: ConversationState, waitSeconds: number): Promise<ConversationRun> {
-    const now = (deps.now ?? Date.now)();
-    const late = ConversationRun.expiredCode(state, now);
-    if (late !== null) {
-      await deps.api.cancel(state.id).catch(() => undefined);
-      deps.store.erase(state.userId, state.id);
-      throw new ConversationStop(late, true);
-    }
-    const lease = await deps.api.lease(state.id, waitSeconds).catch((error: unknown) => {
-      if (error instanceof ConversationApiError) throw ConversationRun.fromApi(deps, state, error);
+  static async start(deps: EngineDeps, picked: ConversationState, waitSeconds: number): Promise<ConversationRun> {
+    // One run at a time on this machine, and the state re-read under the lock, so the counters never fork.
+    const unlock = deps.store.lock(picked.userId, picked.id);
+    if (unlock === null) throw new ConversationStop('CONVERSATION_LEASE_INVALID', false);
+    try {
+      const state = deps.store.load(picked.userId, picked.id);
+      if (state === null) throw new ConversationStop('CONVERSATION_NOT_FOUND', true);
+      const now = (deps.now ?? Date.now)();
+      const late = ConversationRun.expiredCode(state, now);
+      if (late !== null) {
+        await ConversationRun.endUnleased(deps, state);
+        throw new ConversationStop(late, true);
+      }
+      const lease = await deps.api.lease(state.id, waitSeconds).catch((error: unknown) => {
+        if (error instanceof ConversationApiError) throw ConversationRun.fromApi(deps, state, error);
+        throw error;
+      });
+      return new ConversationRun(deps, state, lease, unlock);
+    } catch (error) {
+      unlock();
       throw error;
-    });
-    return new ConversationRun(deps, state, lease);
+    }
+  }
+
+  /** The end of a conversation this run can't post to: the service is told, and the key goes. */
+  private static async endUnleased(deps: EngineDeps, state: ConversationState): Promise<void> {
+    await deps.api.cancel(state.id).catch(() => undefined);
+    deps.store.erase(state.userId, state.id);
   }
 
   /** A service refusal as a stop. An ended or expired conversation's recovery file goes. */
@@ -151,30 +186,52 @@ export class ConversationRun {
   }
 
   async release(): Promise<void> {
-    await this.deps.api.release(this.current.id, this.lease.leaseId).catch(() => undefined);
+    try {
+      await this.deps.api.release(this.current.id, this.lease.leaseId).catch(() => undefined);
+    } finally {
+      this.releaseLock();
+    }
   }
 
-  /** Seals one c2p record, persists it as unsent, then posts it. A resend after a lost reply is harmless. */
-  async send(kind: 'cli-hello' | 'turn' | 'end', body: unknown, ackOverride?: number): Promise<number> {
+  /** The record number the next send will use. */
+  get nextNumber(): number { return this.current.sent + 1; }
+
+  /** Seals one c2p record into `state`'s outbox, numbered after it. Nothing is saved or sent. */
+  private sealInto(state: ConversationState, kind: 'cli-hello' | 'turn' | 'end', body: unknown, ackOverride?: number): ConversationState {
     const key = this.sessionKeys().c2p;
-    const n = this.current.sent + 1;
-    const ack = ackOverride ?? this.current.received;
-    const record = sealRecord(key, { id: this.current.id, direction: 'c2p', n, ack, kind, name: '' }, encodeBody(body));
-    this.save({ ...this.current, sent: n, outbox: [...this.current.outbox, { n, ack, kind, record }] });
+    const n = state.sent + 1;
+    const ack = ackOverride ?? state.received;
+    const record = sealRecord(key, { id: state.id, direction: 'c2p', n, ack, kind, name: '' }, encodeBody(body));
+    const outgoing: Outgoing = { n, ack, kind, record };
+    return { ...state, sent: n, outbox: [...state.outbox, outgoing] };
+  }
+
+  /**
+   * Seals one c2p record, persists it as unsent in the same save as `change` (so the state it describes and the
+   * record can't be split by a crash), then posts it. A resend after a lost reply is harmless.
+   */
+  async send(kind: 'cli-hello' | 'turn' | 'end', body: unknown, change: (state: ConversationState) => ConversationState = (s) => s): Promise<number> {
+    const next = this.sealInto(change(this.current), kind, body);
+    this.save(next);
     await this.flush();
-    return n;
+    return next.sent;
   }
 
   /** Posts every record not yet confirmed, in order. */
   async flush(): Promise<void> {
     for (const outgoing of this.current.outbox) {
+      let stored: 'stored' | 'ended';
       try {
-        await this.deps.api.post(this.current.id, outgoing, this.lease.leaseId);
+        stored = await this.deps.api.post(this.current.id, outgoing, this.lease.leaseId);
       } catch (error) {
         if (error instanceof ConversationApiError) throw ConversationRun.fromApi(this.deps, this.current, error);
         throw error;
       }
       this.save({ ...this.current, outbox: this.current.outbox.filter((o) => o.n !== outgoing.n) });
+      if (stored === 'ended' && outgoing.kind !== 'end') {
+        this.deps.store.erase(this.current.userId, this.current.id);
+        throw new ConversationStop('CONVERSATION_ENDED', true);
+      }
     }
   }
 
@@ -190,7 +247,7 @@ export class ConversationRun {
       const late = ConversationRun.expiredCode(this.current, this.now());
       if (late !== null) return this.finish({ kind: 'ended', outcome: 'expired', code: late }, true);
       const remaining = Math.min(deadline, Date.parse(this.current.endsAt)) - this.now();
-      if (remaining <= 0) return { kind: 'timeout' };
+      if (!Number.isFinite(remaining) || remaining <= 0) return { kind: 'timeout' };
       const read = await this.deps.api.read(this.current.id, this.current.received, Math.min(remaining, 25_000)).catch((error: unknown) => {
         if (error instanceof ConversationApiError) throw ConversationRun.fromApi(this.deps, this.current, error);
         throw error;
@@ -208,18 +265,27 @@ export class ConversationRun {
     }
   }
 
-  /** Ends the conversation with an authenticated end record, then erases the recovery file. */
+  /**
+   * Ends the conversation with an authenticated end record (MUST 8), then erases the recovery file. Before the hello
+   * there is no key to seal with, and when the post fails the service is told instead: the key goes either way.
+   */
   async end(outcome: Outcome, summary?: Readonly<Record<string, unknown>>, code?: string): Promise<void> {
     const body: EndBody = { v: 1, outcome, ...(code ? { code } : {}), ...(summary ? { summary } : {}) };
-    if (this.helloDone) await this.send('end', body);
-    else await this.deps.api.cancel(this.current.id).catch(() => undefined);
-    this.deps.store.erase(this.current.userId, this.current.id);
+    try {
+      if (this.helloDone) await this.send('end', body);
+      else await this.deps.api.cancel(this.current.id).catch(() => undefined);
+    } catch {
+      await this.deps.api.cancel(this.current.id).catch(() => undefined);
+    } finally {
+      this.deps.store.erase(this.current.userId, this.current.id);
+    }
   }
 
+  /** A deadline passed while this run waited: the page gets an authenticated end, then the key goes. */
   private async finish(event: Event, erase: boolean): Promise<Event> {
     if (erase) {
-      await this.deps.api.cancel(this.current.id).catch(() => undefined);
-      this.deps.store.erase(this.current.userId, this.current.id);
+      if (this.helloDone && event.kind === 'ended' && event.outcome === 'expired') await this.end('cancelled', undefined, event.code ?? 'CONVERSATION_EXPIRED');
+      else await ConversationRun.endUnleased(this.deps, this.current);
     }
     return event;
   }
@@ -247,10 +313,12 @@ export class ConversationRun {
     if (record.kind !== 'answer') { this.save(accepted); return null; }
     let answer: AnswerBody;
     try { answer = decodeAnswer(plaintext); } catch { return this.refuse(); }
-    this.save(accepted);
     const question = s.pending;
     // An answer to a question that is no longer open, or one sent before the page saw that question, is stale: counted, not used.
-    if (question === null || answer.turn !== question.id || record.ack < question.n) return null;
+    if (question === null || answer.turn !== question.id || record.ack < question.n) { this.save(accepted); return null; }
+    // Held, not saved: the caller's next `update` saves it with what the answer changes. A crash before then reads the
+    // answer again, since the service keeps a record until the CLI acknowledges it.
+    this.current = accepted;
     return { kind: 'answer', question, answer };
   }
 
@@ -270,9 +338,13 @@ export class ConversationRun {
     } catch {
       return this.refuse();
     }
-    this.save({ ...s, pagePub, unlock: hello.unlock, protection: hello.protection, received: 1, peerAck: 0 });
+    // The page's point and the cli-hello are saved together: a crash between them would leave a conversation whose
+    // first c2p record is not a cli-hello, which the page must refuse.
+    const pinned: ConversationState = { ...s, pagePub, unlock: hello.unlock, protection: hello.protection, received: 1, peerAck: 0 };
+    this.current = pinned;
     this.keys = null;
-    await this.send('cli-hello', { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)) }, 1);
+    this.save(this.sealInto(pinned, 'cli-hello', { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)) }, 1));
+    await this.flush();
     return { kind: 'hello' };
   }
 

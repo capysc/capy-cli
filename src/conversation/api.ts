@@ -60,6 +60,15 @@ const last = (value: unknown): { c2p: number; p2c: number } => {
   return { c2p: Number(v.c2p ?? 0), p2c: Number(v.p2c ?? 0) };
 };
 
+const MAX_RECORDS_PER_READ = 32;
+const MAX_RECORD_CHARS = 64 * 1024;
+const isStoredRecord = (value: unknown): value is StoredRecord => {
+  const r = value as Record<string, unknown> | null;
+  return r !== null && typeof r === 'object' && (r.direction === 'c2p' || r.direction === 'p2c')
+    && Number.isSafeInteger(r.n) && Number.isSafeInteger(r.ack) && typeof r.kind === 'string' && r.kind.length <= 64
+    && typeof r.name === 'string' && typeof r.record === 'string' && r.record.length <= MAX_RECORD_CHARS;
+};
+
 /** The routes over a call that carries the session (ServiceClient.conversationRequest). */
 export function conversationApi(call: Call): ConversationApi {
   const ok = async (method: string, path: string, body?: unknown, headers?: Record<string, string>, timeoutMs?: number) => {
@@ -88,7 +97,8 @@ export function conversationApi(call: Call): ConversationApi {
     },
     read: async (id, after, waitMs) => {
       const data = await ok('GET', `/${id}/records?after=${after}&wait_ms=${Math.max(0, Math.min(25_000, Math.floor(waitMs)))}`, undefined, undefined, waitMs + 15_000);
-      const records = Array.isArray(data.records) ? data.records as StoredRecord[] : [];
+      // Each record is checked before use; these only bound what the CLI holds (a few records, each one padded body).
+      const records = (Array.isArray(data.records) ? data.records : []).slice(0, MAX_RECORDS_PER_READ).filter(isStoredRecord);
       return { state: String(data.state), pagePub: string(data.page_pub), records };
     },
   };
