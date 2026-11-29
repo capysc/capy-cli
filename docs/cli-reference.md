@@ -479,6 +479,20 @@ JSON support: yes (`--json`)
 
 Dry run: yes (`--dry-run`)
 
+## `capy summary`
+
+Show what this folder has hooked up: its variables by integration, and its deployments
+
+```
+capy summary [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--json` | emit machine-readable JSON instead of the table: `summary` and `summary_display` |  |
+
+JSON support: yes (`--json`)
+
 ## `capy kick`
 
 Remove a teammate from this organization
