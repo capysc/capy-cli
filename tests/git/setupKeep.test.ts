@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { FileManager } from '../../src/files/fileManager';
 import { ProjectManager } from '../../src/core/projectManager';
 import { keepLockTracking, tracksKeepLock } from '../../src/git/keepTracking';
-import { commitInitialKeep, configureSetupTracking } from '../../src/git/setupKeep';
+import { capyLines, commitInitialKeep, configureSetupTracking, gitignoreChanges } from '../../src/git/setupKeep';
 import { git, makeRepo, makeRoot } from '../helpers/keepLockGit';
 
 const root = makeRoot('capy-setup-tracking-');
@@ -72,5 +72,66 @@ describe('effective tracking for a folder', () => {
     expect(tracksKeepLock(repo)).toBe(false);
     configureSetupTracking(repo, true);
     expect(tracksKeepLock(repo)).toBe(true);
+  });
+});
+
+describe('CAP-948: the shared setup commit carries Capy\'s ignore rules', () => {
+  const shared = (name: string, before?: (repo: string) => void) => {
+    const repo = makeRepo(root, name);
+    git(repo, ['config', 'user.email', 'fixture@example.invalid']);
+    git(repo, ['config', 'user.name', 'Fixture']);
+    before?.(repo);
+    configureSetupTracking(repo, true);
+    const fm = new FileManager(repo);
+    fm.writeKeepFile({ version: '3.0', org_id: 'o', project_id: 'p', project_name: 'app', variables: {} });
+    fm.updateGitignore(['.env.pre-capy.old']);
+    return repo;
+  };
+  const committedFiles = (repo: string) => git(repo, ['show', '--name-only', '--format=', 'HEAD']).stdout.trim().split('\n').sort();
+
+  test('a .gitignore Capy alone changed goes into the same commit', () => {
+    const repo = shared('ignore-capy-only');
+    expect(gitignoreChanges(repo)).toBe('changed-by-capy');
+    expect(commitInitialKeep(repo)).toEqual({ gitignore: 'committed' });
+    expect(committedFiles(repo)).toEqual(['.gitignore', 'keep.lock']);
+    expect(git(repo, ['show', 'HEAD:.gitignore']).stdout).toContain('.env.pre-capy.old');
+    expect(git(repo, ['status', '--porcelain', '--', '.gitignore']).stdout).toBe('');
+  });
+
+  test('Capy\'s lines added to a committed .gitignore are committed; the rest of the file is untouched', () => {
+    const repo = shared('ignore-tracked', (r) => {
+      writeFileSync(join(r, '.gitignore'), 'node_modules\n');
+      git(r, ['config', 'user.email', 'fixture@example.invalid']); git(r, ['config', 'user.name', 'Fixture']);
+      git(r, ['add', '.gitignore']); git(r, ['commit', '-q', '-m', 'ignore']);
+    });
+    expect(commitInitialKeep(repo)).toEqual({ gitignore: 'committed' });
+    expect(git(repo, ['show', 'HEAD:.gitignore']).stdout.startsWith('node_modules\n')).toBe(true);
+  });
+
+  test('a .gitignore with the user\'s own uncommitted edits is left out, and says so', () => {
+    const repo = shared('ignore-user-edits', (r) => {
+      writeFileSync(join(r, '.gitignore'), 'node_modules\n');
+      git(r, ['config', 'user.email', 'fixture@example.invalid']); git(r, ['config', 'user.name', 'Fixture']);
+      git(r, ['add', '.gitignore']); git(r, ['commit', '-q', '-m', 'ignore']);
+      writeFileSync(join(r, '.gitignore'), 'node_modules\ndist\n');
+    });
+    expect(gitignoreChanges(repo)).toBe('changed-by-others');
+    expect(commitInitialKeep(repo)).toEqual({ gitignore: 'left' });
+    expect(committedFiles(repo)).toEqual(['keep.lock']);
+    expect(git(repo, ['status', '--porcelain', '--', '.gitignore']).stdout.trim()).toBe('M .gitignore');
+  });
+
+  test('a removed line is never Capy\'s', () => {
+    const repo = shared('ignore-removed', (r) => {
+      writeFileSync(join(r, '.gitignore'), 'node_modules\ndist\n');
+      git(r, ['config', 'user.email', 'fixture@example.invalid']); git(r, ['config', 'user.name', 'Fixture']);
+      git(r, ['add', '.gitignore']); git(r, ['commit', '-q', '-m', 'ignore']);
+      writeFileSync(join(r, '.gitignore'), 'node_modules\n');
+    });
+    expect(gitignoreChanges(repo)).toBe('changed-by-others');
+  });
+
+  test('capyLines marks only the Capy block and blank lines', () => {
+    expect(capyLines('node_modules\n\n# Capy\n/keep.lock\n.env.pre-capy.old\n# mine\ndist\n')).toEqual([false, true, true, true, true, false, false, true]);
   });
 });
