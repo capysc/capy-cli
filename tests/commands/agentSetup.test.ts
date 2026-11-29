@@ -1130,7 +1130,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(field.default).toBeUndefined();
     expect(field.options).toEqual([
       { value: 'no', label: 'Set up this folder only', description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.' },
-      { value: 'yes', label: 'Share the setup with your team', description: 'Capy commits keep.lock (and, on GitHub, opens a pull request with it), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).' },
+      { value: 'yes', label: 'Share the setup with your team', description: 'keep.lock is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).' },
     ]);
     expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name demo --branch development --protected no --share-setup <share> --encrypt-env yes --choice new --json');
     expect(calls.initializeProject).not.toHaveBeenCalled();
@@ -1154,72 +1154,45 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(readFileSync(folder('.gitignore'), 'utf-8')).toContain('/keep.lock');
   });
 
-  test('--share-setup yes: keep.lock is shared through Git and committed, as the terminal does', async () => {
+  test('CAP-954: --share-setup yes in agent mode commits nothing: the result hands the agent the git action', async () => {
     configureGitUser();
     fakeWorld();
     const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
     expect(out.exitCode).toBeUndefined();
     expect(out.json).toMatchObject({ ok: true, created: true, shared_through_git: true });
     expect(readFileSync(folder('.gitignore'), 'utf-8').split('\n')).not.toContain('/keep.lock');
-    expect(gitCommits()).toContain('Set up Capy for this project');
+    expect(gitCommits()).toBe('');
+    const action = out.json!.git as { folder: string; files: string[]; commit_message: string; branch: string; pull_request: unknown; instructions: string; commands: string[] };
+    expect(action.folder).toBe(process.cwd());
+    expect(action.files).toEqual(['keep.lock', '.gitignore']);
+    expect(action.commit_message).toBe('Set up Capy for this project');
+    expect(action.branch).toMatch(/^capy\/setup-/);
+    expect(action.commands).toEqual(['git add -- keep.lock .gitignore', 'git commit --only -m "Set up Capy for this project" -- keep.lock .gitignore']);
+    expect(existsSync(folder('.capy/pending-pr'))).toBe(false);
+    expect(out.json).not.toHaveProperty('pull_request_pending');
   });
 
-  test('CAP-954: the shared setup notes its pull request for capy setup, with the setup commit and the result', async () => {
+  test('CAP-954: with an origin the git action carries the pull request; --pr no leaves it out', async () => {
     configureGitUser();
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/web.git'], { cwd: process.cwd() });
     fakeWorld();
     const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
-    expect(out.json).toMatchObject({ ok: true, shared_through_git: true, pull_request_pending: true });
-    const marker = JSON.parse(readFileSync(folder('.capy/pending-pr'), 'utf-8'));
-    expect(marker.commit).toBe(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: process.cwd(), encoding: 'utf-8' }).trim());
-    expect(marker.result).toMatchObject({ created: true, shared_through_git: true });
+    const action = out.json!.git as { pull_request: { title: string; body: string } | null; instructions: string };
+    expect(action.pull_request).toEqual({ title: SETUP_COPY.github.prTitle, body: SETUP_COPY.github.prBody(['keep.lock', '.gitignore']) });
+    expect(action.instructions).toBe(SETUP_COPY.github.agent.instructions);
+    expect(gitCommits()).toBe('');
   });
 
-  test('a setup commit Git refuses finishes the setup with SETUP_COMMIT_FAILED, the git commands, and no pull request', async () => {
+  test('CAP-954: --pr no: the git action is a commit only, with no pull request', async () => {
     configureGitUser();
-    fakeWorld();
-    // A hook that refuses every commit stands in for a broken Git identity (benchmark run 2).
-    const hooks = folder('refuse-hooks');
-    mkdirSync(hooks, { recursive: true });
-    writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\necho "fatal: unable to auto-detect email address" >&2\nexit 1\n', { mode: 0o755 });
-    execFileSync('git', ['config', 'core.hooksPath', hooks], { cwd: process.cwd() });
-    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
-    expect(out.exitCode).toBeUndefined();
-    expect(out.json).toMatchObject({ ok: true, created: true, shared_through_git: true, committed: false, pull_request_pending: true });
-    const warning = (out.json!.warnings as { code: string; message: string; next: string; commands: string[]; identity: boolean; folder: string }[]).find((w) => w.code === 'SETUP_COMMIT_FAILED');
-    expect(warning?.message).toContain('unable to auto-detect email address');
-    expect(warning?.identity).toBe(true);
-    expect(warning?.next).toBe(SETUP_COPY.commitFailed.nextIdentity);
-    expect(warning?.commands).toEqual(['git add -- keep.lock .gitignore', 'git commit --only -m "Set up Capy for this project" -- keep.lock .gitignore']);
-    expect(warning?.folder).toBe(process.cwd());
-    // The marker waits for the commit the agent makes by hand.
-    expect(JSON.parse(readFileSync(folder('.capy/pending-pr'), 'utf-8')).commit).toBeNull();
-    execFileSync('git', ['config', '--unset', 'core.hooksPath'], { cwd: process.cwd() });
-    execFileSync('git', ['add', '--', 'keep.lock', '.gitignore'], { cwd: process.cwd() });
-    execFileSync('git', ['commit', '-q', '--only', '-m', 'Set up Capy for this project', '--', 'keep.lock', '.gitignore'], { cwd: process.cwd() });
-    const { readPullRequestPending } = await import('../../src/git/setupPullRequest');
-    expect(readPullRequestPending(process.cwd())?.commit).toBe(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: process.cwd(), encoding: 'utf-8' }).trim());
-  });
-
-  test('CAP-954: --pr no commits without a pull request: no marker, and the warning says so', async () => {
-    configureGitUser();
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/web.git'], { cwd: process.cwd() });
     fakeWorld();
     const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes', prAnswer: 'no' });
-    expect(out.json).toMatchObject({ ok: true, shared_through_git: true, pull_request: null });
-    expect(out.json!.warnings).toContainEqual(expect.objectContaining({ code: 'PULL_REQUEST_NOT_OPENED' }));
-    expect(existsSync(folder('.capy/pending-pr'))).toBe(false);
-    expect(gitCommits()).toContain('Set up Capy for this project');
+    expect(out.json).toMatchObject({ ok: true, shared_through_git: true, git: { pull_request: null, instructions: SETUP_COPY.github.agent.instructionsNoPr } });
+    expect(gitCommits()).toBe('');
   });
 
-  test('CAP-948: --share-setup yes commits Capy\'s .gitignore lines with keep.lock', async () => {
-    configureGitUser();
-    fakeWorld();
-    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
-    expect(out.json).toMatchObject({ ok: true, shared_through_git: true });
-    expect(out.json!.warnings ?? []).not.toContainEqual(expect.objectContaining({ code: 'GITIGNORE_NOT_COMMITTED' }));
-    expect(execFileSync('git', ['status', '--porcelain', '--', '.gitignore'], { cwd: process.cwd(), encoding: 'utf-8' })).toBe('');
-  });
-
-  test('CAP-948: a .gitignore holding the user\'s own edits stays out of the commit, with a warning and a next step', async () => {
+  test('CAP-948: a .gitignore holding the user\'s own edits stays out of the git action, with a warning and a next step', async () => {
     configureGitUser();
     writeFileSync(folder('.gitignore'), 'node_modules\n');
     execFileSync('git', ['add', '.gitignore'], { cwd: process.cwd() });
@@ -1227,9 +1200,9 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     writeFileSync(folder('.gitignore'), 'node_modules\ndist\n');
     fakeWorld();
     const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
-    expect(out.json).toMatchObject({ ok: true, shared_through_git: true });
+    expect(out.json).toMatchObject({ ok: true, shared_through_git: true, git: { files: ['keep.lock'] } });
     expect(out.json!.warnings).toContainEqual(expect.objectContaining({ code: 'GITIGNORE_NOT_COMMITTED', next: expect.any(String) }));
-    expect(gitCommits()).toContain('Set up Capy for this project');
+    expect(gitCommits()).not.toContain('Set up Capy for this project');
   });
 
   test('--share-setup no: this folder only; keep.lock is ignored by Git and nothing is committed', async () => {
@@ -1241,13 +1214,13 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(gitCommits()).toBe('');
   });
 
-  test('--share-setup yes linking an existing project: shared and committed too', async () => {
+  test('--share-setup yes linking an existing project: shared too, with the git action', async () => {
     configureGitUser();
     fakeWorld({ projects: [{ id: 'proj-web', name: 'web', organization_id: ORG.id }], branches: [{ name: 'prod', is_protected: false }] });
     spyOn(ServiceClient.prototype, 'getDecryptData').mockRejectedValue(new CapyError('No secrets', ERROR_CODES.NO_SECRETS, { status: 404 }) as never);
     const out = await run({ project: 'web', branch: 'prod', shareAnswer: 'yes' });
-    expect(out.json).toMatchObject({ ok: true, created: false, shared_through_git: true });
-    expect(gitCommits()).toContain('Set up Capy for this project');
+    expect(out.json).toMatchObject({ ok: true, created: false, shared_through_git: true, git: { files: expect.arrayContaining(['keep.lock']) } });
+    expect(gitCommits()).toBe('');
   });
 
   test('a --share-setup that is neither yes nor no is SHARE_SETUP_INVALID, before anything is read', async () => {

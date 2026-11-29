@@ -2,33 +2,24 @@
  * CAP-954 (spec "A shared setup opens a pull request"): when a setup is shared through Git and the folder's origin is
  * on GitHub, the setup commit's files are also opened as a pull request on the repository's default branch.
  *
- * - The GitHub CLI (gh) sign-in is checked before anything is created (`githubSignInState`). A terminal runs gh's own
- *   browser sign-in; an agent gets a `link` elicitation with the one-time code of a sign-in Capy starts in the
- *   background (`startBackgroundSignIn`), and the same setup command waits for it (`waitForSignIn`).
- * - The pull request is built from the local setup commit, whose id the marker keeps, with the person's own gh login
+ * - Terminal only (`capy`, interactive). In agent mode the agent commits and opens the pull request itself with its own
+ *   Git and GitHub access (`agentGitAction`); Capy runs no git or gh there.
+ * - The GitHub CLI (gh) sign-in is checked before anything is created (`githubSignInState`); a terminal runs gh's own
+ *   browser sign-in.
+ * - The pull request is built from the local setup commit, with the person's own gh login
  *   (`openSetupPullRequest`): that commit itself is pushed as the PR branch when it sits on the default branch's head,
  *   else the same files are written through the GitHub API. Nothing is checked out and the local commit stays as it
  *   is, so this folder keeps working and the merged change meets the local one without a conflict.
  *
  * Never throws: every failure is an outcome the caller reports as a warning with a next step.
  */
-import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { getGlobalCapyDir } from '../config/globalConfig';
+import { spawnSync } from 'node:child_process';
 import { SETUP_COPY } from '../core/setupCopy';
 import { originRemoteUrl, repoRelPath } from '../deploy/git';
 import { createGhApi, parseGithubRemote, spawnGhRunner, type GithubApi, type RepoRef } from '../deploy/githubApi';
 import { keepPrErrorMessage, newPrBranchName, openFilesPullRequest, resolveDefaultBase } from '../commands/keepLockPr';
 import { ghAuthed, resolveGh } from '../utils/gh';
-
-/** GitHub's device sign-in page, where the person enters gh's one-time code. */
-export const GITHUB_DEVICE_URL = 'https://github.com/login/device';
-/** How long GitHub keeps a device code (15 minutes). */
-const DEVICE_CODE_TTL_MS = 15 * 60 * 1000;
-/** How long one setup run waits for the sign-in before it says "still waiting". */
-export const SIGN_IN_WAIT_MS = 120 * 1000;
-const POLL_MS = 2000;
+import { setupCommitCommands } from './setupKeep';
 
 const GH_LOGIN_ARGS = ['auth', 'login', '--web', '--hostname', 'github.com', '--git-protocol', 'https'] as const;
 
@@ -53,107 +44,6 @@ export function runTerminalSignIn(): boolean {
   if (gh === null) return false;
   spawnSync(gh, [...GH_LOGIN_ARGS], { stdio: 'inherit' });
   return ghAuthed();
-}
-
-/** A sign-in gh is running in the background, waiting for the person to enter `code` on GitHub. */
-export interface BackgroundSignIn {
-  readonly code: string;
-  readonly url: string;
-  readonly expiresAt: string;
-}
-
-interface SignInRecord extends BackgroundSignIn {
-  readonly pid: number;
-}
-
-function recordPath(): string {
-  return join(getGlobalCapyDir(), 'gh-sign-in.json');
-}
-
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The background sign-in still running from an earlier run, if there is one and its code has not expired. */
-export function runningSignIn(now: number = Date.now()): BackgroundSignIn | undefined {
-  try {
-    const record = JSON.parse(readFileSync(recordPath(), 'utf8')) as SignInRecord;
-    if (typeof record.code !== 'string' || typeof record.pid !== 'number') return undefined;
-    if (Date.parse(record.expiresAt) <= now || !processAlive(record.pid)) return undefined;
-    return { code: record.code, url: record.url, expiresAt: record.expiresAt };
-  } catch {
-    return undefined;
-  }
-}
-
-function clearSignInRecord(): void {
-  try {
-    rmSync(recordPath(), { force: true });
-  } catch {
-    // Nothing to clear.
-  }
-}
-
-/** gh's non-interactive sign-in prints "First copy your one-time code: ABCD-1234". */
-export function oneTimeCodeOf(output: string): string | undefined {
-  return /one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})/.exec(output)?.[1];
-}
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-/**
- * Starts gh's browser sign-in in the background, detached so it keeps waiting for GitHub after this run exits, and
- * returns its one-time code. A sign-in already running is reused, so a rerun shows the same code. Undefined when gh
- * could not start one.
- */
-export async function startBackgroundSignIn(): Promise<BackgroundSignIn | undefined> {
-  const running = runningSignIn();
-  if (running !== undefined) return running;
-  const gh = resolveGh();
-  if (gh === null) return undefined;
-  try {
-    const dir = getGlobalCapyDir();
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const log = join(dir, 'gh-sign-in.log');
-    const fd = openSync(log, 'w', 0o600);
-    const child = spawn(gh, [...GH_LOGIN_ARGS], { detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } });
-    closeSync(fd);
-    child.unref();
-    const pid = child.pid;
-    if (pid === undefined) return undefined;
-    for (let waited = 0; waited < 15_000; waited += 250) {
-      const code = oneTimeCodeOf(existsSync(log) ? readFileSync(log, 'utf8') : '');
-      if (code !== undefined) {
-        const signIn: BackgroundSignIn = { code, url: GITHUB_DEVICE_URL, expiresAt: new Date(Date.now() + DEVICE_CODE_TTL_MS).toISOString() };
-        writeFileSync(recordPath(), JSON.stringify({ ...signIn, pid }), { mode: 0o600 });
-        return signIn;
-      }
-      if (!processAlive(pid)) return undefined;
-      await sleep(250);
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Waits up to `timeoutMs` for gh to be signed in. `stopped`: the background sign-in ended without signing in. */
-export async function waitForSignIn(timeoutMs: number = SIGN_IN_WAIT_MS): Promise<'signed-in' | 'waiting' | 'stopped'> {
-  if (resolveGh() === null) return 'stopped';
-  for (let waited = 0; ; waited += POLL_MS) {
-    if (ghAuthed()) {
-      clearSignInRecord();
-      return 'signed-in';
-    }
-    if (runningSignIn() === undefined) return 'stopped';
-    if (waited >= timeoutMs) return 'waiting';
-    await sleep(POLL_MS);
-  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -310,55 +200,49 @@ export function pullRequestLines(pr: SetupPullRequest): readonly string[] {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The step comes last: a marker says a shared setup's pull request is still to open
+// Agent mode: the agent commits and opens the pull request itself
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** `.capy/pending-pr`: a shared setup committed keep.lock and its pull request is still to open. Git-ignored (`/.capy/*`). */
-function markerPath(folder: string): string {
-  return join(folder, '.capy', 'pending-pr');
-}
-
-/** What the marker keeps: the setup commit, and the finished setup's result, so a later run reports the same setup. */
-export interface PendingPullRequest {
-  readonly commit: string;
-  readonly result: Readonly<Record<string, unknown>>;
-}
-
 /**
- * Notes the setup commit (HEAD, right after it is made) and the setup's result. `awaitingCommit`: Git refused the
- * commit, so whoever drives setup makes it by hand; the next run finds it by its message (`readPullRequestPending`).
+ * What an agent driving setup does with a shared setup (Vincent, 2026-11-29: "Most agents have git access directly").
+ * Capy has written keep.lock and its .gitignore lines and runs no git or gh: the agent commits `files` with its own Git
+ * access and opens `pull_request` from `branch` on `base` with its own GitHub access. `commands` make the same commit
+ * from a shell, for an agent without Git tools.
  */
-export function markPullRequestPending(folder: string, result: Readonly<Record<string, unknown>>, awaitingCommit = false): void {
-  try {
-    const commit = awaitingCommit ? null : gitOut(folder, ['rev-parse', '--verify', 'HEAD'])?.trim();
-    if (commit === undefined || commit === '') return;
-    mkdirSync(join(folder, '.capy'), { recursive: true });
-    writeFileSync(markerPath(folder), JSON.stringify({ commit, result }), { mode: 0o600 });
-  } catch {
-    // Without the marker the step is not offered again; the setup itself is done.
-  }
+export interface AgentGitAction {
+  readonly folder: string;
+  readonly files: readonly string[];
+  readonly commit_message: string;
+  readonly branch: string;
+  /** origin's default branch, when this clone knows it. */
+  readonly base: string | null;
+  /** Null with `--pr no`, or when the folder has no `origin`. */
+  readonly pull_request: { readonly title: string; readonly body: string } | null;
+  readonly instructions: string;
+  readonly commands: readonly string[];
 }
 
-export function readPullRequestPending(folder: string): PendingPullRequest | undefined {
-  try {
-    const parsed = JSON.parse(readFileSync(markerPath(folder), 'utf8')) as { commit: string | null; result?: Readonly<Record<string, unknown>> };
-    // The commit was made by hand after Git refused Capy's: the newest commit with the setup's message that holds keep.lock.
-    const commit = parsed.commit === null ? handMadeSetupCommit(folder) : parsed.commit;
-    return typeof commit === 'string' && /^[0-9a-f]{7,64}$/.test(commit) ? { commit, result: parsed.result ?? {} } : undefined;
-  } catch {
-    return undefined;
-  }
+/** origin's default branch as this clone knows it (`origin/HEAD`), or null. */
+export function originDefaultBranch(folder: string): string | null {
+  const ref = gitOut(folder, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])?.trim();
+  return ref === undefined || ref === '' ? null : ref.replace(/^origin\//, '');
 }
 
-function handMadeSetupCommit(folder: string): string | undefined {
-  const found = gitOut(folder, ['log', '-1', '--format=%H', '--fixed-strings', `--grep=${SETUP_COPY.commitFailed.commitMessage}`, '--', 'keep.lock'])?.trim();
-  return found === '' ? undefined : found;
-}
-
-export function clearPullRequestPending(folder: string): void {
-  try {
-    rmSync(markerPath(folder), { force: true });
-  } catch {
-    // Nothing to clear.
-  }
+export function agentGitAction(
+  folder: string,
+  input: { readonly files: readonly string[]; readonly prAnswer?: string },
+  deps: { readonly branchName: () => string } = realDeps,
+): AgentGitAction {
+  const copy = SETUP_COPY.github.agent;
+  const withPr = input.prAnswer !== 'no' && originRemoteUrl(folder) !== null;
+  return {
+    folder,
+    files: input.files,
+    commit_message: SETUP_COPY.commitFailed.commitMessage,
+    branch: deps.branchName(),
+    base: originDefaultBranch(folder),
+    pull_request: withPr ? { title: SETUP_COPY.github.prTitle, body: SETUP_COPY.github.prBody(input.files) } : null,
+    instructions: withPr ? copy.instructions : copy.instructionsNoPr,
+    commands: setupCommitCommands(input.files),
+  };
 }

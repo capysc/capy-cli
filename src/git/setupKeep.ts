@@ -79,7 +79,7 @@ export function gitignoreChanges(folder: string): 'none' | 'changed-by-capy' | '
 /** CAP-948: the warning when the .gitignore holds changes that are not Capy's, so it was left out of the commit. */
 export const GITIGNORE_NOT_COMMITTED = {
   code: 'GITIGNORE_NOT_COMMITTED',
-  message: 'keep.lock is committed, but this folder\'s .gitignore was not: it has changes Capy did not make, and Capy never commits those. Until it is committed, teammates\' copies don\'t ignore Capy\'s files, such as the .env.pre-capy.old backup.', // COPY-FLAG
+  message: 'This folder\'s .gitignore stays out of the setup commit: it has changes Capy did not make, and Capy never commits those. Until it is committed, teammates\' copies don\'t ignore Capy\'s files, such as the .env.pre-capy.old backup.', // COPY-FLAG
   next: 'Check the .gitignore in this folder, then commit it.', // COPY-FLAG
 } as const;
 
@@ -137,7 +137,7 @@ export interface InitialKeepCommit {
  */
 export function commitInitialKeep(folder: string): InitialKeepCommit {
   const changes = gitignoreChanges(folder);
-  const paths = changes === 'changed-by-capy' ? ['keep.lock', '.gitignore'] : ['keep.lock'];
+  const paths = setupPaths(changes);
   try {
     syncTrackedKeepFromWorkingCopy(folder);
     execFileSync('git', ['add', '--', ...paths], { cwd: folder, stdio: 'pipe' });
@@ -147,6 +147,22 @@ export function commitInitialKeep(folder: string): InitialKeepCommit {
     throw new CapyError(SETUP_COPY.commitFailed.message(reason), SETUP_COMMIT_FAILED.code, { cause: error, paths, reason });
   }
   return { gitignore: changes === 'changed-by-capy' ? 'committed' : changes === 'none' ? 'none' : 'left' };
+}
+
+function setupPaths(changes: ReturnType<typeof gitignoreChanges>): readonly string[] {
+  return changes === 'changed-by-capy' ? ['keep.lock', '.gitignore'] : ['keep.lock'];
+}
+
+/** What the setup commit holds, for whoever makes it: in agent mode the agent does (CAP-954), so Capy commits nothing. */
+export interface SharedSetupFiles extends InitialKeepCommit {
+  readonly files: readonly string[];
+}
+
+/** The setup commit's files, ready to commit (keep.lock brought up to date), without committing anything. */
+export function sharedSetupFiles(folder: string): SharedSetupFiles {
+  const changes = gitignoreChanges(folder);
+  syncTrackedKeepFromWorkingCopy(folder);
+  return { files: setupPaths(changes), gitignore: changes === 'changed-by-capy' ? 'committed' : changes === 'none' ? 'none' : 'left' };
 }
 
 /** The terminal's line for a .gitignore left out of the setup commit, or nothing. */

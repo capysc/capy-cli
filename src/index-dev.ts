@@ -545,7 +545,7 @@ program
   .option('--no-protected', 'Create it open to the project')
   .option('--share-setup [yes|no]', 'whether keep.lock is committed so copies of the same code point to the same Capy project (asked in a git repository); no sets up this folder only') // COPY-FLAG
   .option('--no-share-setup', SETUP_COPY.share.folderOnly.label) // COPY-FLAG
-  .option('--pr [yes|no]', 'whether a shared setup in a GitHub repository opens a pull request with keep.lock (default yes; signs in the GitHub CLI first when needed)') // COPY-FLAG
+  .option('--pr [yes|no]', 'whether a shared setup opens a pull request with keep.lock (default yes; in agent mode, no leaves the pull request out of the git action)') // COPY-FLAG
   .option('--no-pr', SETUP_COPY.github.noPr.label) // COPY-FLAG
   .option('--encrypt-env [yes|no]', 'whether a new project encrypts this folder\'s .env and pushes its secrets (asked when the .env has any); no creates nothing') // COPY-FLAG
   .option('--no-encrypt-env', 'Create nothing and leave the .env as it is') // COPY-FLAG

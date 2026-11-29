@@ -64,8 +64,8 @@ import {
 import { ACCENT } from '../ui/colors';
 import { installSyncHooks } from '../git/syncHooks';
 import { tracksKeepLock } from '../git/keepTracking';
-import { configureSetupTracking, commitInitialKeep, initialKeepCommitLines, SETUP_COMMIT_FAILED, setupCommitWarning } from '../git/setupKeep';
-import { markPullRequestPending } from '../git/setupPullRequest';
+import { configureSetupTracking, commitInitialKeep, initialKeepCommitLines, SETUP_COMMIT_FAILED, setupCommitWarning, sharedSetupFiles } from '../git/setupKeep';
+import { agentGitAction } from '../git/setupPullRequest';
 import { pickProjectFolder, chooseSetupSharing, offerSetupPullRequest } from '../ui/projectSetup';
 import { isInteractive } from '../ui/interactive';
 import { initProjectQuestion, orgProjectQuestion } from '../ui/projectQuestions';
@@ -353,8 +353,10 @@ export class CapyCommand {
       decryptLocalEnv: (raw, key) => this.resolveDecryptedLocalEnv(raw, key),
       pushEnv: (localEnv, key, branch, keep, project, auth) => this.pushAndEncryptLocalEnv(localEnv, key, branch, keep, project, auth),
       configureFolder: (share) => configureSetupTracking(process.cwd(), share),
-      commitSharedSetup: () => commitInitialKeep(process.cwd()),
-      markPullRequestPending: (result, awaitingCommit) => markPullRequestPending(process.cwd(), result, awaitingCommit),
+      prepareSharedSetup: (prAnswer) => {
+        const ready = sharedSetupFiles(process.cwd());
+        return { gitignore: ready.gitignore, git: agentGitAction(process.cwd(), { files: ready.files, ...(prAnswer === undefined ? {} : { prAnswer }) }) };
+      },
       installGitHooks: () => this.installGitHooks(),
     };
   }

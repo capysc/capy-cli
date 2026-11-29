@@ -30,7 +30,6 @@ import { withSetupGuidance } from './setupGuidance';
 import type { PairAgentOutcome } from './pairAgentCommand';
 import { refusalFor } from './projectLifecycleCommand';
 import { refuse, settle, type Refusal } from './refusal';
-import { pullRequestStep, realPullRequestStepDeps, type PullRequestStep, type PullRequestStepInput } from './setupPullRequestStep';
 
 export interface SetupCommandOptions {
   /** `--code`: the one-time code Keep showed the person who approved the pairing. */
@@ -158,7 +157,6 @@ export interface SetupDeps {
   /** Writes the full summary file (`.capy/summary.md`) and returns its absolute path, or null when it couldn't. */
   readonly writeSummary?: (summary: SetupSummary) => string | null;
   /** CAP-954: a shared setup's pull request, the step after the folder (absent: no such step, as in older tests). */
-  readonly pullRequest?: (input: PullRequestStepInput) => Promise<PullRequestStep>;
 }
 
 export type SetupOutcome =
@@ -248,15 +246,9 @@ function linkedResult(folder: LinkedFolder, ignoredFlags: readonly string[], bin
 /** Steps 3 and 4, once the folder is a project: the agent instructions and discovery. */
 async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Readonly<Record<string, unknown>>): Promise<Outcome> {
   const dryRun = options.dryRun === true;
-  const { ok: _ok, dry_run: _dryRun, pull_request_pending: _pending, ...rest } = folder;
+  const { ok: _ok, dry_run: _dryRun, ...rest } = folder;
   // CAP-936: skipped (or "Not now"): nothing was created, so nothing is written here either and nothing is discovered.
   if (folder.skipped === true) return { kind: 'done', result: { ok: true, setup: 'skipped', ...rest } };
-  // CAP-954: a shared setup's pull request comes right after the folder is set up, and only then (progressive).
-  const pr = await pullRequestOrNone(options, deps);
-  if (pr.kind === 'refusal') return refusal(pr.refusal);
-  // A rerun reaches here as an "already set up" folder: the marker kept the setup's own result, which is reported instead.
-  const setUp = pr.kind === 'done' && pr.saved !== undefined && Object.keys(pr.saved).length > 0 ? withoutMarks(pr.saved) : rest;
-  const withPr = pr.kind === 'done' ? { ...setUp, ...pr.fields, ...(pr.warnings.length === 0 ? {} : { warnings: [...warningsOf(setUp), ...pr.warnings] }) } : rest;
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
   const discovery = inScope(discoveryOrNone(deps), options.answers);
@@ -274,7 +266,7 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
     result: {
       ok: true,
       setup: dryRun ? 'dry_run' : 'complete',
-      ...withPr,
+      ...rest,
       agents_files: files.value,
       discovery,
       summary,
@@ -282,36 +274,6 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
       summary_display: summaryMarkdown(summary, summaryPath),
     },
   };
-}
-
-function withoutMarks(result: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  const { ok: _ok, dry_run: _dryRun, pull_request_pending: _pending, committed: _committed, ...rest } = result;
-  // The commit Git refused was made since (the step found it), so its warning no longer holds.
-  const warnings = warningsOf(rest).filter((w) => !(typeof w === 'object' && w !== null && (w as { code?: unknown }).code === 'SETUP_COMMIT_FAILED'));
-  const { warnings: _old, ...without } = rest;
-  return warnings.length === 0 ? without : { ...without, warnings };
-}
-
-function warningsOf(result: Readonly<Record<string, unknown>>): readonly unknown[] {
-  return Array.isArray(result.warnings) ? result.warnings : [];
-}
-
-/** The pull request step, which never fails setup: anything it throws means no step. */
-async function pullRequestOrNone(options: SetupCommandOptions, deps: SetupDeps): Promise<PullRequestStep> {
-  if (deps.pullRequest === undefined) return { kind: 'none' };
-  const bin = binName(options.devMode === true);
-  const folder = options.answers.folder;
-  try {
-    return await deps.pullRequest({
-      ...(options.answers.prAnswer === undefined ? {} : { prAnswer: options.answers.prAnswer }),
-      dryRun: options.dryRun === true,
-      rerun: withFolder(`${bin} setup --pr <pr> --json`, bin, folder),
-      again: withFolder(`${bin} setup --pr yes --json`, bin, folder),
-      againWithoutPr: withFolder(`${bin} setup --pr no --json`, bin, folder),
-    });
-  } catch {
-    return { kind: 'none' };
-  }
 }
 
 /** The full summary file is a convenience and never fails setup: anything it throws means no file. */
@@ -450,7 +412,6 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
     envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
     writeSummary: (summary) => writeSummaryFile(process.cwd(), summary, undefined, binName(devMode)),
-    pullRequest: (input) => pullRequestStep(input, realPullRequestStepDeps(process.cwd())),
     discovery: () => {
       const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)));
       const walk = walkOrNone(() => walkFolder(process.cwd()));

@@ -1043,12 +1043,8 @@ export const ERROR_CODES = {
   BRANCH_PROTECTION_INVALID: 'BRANCH_PROTECTION_INVALID',
   /** `--share-setup` was given a word other than yes or no. */
   SHARE_SETUP_INVALID: 'SHARE_SETUP_INVALID',
-  /** `--pr` was given a word other than yes or no (CAP-954). */
+  /** `--pr` was given a word other than yes or no (CAP-954). In agent mode `--pr no` leaves the pull request out of `git`. */
   SETUP_PR_INVALID: 'SETUP_PR_INVALID',
-  /** A shared setup in a GitHub repository is committed, and the GitHub CLI is not signed in: a form with one `pr` field, the terminal's "Sign in to GitHub to open the pull request?". Exit 3. */
-  GITHUB_SIGN_IN_REQUIRED: 'GITHUB_SIGN_IN_REQUIRED',
-  /** `--pr yes` and the GitHub CLI is not signed in yet: a `link` elicitation (purpose `github`) with gh's one-time code; its wait is run again until signed in. Exit 3. */
-  GITHUB_SIGN_IN_WAITING: 'GITHUB_SIGN_IN_WAITING',
   /** `--folder` names something that is not an existing folder. */
   FOLDER_NOT_FOUND: 'FOLDER_NOT_FOUND',
   /** `--encrypt-env` was given a word other than yes or no. */

@@ -5,7 +5,7 @@ import { isGitRepo } from '../deploy/git';
 import { isInteractive } from './interactive';
 import { folderTree, isListedFolderName, PACKAGE_MARKERS } from './folderTree';
 import { SETUP_COPY } from '../core/setupCopy';
-import { clearPullRequestPending, githubSignInState, markPullRequestPending, openSetupPullRequest, pullRequestLines, runTerminalSignIn, type GithubSignInState, type SetupPullRequest } from '../git/setupPullRequest';
+import { githubSignInState, openSetupPullRequest, pullRequestLines, runTerminalSignIn, type GithubSignInState, type SetupPullRequest } from '../git/setupPullRequest';
 
 /** The folder picker's question and first choice; the agent's form asks the same. */
 export const FOLDER_QUESTION = SETUP_COPY.folder.question;
@@ -90,11 +90,7 @@ export function projectSubfolders(folder: string): readonly ProjectSubfolder[] {
  * commit without a pull request); gh missing or an origin not on GitHub ask nothing. Returns the lines to print.
  */
 export async function offerSetupPullRequest(folder: string, prAnswer: string | undefined, deps: TerminalPullRequestDeps = terminalDeps): Promise<readonly string[]> {
-  // The marker stays until the step ends, so a sign-in left unfinished is picked up by `capy setup --pr yes`.
-  deps.mark();
-  const outcome = await terminalPullRequest(folder, prAnswer, deps);
-  if (outcome.kind !== 'signed-out') deps.clear();
-  return pullRequestLines(outcome);
+  return pullRequestLines(await terminalPullRequest(folder, prAnswer, deps));
 }
 
 /** What the terminal's pull request step needs; the real ones by default, stand-ins in tests. */
@@ -104,8 +100,6 @@ export interface TerminalPullRequestDeps {
   readonly ask: () => Promise<boolean>;
   readonly signIn: () => boolean;
   readonly open: () => Promise<SetupPullRequest>;
-  readonly mark: () => void;
-  readonly clear: () => void;
 }
 
 async function askSignIn(): Promise<boolean> {
@@ -129,8 +123,6 @@ const terminalDeps: TerminalPullRequestDeps = {
   ask: askSignIn,
   signIn: runTerminalSignIn,
   open: () => openSetupPullRequest(process.cwd()),
-  mark: () => markPullRequestPending(process.cwd(), {}),
-  clear: () => clearPullRequestPending(process.cwd()),
 };
 
 async function terminalPullRequest(_folder: string, prAnswer: string | undefined, deps: TerminalPullRequestDeps): Promise<SetupPullRequest> {

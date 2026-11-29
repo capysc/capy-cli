@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addedIgnoreLines, ignoreForBase, oneTimeCodeOf, openSetupPullRequest } from '../../src/git/setupPullRequest';
+import { addedIgnoreLines, agentGitAction, ignoreForBase, openSetupPullRequest, originDefaultBranch } from '../../src/git/setupPullRequest';
 import type { GithubApi } from '../../src/deploy/githubApi';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' }).trim();
@@ -44,11 +44,6 @@ function fakeGithub(headSha: string, baseFiles: Record<string, string | null>) {
 }
 
 describe('the setup pull request', () => {
-  test('gh prints its one-time code, and Capy reads it', () => {
-    expect(oneTimeCodeOf('! First copy your one-time code: AB12-CD34\nOpen this URL to continue')).toBe('AB12-CD34');
-    expect(oneTimeCodeOf('nothing yet')).toBeUndefined();
-  });
-
   test('the .gitignore lines the setup commit added, onto the base branch\'s own .gitignore', () => {
     const { dir } = repo();
     expect(addedIgnoreLines(dir, '.gitignore')).toEqual(['# Capy', '!/keep.lock']);
@@ -115,5 +110,29 @@ describe('the setup commit, not whatever HEAD is later', () => {
     expect(pushed).toEqual([`${setupCommit} capy/setup-s`]);
     expect(pr).toMatchObject({ kind: 'opened', files: ['.gitignore', 'keep.lock'] });
     expect(addedIgnoreLines(dir, '.gitignore', setupCommit)).toEqual(['# Capy', '!/keep.lock']);
+  });
+});
+
+describe('agent mode: the git action the agent carries out itself', () => {
+  test('files, message, branch, base and the pull request, with no git run beyond reading', () => {
+    const { dir } = repo();
+    const before = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'update-ref', 'refs/remotes/origin/main', before);
+    git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    expect(originDefaultBranch(dir)).toBe('main');
+    const action = agentGitAction(dir, { files: ['keep.lock', '.gitignore'] }, { branchName: () => 'capy/setup-a' });
+    expect(action).toMatchObject({ folder: dir, files: ['keep.lock', '.gitignore'], commit_message: 'Set up Capy for this project', branch: 'capy/setup-a', base: 'main' });
+    expect(action.pull_request?.title).toBe('Set up Capy for this project');
+    expect(action.commands).toEqual(['git add -- keep.lock .gitignore', 'git commit --only -m "Set up Capy for this project" -- keep.lock .gitignore']);
+    expect(git(dir, 'rev-parse', 'HEAD')).toBe(before);
+  });
+
+  test('--pr no, or no origin: a commit only', () => {
+    const { dir } = repo();
+    expect(agentGitAction(dir, { files: ['keep.lock'], prAnswer: 'no' }, { branchName: () => 'b' }).pull_request).toBeNull();
+    git(dir, 'remote', 'remove', 'origin');
+    const action = agentGitAction(dir, { files: ['keep.lock'] }, { branchName: () => 'b' });
+    expect(action.pull_request).toBeNull();
+    expect(action.base).toBeNull();
   });
 });
