@@ -27,6 +27,7 @@
  *    `local.key` + `key.enc` for every entry whose `user_id` matches the
  *    logged-in user.
  */
+import { timedWait } from '../utils/timingLog';
 import { prepareTransportCustody } from '../auth/pairing/transportCustody';
 import { askConfirmationCode } from './pairConfirmationCode';
 import { resolveActiveUrl } from '../config/profileConfig';
@@ -336,7 +337,8 @@ export async function pairCommand(options: PairOptions = {}): Promise<void> {
     // and detaching the listener even if the user never pressed a key.
     const exchange = await (async () => {
       try {
-        return await pollDeviceToken(apiUrl, authorize.device_code, {
+        // Waiting for the person to approve in Keep and type the code (CAP-953 timing).
+        return await timedWait('wait.approval', () => pollDeviceToken(apiUrl, authorize.device_code, {
           intervalMs: authorize.interval * 1000,
           timeoutMs: authorize.expires_in * 1000,
           // Keep shows the approver a one-time code (CAP-877): the masked-link key listener lets go of the terminal
@@ -345,7 +347,7 @@ export async function pairCommand(options: PairOptions = {}): Promise<void> {
             prompt?.stop();
             return askConfirmationCode(state, json);
           },
-        });
+        }));
       } finally {
         prompt?.stop();
       }
