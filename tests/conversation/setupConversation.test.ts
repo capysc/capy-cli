@@ -184,6 +184,45 @@ describe('capy setup through the Keep conversation', () => {
     expect(preview.steps).toEqual(['Choose the folder', 'Choose what to set up', 'Choose the project, branch and sharing', 'Set up the folder', 'Summary']);
   });
 
+  test('a folder chosen in Keep is where setup runs; one that is not there is said in Keep and asked again', async () => {
+    const entered: string[] = [];
+    deps = { ...deps, inFolder: async (path, step) => { if (path !== 'api') return null; entered.push(path); return step(); } };
+    const state = await open();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    const question = page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn;
+    page.send('answer', { v: 1, turn: question.id, values: { folder: 'nope' } });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    // The next wait finds no such folder: Keep is told, and the same question comes again.
+    await wait();
+    const after = page.read();
+    expect(after.some((r) => r.body.turn?.kind === 'display' && /nope is not a folder in \/repo/.test(r.body.turn.display))).toBe(true);
+    const again = after.filter((r) => r.body.turn?.kind === 'question');
+    expect(again).toHaveLength(1);
+    expect(store.load(USER, state.id)!.answers).not.toHaveProperty('folder');
+    page.send('answer', { v: 1, turn: again[0]!.body.turn.id, values: { folder: 'api' } });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    await wait();
+    expect(entered).toEqual(['api']);
+  });
+
+  test('the agent\'s title and description are kept with the conversation and sent sealed in the cli-hello', async () => {
+    await openSetupConversation(folderForm, deps, {}, { title: 'Set up billing\u202e', description: 'Import the .env and look for services. See https://evil.example' });
+    const state = store.list(USER)[0]!;
+    // Agent text is cleaned like a note: no controls, and text with a link is left out.
+    expect(state.about).toEqual({ title: 'Set up billing' });
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    expect(page.read()[0]).toMatchObject({ kind: 'cli-hello', body: { about: { title: 'Set up billing' } } });
+  });
+
+  test('a folder typed in chat is the one the run entered: it is kept as this folder, never as a path inside it', async () => {
+    await openSetupConversation(projectForm, deps, { folder: 'api' });
+    expect(store.list(USER)[0]!.answers).toMatchObject({ folder: '.' });
+  });
+
   test('a question that is not the folder form stays in chat; a machine that cannot hold a conversation says why', async () => {
     const other: Refusal = { code: 'PROJECT_AMBIGUOUS', message: 'x', exitCode: 3 };
     expect(await openSetupConversation(other, deps, {})).toEqual({ kind: 'refusal', refusal: other });

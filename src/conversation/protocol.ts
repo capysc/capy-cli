@@ -4,7 +4,7 @@
  *
  * Kinds on the wire, and what their sealed bodies hold:
  *   - p2c 1 `hello` (hello key): `{ v, unlock, protection, tag }`. The CLI checks `tag` (helloTag) before using any field.
- *   - c2p 1 `cli-hello`, ack 1: `{ v, tag }` (cliTag). The page checks it before showing anything the CLI sent.
+ *   - c2p 1 `cli-hello`, ack 1: `{ v, tag, about? }` (cliTag; `about` is the agent's `{ title?, description? }`, plain text). The page checks it before showing anything the CLI sent.
  *   - c2p `turn`: `{ v, turn }`, one turn: a question, a goal, a note or a display.
  *   - p2c `answer`: `{ v, turn, values }` or `{ v, turn, yes }`, naming the question it answers.
  *   - `end`, either side: `{ v, outcome, code?, summary? }`.

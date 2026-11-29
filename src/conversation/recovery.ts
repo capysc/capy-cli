@@ -45,6 +45,12 @@ export interface PendingQuestion {
   readonly fields: ReadonlyArray<Readonly<Record<string, unknown>>>;
 }
 
+/** The agent's own title and description of the work, cleaned like a note. Sent sealed in the cli-hello. */
+export interface ConversationAbout {
+  readonly title?: string;
+  readonly description?: string;
+}
+
 export interface ConversationState {
   readonly v: 1;
   readonly id: string;
@@ -75,6 +81,7 @@ export interface ConversationState {
   readonly answers: Readonly<Record<string, string>>;
   /** When the first secret turn was asked: the conversation ends 15 minutes later (Security doc F8). */
   readonly secretSince: string | null;
+  readonly about?: ConversationAbout;
 }
 
 export interface RecoveryStore {

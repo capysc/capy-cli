@@ -751,8 +751,8 @@ program
   .command('setup')
   .description('Set this folder up with Capy in one command, for agents: pair, choose the organization, project and branch, write the agent instructions, and list the services and deployment targets found. Always answers in JSON; run it again after every stop until it says "setup": "complete"') // COPY-FLAG
   .option('--code <code>', 'the one-time code Keep shows the person who approved the pairing; ask them for it') // COPY-FLAG
-  .option('--title <text>', 'your short summary of what you are setting up and why, shown to the human on Keep\'s unlock request (max 120 chars); needed when setup starts a pairing') // COPY-FLAG
-  .option('--description <text>', 'what you will do once the request is approved, shown under the title (max 600 chars)') // COPY-FLAG
+  .option('--title <text>', 'your short summary of what you are setting up and why, shown to the human on Keep\'s unlock request (max 120 chars); needed when setup starts a pairing. With --conversation it is also kept, sealed, as the conversation\'s title') // COPY-FLAG
+  .option('--description <text>', 'what you will do once the request is approved, shown under the title (max 600 chars). With --conversation it is also kept, sealed, with the conversation') // COPY-FLAG
   .option('--org <id|name>', 'the organization to set this folder up in (asked when you belong to more than one)') // COPY-FLAG
   .option('--project <id|name>', 'link this folder to an existing project in the organization, or "new" to create one') // COPY-FLAG
   .option('--name <name>', 'the name of a new project') // COPY-FLAG

@@ -18,7 +18,7 @@ import { ERROR_CODES } from '../types/index';
 import type { ElicitationField, ElicitationForm } from '../ui/elicitation';
 import { conversationFingerprint, conversationUrl, ConversationRun, ConversationStop, openConversation, type EngineDeps } from '../conversation/engine';
 import { cleanNote, formValues, type Goal, type GoalStatus } from '../conversation/protocol';
-import type { ConversationState } from '../conversation/recovery';
+import type { ConversationAbout, ConversationState } from '../conversation/recovery';
 import { binName } from './binName';
 import type { Refusal } from './refusal';
 import type { FolderAnswers, SetupOutcome } from './setupCommand';
@@ -67,6 +67,11 @@ export interface ConversationSetupDeps {
   readonly setup: (answers: FolderAnswers) => Promise<SetupOutcome>;
   readonly keepOrigin: string;
   readonly folder: string;
+  /**
+   * Runs one setup step in the folder the person chose in Keep (a subfolder of `folder`), then comes back; null when
+   * it is not an existing folder. Without it, every step runs in `folder`.
+   */
+  readonly inFolder?: <T>(path: string, step: () => Promise<T>) => Promise<T | null>;
   readonly devMode?: boolean;
   readonly now?: () => number;
 }
@@ -97,9 +102,9 @@ const GOALS: ReadonlyArray<{ readonly id: string; readonly name: string; readonl
   { id: 'folder', name: 'Choose the folder', fields: ['folder'] },
   { id: 'choose', name: 'Choose what to set up', fields: ['choice', 'discover', 'deployments'] },
   // Sharing is asked in the same form as the project, so it is one step with it (run 19). Encrypting the .env is
-  // folded into the Set up step (Vincent, 2026-11-28); a confirm asked with the project belongs to the project step.
-  { id: 'project', name: 'Choose the project, branch and sharing', fields: ['project', 'name', 'branch', 'protected', 'share', 'encrypt'] }, // COPY-FLAG
-  { id: 'apply', name: 'Set up the folder', fields: [] },
+  // folded into the Set up step (Vincent, 2026-11-28).
+  { id: 'project', name: 'Choose the project, branch and sharing', fields: ['project', 'name', 'branch', 'protected', 'share'] }, // COPY-FLAG
+  { id: 'apply', name: 'Set up the folder', fields: ['encrypt'] },
   { id: 'summary', name: 'Summary', fields: [] },
 ];
 const goalOf = (field: string): string => GOALS.find((goal) => goal.fields.includes(field))?.id ?? 'project';
@@ -111,7 +116,7 @@ const goalOf = (field: string): string => GOALS.find((goal) => goal.fields.inclu
 const initialGoals = (typed: Readonly<Record<string, string>> = {}, first?: string): readonly Goal[] => {
   const firstIndex = first === undefined ? -1 : GOALS.findIndex((goal) => goal.id === first);
   return GOALS.map((goal, index) => {
-    const done = goal.id === 'pair' || (index < firstIndex && goal.fields.length > 0) || (goal.id !== first && goal.fields.some((field) => Object.hasOwn(typed, field)));
+    const done = goal.id === 'pair' || (index < firstIndex && goal.fields.length > 0) || (goal.id !== first && goal.fields.length > 0 && goal.fields.every((field) => Object.hasOwn(typed, field)));
     return { id: goal.id, name: goal.name, status: done ? 'succeeded' : 'pending' };
   });
 };
@@ -148,18 +153,30 @@ function answersFor(state: ConversationState, typed: FolderAnswers): FolderAnswe
  * Where setup would ask its folder questions in chat, opens a conversation and hands back its link. Falls back to the
  * chat question (unchanged) when this machine can't hold one: nobody signed in, or keys that name no Transport.
  */
-export async function openSetupConversation(question: Refusal, deps: ConversationSetupDeps, answers: FolderAnswers): Promise<ConversationOutcome> {
+/** The agent's title and description as the conversation keeps them: plain text like a note, or left out. */
+export function aboutOf(intent: { readonly title?: string; readonly description?: string } | undefined): ConversationAbout | undefined {
+  const title = intent?.title === undefined ? null : cleanNote(intent.title);
+  const description = intent?.description === undefined ? null : cleanNote(intent.description);
+  if (title === null && description === null) return undefined;
+  return { ...(title !== null ? { title: [...title.replace(/\n+/g, ' ')].slice(0, MAX_TITLE_CHARS).join('') } : {}), ...(description !== null ? { description: [...description].slice(0, MAX_DESCRIPTION_CHARS).join('') } : {}) };
+}
+const MAX_TITLE_CHARS = 120;
+const MAX_DESCRIPTION_CHARS = 600;
+
+export async function openSetupConversation(question: Refusal, deps: ConversationSetupDeps, answers: FolderAnswers, intent?: { readonly title?: string; readonly description?: string }): Promise<ConversationOutcome> {
   if (conversationQuestion(question) === null) return refusal(question);
   const identity = await deps.identity();
   if (identity === null) return unavailable(question, deps.unavailableReason?.() ?? 'not_signed_in');
   const bin = binName(deps.devMode === true);
   const typed = Object.fromEntries(Object.entries({
-    folder: answers.folder, choice: answers.choice, discover: answers.discoverAnswer, deployments: answers.deploymentsAnswer, project: answers.project, name: answers.name, branch: answers.branch,
+    // A typed `--folder` has already been entered, so the conversation's own folder is it.
+    folder: answers.folder === undefined ? undefined : '.', choice: answers.choice, discover: answers.discoverAnswer, deployments: answers.deploymentsAnswer, project: answers.project, name: answers.name, branch: answers.branch,
     protected: answers.protectedAnswer, share: answers.shareAnswer, encrypt: answers.encryptAnswer,
   }).filter(([, value]) => value !== undefined)) as Record<string, string>;
   let state: ConversationState;
   try {
-    state = await openConversation(deps.engine, { ...identity, projectId: null, purpose: 'setup', folder: deps.folder, answers: typed });
+    const about = aboutOf(intent);
+    state = await openConversation(deps.engine, { ...identity, projectId: null, purpose: 'setup', folder: deps.folder, answers: typed, ...(about ? { about } : {}) });
   } catch (error) {
     // The service would not open one we can trust (no K_local, or deadlines that are not dates): ask in chat as before.
     if (error instanceof ConversationStop) return unavailable(question, error.code === ERROR_CODES.CONVERSATION_LOCAL_KEY_MISSING ? 'no_local_key' : 'refused');
@@ -351,7 +368,18 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       noteSent = note;
     }
     const echo = noteSent === undefined ? {} : { note: noteSent };
-    const outcome = await deps.setup(answersFor(run.state, options.answers));
+    const answers = answersFor(run.state, options.answers);
+    const chosen = answers.folder;
+    const inChosen = chosen === undefined || chosen === '.' || deps.inFolder === undefined
+      ? await deps.setup(answers)
+      : await deps.inFolder(chosen, () => deps.setup(answers));
+    if (inChosen === null) {
+      // The folder typed in Keep is not one here: say so in Keep, then ask it again.
+      await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: `${chosen} is not a folder in ${run.state.folder}. Choose the folder again.` } }, // COPY-FLAG
+        (s) => ({ ...s, pending: null, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => field !== 'folder')), goals: withGoal(s.goals, 'folder', 'pending') }));
+      continue;
+    }
+    const outcome = inChosen;
     if (outcome.kind === 'done') return finished(run, outcome.result, echo);
     const form = conversationQuestion(outcome.refusal);
     if (form === null) {
@@ -399,9 +427,12 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
     org: result.org ?? null, project: result.project ?? null, branch: result.branch ?? null, setup: result.setup ?? null,
     ...(result.discovery ? { discovery: result.discovery } : {}),
   };
+  const answered = (id: string): boolean => (GOALS.find((g) => g.id === id)?.fields ?? []).some((field) => Object.hasOwn(run.state.answers, field));
   const goals = run.state.goals.map((goal): Goal => {
     if (goal.id === 'apply' || goal.id === 'summary') return { ...goal, status: 'succeeded' };
-    return goal.status === 'pending' || goal.status === 'started' ? { ...goal, status: 'skipped' } : goal;
+    if (goal.status !== 'pending' && goal.status !== 'started') return goal;
+    // Answered in chat (typed flags) and never asked in Keep: done. Never asked at all: skipped.
+    return { ...goal, status: answered(goal.id) ? 'succeeded' : 'skipped' };
   });
   run.update((s) => ({ ...s, goals }));
   await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === 'summary')!, goals } });
@@ -415,7 +446,8 @@ export async function realConversationDeps(input: {
   readonly apiUrl?: string;
   readonly setup: (answers: FolderAnswers) => Promise<SetupOutcome>;
 }): Promise<ConversationSetupDeps> {
-  const { readFileSync } = await import('fs');
+  const { readFileSync, statSync } = await import('fs');
+  const { resolve } = await import('path');
   const { AuthService } = await import('../auth/authService');
   const { ServiceClient } = await import('../service/serviceClient');
   const { getOrgKeyPath, readLocalRoot, readSourceTransport } = await import('../config/globalConfig');
@@ -456,6 +488,13 @@ export async function realConversationDeps(input: {
     setup: input.setup,
     keepOrigin: resolveKeepOrigin(),
     folder: process.cwd(),
+    inFolder: async (path, step) => {
+      const here = process.cwd();
+      const target = resolve(here, path);
+      if (statSync(target, { throwIfNoEntry: false })?.isDirectory() !== true) return null;
+      process.chdir(target);
+      try { return await step(); } finally { process.chdir(here); }
+    },
     devMode: input.devMode,
   };
 }

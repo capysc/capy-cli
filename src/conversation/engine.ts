@@ -17,7 +17,7 @@ import {
 } from '../crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
 import { decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
-import { stateExpired, type ConversationState, type Outgoing, type PendingQuestion, type RecoveryStore } from './recovery';
+import { stateExpired, type ConversationAbout, type ConversationState, type Outgoing, type PendingQuestion, type RecoveryStore } from './recovery';
 
 export const SECRET_TURN_SECONDS = 15 * 60;
 /** The person has this long to open the link, and the conversation lasts this long in all (MUST 9). */
@@ -53,6 +53,8 @@ export interface OpenInput {
   readonly transportId: string;
   readonly folder: string;
   readonly answers?: Readonly<Record<string, string>>;
+  /** The agent's title and description of the work, kept with the conversation for later review (3m). Plain text. */
+  readonly about?: ConversationAbout;
 }
 
 /** The link the person opens: the pin rides in the fragment, which the service never sees. */
@@ -87,7 +89,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
     transportId: input.transportId, k: b64u(pinFor(created.id, pair.publicKey)), cliPrivate: b64u(pair.privateKey),
     cliPub: b64u(pair.publicKey), pagePub: null, unlock: null, protection: null, openBy, endsAt,
     folder: input.folder, sent: 0, received: 0, peerAck: 0, outbox: [], goals: [], pending: null, answers: input.answers ?? {},
-    secretSince: null,
+    secretSince: null, ...(input.about ? { about: input.about } : {}),
   };
   try {
     deps.store.save(state);
@@ -343,7 +345,7 @@ export class ConversationRun {
     const pinned: ConversationState = { ...s, pagePub, unlock: hello.unlock, protection: hello.protection, received: 1, peerAck: 0 };
     this.current = pinned;
     this.keys = null;
-    this.save(this.sealInto(pinned, 'cli-hello', { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)) }, 1));
+    this.save(this.sealInto(pinned, 'cli-hello', { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)), ...(s.about ? { about: s.about } : {}) }, 1));
     await this.flush();
     return { kind: 'hello' };
   }
