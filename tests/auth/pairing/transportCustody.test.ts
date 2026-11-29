@@ -21,6 +21,7 @@ test('current Transport installation verifies the same root and sends its exact 
   expect(ops.wrap).toHaveBeenCalledWith(entry.org_id, inner);
   expect(installed.k_local).toBe(entry.k_local);
   expect(installed.user_id).toBe(entry.user_id);
+  expect(installed.transport_id).toBe(transport);
   const installedFile = JSON.parse(installed.key_enc);
   expect(installedFile).toEqual({ version: '2.0', org_id: entry.org_id, wrapping_method: 'local_root',
     encrypted_master_key: 'synthetic-installed-outer', created_at: keyFile.created_at });

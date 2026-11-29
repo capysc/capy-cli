@@ -40,6 +40,8 @@ export async function prepareTransportCustody(
   const outer = await operations.wrap(entry.org_id, inner);
   if (typeof outer !== 'string' || outer.length === 0) return invalid();
   const installedFile = Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'transport_id'));
-  return { org_id: entry.org_id, user_id: entry.user_id, k_local: entry.k_local,
+  // key.enc is rewrapped for this machine, so it no longer names the Transport; which Transport it came from is kept
+  // beside it instead (transport.json), for the Keep conversation's proof of K_local.
+  return { org_id: entry.org_id, user_id: entry.user_id, k_local: entry.k_local, transport_id: transportId,
     key_enc: JSON.stringify({ ...installedFile, encrypted_master_key: outer }, null, 2) };
 }

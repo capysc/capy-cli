@@ -176,11 +176,17 @@ describe('capy setup through the Keep conversation', () => {
     expect(JSON.stringify(outcome)).not.toContain(state.cliPrivate);
   });
 
-  test('a question that is not the folder form stays in chat, and so does a machine with no Transport on record', async () => {
+  test('a question that is not the folder form stays in chat; a machine that cannot hold a conversation says why', async () => {
     const other: Refusal = { code: 'PROJECT_AMBIGUOUS', message: 'x', exitCode: 3 };
     expect(await openSetupConversation(other, deps, {})).toEqual({ kind: 'refusal', refusal: other });
-    deps = { ...deps, identity: async () => null };
-    expect(await openSetupConversation(folderForm, deps, {})).toEqual({ kind: 'refusal', refusal: folderForm });
+    deps = { ...deps, identity: async () => null, unavailableReason: () => 'no_transport_record' };
+    const outcome = await openSetupConversation(folderForm, deps, {});
+    if (outcome.kind !== 'refusal') throw new Error('expected a refusal');
+    // The same question, to ask in chat, under a code that says why: never the chat form passed off silently.
+    expect(outcome.refusal.code).toBe('CONVERSATION_UNAVAILABLE');
+    expect(outcome.refusal.exitCode).toBe(3);
+    expect(outcome.refusal.message).toContain('which Transport');
+    expect(outcome.refusal.extra).toMatchObject({ ...folderForm.extra, conversation_unavailable: { reason: 'no_transport_record', asked_as: folderForm.code } });
     expect(store.files.size).toBe(0);
   });
 
@@ -322,7 +328,9 @@ describe('capy setup through the Keep conversation', () => {
     now += 16 * 60_000;
     expect(codeOf(await waitSetupConversation({ answers: {} }, deps))).toBe('CONVERSATION_NOT_OPENED');
     deps = { ...deps, engine: { ...deps.engine, api: { ...service.api, create: async (input) => ({ ...(await create(input)), endsAt: 'garbage' }) } } };
-    expect(await openSetupConversation(folderForm, deps, {})).toEqual({ kind: 'refusal', refusal: folderForm });
+    const refused = await openSetupConversation(folderForm, deps, {});
+    expect(refused.kind === 'refusal' && refused.refusal.code).toBe('CONVERSATION_UNAVAILABLE');
+    expect(refused.kind === 'refusal' && refused.refusal.extra?.conversation_unavailable).toEqual({ reason: 'refused', asked_as: folderForm.code });
     expect(store.files.size).toBe(0);
   });
 
@@ -445,5 +453,19 @@ describe('the recovery file', () => {
     writeFileSync(join(home, 'conversations', USER, `${id}.lock`), `${process.pid}:other`);
     after!();
     expect(readFileSync(join(home, 'conversations', USER, `${id}.lock`), 'utf8')).toBe(`${process.pid}:other`);
+  });
+});
+
+describe('--conversation on a machine that pairs first', () => {
+  test('every setup command the pairing hands back keeps --conversation; other commands are left alone', async () => {
+    const { withConversationFlag } = await import('../../src/commands/setupCommand');
+    const r: Refusal = { code: 'PAIR_APPROVAL_PENDING', message: 'x', exitCode: 3, extra: {
+      next_command: 'capy setup --json',
+      elicitation: { kind: 'link', answer: { wait: 'capy setup --folder api --json', other: 'capy pair --json', done: 'capy setup --conversation --json' } },
+    } };
+    expect(withConversationFlag(r, 'capy').extra).toEqual({
+      next_command: 'capy setup --conversation --json',
+      elicitation: { kind: 'link', answer: { wait: 'capy setup --conversation --folder api --json', other: 'capy pair --json', done: 'capy setup --conversation --json' } },
+    });
   });
 });
