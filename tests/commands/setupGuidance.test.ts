@@ -65,6 +65,8 @@ describe('setupNext', () => {
 
   test('the Set up step is followed by the project questions; they are the last', () => {
     expect(setupNext(refusalOf(ERROR_CODES.INIT_INPUT_REQUIRED, { kind: 'form', details: { step: 'set_up' } }))).toEqual([SETUP_STEP.project, SETUP_STEP.done]);
+    // CAP-941: with the new project's questions in the Set up form, only linking another project asks more.
+    expect(setupNext(refusalOf(ERROR_CODES.INIT_INPUT_REQUIRED, { kind: 'form', details: { step: 'set_up', new_project_fields: ['name', 'branch'] } }))).toEqual([SETUP_STEP.linkProject, SETUP_STEP.done]);
     expect(setupNext(refusalOf(ERROR_CODES.INIT_INPUT_REQUIRED, projectForm))).toEqual([SETUP_STEP.done]);
   });
 
