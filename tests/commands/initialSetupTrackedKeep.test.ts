@@ -58,6 +58,10 @@ const ORIGIN = process.cwd();
 const dirs = mock((_: string) => undefined);
 
 beforeEach(() => {
+  // The Set up step's one screen (CAP-936): "Not now" when the person declines the .env encrypt, else set up.
+  spyOn(CapyCommand.prototype as any, 'resolveSetUpScreen').mockImplementation(async () => {
+    return { choice: confirmEncryptAnswer() ? 'new' : 'skip', discover: true, deployments: true };
+  });
   // Commit only inside the fixture using its own Git identity.
   const dir = mkdtempSync(join(tmpdir(), 'capy-initial-setup-'));
   dirs(dir);

@@ -67,7 +67,9 @@ import { tracksKeepLock } from '../git/keepTracking';
 import { configureSetupTracking, commitInitialKeep } from '../git/setupKeep';
 import { pickProjectFolder, chooseSetupSharing } from '../ui/projectSetup';
 import { isInteractive } from '../ui/interactive';
-import { initProjectQuestion } from '../ui/projectQuestions';
+import { initProjectQuestion, orgProjectQuestion } from '../ui/projectQuestions';
+import { setUpScreen, type SetUpScreenInput } from '../ui/setupScreen';
+import { NOT_NOW_MESSAGE, choiceFitProblem, fittingChoices, offeredChoices, typedSetUp, type SetUpAnswer } from '../core/setupChoice';
 import { reportRepoLinkForCommand } from '../core/repoLinkReporter';
 import { orgKeyMissingMessage } from '../core/orgKeyMissing';
 import { pendingSetupOf, withoutPendingSetup } from '../core/pendingSetup';
@@ -767,10 +769,19 @@ export class CapyCommand {
     // second project alongside one they already have. The rail says which.
     const { existingProjects, projectsUnavailable } = await this.listExistingProjectsOrUnavailable();
 
-    // `--project` / `--name` answer the question; with neither, it is asked when there is anything to choose from.
+    // The Set up step (CAP-936, spec 3k §2/§3): one screen, asked before any project question. Answering it is the
+    // yes to encrypting the `.env`; "Not now" ends setup here, having created nothing.
+    const setUp = await this.resolveSetUpStep(existingProjects.length);
+    if (setUp.choice === 'skip') {
+      console.log(`\n${NOT_NOW_MESSAGE}`);
+      return false;
+    }
+    this.encryptConsented = true;
+
+    // `--project` / `--name` answer the question. "Import" asks which existing project; the other choices create one.
     const typedChoice = this.typedProjectChoice(existingProjects, projectsUnavailable, CREATE_NEW_PROJECT);
-    const projectChoice = typedChoice ?? (existingProjects.length > 0
-      ? await this.resolveProjectChoice(existingProjects, CREATE_NEW_PROJECT)
+    const projectChoice = typedChoice ?? (setUp.choice === 'import'
+      ? await this.resolveExistingProjectChoice(existingProjects)
       : CREATE_NEW_PROJECT);
 
     if (projectChoice !== CREATE_NEW_PROJECT) {
@@ -931,7 +942,8 @@ export class CapyCommand {
     // Confirm before encrypting + pushing — user may not be in the
     // right project on first setup. After this step .env is rewritten
     // with ciphertext, so getting it wrong is painful to recover from.
-    const confirmEncrypt = await this.resolveConfirmEncrypt(
+    // The Set up step already said yes to encrypting them; the confirm is asked only when that step was not.
+    const confirmEncrypt = this.encryptConsented || await this.resolveConfirmEncrypt(
       localVarNames.length, projectName, selectedOrg.name, branchName,
     );
     if (!confirmEncrypt) {
@@ -981,6 +993,44 @@ export class CapyCommand {
       this.debug('listProjects response', result.existingProjects);
     }
     return result;
+  }
+
+  /** Set when the Set up step was answered: its answer is the yes to encrypting the `.env`. */
+  private encryptConsented = false;
+
+  /**
+   * The Set up step: the typed `--choice` (with `--discover` / `--deployments`) when given, checked against the folder;
+   * otherwise the one-screen question. Only the choices that fit are offered; with one, it is shown as fixed.
+   */
+  private async resolveSetUpStep(projectCount: number): Promise<SetUpAnswer> {
+    const variables = this.localEnvVariableNames().length;
+    const setup = this.options.setup;
+    const typed = setup === undefined ? undefined : typedSetUp(setup);
+    if (typed !== undefined) {
+      const misfit = choiceFitProblem(typed.choice, variables, projectCount, setup?.project, NEW_PROJECT);
+      if (misfit !== null) throw new CapyError(misfit.message, misfit.code, misfit.extra);
+      return typed;
+    }
+    const fitting = fittingChoices(variables, projectCount);
+    // A typed `--project` already says which choice it is: linking an existing project, or creating one.
+    if (setup?.project !== undefined) {
+      return this.resolveSetUpScreen({ offered: [], fixed: setup.project === NEW_PROJECT ? fitting[0] : 'import', variables });
+    }
+    const offered = offeredChoices(variables, projectCount);
+    return this.resolveSetUpScreen({ offered, fixed: offered.length === 0 ? fitting[0] : undefined, variables });
+  }
+
+  /** Shows the one-screen Set up step. */
+  private resolveSetUpScreen(input: SetUpScreenInput): Promise<SetUpAnswer> {
+    return setUpScreen(input);
+  }
+
+  /** "Import": asks which existing project to link this folder to (no "new" here). */
+  private async resolveExistingProjectChoice(
+    existingProjects: Array<{ id: string; name: string; organization_id: string }>,
+  ): Promise<string> {
+    const { projectId } = await inquirer.prompt([orgProjectQuestion(existingProjects)]);
+    return projectId;
   }
 
   /** Asks which existing project to bootstrap, or "new". */

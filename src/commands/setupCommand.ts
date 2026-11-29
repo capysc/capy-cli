@@ -61,6 +61,9 @@ function typedFlags(answers: FolderAnswers): readonly string[] {
     ['--protected', answers.protectedAnswer],
     ['--share-setup', answers.shareAnswer],
     ['--encrypt-env', answers.encryptAnswer],
+    ['--choice', answers.choice],
+    ['--discover', answers.discoverAnswer],
+    ['--deployments', answers.deploymentsAnswer],
   ];
   return typed.flatMap(([flag, value]) => (value === undefined ? [] : [flag, shellWord(value)]));
 }
@@ -121,7 +124,7 @@ export interface LinkedFolder {
   readonly pendingSetup?: { readonly branch: string; readonly protected: boolean };
 }
 
-export type FolderAnswers = Pick<SetupOptions, 'org' | 'project' | 'name' | 'branch' | 'protectedAnswer' | 'shareAnswer' | 'encryptAnswer' | 'folder'>;
+export type FolderAnswers = Pick<SetupOptions, 'org' | 'project' | 'name' | 'branch' | 'protectedAnswer' | 'shareAnswer' | 'encryptAnswer' | 'folder' | 'choice' | 'discoverAnswer' | 'deploymentsAnswer'>;
 
 export type FolderOutcome = AgentOutcome | { readonly kind: 'sync'; readonly ignoredFlags?: readonly string[] } | undefined;
 
@@ -232,9 +235,11 @@ function linkedResult(folder: LinkedFolder, ignoredFlags: readonly string[], bin
 /** Steps 3 and 4, once the folder is a project: the agent instructions and discovery. */
 async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Readonly<Record<string, unknown>>): Promise<Outcome> {
   const dryRun = options.dryRun === true;
+  const { ok: _ok, dry_run: _dryRun, ...rest } = folder;
+  // CAP-936: skipped (or "Not now"): nothing was created, so nothing is written here either and nothing is discovered.
+  if (folder.skipped === true) return { kind: 'done', result: { ok: true, setup: 'skipped', ...rest } };
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
-  const { ok: _ok, dry_run: _dryRun, ...rest } = folder;
   return {
     kind: 'done',
     result: {
@@ -242,8 +247,20 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
       setup: dryRun ? 'dry_run' : 'complete',
       ...rest,
       agents_files: files.value,
-      discovery: discoveryOrNone(deps),
+      discovery: inScope(discoveryOrNone(deps), options.answers),
     },
+  };
+}
+
+/**
+ * CAP-936: the Set up step's scope. "Discover application services" off leaves the services (and the names that match
+ * none) out; "Manage secrets deployments" off leaves the deployment targets out. Encrypting is never optional.
+ */
+export function inScope(discovery: Discovery, answers: Pick<FolderAnswers, 'discoverAnswer' | 'deploymentsAnswer'>): Discovery {
+  return {
+    ...discovery,
+    ...(answers.discoverAnswer === 'no' ? { services: [], unmapped: [] } : {}),
+    ...(answers.deploymentsAnswer === 'no' ? { infrastructure: [] } : {}),
   };
 }
 
