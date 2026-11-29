@@ -754,11 +754,17 @@ function setUpStep(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, p
   if (setup.choice === undefined) {
     const offered = offeredChoices(variables, projects.length);
     const fixed = offered.length === 0 ? fittingChoices(variables, projects.length)[0] : undefined;
+    // CAP-941: when a choice creates a project, its name and first branch are asked here too (one round trip).
+    const createsProject = [...offered, ...(fixed === undefined ? [] : [fixed])].some((c) => c === 'existing' || c === 'new');
+    const gaps = newProjectGaps(setup);
+    const isTaken = (candidate: string) => existingProjectNamed(listedIn(ctx.org, projects), ctx.org.id, candidate) !== undefined;
+    const newProject = createsProject && hasGaps(gaps) ? { gaps, suggestedName: suggestedName(isTaken) } : undefined;
     return {
       kind: 'stop',
       outcome: needsInput(setupForm({
         org: ctx.org,
-        setUp: { offered, ...(fixed === undefined ? {} : { fixed }) },
+        setUp: { offered, ...(fixed === undefined ? {} : { fixed }), ...(newProject === undefined ? {} : { newProject }) },
+        askShare: ctx.askShare,
         answers: setup,
         variables,
         envPath: deps.options.envPath,
@@ -774,6 +780,13 @@ function setUpStep(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, p
   const misfit = choiceFitProblem(choice, variables, projects.length, setup.project, NEW_PROJECT);
   if (misfit !== null) return { kind: 'stop', outcome: problemOutcome(misfit) };
   if (choice === 'skip') return { kind: 'stop', outcome: notNowOutcome(ctx) };
+  // CAP-941: the one form's name and first branch belong to the new-project choices. With "Start from another project"
+  // the name is never used, and a branch is only one of the linked project's own once that project is answered: until
+  // then a typed branch (the form's default) is dropped, so the project's branch is always asked, never picked for the
+  // human. Once the project is answered the branch answer stands, so a conversation re-applying its answers moves on.
+  if (choice === 'import' && (setup.name !== undefined || (setup.project === undefined && setup.branch !== undefined))) {
+    return { kind: 'go', choice, setup: { ...setup, name: undefined, ...(setup.project === undefined ? { branch: undefined } : {}) } };
+  }
   // A typed --encrypt-env no still means what it means in the terminal: nothing is created.
   if (choice !== 'import' && variables > 0 && setup.encryptAnswer === SHARE_NO) return { kind: 'stop', outcome: skippedOutcome(ctx) };
   // Existing and new: a new project, and the step's yes is the yes to encrypting (`encryptConsented`).
