@@ -25,6 +25,7 @@
  * agent mode here (`json`, no terminal, or one of the new flags).
  */
 import { existsSync } from 'fs';
+import { timedWait } from '../utils/timingLog';
 import { authorizeDevice, pairAccessDenied, pairCodeFailed, pollDeviceTokenOnce, type DeviceAuthorizeResult, type DeviceTokenExchange, type DeviceTokenPoll } from '../auth/deviceGrant';
 import {
   readPendingPairGrant,
@@ -478,7 +479,9 @@ async function waitRun(options: PairAgentOptions, deps: PairAgentDeps): Promise<
   }
   const now = deps.now ?? Date.now;
   const code = options.code?.trim() || undefined;
-  const step = await pollUntil(grant, deps.ceilingMs ?? PAIR_WAIT_CEILING_MS, deps.pollTimeoutMs ?? PAIR_POLL_TIMEOUT_MS, { sleep: deps.sleep ?? defaultSleep, now }, code, (intervalMs, nextPollAt) => savePendingPairGrant({ ...grant, intervalSeconds: intervalMs / 1000, nextPollAt }));
+  const poll = (): Promise<WaitStep> => pollUntil(grant, deps.ceilingMs ?? PAIR_WAIT_CEILING_MS, deps.pollTimeoutMs ?? PAIR_POLL_TIMEOUT_MS, { sleep: deps.sleep ?? defaultSleep, now }, code, (intervalMs, nextPollAt) => savePendingPairGrant({ ...grant, intervalSeconds: intervalMs / 1000, nextPollAt }));
+  // Without a code the run is waiting for the person to approve in Keep; with one it sends it once (CAP-953 timing).
+  const step = code === undefined ? await timedWait('wait.approval', poll) : await poll();
   switch (step.kind) {
     case 'approved':
       return completeApproved(grant, step.exchange, options);

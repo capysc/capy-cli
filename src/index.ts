@@ -16,12 +16,16 @@ import { answersByProtocol } from './sync/gate';
 import { registerBareSetupOptions, setupOptionsFrom } from './core/bareSetupFlags';
 import { enterFolder } from './core/folderFlag';
 import { SETUP_COPY } from './core/setupCopy';
+import { setTimingCommand, startTimingLog } from './utils/timingLog';
 
 // Prod talks to api.capy.sc and ~/.capy, full stop. Strip the environment's
 // attempts to move it before anything can read them — see config/prodPins.ts
 // for why an ambient CAPY_API_URL is a foot-gun rather than a feature. Keep
 // this the first statement in the file.
 const strippedPins = applyProdPins();
+
+// Benchmark timing (CAP-953): installed only when CAPY_TIMING_LOG is set; writes nothing otherwise.
+startTimingLog(cliVersion, 'capy');
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -92,6 +96,8 @@ program
   // `--web` is gone: refuse it before any handler runs, so an agent that still
   // passes it is told so instead of having the command run unattended.
   .hook('preAction', (_thisCommand, actionCommand) => {
+    // Command words and given flag names only (never arguments or values), for the benchmark timing log.
+    setTimingCommand(actionCommand);
     const opts = actionCommand.optsWithGlobals();
     if (opts.web === true) refuseWebMode(opts.json === true);
     if (opts.folder !== undefined) enterFolder(opts.folder, opts);

@@ -19,6 +19,7 @@ import { enterFolder } from './core/folderFlag';
 import { refuseWebMode } from './core/webModeRemoved';
 import { ACCENT } from './ui/colors';
 import { SETUP_COPY } from './core/setupCopy';
+import { setTimingCommand, startTimingLog } from './utils/timingLog';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -54,6 +55,9 @@ process.on('unhandledRejection', (error: any) => {
 
 // Load .env from the CLI package directory (not the user's project cwd)
 config({ path: resolve(__dirname, '..', '.env') });
+
+// Benchmark timing (CAP-953): installed only when CAPY_TIMING_LOG is set; writes nothing otherwise.
+startTimingLog(cliVersion, 'capy-dev');
 
 // Isolate dev global state at `~/.capy-dev/` so dev tooling (e.g. sandbox nuke
 // scripts) can never collateral-damage the user's prod `~/.capy/`, which holds
@@ -107,6 +111,8 @@ program
   // `--web` is gone: refuse it before any handler runs, so an agent that still
   // passes it is told so instead of having the command run unattended.
   .hook('preAction', (_thisCommand, actionCommand) => {
+    // Command words and given flag names only (never arguments or values), for the benchmark timing log.
+    setTimingCommand(actionCommand);
     const opts = actionCommand.optsWithGlobals();
     if (opts.web === true) refuseWebMode(opts.json === true);
     if (opts.folder !== undefined) enterFolder(opts.folder, opts);
