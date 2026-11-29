@@ -481,7 +481,7 @@ Dry run: yes (`--dry-run`)
 
 ## `capy summary`
 
-Show what this folder has hooked up: its variables by integration, and its deployments
+Show what this folder has hooked up: its detected services and its deployments
 
 ```
 capy summary [options]

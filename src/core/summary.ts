@@ -1,6 +1,6 @@
 /**
- * The setup summary (CAP-952, spec 3k §6.1): everything that is hooked up, in two sections, Variables and
- * Deployments. One object, built here, that every surface renders: the terminal table (`summaryLines`), the agent's
+ * The setup summary (CAP-952, spec 3k §6.1): everything that is hooked up, in two sections, Detected services and
+ * Deployments (Vincent: "Detected services", one collapsed row per service with its variable count). One object, built here, that every surface renders: the terminal table (`summaryLines`), the agent's
  * markdown (`summaryMarkdown`), and Keep's sealed summary turn and card (which draw the logo from the slug).
  *
  * Names only, never a value. Logos are simple-icons slugs from the catalog: Keep vendors the marks, and a row without
@@ -22,7 +22,7 @@ export interface SummaryDeployment {
   readonly label: string;
   readonly logo?: string;
   readonly state: DeploymentState;
-  /** What connecting it needs, in the catalog's words. */
+  /** What connecting it needs, in the catalog's words (for the agent; the card shows the state only). */
   readonly needs: string;
 }
 
@@ -31,8 +31,8 @@ export interface SetupSummary {
   readonly org: string | null;
   readonly branch: string | null;
   readonly variable_count: number;
-  /** One row per integration the catalog knows, connectors first, then in catalog order. */
-  readonly variables: readonly SummaryIntegration[];
+  /** One row per service the catalog knows, connectors first, then in catalog order. Shown collapsed: name and count. */
+  readonly services: readonly SummaryIntegration[];
   /** Names no integration claims, sorted. */
   readonly other: readonly string[];
   readonly deployments: readonly SummaryDeployment[];
@@ -48,10 +48,10 @@ export interface SummaryInput {
 }
 
 export const SUMMARY_COPY = {
-  variables: 'Variables', // COPY-FLAG
+  services: 'Detected services', // COPY-FLAG
   deployments: 'Deployments', // COPY-FLAG
   other: 'Other', // COPY-FLAG
-  noVariables: 'No variables yet.', // COPY-FLAG
+  noServices: 'No variables yet.', // COPY-FLAG
   noDeployments: 'No deployment found.', // COPY-FLAG
   state: { connected: 'Connected', needs_token: 'Needs a token' } as Readonly<Record<DeploymentState, string>>, // COPY-FLAG
   count: (n: number): string => `${n} ${n === 1 ? 'variable' : 'variables'}`, // COPY-FLAG
@@ -67,7 +67,7 @@ export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): S
     else byService.set(service.id, [...(byService.get(service.id) ?? []), name]);
   }
   const ordered = [...catalog.services.filter((s) => s.connector === true), ...catalog.services.filter((s) => s.connector !== true)];
-  const variables = ordered.flatMap((service) => {
+  const services = ordered.flatMap((service) => {
     const found = byService.get(service.id);
     return found === undefined ? [] : [{ id: service.id, label: service.label, ...(service.logo !== undefined ? { logo: service.logo } : {}), names: found }];
   });
@@ -81,7 +81,7 @@ export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): S
       needs: target.needs,
     };
   });
-  return { project: input.project, org: input.org, branch: input.branch, variable_count: names.length, variables, other, deployments };
+  return { project: input.project, org: input.org, branch: input.branch, variable_count: names.length, services, other, deployments };
 }
 
 /** The muted line under the project name: organization, branch and count, whichever are known. */
@@ -90,46 +90,27 @@ export function summaryHeader(summary: SetupSummary): { readonly title: string; 
   return { title: summary.project ?? '', detail: detail.join(' · ') };
 }
 
-/** Rows as label plus names, with Other last: the Variables section, as every surface lists it. */
-function variableRows(summary: SetupSummary): { readonly label: string; readonly names: readonly string[] }[] {
-  return [...summary.variables.map((row) => ({ label: row.label, names: row.names })), ...(summary.other.length > 0 ? [{ label: SUMMARY_COPY.other, names: summary.other }] : [])];
+/** Rows as label plus names, with Other last: the Detected services section, as every surface lists it. */
+function serviceRows(summary: SetupSummary): { readonly label: string; readonly names: readonly string[] }[] {
+  return [...summary.services.map((row) => ({ label: row.label, names: row.names })), ...(summary.other.length > 0 ? [{ label: SUMMARY_COPY.other, names: summary.other }] : [])];
 }
 
-/** Words packed into lines no wider than `width` (a word longer than that gets a line of its own). */
-function wrap(words: readonly string[], width: number, gap = '  '): string[] {
-  const lines: string[] = [];
-  let line = '';
-  for (const word of words) {
-    if (line === '') line = word;
-    else if (line.length + gap.length + word.length <= width) line = `${line}${gap}${word}`;
-    else {
-      lines.push(line);
-      line = word;
-    }
-  }
-  if (line !== '') lines.push(line);
-  return lines;
-}
-
-/** The terminal table: the same layout as the card, one row per integration, names wrapped beside the label. */
-export function summaryLines(summary: SetupSummary, width = 100): string[] {
+/**
+ * The terminal table: the same layout as the card. One row per service with its variable count (the card opens a row
+ * to show its names; `capy summary --json` lists them), then one row per deployment with its state.
+ */
+export function summaryLines(summary: SetupSummary): string[] {
   const { title, detail } = summaryHeader(summary);
-  const rows = variableRows(summary);
-  const labelWidth = Math.max(0, ...rows.map((r) => r.label.length), ...summary.deployments.map((d) => d.label.length));
-  const pad = (text: string): string => `  ${text.padEnd(labelWidth)}  `;
-  const indent = ' '.repeat(labelWidth + 4);
-  const nameWidth = Math.max(20, width - indent.length);
-  const out: string[] = [[title, detail].filter((part) => part !== '').join('  '), '', SUMMARY_COPY.variables];
-  if (rows.length === 0) out.push(`  ${SUMMARY_COPY.noVariables}`);
-  for (const row of rows) {
-    wrap(row.names, nameWidth).forEach((line, i) => out.push(`${i === 0 ? pad(row.label) : indent}${line}`));
-  }
+  const rows = serviceRows(summary).map((row) => [row.label, SUMMARY_COPY.count(row.names.length)] as const);
+  const deployments = summary.deployments.map((d) => [d.label, SUMMARY_COPY.state[d.state]] as const);
+  const all = [...rows, ...deployments];
+  const left = Math.max(0, ...all.map(([label]) => label.length));
+  const right = Math.max(0, ...all.map(([, value]) => value.length));
+  const line = ([label, value]: readonly [string, string]): string => `  ${label.padEnd(left)}  ${value.padStart(right)}`;
+  const out: string[] = [[title, detail].filter((part) => part !== '').join('  '), '', SUMMARY_COPY.services];
+  out.push(...(rows.length === 0 ? [`  ${SUMMARY_COPY.noServices}`] : rows.map(line)));
   out.push('', SUMMARY_COPY.deployments);
-  if (summary.deployments.length === 0) out.push(`  ${SUMMARY_COPY.noDeployments}`);
-  for (const deployment of summary.deployments) {
-    out.push(`${pad(deployment.label)}${SUMMARY_COPY.state[deployment.state]}`);
-    wrap(deployment.needs.split(' '), nameWidth, ' ').forEach((line) => out.push(`${indent}${line}`));
-  }
+  out.push(...(deployments.length === 0 ? [`  ${SUMMARY_COPY.noDeployments}`] : deployments.map(line)));
   return out;
 }
 
@@ -139,12 +120,12 @@ const cell = (text: string): string => text.replace(/\|/g, '\\|');
 export function summaryMarkdown(summary: SetupSummary): string {
   const { title, detail } = summaryHeader(summary);
   const head = [title !== '' ? `**${cell(title)}**` : '', cell(detail)].filter((part) => part !== '').join(' · ');
-  const rows = variableRows(summary);
-  const variables = rows.length === 0
-    ? SUMMARY_COPY.noVariables
-    : ['| Integration | Variables |', '| --- | --- |', ...rows.map((row) => `| ${cell(row.label)} | ${row.names.map((n) => `\`${n}\``).join(' ')} |`)].join('\n'); // COPY-FLAG
+  const rows = serviceRows(summary);
+  const services = rows.length === 0
+    ? SUMMARY_COPY.noServices
+    : ['| Service | Variables |', '| --- | --- |', ...rows.map((row) => `| ${cell(row.label)} | ${SUMMARY_COPY.count(row.names.length)} |`)].join('\n'); // COPY-FLAG
   const deployments = summary.deployments.length === 0
     ? SUMMARY_COPY.noDeployments
-    : ['| Deployment | State |', '| --- | --- |', ...summary.deployments.map((d) => `| ${cell(d.label)} | ${SUMMARY_COPY.state[d.state]}. ${cell(d.needs)} |`)].join('\n'); // COPY-FLAG
-  return [head, `**${SUMMARY_COPY.variables}**`, variables, `**${SUMMARY_COPY.deployments}**`, deployments].join('\n\n');
+    : ['| Deployment | State |', '| --- | --- |', ...summary.deployments.map((d) => `| ${cell(d.label)} | ${SUMMARY_COPY.state[d.state]} |`)].join('\n'); // COPY-FLAG
+  return [head, `**${SUMMARY_COPY.services}**`, services, `**${SUMMARY_COPY.deployments}**`, deployments].join('\n\n');
 }

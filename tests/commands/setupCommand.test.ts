@@ -213,8 +213,8 @@ describe('setupOutcome', () => {
         env_found: true,
         agents_files: [{ path: 'AGENTS.md', action: 'created' }, { path: 'CLAUDE.md', action: 'unchanged' }],
         discovery: DISCOVERY,
-        summary: { project: 'web', org: 'Acme', branch: 'development', variable_count: 0, variables: [], other: [], deployments: [] },
-        summary_display: '**web** · Acme · development · 0 variables\n\n**Variables**\n\nNo variables yet.\n\n**Deployments**\n\nNo deployment found.',
+        summary: { project: 'web', org: 'Acme', branch: 'development', variable_count: 0, services: [], other: [], deployments: [] },
+        summary_display: '**web** · Acme · development · 0 variables\n\n**Detected services**\n\nNo variables yet.\n\n**Deployments**\n\nNo deployment found.',
       },
     });
   });
@@ -223,8 +223,8 @@ describe('setupOutcome', () => {
     const { made } = deps({});
     const outcome = await setupOutcome(OPTIONS, { ...made, envNames: () => ['STRIPE_SECRET_KEY', 'APP_NAME'] });
     if (outcome.kind !== 'done') throw new Error('expected done');
-    expect(outcome.result.summary).toMatchObject({ variable_count: 2, variables: [{ id: 'stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] }], other: ['APP_NAME'] });
-    expect(outcome.result.summary_display).toContain('| Stripe | `STRIPE_SECRET_KEY` |');
+    expect(outcome.result.summary).toMatchObject({ variable_count: 2, services: [{ id: 'stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] }], other: ['APP_NAME'] });
+    expect(outcome.result.summary_display).toContain('| Stripe | 1 variable |');
   });
 
   test('CAP-952: names that cannot be read leave the summary empty, and setup still finishes', async () => {

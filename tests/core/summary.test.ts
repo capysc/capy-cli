@@ -16,14 +16,14 @@ describe('setup summary (CAP-952)', () => {
 
   test('groups names by integration, connectors first, with Other last and every name once', () => {
     expect(summary.variable_count).toBe(6);
-    expect(summary.variables.map((v) => v.id)).toEqual(['stripe', 'workos', 'openai']);
-    expect(summary.variables[0]!.names).toEqual(['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'STRIPE_SECRET_KEY']);
+    expect(summary.services.map((v) => v.id)).toEqual(['stripe', 'workos', 'openai']);
+    expect(summary.services[0]!.names).toEqual(['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'STRIPE_SECRET_KEY']);
     expect(summary.other).toEqual(['APP_NAME', 'DATABASE_URL']);
   });
 
   test('logos are slugs from the catalog; an integration without a mark has none', () => {
-    expect(summary.variables.find((v) => v.id === 'stripe')!.logo).toBe('stripe');
-    expect(summary.variables.find((v) => v.id === 'workos')!.logo).toBeUndefined();
+    expect(summary.services.find((v) => v.id === 'stripe')!.logo).toBe('stripe');
+    expect(summary.services.find((v) => v.id === 'workos')!.logo).toBeUndefined();
     expect(summary.deployments[0]).toEqual({ id: 'vercel', label: 'Vercel', logo: 'vercel', state: 'needs_token', needs: vercel.needs });
   });
 
@@ -38,27 +38,33 @@ describe('setup summary (CAP-952)', () => {
     expect(connected.deployments[0]!.state).toBe('connected');
   });
 
-  test('the terminal table has the card layout: header, Variables rows, Other last, Deployments with state and need', () => {
-    const lines = summaryLines(summary, 80);
-    expect(lines[0]).toBe('northwind  Doan 55512 · development · 6 variables');
-    expect(lines).toContain('Variables');
-    expect(lines).toContain('Deployments');
-    expect(lines.findIndex((l) => l.trim().startsWith('Other'))).toBeGreaterThan(lines.findIndex((l) => l.trim().startsWith('OpenAI')));
-    expect(lines.some((l) => l.includes('Vercel') && l.includes('Needs a token'))).toBe(true);
-    for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
+  test('the terminal table has the card layout: one row per service with its count, Other last, then deployments with their state', () => {
+    expect(summaryLines(summary)).toEqual([
+      'northwind  Doan 55512 · development · 6 variables',
+      '',
+      'Detected services',
+      '  Stripe    2 variables',
+      '  WorkOS     1 variable',
+      '  OpenAI     1 variable',
+      '  Other     2 variables',
+      '',
+      'Deployments',
+      '  Vercel  Needs a token',
+    ]);
   });
 
   test('markdown has the same sections and never a value', () => {
     const md = summaryMarkdown(summary);
     expect(md.startsWith('**northwind** · Doan 55512 · development · 6 variables')).toBe(true);
-    expect(md).toContain('| Stripe | `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` `STRIPE_SECRET_KEY` |');
-    expect(md).toContain('| Other | `APP_NAME` `DATABASE_URL` |');
-    expect(md).toContain('| Vercel | Needs a token. A Vercel access token');
+    expect(md).toContain('**Detected services**');
+    expect(md).toContain('| Stripe | 2 variables |');
+    expect(md).toContain('| Other | 2 variables |');
+    expect(md).toContain('| Vercel | Needs a token |');
   });
 
   test('empty sections say so', () => {
     const empty = setupSummary({ project: 'p', org: null, branch: 'main', names: [], discovery: { infrastructure: [] } });
-    expect(summaryLines(empty)).toEqual(['p  main · 0 variables', '', 'Variables', '  No variables yet.', '', 'Deployments', '  No deployment found.']);
+    expect(summaryLines(empty)).toEqual(['p  main · 0 variables', '', 'Detected services', '  No variables yet.', '', 'Deployments', '  No deployment found.']);
   });
 });
 
@@ -77,7 +83,7 @@ describe('capy summary', () => {
     });
     expect(outcome.kind).toBe('done');
     if (outcome.kind === 'done') {
-      expect(outcome.summary.variables.map((v) => v.id)).toEqual(['stripe']);
+      expect(outcome.summary.services.map((v) => v.id)).toEqual(['stripe']);
       expect(outcome.summary.deployments).toEqual([]);
     }
   });

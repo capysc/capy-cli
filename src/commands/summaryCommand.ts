@@ -1,5 +1,5 @@
 /**
- * `capy summary` (CAP-952, spec 3k §6.1): what this folder has hooked up, in two sections, Variables and Deployments.
+ * `capy summary` (CAP-952, spec 3k §6.1): what this folder has hooked up, in two sections, Detected services and Deployments.
  * The terminal gets the table; `--json` gets `summary` and `summary_display`, the same object `capy setup` ends with.
  * Names only, never a value; nothing is sent anywhere.
  */
@@ -60,6 +60,5 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
     console.log(JSON.stringify({ ok: true, summary: outcome.summary, summary_display: summaryMarkdown(outcome.summary) }, null, 2));
     return;
   }
-  const width = process.stdout.columns !== undefined && process.stdout.columns > 40 ? process.stdout.columns : 100;
-  console.log(summaryLines(outcome.summary, width).join('\n'));
+  console.log(summaryLines(outcome.summary).join('\n'));
 }
