@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, rmSync, unlinkSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { KeepFile, SyncState } from '../types/index';
@@ -89,6 +89,37 @@ export function readLocalRoot(orgId: string, userId?: string): Buffer | null {
   if (!content) return null;
   const kLocal = Buffer.from(content.trim(), 'base64');
   return kLocal.length === K_LOCAL_BYTES ? kLocal : null;
+}
+
+// --- Source Transport (CAP-921) ---
+//
+// Which Keep Transport this machine's K_local came from. Not secret: a Keep conversation names it so the page unlocks
+// the same Transport and can prove it holds the same K_local. A wrong id only makes that proof fail.
+
+export function getSourceTransportPath(orgId: string, userId: string): string {
+  return join(getGlobalCapyDir(), 'orgs', orgId, 'users', userId, 'transport.json');
+}
+
+const TRANSPORT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function saveSourceTransport(orgId: string, userId: string, transportId: string): void {
+  if (!TRANSPORT_UUID.test(transportId)) return;
+  writeSecureFile(getSourceTransportPath(orgId, userId), JSON.stringify({ v: 1, org_id: orgId, user_id: userId, transport_id: transportId }, null, 2));
+}
+
+/** A K_local installed without a Transport id must not keep an older pairing's id beside it. */
+export function clearSourceTransport(orgId: string, userId: string): void {
+  try { unlinkSync(getSourceTransportPath(orgId, userId)); } catch { /* not there */ }
+}
+
+export function readSourceTransport(orgId: string, userId: string): string | null {
+  const content = readFileOrNull(getSourceTransportPath(orgId, userId));
+  if (!content) return null;
+  try {
+    const value = JSON.parse(content) as Record<string, unknown>;
+    return value.v === 1 && value.org_id === orgId && value.user_id === userId && typeof value.transport_id === 'string'
+      && TRANSPORT_UUID.test(value.transport_id) ? value.transport_id : null;
+  } catch { return null; }
 }
 
 export function hasLocalRoot(orgId: string, userId?: string): boolean {
