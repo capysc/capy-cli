@@ -139,6 +139,8 @@ export interface SetupDisplayInput {
   readonly variables?: number;
   /** Whether the human is still choosing between a new project and an existing one: then the row says what each choice does to the variables. */
   readonly projectChoice?: boolean;
+  /** CAP-936: the project question offers only existing projects ("Import Capy into a new codebase"). */
+  readonly linkOnly?: boolean;
   /** Whether the folder is being linked to an existing project: the branch is one of its own, nothing is protected here, and nothing is pushed. */
   readonly existingProject?: boolean;
   /** Whether that existing project has no branch yet, so its first one is made here, open to the project. */
@@ -167,7 +169,8 @@ const LINKED_PROJECT_OUTCOME = 'nothing is pushed; if the project has secrets th
 
 const EXISTING_PROJECT_OUTCOME = ' (new project). Existing project: nothing is pushed; if it has secrets they replace these, and the old values are kept in a .pre-capy.old file.'; // COPY-FLAG
 
-function variablesCell(count: number, projectChoice: boolean): string {
+function variablesCell(count: number, projectChoice: boolean, linkOnly = false): string {
+  if (linkOnly) return `${count} ${count === 1 ? 'variable' : 'variables'} here: ${LINKED_PROJECT_OUTCOME}`; // COPY-FLAG
   const base = `${count} ${count === 1 ? 'variable' : 'variables'} to encrypt and push`; // COPY-FLAG
   return projectChoice ? `${base}${EXISTING_PROJECT_OUTCOME}` : base;
 }
@@ -177,6 +180,20 @@ function variablesCell(count: number, projectChoice: boolean): string {
  * the folder Capy is running in: no org, project or branch rows and no branch line (Vincent, 2026-11-27: "why
  * does it talk about branches when it's asking for folder picking").
  */
+/**
+ * The Set up step (CAP-936): where it runs, what is always set up (the fixed encrypt line), and the choice when only one
+ * fits. The checkboxes are the form's fields.
+ */
+export function setUpDisplay(input: { readonly folder: string; readonly org: string; readonly encrypt?: string; readonly fixedChoice?: string }): string {
+  return table(['', ''], [
+    ['Running in', input.folder],
+    ['Org', input.org],
+    ...(input.fixedChoice === undefined ? [] : [['Setting up', input.fixedChoice] as const]),
+    // With no .env there is nothing to encrypt, so the fixed line is not shown (user flow 6h).
+    ...(input.encrypt === undefined ? [] : [['Always', `${input.encrypt} and manage them with Capy`] as const]), // COPY-FLAG
+  ]);
+}
+
 export function folderQuestionDisplay(here: string): string {
   return table(['', ''], [['Running in', here]]); // COPY-FLAG
 }
@@ -195,7 +212,7 @@ export function setupDisplay(input: SetupDisplayInput): string {
     ['First branch', input.branch ?? TO_CHOOSE], // COPY-FLAG
     ['Protected', protectedCell(input.isProtected)], // COPY-FLAG
     ...sharingRows(input),
-    ...(input.variables !== undefined && input.variables > 0 ? [['Variables', variablesCell(input.variables, input.projectChoice === true)] as const] : []),
+    ...(input.variables !== undefined && input.variables > 0 ? [['Variables', variablesCell(input.variables, input.projectChoice === true, input.linkOnly === true)] as const] : []),
   ];
   return `${table(['', ''], rows)}\n\n${input.branchDescription}`;
 }

@@ -4,6 +4,7 @@
  * The same rules serve the terminal (a typed flag answers its prompt) and agent mode (a typed flag answers its
  * question; what is left is asked once, as one form). Nothing here reads a file or calls the service.
  */
+import { setUpFlagProblem } from './setupChoice';
 import { ERROR_CODES } from '../types/index';
 import type { SetupAnswers } from '../types/index';
 import { BRANCH_NAME_PATTERN_SOURCE, branchNameProblem } from './branchNameRule';
@@ -37,6 +38,8 @@ const SHARE_ANSWERS: readonly string[] = ['yes', 'no'];
  * checked: with `--project` naming an existing project, `--name` and `--protected` are ignored.
  */
 export function answerProblem(answers: SetupAnswers): Problem | null {
+  const setUp = setUpFlagProblem(answers);
+  if (setUp !== null) return setUp;
   if (answers.encryptAnswer !== undefined && !SHARE_ANSWERS.includes(answers.encryptAnswer)) {
     return {
       code: ERROR_CODES.ENCRYPT_ENV_INVALID,

@@ -23,6 +23,11 @@ export function bareSetupOptions(): readonly Option[] {
     new Option('--no-share-setup', 'Set up this folder only'), // COPY-FLAG
     new Option('--encrypt-env [yes|no]', 'whether a new project encrypts this folder\'s .env and pushes its secrets (asked when the .env has any); no creates nothing'), // COPY-FLAG
     new Option('--no-encrypt-env', 'Create nothing and leave the .env as it is'), // COPY-FLAG
+    new Option('--choice <existing|new|import|skip>', 'what Capy sets up here: existing (import this folder\'s .env into a new project), new (a new project, no .env), import (link this folder to an existing project) or skip (create nothing). Answering it is the yes to encrypting the .env'), // COPY-FLAG
+    new Option('--discover [yes|no]', 'whether setup discovers the application services this folder uses (default yes)'), // COPY-FLAG
+    new Option('--no-discover', 'Do not discover application services'), // COPY-FLAG
+    new Option('--deployments [yes|no]', 'whether setup looks for deployment targets to manage secrets deployments to (default yes)'), // COPY-FLAG
+    new Option('--no-deployments', 'Do not look for deployment targets'), // COPY-FLAG
     new Option('--json', 'emit machine-readable JSON instead of the human UI'),
     new Option('--non-tty', 'same as --json: never ask, and answer in JSON (agents/CI)'),
   ];
@@ -90,6 +95,9 @@ export function setupOptionsFrom(opts: Readonly<Record<string, unknown>>): Setup
   const shareAnswer = yesNoAnswerFrom(opts.shareSetup);
   const encryptAnswer = yesNoAnswerFrom(opts.encryptEnv);
   const folder = textFrom(opts.folder);
+  const choice = textFrom(opts.choice)?.toLowerCase();
+  const discoverAnswer = yesNoAnswerFrom(opts.discover);
+  const deploymentsAnswer = yesNoAnswerFrom(opts.deployments);
   return {
     ...(org === undefined ? {} : { org }),
     ...(project === undefined ? {} : { project }),
@@ -99,6 +107,9 @@ export function setupOptionsFrom(opts: Readonly<Record<string, unknown>>): Setup
     ...(shareAnswer === undefined ? {} : { shareAnswer }),
     ...(encryptAnswer === undefined ? {} : { encryptAnswer }),
     ...(folder === undefined ? {} : { folder }),
+    ...(choice === undefined ? {} : { choice }),
+    ...(discoverAnswer === undefined ? {} : { discoverAnswer }),
+    ...(deploymentsAnswer === undefined ? {} : { deploymentsAnswer }),
     json,
     nonTty,
     agentMode: json || !isInteractive(nonTty),

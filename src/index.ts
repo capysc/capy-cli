@@ -763,6 +763,11 @@ program
   .option('--no-share-setup', 'Set up this folder only') // COPY-FLAG
   .option('--encrypt-env [yes|no]', 'whether a new project encrypts this folder\'s .env and pushes its secrets (asked when the .env has any); no creates nothing') // COPY-FLAG
   .option('--no-encrypt-env', 'Create nothing and leave the .env as it is') // COPY-FLAG
+  .option('--choice <existing|new|import|skip>', 'what Capy sets up here: existing (import this folder\'s .env into a new project), new (a new project, no .env), import (link this folder to an existing project) or skip (create nothing). Answering it is the yes to encrypting the .env') // COPY-FLAG
+  .option('--discover [yes|no]', 'whether setup discovers the application services this folder uses (default yes)') // COPY-FLAG
+  .option('--no-discover', 'Do not discover application services') // COPY-FLAG
+  .option('--deployments [yes|no]', 'whether setup looks for deployment targets to manage secrets deployments to (default yes)') // COPY-FLAG
+  .option('--no-deployments', 'Do not look for deployment targets') // COPY-FLAG
   .option('--conversation', 'ask the folder questions in a Keep conversation instead of in chat: setup opens one and returns its link') // COPY-FLAG
   .option('--wait', 'wait once on the open Keep conversation, for the length of --wait-seconds, then exit; run it again whenever it exits 3') // COPY-FLAG
   .option('--flow <id>', 'the conversation to wait on (needed only when more than one is open for this folder)') // COPY-FLAG
@@ -775,11 +780,11 @@ program
     const { setupCommand } = await import('./commands/setupCommand');
     const merged = command.optsWithGlobals();
     // `--folder` is the program's own option, so it is read from the merged options.
-    const { org, project, name, branch, protectedAnswer, shareAnswer, encryptAnswer, folder } = setupOptionsFrom({ ...options, folder: merged.folder });
+    const { org, project, name, branch, protectedAnswer, shareAnswer, encryptAnswer, folder, choice, discoverAnswer, deploymentsAnswer } = setupOptionsFrom({ ...options, folder: merged.folder });
     await setupCommand({
       code: options.code,
       intent: { title: options.title, description: options.description },
-      answers: { org, project, name, branch, protectedAnswer, shareAnswer, encryptAnswer, folder },
+      answers: { org, project, name, branch, protectedAnswer, shareAnswer, encryptAnswer, folder, choice, discoverAnswer, deploymentsAnswer },
       envPath: merged.envPath,
       dryRun: merged.dryRun === true,
       ...(await conversationFlagsFrom(options)),

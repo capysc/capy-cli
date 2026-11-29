@@ -441,6 +441,12 @@ export interface SetupAnswers {
   readonly shareAnswer?: string;
   /** `--encrypt-env` / `--no-encrypt-env` as typed, as `yes` or `no`: the terminal's "Encrypt these N secrets and push…?". */
   readonly encryptAnswer?: string;
+  /** `--choice` as typed (CAP-936): existing, new, import or skip. Anything else is refused with SETUP_CHOICE_INVALID. */
+  readonly choice?: string;
+  /** `--discover` / `--no-discover` as typed, as `yes` or `no`: the Set up step's "Discover application services". */
+  readonly discoverAnswer?: string;
+  /** `--deployments` / `--no-deployments` as typed, as `yes` or `no`: the Set up step's "Manage secrets deployments". */
+  readonly deploymentsAnswer?: string;
 }
 
 export interface SetupOptions extends SetupAnswers {
@@ -1039,6 +1045,12 @@ export const ERROR_CODES = {
   FOLDER_NOT_FOUND: 'FOLDER_NOT_FOUND',
   /** `--encrypt-env` was given a word other than yes or no. */
   ENCRYPT_ENV_INVALID: 'ENCRYPT_ENV_INVALID',
+  /** CAP-936: `--choice` is not existing, new, import or skip. */
+  SETUP_CHOICE_INVALID: 'SETUP_CHOICE_INVALID',
+  /** CAP-936: `--discover` or `--deployments` is not yes or no. */
+  SETUP_SCOPE_INVALID: 'SETUP_SCOPE_INVALID',
+  /** CAP-936: the typed `--choice` doesn't fit the folder (its .env, the org's projects) or the typed `--project`. */
+  SETUP_CHOICE_UNAVAILABLE: 'SETUP_CHOICE_UNAVAILABLE',
   /** `capy setup` is about to start a pairing and the agent gave no `--title` / `--description` for Keep's unlock request. Nothing is started. Exit 1. */
   SETUP_INTENT_REQUIRED: 'SETUP_INTENT_REQUIRED',
   // CAP-921: the Keep conversation (capy setup --conversation, --wait --flow).

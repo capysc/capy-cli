@@ -68,6 +68,36 @@ describe('resolvePairScope: keep.lock and --org are hints, never required', () =
   });
 });
 
+describe('setup pairings (CAP-935, user flow Step 5): keep.lock decides', () => {
+  test('capy setup in a folder with no keep.lock is a setup pairing, and its link says so', () => {
+    const scope = resolvePairScope({ setup: true }, '/x', { readProject: none, hasKeys: noKeys });
+    expect(scope).toEqual({ mode: 'transport', orgId: null, projectId: null, signup: false, setup: true });
+    expect(pairApprovalLink(scope, 'ABCD')).toMatch(/\/transport\/pair\?code=ABCD&setup=1$/);
+  });
+
+  test('a sign-in-only setup pairing (keys here, no keep.lock) is still a setup pairing', () => {
+    const scope = resolvePairScope({ setup: true }, '/x', { readProject: none, hasKeys: keys });
+    expect(scope.setup).toBe(true);
+    expect(pairApprovalLink(scope, 'ABCD')).toMatch(/\/pair\?code=ABCD&setup=1$/);
+  });
+
+  test('capy setup in a folder with keep.lock (keepless included) is not: sign-in or a key handover, no setup after the code', () => {
+    for (const hasKeys of [keys, noKeys]) {
+      const scope = resolvePairScope({ setup: true }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys });
+      expect(scope.setup).toBeUndefined();
+      expect(pairApprovalLink(scope, 'ABCD')).not.toContain('setup=');
+    }
+  });
+
+  test('capy pair and every other pairing is never a setup pairing, even with no keep.lock', () => {
+    for (const options of [{}, { transport: true }, { signup: true }]) {
+      const scope = resolvePairScope(options, '/x', { readProject: none, hasKeys: noKeys });
+      expect(scope.setup).toBeUndefined();
+      expect(pairApprovalLink(scope, 'ABCD')).not.toContain('setup=');
+    }
+  });
+});
+
 describe('pairKeyFingerprint', () => {
   test('matches the vector Keep and the service tests use', () => {
     const publicKey = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 7)]).toString('base64url');

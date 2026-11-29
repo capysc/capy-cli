@@ -61,7 +61,7 @@ export type ConversationOutcome = SetupOutcome;
  * chat before the conversation, which is bound to it (3m decision Q3), so a form that asks it stays in chat.
  */
 const ANSWER_KEYS: Readonly<Record<string, keyof FolderAnswers>> = {
-  folder: 'folder', project: 'project', name: 'name', branch: 'branch',
+  folder: 'folder', choice: 'choice', discover: 'discoverAnswer', deployments: 'deploymentsAnswer', project: 'project', name: 'name', branch: 'branch',
   protected: 'protectedAnswer', share: 'shareAnswer', encrypt: 'encryptAnswer',
 };
 
@@ -69,6 +69,7 @@ const ANSWER_KEYS: Readonly<Record<string, keyof FolderAnswers>> = {
 const GOALS: ReadonlyArray<{ readonly id: string; readonly name: string; readonly fields: readonly string[] }> = [
   { id: 'pair', name: 'Unlock this device', fields: [] },
   { id: 'folder', name: 'Choose the folder', fields: ['folder'] },
+  { id: 'choose', name: 'Choose what to set up', fields: ['choice', 'discover', 'deployments'] },
   { id: 'project', name: 'Choose the project and branch', fields: ['project', 'name', 'branch', 'protected'] },
   { id: 'sharing', name: 'Choose how the setup is shared', fields: ['share'] },
   { id: 'encrypt', name: 'Encrypt the .env', fields: ['encrypt'] },
@@ -116,7 +117,7 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
   if (identity === null) return refusal(question);
   const bin = binName(deps.devMode === true);
   const typed = Object.fromEntries(Object.entries({
-    folder: answers.folder, project: answers.project, name: answers.name, branch: answers.branch,
+    folder: answers.folder, choice: answers.choice, discover: answers.discoverAnswer, deployments: answers.deploymentsAnswer, project: answers.project, name: answers.name, branch: answers.branch,
     protected: answers.protectedAnswer, share: answers.shareAnswer, encrypt: answers.encryptAnswer,
   }).filter(([, value]) => value !== undefined)) as Record<string, string>;
   let state: ConversationState;

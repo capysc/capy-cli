@@ -142,6 +142,12 @@ interface Captured {
   readonly json: Record<string, any> | undefined;
 }
 
+/** How many variables the folder's .env holds (0 without one). */
+function envVariables(): number {
+  const path = join(process.cwd(), '.env');
+  return existsSync(path) ? readFileSync(path, 'utf-8').split('\n').filter((l) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(l)).length : 0;
+}
+
 /** Runs bare `capy` in agent mode with these flags and captures what it printed and how it ended. */
 async function run(answers: Partial<SetupOptions> = {}, extra: Partial<CliOptions> = {}, devMode: boolean = false): Promise<Captured> {
   const exitSpy = spyOn(process, 'exit').mockImplementation(((code?: number) => {
@@ -151,7 +157,9 @@ async function run(answers: Partial<SetupOptions> = {}, extra: Partial<CliOption
   const errSpy = spyOn(console, 'error').mockImplementation(() => {});
   // `--folder .` by default, and `--share-setup no --encrypt-env yes` in a folder that is not set up yet: those questions have tests of their own.
   const notSetUp = !existsSync(join(process.cwd(), 'keep.lock'));
-  const setup: SetupOptions = { json: true, nonTty: true, agentMode: true, folder: '.', ...(notSetUp ? { shareAnswer: 'no', encryptAnswer: 'yes' } : {}), ...answers };
+  // CAP-936: the Set up step is answered too (it has tests of its own): linking when --project names an existing one, else a new project.
+  const choice = answers.project !== undefined && answers.project !== 'new' ? 'import' : envVariables() > 0 ? 'existing' : 'new';
+  const setup: SetupOptions = { json: true, nonTty: true, agentMode: true, folder: '.', ...(notSetUp ? { shareAnswer: 'no', encryptAnswer: 'yes', choice } : {}), ...answers };
   const thrown: unknown = await new CapyCommand({ setup, protocol: true, ...extra }, devMode).execute().then(() => null, (err: unknown) => err);
   const stdout = logSpy.mock.calls.map((args) => args.map(String).join('\n')).join('\n');
   const stderr = errSpy.mock.calls.map((args) => args.map(String).join('\n')).join('\n');
@@ -169,25 +177,24 @@ const ALL_ANSWERS = { name: 'demo', branch: 'development', protectedAnswer: 'no'
 const fieldNames = (json: Record<string, any> | undefined): string[] => (json?.elicitation.fields as Array<{ name: string }>).map((f) => f.name);
 
 describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or written', () => {
-  test('one organization with projects: asks project, name and branch; not the organization or protection', async () => {
+  test('one organization with projects, "Import Capy into a new codebase": asks which existing project only; not the organization or protection', async () => {
     const calls = fakeWorld({ projects: [{ id: 'proj-web', name: 'web', organization_id: ORG.id }] });
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\nDB_URL=other\n`, 'utf-8');
 
-    const out = await run();
+    const out = await run({ choice: 'import' });
 
     expect(out.exitCode).toBe(3);
     expect(out.json).toMatchObject({ ok: false, code: 'INIT_INPUT_REQUIRED' });
     const form = out.json!.elicitation;
     expect(form.kind).toBe('form');
-    expect(fieldNames(out.json)).toEqual(['project', 'name', 'branch']);
+    expect(fieldNames(out.json)).toEqual(['project']);
     expect(form.fields[0].options).toEqual([
-      { value: 'new', label: 'New project', description: "Import this folder's .env into a new project" },
       { value: 'proj-web', label: 'web', description: 'Link this folder to it. Its secrets replace this .env, and a copy of the old one is kept' },
     ]);
     expect(form.fields[0].description).toBe('The Capy project this folder links to.');
-    expect(form.answer.rerun).toBe('capy --folder . --project <project> --name <name> --branch <branch> --share-setup no --encrypt-env yes --json');
+    expect(form.answer.rerun).toBe('capy --folder . --project <project> --share-setup no --encrypt-env yes --choice import --json');
     expect(form.details).toMatchObject({ org: ORG, variables: 2 });
-    expect(form.display).toContain('2 variables to encrypt and push');
+    expect(form.display).toContain('2 variables here: nothing is pushed');
     expect(form.display).toContain('Acme');
     // Nothing was created, linked or written.
     expect(calls.initializeProject).not.toHaveBeenCalled();
@@ -204,7 +211,7 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     const out = await run();
     expect(out.exitCode).toBe(3);
     expect(fieldNames(out.json)).toEqual(['name', 'branch']);
-    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name <name> --branch <branch> --share-setup no --encrypt-env yes --json');
+    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name <name> --branch <branch> --share-setup no --encrypt-env yes --choice new --json');
     const [name, branch] = out.json!.elicitation.fields;
     // The same field names, wording, defaults and rules as `capy project create`.
     expect(name).toMatchObject({ name: 'name', pattern: '^[a-zA-Z0-9-_]+$', question: 'What should the project be called?' });
@@ -220,7 +227,7 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     const out = await run({ name: 'demo' });
     expect(out.exitCode).toBe(3);
     expect(fieldNames(out.json)).toEqual(['branch']);
-    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name demo --branch <branch> --share-setup no --encrypt-env yes --json');
+    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name demo --branch <branch> --share-setup no --encrypt-env yes --choice new --json');
   });
 
   test('protection is never asked: without --protected the first branch starts open, as in the terminal (Vincent, 2026-11-27)', async () => {
@@ -236,7 +243,7 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     const env = spyOn(process, 'env', 'get' as never).mockReturnValue({ ...process.env, CAPY_BIN_NAME: 'capy-staging' } as never);
     const out = await run({ name: 'demo' }).finally(() => env.mockRestore());
     expect(out.exitCode).toBe(3);
-    expect(out.json!.elicitation.answer.rerun).toBe('capy-staging --folder . --name demo --branch <branch> --share-setup no --encrypt-env yes --json');
+    expect(out.json!.elicitation.answer.rerun).toBe('capy-staging --folder . --name demo --branch <branch> --share-setup no --encrypt-env yes --choice new --json');
   });
 
   test('under capy-dev (no CAPY_BIN_NAME) the rerun command starts with capy-dev', async () => {
@@ -245,7 +252,7 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     const env = spyOn(process, 'env', 'get' as never).mockReturnValue(rest as never);
     const out = await run({ name: 'demo' }, {}, true).finally(() => env.mockRestore());
     expect(out.exitCode).toBe(3);
-    expect(out.json!.elicitation.answer.rerun).toBe('capy-dev --folder . --name demo --branch <branch> --share-setup no --encrypt-env yes --json');
+    expect(out.json!.elicitation.answer.rerun).toBe('capy-dev --folder . --name demo --branch <branch> --share-setup no --encrypt-env yes --choice new --json');
   });
 
   test('several organizations and no --org: the organization is asked first, alone, as options of id and name; no project is looked up', async () => {
@@ -255,7 +262,7 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     expect(out.json).toMatchObject({ code: 'INIT_INPUT_REQUIRED' });
     expect(fieldNames(out.json)).toEqual(['org']);
     expect(out.json!.elicitation.fields[0].options).toEqual([{ value: 'org-1', label: 'Acme' }, { value: 'org-2', label: 'Other' }]);
-    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --org <org> --share-setup no --encrypt-env yes --json');
+    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --org <org> --share-setup no --encrypt-env yes --choice new --json');
     expect(calls.listProjects).not.toHaveBeenCalled();
     expect(calls.initializeProject).not.toHaveBeenCalled();
   });
@@ -288,6 +295,8 @@ describe('every answer given: create, then link, then push', () => {
       branch: { name: 'development', protected: true },
       pushed: 2,
       env_found: true,
+      setup_choice: 'existing',
+      scope: { encrypt: true, discover: true, deployments: true },
     });
     expect(readJson(folder('keep.lock'))).toMatchObject({ org_id: 'org-1', project_id: 'proj-new', project_name: 'demo' });
     expect(Object.keys(readJson(folder('keep.lock')).variables).toSorted()).toEqual(['API_KEY', 'DB_URL']);
@@ -354,7 +363,7 @@ describe('every answer given: create, then link, then push', () => {
       throw new ExitSignal(code);
     }) as never);
     const logSpy = spyOn(console, 'log').mockImplementation(() => {});
-    await new CapyCommand({ dryRun: true, setup: { json: true, nonTty: true, agentMode: true, folder: '.', shareAnswer: 'no', encryptAnswer: 'yes', ...ALL_ANSWERS } }, false).execute();
+    await new CapyCommand({ dryRun: true, setup: { json: true, nonTty: true, agentMode: true, folder: '.', shareAnswer: 'no', encryptAnswer: 'yes', choice: 'new', ...ALL_ANSWERS } }, false).execute();
     const printed = logSpy.mock.calls.map((a) => a.join('\n')).join('\n');
     logSpy.mockRestore();
     exitSpy.mockRestore();
@@ -395,7 +404,7 @@ describe('an existing project', () => {
     expect(field.options).toEqual([{ value: 'prod', label: 'prod', description: 'Everyone on the project can use its secrets' }]);
     expect(field.default).toBeUndefined();
     expect(out.json!.elicitation.details).toMatchObject({ project: { id: 'proj-web', name: 'web' }, branches: [{ name: 'prod', protected: false }] });
-    expect(out.json!.elicitation.answer.rerun).toContain('--project web --branch <branch> --share-setup no --encrypt-env yes --json');
+    expect(out.json!.elicitation.answer.rerun).toContain('--project web --branch <branch> --share-setup no --encrypt-env yes --choice import --json');
     expect(out.json!.elicitation.display).not.toContain('First branch');
     expect(read).not.toHaveBeenCalled();
     expect(existsSync(folder('keep.lock'))).toBe(false);
@@ -439,7 +448,7 @@ describe('an existing project', () => {
     expect(field.default).toBe('development');
     expect(field.options).toBeUndefined();
     expect(out.json!.elicitation.details).toMatchObject({ project: { id: 'proj-web', name: 'web' } });
-    expect(out.json!.elicitation.answer.rerun).toContain('--project web --branch <branch> --share-setup no --encrypt-env yes --json');
+    expect(out.json!.elicitation.answer.rerun).toContain('--project web --branch <branch> --share-setup no --encrypt-env yes --choice import --json');
     expect(calls.createBranch).not.toHaveBeenCalled();
     expect(existsSync(folder('keep.lock'))).toBe(false);
   });
@@ -471,7 +480,7 @@ describe('an existing project', () => {
     expect(out.json).toMatchObject({ ok: false, code: 'INIT_INPUT_REQUIRED' });
     expect(fieldNames(out.json)).toEqual(['branch']);
     const rerun: string = out.json!.elicitation.answer.rerun;
-    expect(rerun).toContain('--project web --branch <branch> --share-setup no --encrypt-env yes --json');
+    expect(rerun).toContain('--project web --branch <branch> --share-setup no --encrypt-env yes --choice import --json');
     expect(rerun).not.toContain('--protected');
     expect(rerun).not.toContain('--name');
     expect(calls.createBranch).not.toHaveBeenCalled();
@@ -499,14 +508,15 @@ describe('an existing project', () => {
   /** What the form tells the human about the folder's variables, which the human approves before choosing a project. */
   const variablesRowOf = (display: string): string => display.split('\n').find((line) => line.includes('Variables')) ?? '';
 
-  test('with a project to choose, the summary states both outcomes, and choosing an existing project does what it says (secrets: replaced, copy kept, nothing pushed)', async () => {
+  test('"Import Capy into a new codebase": the summary states what linking does, and choosing an existing project does what it says (secrets: replaced, copy kept, nothing pushed)', async () => {
     const calls = fakeWorld({ projects: [WEB], branches: [{ name: 'development', is_protected: false }] });
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\nDB_URL=other\n`, 'utf-8');
 
-    const asked = await run();
+    const asked = await run({ choice: 'import' });
     const row = variablesRowOf(asked.json!.elicitation.display);
-    expect(row).toContain('2 variables to encrypt and push');
-    expect(row).toContain('Existing project');
+    // CAP-936: linking an existing project is its own choice, so the summary states only that outcome.
+    expect(row).toContain('2 variables here');
+    expect(row).not.toContain('to encrypt and push');
     expect(row).toContain('nothing is pushed');
     expect(row).toContain('replace');
     expect(row).toContain('.pre-capy.old');
@@ -533,7 +543,7 @@ describe('an existing project', () => {
   test('with a project to choose, an existing project with no secrets leaves the .env as it is and pushes nothing, as the summary says', async () => {
     const calls = fakeWorld({ projects: [WEB], branches: [{ name: 'development', is_protected: false }] });
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
-    const asked = await run();
+    const asked = await run({ choice: 'import' });
     expect(variablesRowOf(asked.json!.elicitation.display)).toContain('nothing is pushed');
     spyOn(ServiceClient.prototype, 'getDecryptData').mockRejectedValue(new CapyError('No secrets', ERROR_CODES.NO_SECRETS, { status: 404 }));
     const out = await run({ project: WEB.id, branch: 'development' });
@@ -1014,14 +1024,16 @@ describe('terminal mode (no setup flags)', () => {
     return spyOn(ServiceClient.prototype, 'createBranch').mockResolvedValue({ id: 'b1', name: 'development', project_id: 'proj-1', is_protected: false } as never);
   }
 
-  test('with no flags it asks the same questions as before: the organization, the name and the branch', async () => {
+  test('with no flags it asks the organization, the Set up step, the name and the branch; the encrypt confirm is not asked again', async () => {
     fakeTerminal();
+    const setUp = spyOn(CapyCommand.prototype as any, 'resolveSetUpScreen').mockResolvedValue({ choice: 'new', discover: true, deployments: true });
     const name = spyOn(PromptEngine.prototype, 'promptForProjectName').mockResolvedValue('demo');
     const createBranch = fakeTerminalWorld();
     const log = spyOn(console, 'log').mockImplementation(() => {});
     await runSetup(new CapyCommand({}, false)).finally(() => log.mockRestore());
     const asked = prompts.mock.calls.map(([q]) => (q as Array<{ name: string }>)[0].name);
     expect(asked).toEqual(['orgId', 'initialBranchChoice']);
+    expect(setUp).toHaveBeenCalledTimes(1);
     expect(name).toHaveBeenCalledTimes(1);
     expect(createBranch).toHaveBeenCalledWith('proj-1', 'development', false);
   });
@@ -1033,7 +1045,7 @@ describe('terminal mode (no setup flags)', () => {
     const initializeProject = spyOn(ServiceClient.prototype, 'initializeProject').mockResolvedValue({ org_id: 'org-2', project_id: 'proj-1', project_name: 'typed', created: true });
     spyOn(AuthService.prototype, 'refreshWithCredentials').mockResolvedValue({ success: true } as never);
     const log = spyOn(console, 'log').mockImplementation(() => {});
-    const setup: SetupOptions = { json: false, nonTty: false, agentMode: false, org: 'Other', name: 'typed', branch: 'main', protectedAnswer: 'yes' };
+    const setup: SetupOptions = { json: false, nonTty: false, agentMode: false, org: 'Other', name: 'typed', branch: 'main', protectedAnswer: 'yes', choice: 'new' };
     await runSetup(new CapyCommand({ setup }, false)).finally(() => log.mockRestore());
     expect(prompts).not.toHaveBeenCalled();
     expect(name).not.toHaveBeenCalled();
@@ -1087,7 +1099,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     ]);
     expect(new RegExp(field.pattern).test('apps/web')).toBe(true);
     expect(new RegExp(field.pattern).test('a b; rm -rf')).toBe(false);
-    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder <folder> --json');
+    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder <folder> --choice new --json');
     expect(calls.authenticateSilent).not.toHaveBeenCalled();
     expect(existsSync(folder('keep.lock'))).toBe(false);
   });
@@ -1104,7 +1116,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
       { value: 'no', label: 'Set up this folder only', description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.' },
       { value: 'yes', label: 'Share the setup through Git', description: 'Capy commits keep.lock so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).' },
     ]);
-    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name demo --branch development --protected no --share-setup <share> --encrypt-env yes --json');
+    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name demo --branch development --protected no --share-setup <share> --encrypt-env yes --choice new --json');
     expect(calls.initializeProject).not.toHaveBeenCalled();
     expect(existsSync(folder('keep.lock'))).toBe(false);
   });
@@ -1113,7 +1125,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     fakeWorld();
     const out = await run({ shareAnswer: undefined });
     expect(fieldNames(out.json)).toEqual(['name', 'branch', 'share']);
-    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name <name> --branch <branch> --share-setup <share> --encrypt-env yes --json');
+    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name <name> --branch <branch> --share-setup <share> --encrypt-env yes --choice new --json');
   });
 
   test('outside Git: sharing is not asked, and keep.lock stays in this folder', async () => {
@@ -1172,30 +1184,22 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
   });
 });
 
-describe('the terminal\'s encrypt confirm before a new project pushes the .env (spec 3l, CAP-909)', () => {
-  test('a .env with variables and no --encrypt-env: the confirm is asked in the terminal\'s words, once name and branch are known, and nothing is created', async () => {
+describe('the encrypt confirm is folded into the Set up step (CAP-936; was spec 3l, CAP-909)', () => {
+  test('a .env with variables and the Set up step answered: the separate encrypt confirm is not asked again, and the .env is pushed', async () => {
     const calls = fakeWorld();
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\nDB_URL=two\n`, 'utf-8');
-    const out = await run({ ...ALL_ANSWERS, encryptAnswer: undefined });
-    expect(out.exitCode).toBe(3);
-    expect(fieldNames(out.json)).toEqual(['encrypt']);
-    const [field] = out.json!.elicitation.fields;
-    expect(field.question).toBe('Encrypt these 2 secrets and push to demo (Acme) on development?');
-    expect(field.default).toBeUndefined();
-    expect(field.options.map((o: { value: string; label: string }) => [o.value, o.label])).toEqual([['yes', 'Yes'], ['no', 'No']]);
-    expect(field.options[1].description).toBe('Nothing is created and the .env is not changed');
-    expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name demo --branch development --protected no --share-setup no --encrypt-env <encrypt> --json');
-    expect(calls.initializeProject).not.toHaveBeenCalled();
+    const out = await run({ ...ALL_ANSWERS, encryptAnswer: undefined, choice: 'existing' });
+    expect(out.exitCode).toBeUndefined();
+    expect(out.json).toMatchObject({ ok: true, created: true, pushed: 2, setup_choice: 'existing' });
+    expect(calls.initializeProject).toHaveBeenCalled();
     expect(out.stdout).not.toContain(SENTINEL);
-    expect(readFileSync(folder('.env'), 'utf-8')).toBe(`API_KEY=${SENTINEL}\nDB_URL=two\n`);
   });
 
-  test('with the sharing question still open, both are asked together, sharing first', async () => {
+  test('with the sharing question still open, only sharing is asked: encrypting was answered in the Set up step', async () => {
     fakeWorld();
     writeFileSync(folder('.env'), 'A=1\n', 'utf-8');
-    const out = await run({ ...ALL_ANSWERS, shareAnswer: undefined, encryptAnswer: undefined });
-    expect(fieldNames(out.json)).toEqual(['share', 'encrypt']);
-    expect(out.json!.elicitation.fields[1].question).toBe('Encrypt these 1 secrets and push to demo (Acme) on development?');
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: undefined, encryptAnswer: undefined, choice: 'existing' });
+    expect(fieldNames(out.json)).toEqual(['share']);
   });
 
   test('--encrypt-env no: as in the terminal, nothing is created and the .env is left as it is', async () => {
@@ -1242,5 +1246,86 @@ describe('.gitignore after setup', () => {
     expect(ignore.split('\n').filter((l) => l === '# Capy')).toHaveLength(1);
     expect(ignore).toContain('/keep.lock');
     expect(ignore).toContain('.env.pre-capy.old');
+  });
+});
+
+describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the fixed encrypt line, asked alone', () => {
+  const WEB = { id: 'proj-web', name: 'web', organization_id: ORG.id };
+
+  test('no --choice, a .env and a project in the org: asked alone, with only the choices that fit, the scope, and the encrypt line; nothing created', async () => {
+    const calls = fakeWorld({ projects: [WEB] });
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\nDB_URL=two\n`, 'utf-8');
+    const out = await run({ choice: undefined });
+    expect(out.exitCode).toBe(3);
+    expect(out.json).toMatchObject({ code: 'INIT_INPUT_REQUIRED' });
+    const form = out.json!.elicitation;
+    expect(form.question).toBe('What would you like Capy to set up?');
+    expect(fieldNames(out.json)).toEqual(['choice', 'discover', 'deployments']);
+    expect(form.fields[0].options.map((o: { value: string; label: string }) => [o.value, o.label])).toEqual([
+      ['existing', 'Use Capy in an existing codebase'],
+      ['import', 'Import Capy into a new codebase'],
+      ['skip', 'Skip project setup for now'],
+    ]);
+    expect(form.fields[1]).toMatchObject({ question: 'Discover application services?', default: 'yes' });
+    expect(form.fields[2]).toMatchObject({ question: 'Manage secrets deployments?', default: 'yes' });
+    expect(form.display).toContain('Encrypt these 2 secrets and manage them with Capy');
+    expect(form.details).toMatchObject({ step: 'set_up', choices: ['existing', 'import', 'skip'], always: { encrypt_line: 'Encrypt these 2 secrets' }, variables: 2 });
+    expect(form.answer.rerun).toBe('capy --folder . --share-setup no --encrypt-env yes --choice <choice> --discover <discover> --deployments <deployments> --json');
+    expect(out.stdout).not.toContain(SENTINEL);
+    expect(calls.initializeProject).not.toHaveBeenCalled();
+    expect(existsSync(folder('keep.lock'))).toBe(false);
+  });
+
+  test('only one choice fits (no .env, no projects): the choice is not asked, only the scope; the rerun names that choice', async () => {
+    fakeWorld();
+    const out = await run({ choice: undefined });
+    expect(fieldNames(out.json)).toEqual(['discover', 'deployments']);
+    expect(out.json!.elicitation.display).toContain('Start a new project from scratch');
+    expect(out.json!.elicitation.display).not.toContain('Encrypt these');
+    expect(out.json!.elicitation.answer.rerun).toContain('--choice new --discover <discover> --deployments <deployments>');
+  });
+
+  test('skip: nothing is created, the .env is left as it is, and the result says so', async () => {
+    const calls = fakeWorld({ projects: [WEB] });
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    const out = await run({ choice: 'skip' });
+    expect(out.exitCode).toBeUndefined();
+    expect(out.json).toMatchObject({ ok: true, created: false, skipped: true, setup_choice: 'skip' });
+    expect(out.json!.message).toContain('Nothing was created');
+    expect(calls.initializeProject).not.toHaveBeenCalled();
+    expect(existsSync(folder('keep.lock'))).toBe(false);
+    expect(readFileSync(folder('.env'), 'utf-8')).toBe(`API_KEY=${SENTINEL}\n`);
+  });
+
+  test('a typed choice that does not fit is refused with the choices that do, and nothing is created', async () => {
+    const calls = fakeWorld();
+    writeFileSync(folder('.env'), 'A=1\n', 'utf-8');
+    const fresh = await run({ ...ALL_ANSWERS, choice: 'new' });
+    expect(fresh.json).toMatchObject({ code: 'SETUP_CHOICE_UNAVAILABLE', choices: ['existing', 'skip'] });
+    const link = await run({ choice: 'import' });
+    expect(link.json).toMatchObject({ code: 'SETUP_CHOICE_UNAVAILABLE' });
+    expect(calls.initializeProject).not.toHaveBeenCalled();
+  });
+
+  test('existing with --project naming an existing project is refused: linking is --choice import', async () => {
+    fakeWorld({ projects: [WEB], branches: [{ name: 'development', is_protected: false }] });
+    writeFileSync(folder('.env'), 'A=1\n', 'utf-8');
+    const out = await run({ choice: 'existing', project: 'web', branch: 'development' });
+    expect(out.json).toMatchObject({ code: 'SETUP_CHOICE_UNAVAILABLE' });
+    expect(out.json!.error).toContain('--choice import');
+  });
+
+  test('a --choice, --discover or --deployments that is not one of its values is refused before anything is read', async () => {
+    const calls = fakeWorld();
+    expect((await run({ choice: 'maybe' })).json).toMatchObject({ code: 'SETUP_CHOICE_INVALID' });
+    expect((await run({ discoverAnswer: 'maybe' })).json).toMatchObject({ code: 'SETUP_SCOPE_INVALID' });
+    expect((await run({ deploymentsAnswer: 'sure' })).json).toMatchObject({ code: 'SETUP_SCOPE_INVALID' });
+    expect(calls.authenticateSilent).not.toHaveBeenCalled();
+  });
+
+  test('the scope is in the result: --discover no and --deployments no are reported, and encrypting is always on', async () => {
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, discoverAnswer: 'no', deploymentsAnswer: 'no' });
+    expect(out.json).toMatchObject({ ok: true, created: true, setup_choice: 'new', scope: { encrypt: true, discover: false, deployments: false } });
   });
 });
