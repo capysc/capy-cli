@@ -18,9 +18,10 @@ export const QUESTION_TOOL_MAX_CHOICES = 4;
 export const SETUP_STEP = {
   pairing: 'Pairing, unless this machine is paired already: a link the human approves in Keep, then the one-time code Keep shows them.',
   code: 'The one-time code Keep shows the human once they approve.',
+  org: 'The organization, only when the human is in several.',
   setUp: 'The Set up step: one form asking what Capy sets up.',
-  project: 'The project questions: one form (a new project\'s name, its first branch and sharing, or the project and branch to link). None after "Skip project setup for now".',
-  done: 'Setup runs and returns "setup": "complete". It writes the Capy block to AGENTS.md and CLAUDE.md: read it. Then tell the human the org, project and branch, any `warnings`, and the `discovery` table.',
+  project: 'The project questions: a new project\'s name, its first branch and sharing, or the project to link and its branch. Usually one form, sometimes two; none after "Skip project setup for now".',
+  done: 'Once no question is left, setup runs and returns "setup": "complete". It writes the Capy block to AGENTS.md and CLAUDE.md: read it. Then tell the human the org, project and branch, any `warnings`, and the `discovery` table.',
 } as const;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -39,7 +40,7 @@ export function formInstructions(fields: readonly ElicitationField[]): string {
   return [
     'Write `display` in your reply exactly as given.', // COPY-FLAG
     fields.length > 1
-      ? `Then ask all ${fields.length} questions (${names}) together, in this one reply: one call of your question tool with one question per field, or one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
+      ? `Then ask all ${fields.length} questions (${names}) together, in this one reply: the ones your question tool holds in one call of it, one question per field, and any that the sentences below send to chat in the same reply. Without a question tool, one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
       : 'Then ask its question.', // COPY-FLAG
     ...long.map((f) => `\`${f.name}\` has ${choicesOf(f)} choices, more than a question tool holds: list every one in chat as plain text (its label, then its description) and let the human answer by name or path. Never drop one.`), // COPY-FLAG
     ...typed.map((f) => `\`${f.name}\` is typed in: ask it in chat and wait for the human to type it.`), // COPY-FLAG
@@ -55,12 +56,15 @@ export function setupNext(r: Refusal): readonly string[] | undefined {
     case ERROR_CODES.PAIR_APPROVAL_PENDING:
     case ERROR_CODES.PAIR_STILL_WAITING:
     case ERROR_CODES.PAIR_LINK_RENEWED:
-      return [SETUP_STEP.code, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
+      return [SETUP_STEP.code, SETUP_STEP.org, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
     case ERROR_CODES.PAIR_CODE_REQUIRED:
     case ERROR_CODES.PAIR_CODE_MISMATCH:
-      return [SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
+      return [SETUP_STEP.org, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
+    case ERROR_CODES.PAIR_EXPIRED:
+      // On the human's yes, setup starts a new pairing.
+      return [SETUP_STEP.pairing, SETUP_STEP.org, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
     case ERROR_CODES.INIT_INPUT_REQUIRED:
-      if (isRecord(details.folder)) return [SETUP_STEP.pairing, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
+      if (isRecord(details.folder)) return [SETUP_STEP.pairing, SETUP_STEP.org, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
       if (details.orgs !== undefined) return [SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
       if (details.step === 'set_up') return [SETUP_STEP.project, SETUP_STEP.done];
       return [SETUP_STEP.done];

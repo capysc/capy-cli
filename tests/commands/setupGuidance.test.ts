@@ -53,19 +53,23 @@ describe('formInstructions', () => {
 
 describe('setupNext', () => {
   test('the folder question names everything still to come', () => {
-    expect(setupNext(refusalOf(ERROR_CODES.INIT_INPUT_REQUIRED, folderForm))).toEqual([SETUP_STEP.pairing, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done]);
+    expect(setupNext(refusalOf(ERROR_CODES.INIT_INPUT_REQUIRED, folderForm))).toEqual([SETUP_STEP.pairing, SETUP_STEP.org, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done]);
   });
 
   test('a link is followed by the code, then the two forms, then the finished setup', () => {
     for (const code of [ERROR_CODES.PAIR_APPROVAL_PENDING, ERROR_CODES.PAIR_STILL_WAITING, ERROR_CODES.PAIR_LINK_RENEWED]) {
-      expect(setupNext(refusalOf(code, { kind: 'link' }))).toEqual([SETUP_STEP.code, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done]);
+      expect(setupNext(refusalOf(code, { kind: 'link' }))).toEqual([SETUP_STEP.code, SETUP_STEP.org, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done]);
     }
-    expect(setupNext(refusalOf(ERROR_CODES.PAIR_CODE_REQUIRED, { kind: 'form' }))).toEqual([SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done]);
+    expect(setupNext(refusalOf(ERROR_CODES.PAIR_CODE_REQUIRED, { kind: 'form' }))).toEqual([SETUP_STEP.org, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done]);
   });
 
   test('the Set up step is followed by the project questions; they are the last', () => {
     expect(setupNext(refusalOf(ERROR_CODES.INIT_INPUT_REQUIRED, { kind: 'form', details: { step: 'set_up' } }))).toEqual([SETUP_STEP.project, SETUP_STEP.done]);
     expect(setupNext(refusalOf(ERROR_CODES.INIT_INPUT_REQUIRED, projectForm))).toEqual([SETUP_STEP.done]);
+  });
+
+  test('an expired pairing starts again on the human\'s yes, so pairing is ahead again', () => {
+    expect(setupNext(refusalOf(ERROR_CODES.PAIR_EXPIRED, { kind: 'confirm' }))?.[0]).toBe(SETUP_STEP.pairing);
   });
 
   test('a stop that is not one of setup\'s own has no next', () => {
