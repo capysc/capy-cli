@@ -19,7 +19,8 @@ export const SETUP_STEP = {
   pairing: 'Pairing, unless this machine is paired already: a link the human approves in Keep, then the one-time code Keep shows them.',
   code: 'The one-time code Keep shows the human once they approve.',
   org: 'The organization, only when the human is in several.',
-  setUp: 'The Set up step: one form asking what Capy sets up.',
+  setUp: 'The Set up step: one form asking what Capy sets up, with a new project\'s name, first branch and sharing beside it.',
+  linkProject: 'Only after "Start from another project": the project to link and its branch.',
   project: 'The project questions: a new project\'s name, its first branch and sharing, or the project to link and its branch. Usually one form, sometimes two; none after "Skip project setup for now".',
   done: 'Once no question is left, setup runs and returns "setup": "complete". It writes the Capy block to AGENTS.md and CLAUDE.md: read it. Then tell the human the org, project and branch, any `warnings`, and the `discovery` table.',
 } as const;
@@ -66,7 +67,8 @@ export function setupNext(r: Refusal): readonly string[] | undefined {
     case ERROR_CODES.INIT_INPUT_REQUIRED:
       if (isRecord(details.folder)) return [SETUP_STEP.pairing, SETUP_STEP.org, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
       if (details.orgs !== undefined) return [SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
-      if (details.step === 'set_up') return [SETUP_STEP.project, SETUP_STEP.done];
+      // CAP-941: the new project's questions are in the Set up form itself; only linking another project asks more.
+      if (details.step === 'set_up') return details.new_project_fields !== undefined ? [SETUP_STEP.linkProject, SETUP_STEP.done] : [SETUP_STEP.project, SETUP_STEP.done];
       return [SETUP_STEP.done];
     case ERROR_CODES.PROJECT_NAME_EXISTS:
       return [SETUP_STEP.done];
