@@ -105,7 +105,8 @@ function fakePage(state: ConversationState, kLocal: Buffer, service: ReturnType<
     }),
     send: (kind: string, body: unknown, ack = seen) => {
       sent += 1;
-      const record = w.sealRecord(keys().p2c, { id: state.id, direction: 'p2c', n: sent, ack, kind, name: '' }, encodeBody(body));
+      const prev = sent >= 3 ? { prev: w.ackedHash(mine.get(sent - 1)!) } : {};
+      const record = w.sealRecord(keys().p2c, { id: state.id, direction: 'p2c', n: sent, ack, kind, name: '', ...prev }, encodeBody(body));
       mine.set(sent, record);
       service.page(state.id, { n: sent, ack, kind, record });
     },
@@ -575,5 +576,19 @@ describe('--conversation on a machine that pairs first', () => {
     const r: Refusal = { code: 'CONVERSATION_ASK_IN_CHAT', message: 'x', exitCode: 3, extra: { next_command: 'capy setup --folder api --json' } };
     expect(withConversationFlag(r, 'capy', { title: 'Shop API', description: 'Set up api/' }).extra?.next_command)
       .toBe("capy setup --conversation --folder api --json --title 'Shop API' --description 'Set up api/'");
+  });
+});
+
+describe('a page record after the first answer', () => {
+  test('binds the hash of the page record before it, matching Keep (shared vector); without it, or with another, it does not open', () => {
+    const prev = w.ackedHash('AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIj');
+    const key = Buffer.from(Array.from({ length: 32 }, (_, i) => i * 3 % 256));
+    const header = { id: '6f1e2d3c-4b5a-4987-8a7b-6c5d4e3f2a1b', direction: 'p2c' as const, n: 3, ack: 2, kind: 'end', name: '' };
+    const nonce = Buffer.from(Array.from({ length: 12 }, (_, i) => 7 + i));
+    const sealed = 'BwgJCgsMDQ4PEBESph3V323nVMKXf2leZlGGxorpCKUpyAQ';
+    expect(w.sealRecordWithNonceForVectors(key, { ...header, prev }, Buffer.from('{"v":1}'), nonce)).toBe(sealed);
+    expect(() => w.sealRecord(key, header, Buffer.from('{"v":1}'))).toThrow();
+    expect(() => w.openRecord(key, { ...header, prev: Buffer.alloc(32) }, sealed)).toThrow();
+    expect(() => w.sealRecord(key, { ...header, n: 2, prev }, Buffer.from('{"v":1}'))).toThrow();
   });
 });

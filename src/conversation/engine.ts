@@ -309,8 +309,12 @@ export class ConversationRun {
     if (record.n === 1) return this.hello(record, pagePub);
     if (!acceptAck(s.peerAck, record.ack, s.sent)) return this.refuse();
     let plaintext: Buffer;
+    // From n = 3 a page record binds the hash of the page record before it, which is the one this CLI accepted last:
+    // a record that follows another history than the one shown here (an answer swapped under a number) fails to open.
+    if (record.n >= 3 && !s.receivedHash) return this.refuse();
+    const prev = record.n >= 3 ? { prev: unb64u(s.receivedHash!) } : {};
     try {
-      plaintext = openRecord(this.sessionKeys().p2c, { id: s.id, direction: 'p2c', n: record.n, ack: record.ack, kind: record.kind, name: '' }, record.record);
+      plaintext = openRecord(this.sessionKeys().p2c, { id: s.id, direction: 'p2c', n: record.n, ack: record.ack, kind: record.kind, name: '', ...prev }, record.record);
     } catch {
       return this.refuse();
     }

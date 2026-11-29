@@ -214,8 +214,14 @@ export interface RecordHeader {
    * service can't show the CLI one answer and the page another under the same number. Absent otherwise.
    */
   readonly acked?: Uint8Array;
+  /**
+   * A page record after its first answer (n >= 3) binds the `ackedHash` of the page record before it (n - 1), so a
+   * page's later record, its Stop included, commits the page's whole history: the CLI refuses one that follows a
+   * record it never saw under that number. Absent otherwise.
+   */
+  readonly prev?: Uint8Array;
 }
-/** The hash a CLI record binds of the page record it acknowledges: of the sealed record exactly as stored. */
+/** The hash a record binds of an earlier sealed record (the one acked, or the page's previous one), exactly as stored. */
 export const ackedHash = (record: string): Buffer => sha256(lp(L.acked, text(record)));
 const aad = (h: RecordHeader): Buffer => guard(() => {
   const kind = text(h.kind);
@@ -223,8 +229,10 @@ const aad = (h: RecordHeader): Buffer => guard(() => {
   if (kind.length === 0 || kind.length > 64 || name.length > 256) return invalid();
   const bound = h.direction === 'c2p' && count(h.ack, 0) >= 2;
   if (bound !== (h.acked !== undefined)) return invalid();
+  const chained = h.direction === 'p2c' && count(h.n, 1) >= 3;
+  if (chained !== (h.prev !== undefined)) return invalid();
   return lp(L.msg, uuid(h.id), oneOf(h.direction, ['c2p', 'p2c']), String(count(h.n, 1)), String(count(h.ack, 0)), kind, name,
-    ...(bound ? [key32(h.acked!)] : []));
+    ...(bound ? [key32(h.acked!)] : []), ...(chained ? [key32(h.prev!)] : []));
 });
 
 const seal = (key: Uint8Array, header: RecordHeader, plaintext: Uint8Array, nonce: Uint8Array): string => {
