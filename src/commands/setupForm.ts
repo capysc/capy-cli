@@ -12,6 +12,7 @@ import { folderQuestionDisplay, setUpDisplay, setupDisplay } from '../ui/elicita
 import type { SetupAnswers } from '../types/index';
 import { BRANCH_DESCRIPTION, BRANCH_NAME_PATTERN_SOURCE, DEFAULT_FIRST_BRANCH, FIRST_BRANCH_QUESTION } from '../core/branchNameRule';
 import { PROJECT_NAME_PATTERN_SOURCE } from '../core/projectNameRule';
+import { SETUP_COPY } from '../core/setupCopy';
 import { NEW_PROJECT, type NewProjectGaps, type OrgRef, type ProjectRef } from '../core/initPlan';
 import { binName } from './binName';
 import { CHOICE_COPY, CHOICE_QUESTION, NO, SCOPE_COPY, SET_UP_QUESTION, YES, encryptLine, type SetupChoice } from '../core/setupChoice';
@@ -140,9 +141,9 @@ function orgField(orgs: readonly OrgRef[]): ElicitationField {
     name: 'org',
     type: 'string',
     pattern: oneOf(orgs.map((o) => o.id)),
-    question: 'Select organization for project:', // the terminal's own wording
-    description: 'The organization this folder\'s project belongs to.', // COPY-FLAG: spec 3l
-    options: orgs.map((o) => ({ value: o.id, label: o.name })),
+    question: SETUP_COPY.org.question,
+    description: SETUP_COPY.org.description,
+    options: orgs.map((o) => ({ value: o.id, label: o.name, description: SETUP_COPY.org.optionDescription(o.name) })),
   };
 }
 
@@ -151,18 +152,18 @@ function projectField(projects: readonly ProjectRef[], variables: number, existi
     name: 'project',
     type: 'string',
     pattern: oneOf([...(existingOnly ? [] : [NEW_PROJECT]), ...projects.map((p) => p.id)]),
-    question: 'Which project do you want to use?', // the terminal's own wording
-    description: 'The Capy project this folder links to.', // COPY-FLAG: spec 3l
+    question: SETUP_COPY.project.question,
+    description: SETUP_COPY.project.description,
     options: [
       ...(existingOnly ? [] : [{
         value: NEW_PROJECT,
-        label: 'New project', // the terminal's own wording
-        description: variables > 0 ? 'Import this folder\'s .env into a new project' : 'Start a new project for this folder', // COPY-FLAG
+        label: SETUP_COPY.project.newLabel,
+        description: variables > 0 ? SETUP_COPY.project.newWithEnv : SETUP_COPY.project.newEmpty,
       }]),
       ...projects.map((p) => ({
         value: p.id,
         label: p.name,
-        description: variables > 0 ? 'Link this folder to it. Its secrets replace this .env, and a copy of the old one is kept' : 'Link this folder to it', // COPY-FLAG
+        description: variables > 0 ? SETUP_COPY.project.existingWithEnv : SETUP_COPY.project.existingEmpty,
       })),
     ],
   };
@@ -173,9 +174,9 @@ function nameField(suggestedName: string | undefined): ElicitationField {
     name: 'name',
     type: 'string',
     pattern: PROJECT_NAME_PATTERN_SOURCE,
-    question: 'What should the project be called?', // COPY-FLAG: project create's wording
-    description: 'The name your team sees in Keep. It can be renamed later.', // COPY-FLAG: spec 3l
-    ...(suggestedName === undefined ? {} : { default: suggestedName }),
+    question: SETUP_COPY.name.question,
+    description: SETUP_COPY.name.description,
+    ...(suggestedName === undefined ? {} : { default: suggestedName, defaultDescription: SETUP_COPY.name.suggested }),
   };
 }
 
@@ -186,6 +187,7 @@ function branchField(answers: SetupAnswers): ElicitationField {
     pattern: BRANCH_NAME_PATTERN_SOURCE,
     question: FIRST_BRANCH_QUESTION,
     default: answers.branch ?? DEFAULT_FIRST_BRANCH,
+    defaultDescription: SETUP_COPY.firstBranch.suggested,
     description: BRANCH_DESCRIPTION,
   };
 }
@@ -196,12 +198,12 @@ function existingBranchField(branches: readonly BranchChoice[]): ElicitationFiel
     name: 'branch',
     type: 'string',
     pattern: oneOf(branches.map((b) => b.name)),
-    question: 'Which branch do you want to use?', // the terminal's own wording
-    description: 'The branch this folder reads its secrets from.', // COPY-FLAG: spec 3l
+    question: SETUP_COPY.branch.question,
+    description: SETUP_COPY.branch.description,
     options: branches.map((b) => ({
       value: b.name,
-      label: b.isProtected ? `${b.name} (protected)` : b.name, // the terminal's own wording
-      description: b.isProtected ? 'Invite-only: only people added to the branch can use its secrets' : 'Everyone on the project can use its secrets', // COPY-FLAG
+      label: b.isProtected ? `${b.name} ${SETUP_COPY.branch.protectedMark}` : b.name,
+      description: b.isProtected ? SETUP_COPY.access.protected : SETUP_COPY.access.open,
     })),
   };
 }
@@ -213,10 +215,10 @@ function protectedField(answers: SetupAnswers): ElicitationField {
     pattern: `^(${PROTECTED_YES}|${PROTECTED_NO})$`,
     question: protectedQuestion(answers.branch),
     default: answers.protectedAnswer === PROTECTED_YES ? PROTECTED_YES : PROTECTED_NO,
-    description: 'A protected branch is invite-only: only people added to the branch can read or change its secrets.', // COPY-FLAG: spec 3l
+    description: SETUP_COPY.access.description,
     options: [
-      { value: PROTECTED_YES, label: 'Yes', description: 'Invite-only. Only people you add to the branch can use its secrets' }, // COPY-FLAG
-      { value: PROTECTED_NO, label: 'No', description: 'Everyone on the project can use its secrets' }, // COPY-FLAG
+      { value: PROTECTED_YES, label: SETUP_COPY.yes, description: SETUP_COPY.access.protected },
+      { value: PROTECTED_NO, label: SETUP_COPY.no, description: SETUP_COPY.access.open },
     ],
   };
 }
@@ -231,11 +233,11 @@ function folderField(choices: FolderChoices): ElicitationField {
     type: 'string',
     pattern: FOLDER_PATTERN_SOURCE,
     question: FOLDER_QUESTION,
-    description: 'Capy sets up the folder you choose: its .env, and keep.lock.', // COPY-FLAG
+    description: SETUP_COPY.folder.description,
     options: [
-      { value: '.', label: THIS_FOLDER_CHOICE, description: choices.here },
+      { value: '.', label: THIS_FOLDER_CHOICE, description: SETUP_COPY.folder.thisFolderDescription(choices.here) },
       // What each holds, so the human can tell the folder with the .env from one with only a package file (run 17).
-      ...choices.subfolders.map(({ name, marker }) => ({ value: name, label: `${name}/`, description: marker === '.env' ? 'Has a .env' : `Has a ${marker}, no .env` })), // COPY-FLAG
+      ...choices.subfolders.map(({ name, marker }) => ({ value: name, label: `${name}/`, description: marker === '.env' ? SETUP_COPY.folder.hasEnv : SETUP_COPY.folder.hasMarker(marker) })),
     ],
     other: true,
   };
@@ -248,7 +250,7 @@ function shareField(): ElicitationField {
     type: 'string',
     pattern: `^(${SHARE_YES}|${SHARE_NO})$`,
     question: SETUP_SHARING_QUESTION,
-    description: 'Whether keep.lock, which names this folder\'s Capy project, is committed to Git.', // COPY-FLAG
+    description: SETUP_COPY.share.description,
     options: [
       { value: SHARE_NO, label: SHARE_CHOICE.folderOnly.label, description: SHARE_CHOICE.folderOnly.description },
       { value: SHARE_YES, label: SHARE_CHOICE.shared.label, description: SHARE_CHOICE.shared.description },
@@ -258,16 +260,16 @@ function shareField(): ElicitationField {
 
 /** The terminal's confirm before a new project encrypts the `.env` and pushes it; No creates nothing. */
 function encryptField(q: EncryptQuestion): ElicitationField {
-  const secrets = `${q.variables} secrets`; // the terminal's own wording, whatever the count
+  const secrets = SETUP_COPY.encrypt.secrets(q.variables);
   return {
     name: 'encrypt',
     type: 'string',
     pattern: `^(${SHARE_YES}|${SHARE_NO})$`,
-    question: `Encrypt these ${secrets} and push to ${q.project} (${q.org}) on ${q.branch}?`, // COPY-FLAG: the terminal's wording
-    description: 'After this the .env holds ciphertext, so check this is the right project first.', // COPY-FLAG
+    question: SETUP_COPY.encrypt.question(secrets, q.project, q.org, q.branch),
+    description: SETUP_COPY.encrypt.description,
     options: [
-      { value: SHARE_YES, label: 'Yes', description: `Create ${q.project}, encrypt the .env and push its ${secrets}` }, // COPY-FLAG
-      { value: SHARE_NO, label: 'No', description: 'Nothing is created and the .env is not changed' }, // COPY-FLAG
+      { value: SHARE_YES, label: SETUP_COPY.yes, description: SETUP_COPY.encrypt.yes(q.project, secrets) },
+      { value: SHARE_NO, label: SETUP_COPY.no, description: SETUP_COPY.encrypt.no },
     ],
   };
 }
@@ -279,7 +281,7 @@ function choiceField(offered: readonly SetupChoice[]): ElicitationField {
     type: 'string',
     pattern: oneOf(offered),
     question: CHOICE_QUESTION,
-    description: 'Only the choices that fit this folder are offered.', // COPY-FLAG
+    description: SETUP_COPY.choice.description,
     options: offered.map((c) => ({ value: c, label: CHOICE_COPY[c].label, description: CHOICE_COPY[c].description })),
   };
 }
@@ -291,12 +293,12 @@ function scopeField(name: 'discover' | 'deployments'): ElicitationField {
     name,
     type: 'string',
     pattern: `^(${YES}|${NO})$`,
-    question: `${copy.label}?`,
+    question: SETUP_COPY.scope.question(copy.label),
     default: YES,
     description: copy.description,
     options: [
-      { value: YES, label: 'Yes', description: copy.label }, // COPY-FLAG
-      { value: NO, label: 'No', description: name === 'discover' ? 'Set up without discovering services' : 'Set up without looking for deployment targets' }, // COPY-FLAG
+      { value: YES, label: SETUP_COPY.yes, description: copy.yes },
+      { value: NO, label: SETUP_COPY.no, description: copy.no },
     ],
   };
 }
@@ -347,7 +349,7 @@ export function setupForm(input: SetupFormInput): ElicitationForm {
   if (input.setUp !== undefined) return setUpForm(input, input.setUp);
   return {
     kind: 'form',
-    question: 'How should Capy set up this folder?', // COPY-FLAG
+    question: SETUP_COPY.formQuestion,
     details: {
       ...(input.folderChoices === undefined ? {} : { folder: { here: input.folderChoices.here, subfolders: input.folderChoices.subfolders.map((s) => s.name) } }),
       ...(input.org === undefined ? {} : { org: { id: input.org.id, name: input.org.name } }),

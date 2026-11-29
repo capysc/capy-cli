@@ -7,13 +7,14 @@
 import type { ElicitationForm } from '../ui/elicitation';
 import { binName } from './binName';
 import { ASK_FOR_CHOICE } from './agentConfirm';
+import { SETUP_COPY } from '../core/setupCopy';
 
 export const PROTECT_FLAG = '--protected';
 export const OPEN_FLAG = '--no-protected';
 
 /** The terminal's question, word for word, without its colour codes. */
 export function protectQuestion(branchName: string): string {
-  return `Make "${branchName}" a protected branch? (invite-only)`;
+  return `${SETUP_COPY.protect.question(branchName)} ${SETUP_COPY.protect.hint}`;
 }
 
 /** A branch name as the shell takes it: as it is when it is plain, else in single quotes. */

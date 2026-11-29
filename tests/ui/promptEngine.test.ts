@@ -30,7 +30,7 @@ describe('PromptEngine', () => {
         {
           type: 'input',
           name: 'projectName',
-          message: '📁 Project name (default: "default-project"):',
+          message: 'What should the project be called?',
           default: 'default-project',
           validate: expect.any(Function)
         }
