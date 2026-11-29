@@ -24,6 +24,7 @@ import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
 import { binName } from './binName';
 import { shellWord } from './setupForm';
+import { withSetupGuidance } from './setupGuidance';
 import type { PairAgentOutcome } from './pairAgentCommand';
 import { refusalFor } from './projectLifecycleCommand';
 import { refuse, settle, type Refusal } from './refusal';
@@ -425,7 +426,11 @@ function namesOrNone(names: () => readonly string[]): readonly string[] {
  */
 async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps): Promise<Outcome> {
   const wait = options.conversationWait;
-  if (wait === undefined && options.conversation !== true) return setupOutcome(options, deps);
+  if (wait === undefined && options.conversation !== true) {
+    // CAP-940: on the chat path each stop says how to ask it and what is still to come.
+    const outcome = await setupOutcome(options, deps);
+    return outcome.kind === 'refusal' ? { kind: 'refusal', refusal: withSetupGuidance(outcome.refusal, binName(options.devMode === true), intentOf(options.intent)) } : outcome;
+  }
   const { realConversationDeps, waitSetupConversation, openSetupConversation } = await import('./setupConversation');
   const conversation = await realConversationDeps({
     devMode: options.devMode === true,
