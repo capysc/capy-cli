@@ -174,6 +174,15 @@ describe('capy setup runs the step after the folder, before the agent instructio
     expect(outcome.result.pull_request_pending).toBeUndefined();
   });
 
+  test('once the hand-made commit is found, the refused commit\'s warning and committed: false are gone', async () => {
+    const pr = { url: 'https://github.com/acme/web/pull/8', base: 'main', files: ['keep.lock'] };
+    const saved = { ...CREATED, committed: false, pull_request_pending: true, warnings: [{ code: 'SETUP_COMMIT_FAILED' }, { code: 'ENV_IN_GIT_HISTORY' }] };
+    const { deps } = setupDeps({ kind: 'done', fields: { pull_request: pr }, warnings: [], saved });
+    const outcome = await setupOutcome({ answers: {} }, { ...deps, folder: async () => ({ kind: 'sync' }) });
+    expect(outcome.kind === 'done' && outcome.result.warnings).toEqual([{ code: 'ENV_IN_GIT_HISTORY' }]);
+    expect(outcome.kind === 'done' && outcome.result.committed).toBeUndefined();
+  });
+
   test('the finished setup carries pull_request, and the agent instructions follow', async () => {
     const pr = { url: 'https://github.com/acme/web/pull/7', base: 'main', files: ['keep.lock'] };
     const { deps, calls } = setupDeps({ kind: 'done', fields: { pull_request: pr }, warnings: [] });

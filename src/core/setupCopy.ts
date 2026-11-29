@@ -111,6 +111,17 @@ export const SETUP_COPY = {
       description: 'Capy commits keep.lock (and, on GitHub, opens a pull request with it), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
     },
   },
+  /**
+   * A shared setup whose commit Git refused (benchmark run 2: no Git identity). The project is set up; the agent driving
+   * setup runs the commit itself and then setup again (Vincent, 2026-11-29), but never changes Git settings itself.
+   */
+  commitFailed: {
+    code: 'SETUP_COMMIT_FAILED',
+    message: (reason: string): string => `The project is set up, but Git could not commit keep.lock${reason === '' ? '' : ` (${reason})`}, so the pull request is not open yet.`,
+    next: 'Run these commands in the project folder, then run setup again: it finds the commit and opens the pull request.',
+    nextIdentity: 'Git has no name or email on this machine. Ask the human to set theirs (Capy and agents never change Git settings), then run these commands in the project folder and run setup again: it finds the commit and opens the pull request.',
+    commitMessage: 'Set up Capy for this project',
+  },
   /** CAP-954: a shared setup in a GitHub repository opens a pull request through the person's GitHub CLI (gh) sign-in. */
   github: {
     question: 'Sign in to GitHub to open the pull request?',

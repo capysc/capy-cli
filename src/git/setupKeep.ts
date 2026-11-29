@@ -5,6 +5,7 @@ import { isGitRepo, syncTrackedKeepFromWorkingCopy } from '../deploy/git';
 import { CapyError, ERROR_CODES } from '../types';
 import { tracksKeepLock } from './keepTracking';
 import { CAPY_GITIGNORE_ENTRIES } from '../files/fileManager';
+import { SETUP_COPY } from '../core/setupCopy';
 
 /** Set policy before the first lockfile write, including in a folder that may become a Git repository later. */
 export function configureSetupTracking(folder: string, share: boolean): void {
@@ -82,15 +83,8 @@ export const GITIGNORE_NOT_COMMITTED = {
   next: 'Check the .gitignore in this folder, then commit it.', // COPY-FLAG
 } as const;
 
-/**
- * A shared setup whose commit Git refused (no identity, a hook, a lock): the project is set up, so setup finishes with
- * this warning and the exact commands, and opens no pull request (benchmark run 2, 2026-11-29).
- */
-export const SETUP_COMMIT_FAILED = {
-  code: 'SETUP_COMMIT_FAILED',
-  message: (reason: string): string => `The project is set up, but Git could not commit keep.lock${reason === '' ? '' : ` (${reason})`}, so no pull request was opened.`, // COPY-FLAG
-  next: (paths: readonly string[]): string => `In the project folder, run git add -- ${paths.join(' ')} and git commit --only -m "Set up Capy for this project" -- ${paths.join(' ')}, then push the commit and open a pull request so teammates get keep.lock.`, // COPY-FLAG
-} as const;
+/** A shared setup whose commit Git refused: its code (the copy is SETUP_COPY.commitFailed). */
+export const SETUP_COMMIT_FAILED = { code: SETUP_COPY.commitFailed.code } as const;
 
 /** Git's own reason, from the failed command's stderr: its first `fatal:` or `error:` line, else its first line. */
 export function gitReasonOf(error: unknown): string {
@@ -101,11 +95,35 @@ export function gitReasonOf(error: unknown): string {
   return line.replace(/^(fatal|error):\s*/, '').slice(0, 200);
 }
 
-/** The setup commit failed: the warning (code, message, next), with the paths Capy tried to commit. */
-export function setupCommitWarning(error: unknown): { readonly code: string; readonly message: string; readonly next: string } {
+/** Git's reason says it has no identity to commit with (name or email). */
+export function isIdentityProblem(reason: string): boolean {
+  return /auto-detect email|tell me who you are|user\.email|user\.name|empty ident/i.test(reason);
+}
+
+/** The commands that make the setup commit by hand, exactly as Capy runs them. */
+export function setupCommitCommands(paths: readonly string[]): readonly string[] {
+  return [`git add -- ${paths.join(' ')}`, `git commit --only -m "${SETUP_COPY.commitFailed.commitMessage}" -- ${paths.join(' ')}`];
+}
+
+export interface SetupCommitWarning {
+  readonly code: string;
+  readonly message: string;
+  readonly next: string;
+  /** Run in `folder`, in order, by whoever drives setup (the agent, or the human at a terminal). */
+  readonly commands: readonly string[];
+  readonly folder: string;
+  /** Git has no identity: the human sets it first. Nobody else changes Git settings. */
+  readonly identity: boolean;
+}
+
+/** The setup commit failed: the warning with Git's reason and the commands to make the commit by hand. */
+export function setupCommitWarning(error: unknown, folder: string = process.cwd()): SetupCommitWarning {
   const details = error instanceof CapyError ? (error.details as { paths?: readonly string[]; reason?: string } | undefined) : undefined;
   const paths = details?.paths ?? ['keep.lock'];
-  return { code: SETUP_COMMIT_FAILED.code, message: SETUP_COMMIT_FAILED.message(details?.reason ?? ''), next: SETUP_COMMIT_FAILED.next(paths) };
+  const reason = details?.reason ?? '';
+  const identity = isIdentityProblem(reason);
+  const copy = SETUP_COPY.commitFailed;
+  return { code: copy.code, message: copy.message(reason), next: identity ? copy.nextIdentity : copy.next, commands: setupCommitCommands(paths), folder, identity };
 }
 
 export interface InitialKeepCommit {
@@ -123,10 +141,10 @@ export function commitInitialKeep(folder: string): InitialKeepCommit {
   try {
     syncTrackedKeepFromWorkingCopy(folder);
     execFileSync('git', ['add', '--', ...paths], { cwd: folder, stdio: 'pipe' });
-    execFileSync('git', ['commit', '--only', '-m', 'Set up Capy for this project', '--', ...paths], { cwd: folder, stdio: 'pipe' });
+    execFileSync('git', ['commit', '--only', '-m', SETUP_COPY.commitFailed.commitMessage, '--', ...paths], { cwd: folder, stdio: 'pipe' });
   } catch (error) {
     const reason = gitReasonOf(error);
-    throw new CapyError(SETUP_COMMIT_FAILED.message(reason), SETUP_COMMIT_FAILED.code, { cause: error, paths, reason });
+    throw new CapyError(SETUP_COPY.commitFailed.message(reason), SETUP_COMMIT_FAILED.code, { cause: error, paths, reason });
   }
   return { gitignore: changes === 'changed-by-capy' ? 'committed' : changes === 'none' ? 'none' : 'left' };
 }

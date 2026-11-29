@@ -354,7 +354,7 @@ export class CapyCommand {
       pushEnv: (localEnv, key, branch, keep, project, auth) => this.pushAndEncryptLocalEnv(localEnv, key, branch, keep, project, auth),
       configureFolder: (share) => configureSetupTracking(process.cwd(), share),
       commitSharedSetup: () => commitInitialKeep(process.cwd()),
-      markPullRequestPending: (result) => markPullRequestPending(process.cwd(), result),
+      markPullRequestPending: (result, awaitingCommit) => markPullRequestPending(process.cwd(), result, awaitingCommit),
       installGitHooks: () => this.installGitHooks(),
     };
   }
@@ -626,7 +626,7 @@ export class CapyCommand {
     } catch (error) {
       if (!(error instanceof CapyError) || error.code !== SETUP_COMMIT_FAILED.code) throw error;
       const warning = setupCommitWarning(error);
-      [warning.message, warning.next].forEach((line) => console.log(`  ${line}`));
+      [warning.message, warning.next, ...warning.commands.map((c) => `  ${c}`)].forEach((line) => console.log(`  ${line}`));
       return;
     }
     if (!this.options.dryRun) (await offerSetupPullRequest(process.cwd(), this.options.setup?.prAnswer)).forEach((line) => console.log(`  ${line}`));

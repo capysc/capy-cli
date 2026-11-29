@@ -285,8 +285,11 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
 }
 
 function withoutMarks(result: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-  const { ok: _ok, dry_run: _dryRun, pull_request_pending: _pending, ...rest } = result;
-  return rest;
+  const { ok: _ok, dry_run: _dryRun, pull_request_pending: _pending, committed: _committed, ...rest } = result;
+  // The commit Git refused was made since (the step found it), so its warning no longer holds.
+  const warnings = warningsOf(rest).filter((w) => !(typeof w === 'object' && w !== null && (w as { code?: unknown }).code === 'SETUP_COMMIT_FAILED'));
+  const { warnings: _old, ...without } = rest;
+  return warnings.length === 0 ? without : { ...without, warnings };
 }
 
 function warningsOf(result: Readonly<Record<string, unknown>>): readonly unknown[] {

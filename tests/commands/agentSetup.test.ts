@@ -12,6 +12,7 @@ import { execFileSync } from 'child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { SETUP_COPY } from '../../src/core/setupCopy';
 import * as realKeyResolver from '../../src/crypto/keyResolver';
 import * as realGlobalConfig from '../../src/config/globalConfig';
 import * as realProfileConfig from '../../src/config/profileConfig';
@@ -1183,11 +1184,20 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     execFileSync('git', ['config', 'core.hooksPath', hooks], { cwd: process.cwd() });
     const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
     expect(out.exitCode).toBeUndefined();
-    expect(out.json).toMatchObject({ ok: true, created: true, shared_through_git: true, committed: false, pull_request: null });
-    const warning = (out.json!.warnings as { code: string; message: string; next: string }[]).find((w) => w.code === 'SETUP_COMMIT_FAILED');
+    expect(out.json).toMatchObject({ ok: true, created: true, shared_through_git: true, committed: false, pull_request_pending: true });
+    const warning = (out.json!.warnings as { code: string; message: string; next: string; commands: string[]; identity: boolean; folder: string }[]).find((w) => w.code === 'SETUP_COMMIT_FAILED');
     expect(warning?.message).toContain('unable to auto-detect email address');
-    expect(warning?.next).toContain('git commit --only -m "Set up Capy for this project" -- keep.lock');
-    expect(existsSync(folder('.capy/pending-pr'))).toBe(false);
+    expect(warning?.identity).toBe(true);
+    expect(warning?.next).toBe(SETUP_COPY.commitFailed.nextIdentity);
+    expect(warning?.commands).toEqual(['git add -- keep.lock .gitignore', 'git commit --only -m "Set up Capy for this project" -- keep.lock .gitignore']);
+    expect(warning?.folder).toBe(process.cwd());
+    // The marker waits for the commit the agent makes by hand.
+    expect(JSON.parse(readFileSync(folder('.capy/pending-pr'), 'utf-8')).commit).toBeNull();
+    execFileSync('git', ['config', '--unset', 'core.hooksPath'], { cwd: process.cwd() });
+    execFileSync('git', ['add', '--', 'keep.lock', '.gitignore'], { cwd: process.cwd() });
+    execFileSync('git', ['commit', '-q', '--only', '-m', 'Set up Capy for this project', '--', 'keep.lock', '.gitignore'], { cwd: process.cwd() });
+    const { readPullRequestPending } = await import('../../src/git/setupPullRequest');
+    expect(readPullRequestPending(process.cwd())?.commit).toBe(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: process.cwd(), encoding: 'utf-8' }).trim());
   });
 
   test('CAP-954: --pr no commits without a pull request: no marker, and the warning says so', async () => {

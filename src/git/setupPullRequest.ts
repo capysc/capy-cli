@@ -324,10 +324,13 @@ export interface PendingPullRequest {
   readonly result: Readonly<Record<string, unknown>>;
 }
 
-/** Notes the setup commit (HEAD, right after it is made) and the setup's result. */
-export function markPullRequestPending(folder: string, result: Readonly<Record<string, unknown>>): void {
+/**
+ * Notes the setup commit (HEAD, right after it is made) and the setup's result. `awaitingCommit`: Git refused the
+ * commit, so whoever drives setup makes it by hand; the next run finds it by its message (`readPullRequestPending`).
+ */
+export function markPullRequestPending(folder: string, result: Readonly<Record<string, unknown>>, awaitingCommit = false): void {
   try {
-    const commit = gitOut(folder, ['rev-parse', '--verify', 'HEAD'])?.trim();
+    const commit = awaitingCommit ? null : gitOut(folder, ['rev-parse', '--verify', 'HEAD'])?.trim();
     if (commit === undefined || commit === '') return;
     mkdirSync(join(folder, '.capy'), { recursive: true });
     writeFileSync(markerPath(folder), JSON.stringify({ commit, result }), { mode: 0o600 });
@@ -338,11 +341,18 @@ export function markPullRequestPending(folder: string, result: Readonly<Record<s
 
 export function readPullRequestPending(folder: string): PendingPullRequest | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(markerPath(folder), 'utf8')) as PendingPullRequest;
-    return typeof parsed.commit === 'string' && /^[0-9a-f]{7,64}$/.test(parsed.commit) ? { commit: parsed.commit, result: parsed.result ?? {} } : undefined;
+    const parsed = JSON.parse(readFileSync(markerPath(folder), 'utf8')) as { commit: string | null; result?: Readonly<Record<string, unknown>> };
+    // The commit was made by hand after Git refused Capy's: the newest commit with the setup's message that holds keep.lock.
+    const commit = parsed.commit === null ? handMadeSetupCommit(folder) : parsed.commit;
+    return typeof commit === 'string' && /^[0-9a-f]{7,64}$/.test(commit) ? { commit, result: parsed.result ?? {} } : undefined;
   } catch {
     return undefined;
   }
+}
+
+function handMadeSetupCommit(folder: string): string | undefined {
+  const found = gitOut(folder, ['log', '-1', '--format=%H', '--fixed-strings', `--grep=${SETUP_COPY.commitFailed.commitMessage}`, '--', 'keep.lock'])?.trim();
+  return found === '' ? undefined : found;
 }
 
 export function clearPullRequestPending(folder: string): void {

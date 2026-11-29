@@ -88,7 +88,7 @@ export interface AgentSetupDeps {
   /** Commits keep.lock, once the setup is done, when the folder shares it through Git (as the terminal does). */
   readonly commitSharedSetup: () => InitialKeepCommit | void;
   /** CAP-954: after that commit, notes the commit and the setup's result: its pull request is `capy setup`'s next step. */
-  readonly markPullRequestPending?: (result: Readonly<Record<string, unknown>>) => void;
+  readonly markPullRequestPending?: (result: Readonly<Record<string, unknown>>, awaitingCommit: boolean) => void;
   readonly installGitHooks: () => void;
 }
 
@@ -698,7 +698,9 @@ function committed(deps: AgentSetupDeps, outcome: AgentOutcome, share: boolean, 
     // The project is set up already: a commit Git refused is a warning with the commands to run, never a stop. No PR.
     if (error instanceof CapyError && error.code === SETUP_COMMIT_FAILED.code) {
       const prior = (withSharing.result.warnings as readonly unknown[] | undefined) ?? [];
-      return { kind: 'done', result: { ...withSharing.result, committed: false, pull_request: null, warnings: [...prior, setupCommitWarning(error)] } };
+      // Vincent (2026-11-29): the agent driving setup usually has Git, so the warning hands it the commands to run.
+      const pr = prAnswer === 'no' ? { pull_request: null } : { [PR_PENDING]: true };
+      return { kind: 'done', result: { ...withSharing.result, committed: false, ...pr, warnings: [...prior, setupCommitWarning(error)] } };
     }
     return refusalOutcome({ ...refusalFor(error), extra: { org: outcome.result.org, project: outcome.result.project, branch: outcome.result.branch } });
   }
@@ -713,7 +715,7 @@ const PR_PENDING = 'pull_request_pending';
  */
 function markedForPullRequest(deps: AgentSetupDeps, outcome: AgentOutcome): AgentOutcome {
   if (outcome.kind !== 'done' || outcome.result[PR_PENDING] !== true) return outcome;
-  deps.markPullRequestPending?.(outcome.result);
+  deps.markPullRequestPending?.(outcome.result, outcome.result.committed === false);
   return outcome;
 }
 
