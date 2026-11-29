@@ -46,6 +46,12 @@ describe('formInstructions', () => {
     expect(text).toContain('Never drop one.');
   });
 
+  test('CAP-943: more questions than one call of a question tool holds go in a second call', () => {
+    const six = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => ({ name, type: 'string' as const, options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }] }));
+    expect(formInstructions(six)).toContain('ask the first 4 in one call and the rest in a second call straight after');
+    expect(formInstructions(six.slice(0, 4))).not.toContain('questions per call');
+  });
+
   test('a typed field with no default is asked in chat', () => {
     expect(formInstructions([{ name: 'code', type: 'string', pattern: '.' }])).toContain('`code` is typed in: ask it in chat');
   });
