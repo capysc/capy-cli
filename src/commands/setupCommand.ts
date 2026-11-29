@@ -439,8 +439,10 @@ async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps
   if (outcome.kind !== 'refusal' || options.dryRun === true) return outcome;
   const opened = await openSetupConversation(outcome.refusal, conversation, options.answers);
   // A stop before the folder questions (pairing first, on a fresh machine) hands back commands that still ask for the
-  // conversation, so the questions go to Keep once the machine is paired.
-  return opened.kind === 'refusal' && !opened.refusal.code.startsWith('CONVERSATION_')
+  // conversation, so the questions go to Keep once the machine is paired. So does a question asked in chat because
+  // Keep could not be used this time: the next run tries Keep again (run 19).
+  const keep = opened.kind === 'refusal' && (!opened.refusal.code.startsWith('CONVERSATION_') || opened.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT);
+  return opened.kind === 'refusal' && keep
     ? { kind: 'refusal', refusal: withConversationFlag(opened.refusal, binName(options.devMode === true)) } : opened;
 }
 

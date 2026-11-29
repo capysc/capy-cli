@@ -171,9 +171,17 @@ describe('capy setup through the Keep conversation', () => {
     expect(elicitation.url).toBe(`https://keep.example/flow/conversation?f=${id}#k=${state.k}`);
     expect(w.b64u(w.pinFor(id, w.unb64u(state.cliPub)))).toBe(state.k);
     expect(elicitation.fingerprint).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
-    expect(elicitation.answer.wait).toBe(`capy setup --wait --flow ${id} --json`);
+    expect(elicitation.answer.wait).toBe(`capy setup --wait --folder /repo --flow ${id} --json`);
     expect(goals[0]).toMatchObject({ id: 'pair', status: 'succeeded' });
     expect(JSON.stringify(outcome)).not.toContain(state.cliPrivate);
+  });
+
+  test('a step answered in chat before Keep opens is done in the goals, and the preview lists the steps Keep asks (run 19)', async () => {
+    const outcome = await openSetupConversation(projectForm, deps, { folder: 'api' });
+    if (outcome.kind !== 'refusal') throw new Error('expected the link');
+    const { goals, preview } = outcome.refusal.extra as { goals: { id: string; status: string }[]; preview: { steps: string[] } };
+    expect(goals.map((g) => `${g.id}:${g.status}`)).toEqual(['pair:succeeded', 'folder:succeeded', 'choose:succeeded', 'project:pending', 'apply:pending', 'summary:pending']);
+    expect(preview.steps).toEqual(['Choose the folder', 'Choose what to set up', 'Choose the project, branch and sharing', 'Set up the folder', 'Summary']);
   });
 
   test('a question that is not the folder form stays in chat; a machine that cannot hold a conversation says why', async () => {
@@ -303,7 +311,7 @@ describe('capy setup through the Keep conversation', () => {
     expect(codeOf(outcome)).toBe('CONVERSATION_LEASE_INVALID');
     if (outcome.kind !== 'refusal') throw new Error('expected a refusal');
     expect(outcome.refusal.exitCode).toBe(3);
-    expect(outcome.refusal.extra?.answer).toEqual({ wait: `capy setup --wait --flow ${state.id} --json` });
+    expect(outcome.refusal.extra?.answer).toEqual({ wait: `capy setup --wait --folder /repo --flow ${state.id} --json` });
     expect(store.files.size).toBe(1);
     // The service's lease lapses while the next run waits: it takes it.
     service.flows.get(state.id)!.lease = null;
