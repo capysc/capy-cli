@@ -245,7 +245,7 @@ function stopRefusal(stop: ConversationStop, bin: string, id: string, folder: st
     CONVERSATION_NOT_OPENED: 'This request expired before it was opened, so nothing was answered. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_ENDED: 'The conversation has ended. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_NOT_FOUND: 'The conversation is gone. Run setup again to start a new one.', // COPY-FLAG
-    CONVERSATION_PAGE_KEY_PINNED: 'The conversation was opened in a second browser, so it was ended. Run setup again to start a new one.', // COPY-FLAG
+    CONVERSATION_PAGE_KEY_PINNED: 'The conversation was opened by a browser that could not prove it holds your keys. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_LEASE_INVALID: 'Another wait on this conversation is already running. Stop this one and let that one finish.', // COPY-FLAG
     CONVERSATION_REFUSED: 'The conversation failed a security check and was ended. Nothing it sent was used. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_LOCAL_KEY_MISSING: 'This machine no longer holds the key this conversation needs. Run setup again to start a new one.', // COPY-FLAG
@@ -304,7 +304,7 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
   const bin = binName(deps.devMode === true);
   const identity = await deps.identity();
   if (identity === null) {
-    return refusal({ code: ERROR_CODES.AUTH_FAILED, message: `Not signed in on this machine. Run \`${bin} setup --json\` to sign in.`, exitCode: 1, extra: { next_command: `${bin} setup --json` } }); // COPY-FLAG
+    return refusal({ code: ERROR_CODES.AUTH_FAILED, message: `Not signed in on this machine. Run \`${restartCommand(bin)}\` to sign in.`, exitCode: 1, extra: { next_command: restartCommand(bin) } }); // COPY-FLAG
   }
   const picked = pick(deps, identity.userId, options.flow);
   if ('code' in picked) return refusal(picked);

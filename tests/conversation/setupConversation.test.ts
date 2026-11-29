@@ -21,7 +21,7 @@ const TRANSPORT = '0b1c2d3e-4f50-4617-8a9b-0c1d2e3f4a5b';
 
 /** The service as capy's routes frame it: numbering, the hello pin, the lease, deletion after ack. Nothing cryptographic. */
 function fakeService(clock: () => number) {
-  type Flow = { state: string; openBy: number; endsAt: number; cliPub: string; pagePub: string | null; records: StoredRecord[]; lease: string | null; last: { c2p: number; p2c: number } };
+  type Flow = { state: string; openBy: number; endsAt: number; cliPub: string; pagePub: string | null; records: StoredRecord[]; lease: string | null; last: { c2p: number; p2c: number }; pageAuth?: string };
   const flows = new Map<string, Flow>();
   const fail = (code: string, status = 409): never => { throw new ConversationApiError(code, status); };
   const get = (id: string): Flow => flows.get(id) ?? fail('CONVERSATION_NOT_FOUND', 404);
@@ -32,6 +32,7 @@ function fakeService(clock: () => number) {
       flows.set(id, { state: 'active', openBy: clock() + 15 * 60_000, endsAt: clock() + 60 * 60_000, cliPub, pagePub: null, records: [], lease: null, last: { c2p: 0, p2c: 0 } });
       return { id, openBy: new Date(clock() + 15 * 60_000).toISOString(), endsAt: new Date(clock() + 60 * 60_000).toISOString() };
     },
+    pageAuth: async (id, pageAuth) => { const f = get(id); if (f.pageAuth && f.pageAuth !== pageAuth) fail('CONVERSATION_PAGE_KEY_PINNED'); f.pageAuth = pageAuth; },
     info: async (id) => { const f = get(id); return { state: f.state, transportId: TRANSPORT, pagePub: f.pagePub, last: f.last }; },
     lease: async (id) => {
       const f = get(id);
@@ -456,6 +457,19 @@ describe('capy setup through the Keep conversation', () => {
     expect(restartCommand('capy')).toBe('capy setup --conversation --json');
     expect(restartCommand('capy', { title: "Set up Bob's API", description: 'Import api/.env' }))
       .toBe(`capy setup --conversation --title 'Set up Bob'\\''s API' --description 'Import api/.env' --json`);
+  });
+});
+
+describe('the page write proof', () => {
+  test('the hash the CLI registers is the one Keep derives from K_local (same vector as Keep)', () => {
+    const kLocalRaw = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1));
+    const k = Buffer.from(Array.from({ length: 32 }, (_, i) => 200 - i));
+    expect(w.pageWriteHash(kLocalRaw, '6f1e2d3c-4b5a-4987-8a7b-6c5d4e3f2a1b', k)).toBe('bfbhgNASoFTYMRFHWJVR_dN7EPAIW94nh-QUIQZ3I4s');
+  });
+
+  test('opening registers it with the service before the link is shown', async () => {
+    const state = await open();
+    expect(service.flows.get(state.id)!.pageAuth).toBe(w.pageWriteHash(kLocal, state.id, w.unb64u(state.k)));
   });
 });
 

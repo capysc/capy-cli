@@ -38,6 +38,8 @@ export interface ConversationApi {
   readonly lease: (id: string, waitSeconds: number) => Promise<Lease>;
   readonly release: (id: string, leaseId: string) => Promise<void>;
   readonly cancel: (id: string) => Promise<void>;
+  /** Registers the hash of the page's write proof (from K_local) before the link is shown. */
+  readonly pageAuth: (id: string, pageAuth: string) => Promise<void>;
   /** `stored` covers a resend of a record the service already has. */
   readonly post: (id: string, record: Omit<StoredRecord, 'direction' | 'name'>, leaseId: string) => Promise<'stored' | 'ended'>;
   readonly read: (id: string, after: number, waitMs: number) => Promise<ReadResult>;
@@ -91,6 +93,7 @@ export function conversationApi(call: Call): ConversationApi {
     },
     release: async (id, leaseId) => { await ok('DELETE', `/${id}/lease`, undefined, { 'x-capy-lease-id': leaseId }); },
     cancel: async (id) => { await ok('POST', `/${id}/conversation/cancel`); },
+    pageAuth: async (id, pageAuth) => { await ok('POST', `/${id}/page-auth`, { page_auth: pageAuth }); },
     post: async (id, record, leaseId) => {
       const data = await ok('POST', `/${id}/records`, { direction: 'c2p', n: record.n, ack: record.ack, kind: record.kind, name: '', record: record.record, lease_id: leaseId });
       return data.ended === true ? 'ended' : 'stored';

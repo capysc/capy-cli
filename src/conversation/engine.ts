@@ -12,7 +12,7 @@
  *   - MUST 10: the recovery file, which holds the private key, is erased at the end.
  */
 import {
-  acceptAck, acceptNumber, authKey, b64u, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
+  acceptAck, acceptNumber, authKey, b64u, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
   sessionKeys, tagsEqual, unb64u, type ConversationContext, type ConversationKeyPair, type SessionKeys,
 } from '../crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
@@ -71,7 +71,8 @@ export function conversationFingerprint(k: string): string {
 /** Creates the conversation at the service and saves its recovery file before anything else can use it. */
 export async function openConversation(deps: EngineDeps, input: OpenInput): Promise<ConversationState> {
   if (input.purpose !== 'setup') throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
-  if (!deps.localRoot(input.orgId, input.userId)) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
+  const kLocal = deps.localRoot(input.orgId, input.userId);
+  if (!kLocal) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
   const pair = newKeyPair();
   const startedAt = (deps.now ?? Date.now)();
   const created = await deps.api.create({ cliPub: b64u(pair.publicKey), purpose: input.purpose, projectId: input.projectId });
@@ -79,6 +80,13 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
   const serviceOpenBy = Date.parse(created.openBy);
   const serviceEndsAt = Date.parse(created.endsAt);
   if (!Number.isFinite(serviceOpenBy) || !Number.isFinite(serviceEndsAt) || serviceOpenBy <= startedAt || serviceEndsAt <= startedAt) {
+    await deps.api.cancel(created.id).catch(() => undefined);
+    throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
+  }
+  // Only a holder of K_local can write as the page: the service checks the page's proof against this hash.
+  try {
+    await deps.api.pageAuth(created.id, pageWriteHash(kLocal, created.id, pinFor(created.id, pair.publicKey)));
+  } catch {
     await deps.api.cancel(created.id).catch(() => undefined);
     throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
   }

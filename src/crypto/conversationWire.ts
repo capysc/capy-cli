@@ -47,6 +47,7 @@ const L = {
   c2p: `${SCHEME}/session/c2p`,
   p2c: `${SCHEME}/session/p2c`,
   msg: `${SCHEME}/msg`,
+  pageWrite: `${SCHEME}/page-write`,
 } as const;
 
 export type Direction = 'c2p' | 'p2c';
@@ -120,6 +121,13 @@ const pinned = (c: ConversationContext, cliPub: Uint8Array): void => { if (!tags
 /** K_auth: proves custody of K_local for this conversation and nothing else. HMAC use only. */
 export const authKey = (kLocal: Uint8Array, id: string, k: Uint8Array): Buffer =>
   hkdf(key32(kLocal), sha256(lp(L.salt, uuid(id), key32(k))), Buffer.from(L.auth, 'utf8'));
+
+/**
+ * The hash of the page's write proof. The page derives the proof from K_local the same way (Keep wire.ts
+ * pageWriteToken); the CLI registers only this hash, so the service lets only a K_local holder write as the page.
+ */
+export const pageWriteHash = (kLocal: Uint8Array, id: string, k: Uint8Array): string =>
+  b64u(sha256(hkdf(key32(kLocal), sha256(lp(L.pageWrite, uuid(id), key32(k))), Buffer.from(L.pageWrite, 'utf8'))));
 
 export const helloTag = (kAuth: Uint8Array, c: ConversationContext, pagePub: Uint8Array, unlock: Unlock, protection: Protection): Buffer =>
   hmac(kAuth, lp(L.hello, ctxBytes(c), point(pagePub), oneOf(unlock, ['fresh', 'remembered']), oneOf(protection, ['passkey', 'passphrase'])));
