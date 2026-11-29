@@ -6,7 +6,7 @@
  * Only `capy setup` and `capy summary` write it (Vincent, 2026-11-29: other commands don't refresh it). Each write
  * builds the whole file from the current state and renames it into place, so a reader never sees half of one.
  */
-import { mkdirSync, renameSync, writeFileSync } from 'fs';
+import { lstatSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { SUMMARY_ICON_DIR, summaryDocument, summaryIconFiles, type SetupSummary } from './summary';
 import { SERVICE_MARKS } from './serviceMarks';
@@ -32,30 +32,49 @@ const svgFor = (file: string): string => {
 
 export interface SummaryFileDeps {
   readonly mkdir: (path: string) => void;
-  /** Replaces the file whole: written beside it, then renamed over it. */
+  /** Replaces the file whole: written beside it, then renamed over it. A failed write leaves no temp file. */
   readonly write: (path: string, content: string) => void;
+  /** Whether the path exists as a symbolic link (never followed: the files stay inside the folder). */
+  readonly isLink: (path: string) => boolean;
+  /** The file names in a folder; none when it doesn't exist. */
+  readonly list: (path: string) => readonly string[];
+  readonly remove: (path: string) => void;
   readonly now: () => Date;
 }
-const fsDeps: SummaryFileDeps = {
+export const fsSummaryDeps: SummaryFileDeps = {
   mkdir: (path) => { mkdirSync(path, { recursive: true }); },
   write: (path, content) => {
     const temp = `${path}.${process.pid}.tmp`;
-    writeFileSync(temp, content, 'utf-8');
-    renameSync(temp, path);
+    try {
+      writeFileSync(temp, content, 'utf-8');
+      renameSync(temp, path);
+    } catch (error) {
+      try { unlinkSync(temp); } catch { /* never written */ }
+      throw error;
+    }
   },
+  isLink: (path) => { try { return lstatSync(path).isSymbolicLink(); } catch { return false; } },
+  list: (path) => { try { return readdirSync(path); } catch { return []; } },
+  remove: (path) => { unlinkSync(path); },
   now: () => new Date(),
 };
 
 /** Writes the file under `<root>/.capy/` and returns its absolute path, or null when it couldn't be written. */
-export function writeSummaryFile(root: string, summary: SetupSummary, deps: SummaryFileDeps = fsDeps, bin = 'capy'): string | null {
+export function writeSummaryFile(root: string, summary: SetupSummary, deps: SummaryFileDeps = fsSummaryDeps, bin = 'capy'): string | null {
   try {
     const dir = resolve(root, '.capy');
     const icons = join(dir, SUMMARY_ICON_DIR);
+    const file = join(dir, SUMMARY_FILE);
+    // A linked `.capy`, `icons` or summary file would send these writes outside the folder: nothing is written.
+    if ([dir, icons, file].some((path) => deps.isLink(path))) return null;
     const files = summaryIconFiles(summary, SERVICE_MARKS);
     deps.mkdir(dir);
-    if (files.length > 0) deps.mkdir(icons);
-    for (const file of files) deps.write(join(icons, file), svgFor(file));
-    const file = join(dir, SUMMARY_FILE);
+    deps.mkdir(icons);
+    for (const name of files) deps.write(join(icons, name), svgFor(name));
+    // The icons folder holds exactly what the file links: logos from an earlier summary go.
+    for (const name of deps.list(icons)) {
+      if (name.endsWith('.svg') && !files.includes(name)) deps.remove(join(icons, name));
+    }
     deps.write(file, summaryDocument(summary, SERVICE_MARKS, deps.now().toISOString().replace(/\.\d{3}Z$/, 'Z'), bin));
     return file;
   } catch {

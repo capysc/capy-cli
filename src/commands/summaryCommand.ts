@@ -61,5 +61,5 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
     return;
   }
   console.log(summaryLines(outcome.summary).join('\n'));
-  if (outcome.path !== null) console.log(`\n${SUMMARY_COPY.fullSummary}: ${outcome.path}`);
+  if (outcome.path !== null) console.log(`\n${SUMMARY_COPY.fullSummaryAt(outcome.path)}`);
 }

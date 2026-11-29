@@ -59,6 +59,8 @@ export const SUMMARY_COPY = {
   count: (n: number): string => `${n} ${n === 1 ? 'variable' : 'variables'}`, // COPY-FLAG
   /** The link at the end of `summary_display` to the full summary file. */
   fullSummary: 'See full summary', // COPY-FLAG
+  /** The terminal's last line after `capy summary`'s table. */
+  fullSummaryAt: (path: string): string => `See full summary: ${path}`, // COPY-FLAG
   /** The full summary file's heading when the folder has no project name. */
   documentTitle: 'Setup summary', // COPY-FLAG
   /** The full summary file's dated line, so a stale copy is plain. `when` is an ISO time. */
@@ -131,9 +133,18 @@ export function summaryLines(summary: SetupSummary): string[] {
 }
 
 const cell = (text: string): string => text.replace(/\|/g, '\\|');
+const html = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/**
+ * Text from the folder or the service (project, org and branch names) as plain inline markdown: one line, no HTML, and
+ * markdown punctuation escaped, so a name can't open a tag, a link or emphasis.
+ */
+const inline = (text: string): string => html(text.replace(/[\r\n]+/g, ' ')).replace(/[\\`*_[\]{}()#+!|~]/g, '\\$&');
 
-/** A markdown link target: angle brackets keep a path with spaces or parentheses in one piece. */
-const target = (path: string): string => `<${path.replace(/[<>\n]/g, '')}>`;
+/**
+ * A markdown link target: angle brackets keep a path with spaces or parentheses in one piece. Backslashes (Windows)
+ * become forward slashes, which Windows accepts and markdown does not read as escapes.
+ */
+const target = (path: string): string => `<${path.replace(/\\/g, '/').replace(/[<>\r\n]/g, '')}>`;
 
 /**
  * The agent's copy: markdown with the same two sections, then a link to the full summary file when one was written
@@ -141,7 +152,7 @@ const target = (path: string): string => `<${path.replace(/[<>\n]/g, '')}>`;
  */
 export function summaryMarkdown(summary: SetupSummary, fullPath: string | null = null): string {
   const { title, detail } = summaryHeader(summary);
-  const head = [title !== '' ? `**${cell(title)}**` : '', cell(detail)].filter((part) => part !== '').join(' · ');
+  const head = [title !== '' ? `**${inline(title)}**` : '', inline(detail)].filter((part) => part !== '').join(' · ');
   const rows = serviceRows(summary);
   const services = rows.length === 0
     ? SUMMARY_COPY.noServices
@@ -153,7 +164,6 @@ export function summaryMarkdown(summary: SetupSummary, fullPath: string | null =
   return [head, `**${SUMMARY_COPY.services}**`, services, `**${SUMMARY_COPY.deployments}**`, deployments, ...link].join('\n\n');
 }
 
-const html = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 /** Icons sit next to the file, so the links are relative and work wherever the folder is. */
 export const SUMMARY_ICON_DIR = 'icons';
 /**
@@ -177,8 +187,8 @@ const icon = (slug: string | undefined, label: string, marks: Readonly<Record<st
  */
 export function summaryDocument(summary: SetupSummary, marks: Readonly<Record<string, string>>, generatedAt?: string, bin = 'capy'): string {
   const { title, detail } = summaryHeader(summary);
-  const out: string[] = [`# ${title !== '' ? title : SUMMARY_COPY.documentTitle}`, ''];
-  if (detail !== '') out.push(detail, '');
+  const out: string[] = [`# ${title !== '' ? inline(title) : SUMMARY_COPY.documentTitle}`, ''];
+  if (detail !== '') out.push(inline(detail), '');
   if (generatedAt !== undefined) out.push(`<sub>${html(SUMMARY_COPY.generated(generatedAt))}</sub>`, '');
   out.push(`## ${SUMMARY_COPY.services}`, '');
   const rows: { label: string; logo?: string; names: readonly string[] }[] = [...summary.services.map((row) => ({ label: row.label, logo: row.logo, names: row.names })),
@@ -186,7 +196,8 @@ export function summaryDocument(summary: SetupSummary, marks: Readonly<Record<st
   if (rows.length === 0) out.push(SUMMARY_COPY.noServices, '');
   for (const row of rows) {
     out.push('<details>', `<summary>${icon(row.logo, row.label, marks)}<b>${html(row.label)}</b> · ${SUMMARY_COPY.count(row.names.length)}</summary>`, '');
-    out.push(...row.names.map((name) => `- <code>${html(name)}</code>`), '', '</details>', '');
+    // A code span keeps underscores literal; a name with a backtick (not a dotenv key) falls back to escaped HTML.
+    out.push(...row.names.map((name) => (/[`\r\n]/.test(name) ? `- <code>${html(name).replace(/_/g, '&#95;')}</code>` : `- \`${name}\``)), '', '</details>', '');
   }
   out.push(`## ${SUMMARY_COPY.deployments}`, '');
   if (summary.deployments.length === 0) out.push(SUMMARY_COPY.noDeployments, '');
