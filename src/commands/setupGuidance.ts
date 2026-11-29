@@ -7,7 +7,7 @@
  * once, runs the rerun straight away, and never stops to ask whether to go on.
  */
 import { ERROR_CODES } from '../types/index';
-import { ASK_RULES, askOf, QUESTION_TOOL_MAX_CHOICES, withAsk, type ElicitationField } from '../ui/elicitation';
+import { ASK_RULES_TEXT, askOf, QUESTION_TOOL_MAX_CHOICES, withAsk, type ElicitationField } from '../ui/elicitation';
 import type { Refusal } from './refusal';
 import { shellWord } from './setupForm';
 
@@ -41,10 +41,9 @@ export function formInstructions(fields: readonly ElicitationField[]): string {
     fields.length > 1
       ? `Then ask all ${fields.length} questions (${names}) together, in this one reply: the ones your question tool holds in one call of it, one question per field, and any that the sentences below send to chat in the same reply. Without a question tool, one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
       : 'Then ask its question.', // COPY-FLAG
-    ASK_RULES.ask,
-    ASK_RULES.other,
-    ...long.map(({ field, ask }) => `\`${field.name}\` has ${ask.choices.length} choices, more than a question tool holds (${QUESTION_TOOL_MAX_CHOICES}): list every one in chat as plain text (its label, then its description) and let the human answer by name or path. Never drop one.`), // COPY-FLAG
-    ...typed.map(({ field }) => `\`${field.name}\` is typed in: ask it in chat and wait for the human to type it.`), // COPY-FLAG
+    ASK_RULES_TEXT,
+    ...long.map(({ field, ask }) => `\`${field.name}\` has ${ask.choices.length} choices, more than a question tool holds (${QUESTION_TOOL_MAX_CHOICES}): list every one in chat as plain text (its label, then its description) and let the human answer there. Never drop one.`), // COPY-FLAG
+    ...typed.map(({ field }) => `\`${field.name}\` is typed in: ask it in chat, in this same reply.`), // COPY-FLAG
     'Never answer for the human. Once they have answered, run `answer.rerun` at once with every answer filled in, without asking them to confirm: `next` says what follows.', // COPY-FLAG
   ].join(' ');
 }
@@ -113,4 +112,11 @@ export function withSetupGuidance(r: Refusal, bin: string, intent?: { readonly t
       },
     },
   };
+}
+
+/** CAP-942: a refusal's form with each field's `ask`, for setup stops that get no other guidance (the conversation path). */
+export function withFormAsk(r: Refusal): Refusal {
+  const elicitation = r.extra?.elicitation;
+  if (!isRecord(elicitation) || elicitation.kind !== 'form' || !Array.isArray(elicitation.fields)) return r;
+  return { ...r, extra: { ...r.extra, elicitation: { ...elicitation, fields: withAsk(elicitation.fields as readonly ElicitationField[]) } } };
 }

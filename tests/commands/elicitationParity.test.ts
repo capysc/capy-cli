@@ -6,7 +6,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { Refusal } from '../../src/commands/refusal';
 import { setupForm, type SetupFormInput } from '../../src/commands/setupForm';
-import { formInstructions, withSetupGuidance } from '../../src/commands/setupGuidance';
+import { formInstructions, withFormAsk, withSetupGuidance } from '../../src/commands/setupGuidance';
+import { readFileSync } from 'node:fs';
 import { AGENTS_BLOCK } from '../../src/core/agentsBlockPlan';
 import { ERROR_CODES } from '../../src/types/index';
 import {
@@ -40,15 +41,27 @@ describe('the rules are stated once', () => {
   test('capy help, the AGENTS block and setup instructions use the shared sentences', () => {
     expect(ELICITATION_HELP).toContain(ASK_RULES_TEXT);
     expect(AGENTS_BLOCK).toContain(ASK_RULES_TEXT);
-    const text = formInstructions(setupForm(SETUP_FORMS.newProject!).fields);
-    expect(text).toContain(ASK_RULES.ask);
-    expect(text).toContain(ASK_RULES.other);
+    expect(formInstructions(setupForm(SETUP_FORMS.newProject!).fields)).toContain(ASK_RULES_TEXT);
+    expect(readFileSync('docs/cli-reference.md', 'utf-8')).toContain(ASK_RULES.ask);
+  });
+
+  test('the rules say what spec 3l says, word for word (a change here is a spec change)', () => {
+    expect(Object.values(ASK_RULES).join(' ')).toBe(ASK_RULES_TEXT);
+    expect(ASK_RULES_TEXT).toBe(
+      'A field with `options` is a choice: offer its `options` (the human picks a `label`, with its `description` under it, and you fill in its `value`), plus "Other" when it has `other: true`. '
+      + 'A field without `options` is typed in: with a `default`, offer the `default` and "Other"; with no `default`, leave it out of the question tool and ask its `question` in chat, in the same reply as the other questions. '
+      + 'When a field offers only one answer (one option, or a default), add "Cancel" too; never pick that answer for the human. '
+      + 'On "Other", ask the field\'s `question` in chat and fill in what the human types, as typed; if your question tool adds its own free-text "Other", that is the "Other" choice, so never add a second. On "Cancel", stop. '
+      + 'A field with more choices than your question tool holds (4, counting "Other" and "Cancel"), or one with a label or description your question tool can\'t show word for word, goes in chat instead: list every choice, its label then its description, and let the human answer there. Never shorten, reword, reorder or drop a choice. '
+      + 'On a `capy setup` form each field also has `ask`, these rules already applied: ask it where `ask.in` says (`question_tool` or `chat`, and in chat when your question tool can\'t show it word for word) with exactly `ask.choices`, in order and word for word; a choice\'s `then` is "type_in_chat" for "Other" and "stop" for "Cancel"; `default: true` marks the default, which you may show as recommended but never pick.',
+    );
   });
 
   test('no older, different rule is left beside them', () => {
     for (const text of [ELICITATION_HELP, AGENTS_BLOCK]) {
       expect(text).not.toContain('the `default` and "Cancel"');
       expect(text).not.toContain('add one more choice, "Other"');
+      expect(text).not.toContain('a choice longer than your question tool holds');
       expect(text.split(ASK_RULES.typed).length).toBe(2);
     }
   });
@@ -65,15 +78,22 @@ describe('askOf', () => {
     ] });
   });
 
-  test('a lone option gets Cancel and is never the default', () => {
+  test('a lone option gets Cancel, after Other when there is one, and is never the default', () => {
     expect(askOf(choice(1)).choices).toEqual([{ label: 'L0', description: 'D0', value: 'v0' }, CANCEL_CHOICE]);
+    expect(askOf(choice(1, true)).choices).toEqual([{ label: 'L0', description: 'D0', value: 'v0' }, OTHER_CHOICE, CANCEL_CHOICE]);
   });
 
-  test('a typed field with a default is the default and Other; with none, chat', () => {
+  test('a typed field with a default is the default, Other and Cancel; with none, chat', () => {
     expect(askOf({ name: 'name', type: 'string', pattern: '.', default: 'web' })).toEqual({ in: 'question_tool', choices: [
-      { label: 'web', description: 'The suggested answer.', value: 'web', default: true }, OTHER_CHOICE,
+      { label: 'web', description: 'The suggested answer.', value: 'web', default: true }, OTHER_CHOICE, CANCEL_CHOICE,
     ] });
     expect(askOf({ name: 'code', type: 'string', pattern: '.' })).toEqual({ in: 'chat', choices: [] });
+  });
+
+  test('without Other and Cancel, every question-tool field still has two choices', () => {
+    for (const f of [choice(1), choice(1, true), choice(2), { name: 'n', type: 'string' as const, pattern: '.', default: 'x' }]) {
+      expect(askOf(f).choices.filter((c) => c.then !== 'type_in_chat').length).toBeGreaterThanOrEqual(2);
+    }
   });
 
   test('more than a question tool holds goes to chat with every choice', () => {
@@ -106,4 +126,12 @@ describe('every setup form carries its ask', () => {
       }
     });
   }
+});
+
+describe('the conversation path', () => {
+  test('a form asked in chat because Keep could not be used carries its ask too', () => {
+    const form = setupForm(SETUP_FORMS.folderShort!);
+    const r = withFormAsk({ code: ERROR_CODES.CONVERSATION_ASK_IN_CHAT, message: 'm', exitCode: 3, extra: { elicitation: { ...form, answer: { rerun: 'x' } } } });
+    expect(((r.extra?.elicitation) as { fields: ElicitationField[] }).fields.map((f) => f.ask)).toEqual(form.fields.map(askOf));
+  });
 });
