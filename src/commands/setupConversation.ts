@@ -431,6 +431,8 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
   const summary = {
     org: result.org ?? null, project: result.project ?? null, branch: result.branch ?? null, setup: result.setup ?? null,
     ...(result.discovery ? { discovery: result.discovery } : {}),
+    // CAP-952: the summary card's object, which Keep draws with its kit (sealed like every record; never in a URL).
+    ...(result.summary ? { setup_summary: result.summary } : {}),
   };
   const answered = (id: string): boolean => (GOALS.find((g) => g.id === id)?.fields ?? []).some((field) => Object.hasOwn(run.state.answers, field));
   const goals = run.state.goals.map((goal): Goal => {

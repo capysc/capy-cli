@@ -131,7 +131,7 @@ const scriptedSetup = (calls: FolderAnswers[]) => async (answers: FolderAnswers)
   calls.push(answers);
   if (answers.folder === undefined) return { kind: 'refusal', refusal: folderForm };
   if (answers.project === undefined) return { kind: 'refusal', refusal: projectForm };
-  return { kind: 'done', result: { ok: true, setup: 'complete', org: { id: ORG }, project: { id: 'prj_1', name: answers.name }, branch: { name: 'development' } } };
+  return { kind: 'done', result: { ok: true, setup: 'complete', org: { id: ORG }, project: { id: 'prj_1', name: answers.name }, branch: { name: 'development' }, summary: { project: answers.name, services: [] } } };
 };
 
 let now = Date.parse('2026-11-29T06:00:00Z');
@@ -286,7 +286,7 @@ describe('capy setup through the Keep conversation', () => {
     expect(calls.at(-1)).toMatchObject({ folder: 'api', project: 'new', name: 'billing' });
     const last = page.read().at(-1)!;
     expect(last.kind).toBe('end');
-    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' } } });
+    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' }, setup_summary: { project: 'billing', services: [] } } });
     expect(store.files.size).toBe(0);
     expect(service.flows.get(state.id)!.state).toBe('done');
     // Every goal has its outcome at the end: answered ones succeeded, one never asked (this form had no choice) skipped.
