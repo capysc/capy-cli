@@ -37,19 +37,20 @@ export type ConversationUnavailableReason = 'not_signed_in' | 'no_transport_reco
 
 const UNAVAILABLE_MESSAGES: Readonly<Record<ConversationUnavailableReason, string>> = {
   not_signed_in: 'Keep can\'t ask these questions yet: this machine is not signed in. Ask them in chat this time.', // COPY-FLAG
-  no_transport_record: 'Keep can\'t ask these questions: this machine\'s keys don\'t say which Transport they came from, so Keep can\'t prove it is talking to this machine. Ask them in chat. Pairing this machine again for keys records it for next time.', // COPY-FLAG
+  no_transport_record: 'Keep can\'t ask these questions: this machine\'s keys don\'t say which Transport they came from, so Keep can\'t prove it is talking to this machine. Ask them in chat.', // COPY-FLAG
   no_local_key: 'Keep can\'t ask these questions: this machine has no local key for this organization. Ask them in chat.', // COPY-FLAG
   refused: 'Keep could not open a conversation for these questions. Ask them in chat.', // COPY-FLAG
 };
 
 /**
- * `--conversation` was asked for but can't be held: the same question, to ask in chat, under a code that says why
+ * `--conversation` was asked for but can't be held: the same question, to ask in chat, under its own code (not
+ * CONVERSATION_UNAVAILABLE, which a wait uses for "try again") and the reason
  * (never the chat question passed off as if nothing happened).
  */
 function unavailable(question: Refusal, reason: ConversationUnavailableReason): ConversationOutcome {
   return refusal({
     ...question,
-    code: ERROR_CODES.CONVERSATION_UNAVAILABLE,
+    code: ERROR_CODES.CONVERSATION_ASK_IN_CHAT,
     message: `${UNAVAILABLE_MESSAGES[reason]} ${question.message}`,
     exitCode: 3,
     extra: { ...question.extra, conversation_unavailable: { reason, asked_as: question.code } },

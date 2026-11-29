@@ -1071,6 +1071,7 @@ export const ERROR_CODES = {
   CONVERSATION_NOTE_INVALID: 'CONVERSATION_NOTE_INVALID',
   CONVERSATION_LOCAL_KEY_MISSING: 'CONVERSATION_LOCAL_KEY_MISSING',
   CONVERSATION_UNAVAILABLE: 'CONVERSATION_UNAVAILABLE',
+  CONVERSATION_ASK_IN_CHAT: 'CONVERSATION_ASK_IN_CHAT',
   /** `capy projects rename`: the service renamed the project but this folder's keep.lock could not be rewritten. The refusal carries the renamed project. Exit 1. */
   KEEP_LOCK_UPDATE_FAILED: 'KEEP_LOCK_UPDATE_FAILED',
   /** A command that acts on "the active organization" has none (no keep.lock here) and the person belongs to several, with nobody to ask. Exit 3. */

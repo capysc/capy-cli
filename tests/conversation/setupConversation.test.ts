@@ -183,7 +183,7 @@ describe('capy setup through the Keep conversation', () => {
     const outcome = await openSetupConversation(folderForm, deps, {});
     if (outcome.kind !== 'refusal') throw new Error('expected a refusal');
     // The same question, to ask in chat, under a code that says why: never the chat form passed off silently.
-    expect(outcome.refusal.code).toBe('CONVERSATION_UNAVAILABLE');
+    expect(outcome.refusal.code).toBe('CONVERSATION_ASK_IN_CHAT');
     expect(outcome.refusal.exitCode).toBe(3);
     expect(outcome.refusal.message).toContain('which Transport');
     expect(outcome.refusal.extra).toMatchObject({ ...folderForm.extra, conversation_unavailable: { reason: 'no_transport_record', asked_as: folderForm.code } });
@@ -329,7 +329,7 @@ describe('capy setup through the Keep conversation', () => {
     expect(codeOf(await waitSetupConversation({ answers: {} }, deps))).toBe('CONVERSATION_NOT_OPENED');
     deps = { ...deps, engine: { ...deps.engine, api: { ...service.api, create: async (input) => ({ ...(await create(input)), endsAt: 'garbage' }) } } };
     const refused = await openSetupConversation(folderForm, deps, {});
-    expect(refused.kind === 'refusal' && refused.refusal.code).toBe('CONVERSATION_UNAVAILABLE');
+    expect(refused.kind === 'refusal' && refused.refusal.code).toBe('CONVERSATION_ASK_IN_CHAT');
     expect(refused.kind === 'refusal' && refused.refusal.extra?.conversation_unavailable).toEqual({ reason: 'refused', asked_as: folderForm.code });
     expect(store.files.size).toBe(0);
   });
