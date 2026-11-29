@@ -1178,7 +1178,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     fakeWorld();
     const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
     const action = out.json!.git as { pull_request: { title: string; body: string } | null; instructions: string };
-    expect(action.pull_request).toEqual({ title: SETUP_COPY.github.prTitle, body: SETUP_COPY.github.prBody(['keep.lock', '.gitignore']) });
+    expect(action.pull_request).toEqual({ title: SETUP_COPY.github.prTitle, body: SETUP_COPY.github.prBody('keep.lock', '.gitignore') });
     expect(action.instructions).toBe(SETUP_COPY.github.agent.instructions);
     expect(gitCommits()).toBe('');
   });

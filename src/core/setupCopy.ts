@@ -137,7 +137,7 @@ export const SETUP_COPY = {
     signInNotFinished: 'The GitHub CLI is not signed in to GitHub, so no pull request was opened.',
     prInvalid: '--pr takes yes or no.',
     prTitle: 'Set up Capy for this project',
-    prBody: (paths: readonly string[]): string =>
+    prBody: (...paths: readonly string[]): string =>
       `Shares this folder's Capy setup through Git.\n\n${paths.map((p) => `- \`${p}\``).join('\n')}\n\nkeep.lock names the Capy project and branch this code reads its secrets from, so every copy of the code points to the same project. It holds names and versions only, never a secret value.`,
     opened: (url: string): string => `Opened a pull request with keep.lock: ${url}`,
     notOpened: {
@@ -148,7 +148,7 @@ export const SETUP_COPY = {
       failed: (reason: string): string => `keep.lock is committed in this folder, but the pull request could not be opened: ${reason}`,
       alreadyOnBase: (base: string): string => `keep.lock is committed in this folder. No pull request was needed: ${base} already has the same keep.lock.`,
       next: 'Push the commit "Set up Capy for this project" and open a pull request, so teammates\' copies get keep.lock.',
-      nextSignIn: 'Sign in with gh auth login, then push the commit "Set up Capy for this project" and open a pull request, or run capy again in a terminal.',
+      nextSignIn: 'Sign in with gh auth login, then push the commit "Set up Capy for this project" and open a pull request.',
       nextGhMissing: 'Install the GitHub CLI (gh) and sign in with gh auth login, or push the commit "Set up Capy for this project" and open a pull request yourself.',
     },
     /**
@@ -156,7 +156,7 @@ export const SETUP_COPY = {
      * commits them and opens the pull request with its own Git and GitHub access. Capy runs no git or gh there.
      */
     agent: {
-      instructions: 'Capy wrote these files and committed nothing. With your own Git access, commit exactly `files` in `folder` with `commit_message` on the current branch, and open `pull_request` on `base` (the repository\'s default branch when `base` is null) with your own GitHub access: when the current branch is `base`, push that commit as `branch`; otherwise make `branch` from `base` with the same change, so the pull request holds only these files. Then show the human the pull request link. Never change Git settings: if Git has no name or email, ask the human to set theirs. Without Git tools, run `commands` in `folder`.',
+      instructions: 'Capy wrote these files and committed nothing. With your own Git access, commit exactly `files` in `folder` with `commit_message` on the current branch, and open `pull_request` on `base` (the repository\'s default branch when `base` is null) with your own access to the Git host: when the parent of the new commit is the head of `base` on origin, push that commit as `branch`; otherwise make `branch` from `base` on origin with the same change (keep.lock, and Capy\'s .gitignore lines), so the pull request holds only these files. Then show the human the pull request link. Never change Git settings: if Git has no name or email, ask the human to set theirs. Without Git tools, run `commands` in `folder`.',
       instructionsNoPr: 'Capy wrote these files and committed nothing. With your own Git access, commit exactly `files` in `folder` with `commit_message` on the current branch. No pull request is opened. Never change Git settings: if Git has no name or email, ask the human to set theirs. Without Git tools, run `commands` in `folder`.',
     },
   },

@@ -156,7 +156,6 @@ export interface SetupDeps {
   readonly envNames?: () => readonly string[];
   /** Writes the full summary file (`.capy/summary.md`) and returns its absolute path, or null when it couldn't. */
   readonly writeSummary?: (summary: SetupSummary) => string | null;
-  /** CAP-954: a shared setup's pull request, the step after the folder (absent: no such step, as in older tests). */
 }
 
 export type SetupOutcome =

@@ -117,7 +117,7 @@ capy deploy                       # ship to prod
 On first setup, choose the folder containing your app. From an agent, use its project folder or pass `capy --folder <path>`.
 
 - **Set up this folder only** *(default)*. When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.
-- **Share the setup with your team**. Capy commits `keep.lock` (and, on GitHub, opens a pull request with it) so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).
+- **Share the setup with your team**. `keep.lock` is committed to Git (and, on GitHub, opened as a pull request) so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).
 
 ## Demo
 

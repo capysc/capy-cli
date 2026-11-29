@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addedIgnoreLines, agentGitAction, ignoreForBase, openSetupPullRequest, originDefaultBranch } from '../../src/git/setupPullRequest';
@@ -125,6 +125,17 @@ describe('agent mode: the git action the agent carries out itself', () => {
     expect(action.pull_request?.title).toBe('Set up Capy for this project');
     expect(action.commands).toEqual(['git add -- keep.lock .gitignore', 'git commit --only -m "Set up Capy for this project" -- keep.lock .gitignore']);
     expect(git(dir, 'rev-parse', 'HEAD')).toBe(before);
+  });
+
+  test('in a subfolder: files and commands stay folder-relative, the pull request body names repository paths', () => {
+    const { dir } = repo();
+    const sub = join(dir, 'app');
+    mkdirSync(sub);
+    const action = agentGitAction(sub, { files: ['keep.lock'] }, { branchName: () => 'b' });
+    expect(action.files).toEqual(['keep.lock']);
+    expect(action.commands[0]).toBe('git add -- keep.lock');
+    expect(action.pull_request?.body).toContain('`app/keep.lock`');
+    expect(action.base).toBeNull();
   });
 
   test('--pr no, or no origin: a commit only', () => {

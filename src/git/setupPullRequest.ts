@@ -121,7 +121,7 @@ async function pushSetupCommit(folder: string, rev: string, repo: RepoRef, base:
   const branch = deps.branchName();
   if (!(deps.push ?? gitPush)(folder, rev, branch)) return undefined;
   const copy = SETUP_COPY.github;
-  const pull = await github.createPull(repo, { title: copy.prTitle, body: copy.prBody(files), head: branch, base });
+  const pull = await github.createPull(repo, { title: copy.prTitle, body: copy.prBody(...files), head: branch, base });
   return pull.ok ? { kind: 'opened', url: pull.value.url, base, files } : undefined;
 }
 
@@ -152,7 +152,7 @@ export async function openSetupPullRequest(folder: string, rev = 'HEAD', deps: S
     if (files.length === 0) return { kind: 'already-on-base', base: base.base };
     const copy = SETUP_COPY.github;
     const pr = await openFilesPullRequest(
-      { repo, base: base.base, files, commitMessage: copy.prTitle, title: copy.prTitle, body: copy.prBody(files.map((f) => f.path)) },
+      { repo, base: base.base, files, commitMessage: copy.prTitle, title: copy.prTitle, body: copy.prBody(...files.map((f) => f.path)) },
       { github, branchName: deps.branchName },
     );
     return pr.ok
@@ -241,7 +241,7 @@ export function agentGitAction(
     commit_message: SETUP_COPY.commitFailed.commitMessage,
     branch: deps.branchName(),
     base: originDefaultBranch(folder),
-    pull_request: withPr ? { title: SETUP_COPY.github.prTitle, body: SETUP_COPY.github.prBody(input.files) } : null,
+    pull_request: withPr ? { title: SETUP_COPY.github.prTitle, body: SETUP_COPY.github.prBody(...input.files.map((f) => repoRelPath(folder, f))) } : null,
     instructions: withPr ? copy.instructions : copy.instructionsNoPr,
     commands: setupCommitCommands(input.files),
   };
