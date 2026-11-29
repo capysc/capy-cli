@@ -18,6 +18,7 @@
  * Every refusal is coded and every decision keys on a code, a status or a typed field, never on message text. JSON goes
  * to stdout and prose to stderr. No value from the `.env` is ever written to either: names and counts only.
  */
+import { GITIGNORE_NOT_COMMITTED, type InitialKeepCommit } from '../git/setupKeep';
 import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { basename, dirname } from 'path';
@@ -84,7 +85,7 @@ export interface AgentSetupDeps {
   /** Sets keep.lock's Git tracking before the first write: `share` commits it, otherwise it stays in this folder only. */
   readonly configureFolder: (share: boolean) => void;
   /** Commits keep.lock, once the setup is done, when the folder shares it through Git (as the terminal does). */
-  readonly commitSharedSetup: () => void;
+  readonly commitSharedSetup: () => InitialKeepCommit | void;
   readonly installGitHooks: () => void;
 }
 
@@ -679,8 +680,10 @@ function committed(deps: AgentSetupDeps, outcome: AgentOutcome, share: boolean, 
   const withSharing: AgentOutcome = { kind: 'done', result: { ...outcome.result, shared_through_git: share } };
   if (!share || dryRun) return withSharing;
   try {
-    deps.commitSharedSetup();
-    return withSharing;
+    const commit = deps.commitSharedSetup();
+    if (commit?.gitignore !== 'left' || withSharing.kind !== 'done') return withSharing;
+    // CAP-948: the .gitignore had changes Capy did not make, so it stayed out of the commit: say so, with the next step.
+    return { kind: 'done', result: { ...withSharing.result, warnings: [...((withSharing.result.warnings as readonly unknown[] | undefined) ?? []), GITIGNORE_NOT_COMMITTED] } };
   } catch (error) {
     return refusalOutcome({ ...refusalFor(error), extra: { org: outcome.result.org, project: outcome.result.project, branch: outcome.result.branch } });
   }
