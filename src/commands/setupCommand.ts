@@ -444,14 +444,17 @@ async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps
   // Keep could not be used this time: the next run tries Keep again (run 19).
   const keep = opened.kind === 'refusal' && (!opened.refusal.code.startsWith('CONVERSATION_') || opened.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT);
   return opened.kind === 'refusal' && keep
-    ? { kind: 'refusal', refusal: withConversationFlag(opened.refusal, binName(options.devMode === true)) } : opened;
+    ? { kind: 'refusal', refusal: withConversationFlag(opened.refusal, binName(options.devMode === true), options.intent) } : opened;
 }
 
 /** Every `capy setup` command a refusal hands back, with `--conversation` kept. */
-export function withConversationFlag(r: Refusal, bin: string): Refusal {
+export function withConversationFlag(r: Refusal, bin: string, intent?: { readonly title?: string; readonly description?: string }): Refusal {
   const prefix = `${bin} setup`;
+  // The agent's title and description ride along, so the conversation a later run opens is described too.
+  const described = (command: string): string => `${command}${intent?.title !== undefined && !/ --title /.test(command) ? ` --title ${shellWord(intent.title)}` : ''}${
+    intent?.description !== undefined && !/ --description /.test(command) ? ` --description ${shellWord(intent.description)}` : ''}`;
   const add = (command: unknown): unknown => (typeof command === 'string' && (command === prefix || command.startsWith(`${prefix} `))
-    && !/ --conversation( |$)/.test(command) ? `${prefix} --conversation${command.slice(prefix.length)}` : command);
+    && !/ --conversation( |$)/.test(command) ? described(`${prefix} --conversation${command.slice(prefix.length)}`) : command);
   const extra = r.extra;
   if (!extra) return r;
   const elicitation = extra.elicitation;

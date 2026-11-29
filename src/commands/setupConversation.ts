@@ -116,7 +116,9 @@ const goalOf = (field: string): string => GOALS.find((goal) => goal.fields.inclu
 const initialGoals = (typed: Readonly<Record<string, string>> = {}, first?: string): readonly Goal[] => {
   const firstIndex = first === undefined ? -1 : GOALS.findIndex((goal) => goal.id === first);
   return GOALS.map((goal, index) => {
-    const done = goal.id === 'pair' || (index < firstIndex && goal.fields.length > 0) || (goal.id !== first && goal.fields.length > 0 && goal.fields.every((field) => Object.hasOwn(typed, field)));
+    // Set up and Summary are work, not answers: a typed `--encrypt-env` never shows the folder as set up before it is.
+    const answerable = goal.fields.length > 0 && goal.id !== 'apply' && goal.id !== 'summary';
+    const done = goal.id === 'pair' || (index < firstIndex && answerable) || (goal.id !== first && answerable && goal.fields.every((field) => Object.hasOwn(typed, field)));
     return { id: goal.id, name: goal.name, status: done ? 'succeeded' : 'pending' };
   });
 };
@@ -137,6 +139,9 @@ export function conversationQuestion(r: Refusal): ElicitationForm | null {
 const refusal = (r: Refusal): ConversationOutcome => ({ kind: 'refusal', refusal: r });
 const shellQuote = (value: string): string => (/^[\w./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
 /** The wait names the folder too, so it finds the conversation from wherever the agent runs it (run 19). */
+/** Starting again in Keep: `--conversation`, with the agent's title and description kept so the new one is described too. */
+export const restartCommand = (bin: string, about?: ConversationAbout): string => `${bin} setup --conversation${
+  about?.title !== undefined ? ` --title ${shellQuote(about.title)}` : ''}${about?.description !== undefined ? ` --description ${shellQuote(about.description)}` : ''} --json`;
 const waitCommand = (bin: string, id: string, folder: string): string => `${bin} setup --wait --folder ${shellQuote(folder)} --flow ${id} --json`;
 
 /** The answers the conversation holds, as flags, with this run's typed ones winning. */
@@ -213,7 +218,7 @@ function pick(deps: ConversationSetupDeps, userId: string, flow: string | undefi
   const bin = binName(deps.devMode === true);
   if (flow !== undefined) {
     const state = deps.engine.store.load(userId, flow);
-    if (state === null) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation ${flow} on this machine. Run \`${bin} setup --json\` to start again.`, exitCode: 1, extra: { next_command: `${bin} setup --json` } }; // COPY-FLAG
+    if (state === null) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation ${flow} on this machine. Run \`${restartCommand(bin)}\` to start again.`, exitCode: 1, extra: { next_command: restartCommand(bin) } }; // COPY-FLAG
     // Setup runs in the folder it was opened in, never in another one the wait happens to run from.
     if (state.folder !== deps.folder) {
       return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `This conversation sets up another folder. Run the wait from ${state.folder}.`, exitCode: 1, extra: { flow_id: flow, folder: state.folder, next_command: waitCommand(bin, flow, state.folder) } }; // COPY-FLAG
@@ -222,7 +227,7 @@ function pick(deps: ConversationSetupDeps, userId: string, flow: string | undefi
   }
   const here = deps.engine.store.list(userId).filter((state) => state.folder === deps.folder);
   if (here.length === 1) return here[0]!;
-  if (here.length === 0) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation for this folder. Run \`${bin} setup --json\` to start again.`, exitCode: 1, extra: { next_command: `${bin} setup --json` } }; // COPY-FLAG
+  if (here.length === 0) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation for this folder. Run \`${restartCommand(bin)}\` to start again.`, exitCode: 1, extra: { next_command: restartCommand(bin) } }; // COPY-FLAG
   return {
     code: ERROR_CODES.CONVERSATION_CHOICE_REQUIRED,
     message: 'More than one conversation is open for this folder. Run the wait again with `--flow <id>`, naming one.', // COPY-FLAG
@@ -232,8 +237,8 @@ function pick(deps: ConversationSetupDeps, userId: string, flow: string | undefi
 }
 
 /** A stop as the refusal the agent gets, each with its next step. */
-function stopRefusal(stop: ConversationStop, bin: string, id: string, folder: string): Refusal {
-  const again = `${bin} setup --json`;
+function stopRefusal(stop: ConversationStop, bin: string, id: string, folder: string, about?: ConversationAbout): Refusal {
+  const again = restartCommand(bin, about);
   const messages: Readonly<Record<string, string>> = {
     CONVERSATION_CANCELLED: 'The human cancelled setup in Keep, so nothing more was answered. Ask them before you start again.', // COPY-FLAG
     CONVERSATION_EXPIRED: 'The conversation ran out of time, so nothing more was answered. Run setup again to start a new one.', // COPY-FLAG
@@ -323,10 +328,10 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
   const waitSeconds = Math.max(1, Math.min(MAX_WAIT_SECONDS, Math.floor(options.waitSeconds ?? DEFAULT_WAIT_SECONDS)));
   const deadline = now() + waitSeconds * 1000;
   const stopped = (error: unknown): ConversationOutcome => {
-    if (error instanceof ConversationStop) return refusal(stopRefusal(error, bin, id, picked.folder));
+    if (error instanceof ConversationStop) return refusal(stopRefusal(error, bin, id, picked.folder, picked.about));
     // A lost connection: the conversation is still open, so the next step is the same wait.
     const code = (error as { code?: unknown } | null)?.code;
-    if (code === ERROR_CODES.NETWORK_ERROR) return refusal(stopRefusal(new ConversationStop(ERROR_CODES.NETWORK_ERROR, false), bin, id, picked.folder));
+    if (code === ERROR_CODES.NETWORK_ERROR) return refusal(stopRefusal(new ConversationStop(ERROR_CODES.NETWORK_ERROR, false), bin, id, picked.folder, picked.about));
     throw error;
   };
   let run: ConversationRun;
@@ -358,7 +363,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     if (!run.helloDone) {
       const event = await run.next(deadline);
       if (event.kind === 'timeout') return waiting({ opened: false, ...(note !== undefined ? { note_sent: false } : {}) });
-      if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder));
+      if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about));
       continue;
     }
     if (note !== undefined && noteSent === undefined) {
@@ -399,7 +404,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     }
     const event = await run.next(deadline);
     if (event.kind === 'timeout') return waiting({ step: goal, ...echo });
-    if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder));
+    if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about));
     if (event.kind !== 'answer') continue;
     let values: Readonly<Record<string, string>>;
     try {
