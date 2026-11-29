@@ -17,6 +17,7 @@ const INPUT: PullRequestStepInput = {
   againWithoutPr: 'capy setup --pr no --json',
 };
 
+const SAVED = { created: true, project: { id: 'p_1', name: 'web' }, warnings: [{ code: 'ENV_IN_GIT_HISTORY' }] };
 const SIGN_IN = { code: 'ABCD-1234', url: 'https://github.com/login/device', expiresAt: '2026-11-29T23:30:00.000Z' };
 const OPENED: SetupPullRequest = { kind: 'opened', url: 'https://github.com/acme/web/pull/7', base: 'main', files: ['keep.lock', '.gitignore'] };
 
@@ -32,13 +33,13 @@ interface Stand {
 function stand(over: Stand) {
   const calls: string[] = [];
   const deps: PullRequestStepDeps = {
-    pending: () => over.pending ?? true,
+    pending: () => (over.pending === false ? undefined : { commit: 'abc1234', result: SAVED }),
     clear: () => { calls.push('clear'); },
     state: () => over.state ?? 'signed-out',
     running: () => (over.running === true ? SIGN_IN : undefined),
     start: async () => { calls.push('start'); return over.start === false ? undefined : SIGN_IN; },
     wait: async () => { calls.push('wait'); return over.wait ?? 'signed-in'; },
-    open: async () => { calls.push('open'); return over.open ?? OPENED; },
+    open: async (commit) => { calls.push(`open ${commit}`); return over.open ?? OPENED; },
   };
   return { deps, calls };
 }
@@ -52,8 +53,8 @@ describe('the pull request step', () => {
   test('signed in: the pull request opens and the marker goes', async () => {
     const { deps, calls } = stand({ state: 'signed-in' });
     const step = await pullRequestStep(INPUT, deps);
-    expect(step).toEqual({ kind: 'done', fields: { pull_request: { url: OPENED.kind === 'opened' ? OPENED.url : '', base: 'main', files: ['keep.lock', '.gitignore'] } }, warnings: [] });
-    expect(calls).toEqual(['open', 'clear']);
+    expect(step).toEqual({ kind: 'done', fields: { pull_request: { url: OPENED.kind === 'opened' ? OPENED.url : '', base: 'main', files: ['keep.lock', '.gitignore'] } }, warnings: [], saved: SAVED });
+    expect(calls).toEqual(['open abc1234', 'clear']);
   });
 
   test('signed out, no answer yet: the terminal\'s question, word for word, and nothing started', async () => {
@@ -82,6 +83,7 @@ describe('the pull request step', () => {
       kind: 'done',
       fields: { pull_request: null },
       warnings: [{ code: 'PULL_REQUEST_NOT_OPENED', message: SETUP_COPY.github.notOpened.declined, next: SETUP_COPY.github.notOpened.next }],
+      saved: SAVED,
     });
     expect(calls).toEqual(['clear']);
   });
@@ -99,7 +101,7 @@ describe('the pull request step', () => {
   test('the wait: signed in opens the pull request; still waiting hands back the same code', async () => {
     const done = stand({ running: true, wait: 'signed-in' });
     expect((await pullRequestStep({ ...INPUT, prAnswer: 'yes' }, done.deps)).kind).toBe('done');
-    expect(done.calls).toEqual(['wait', 'open', 'clear']);
+    expect(done.calls).toEqual(['wait', 'open abc1234', 'clear']);
 
     const waiting = stand({ running: true, wait: 'waiting' });
     const step = await pullRequestStep({ ...INPUT, prAnswer: 'yes' }, waiting.deps);
@@ -118,6 +120,13 @@ describe('the pull request step', () => {
     expect(missing).toMatchObject({ kind: 'done', warnings: [{ code: 'PULL_REQUEST_NOT_OPENED', message: SETUP_COPY.github.notOpened.ghMissing, next: SETUP_COPY.github.notOpened.nextGhMissing }] });
     const elsewhere = await pullRequestStep(INPUT, stand({ state: 'not-github' }).deps);
     expect(elsewhere).toMatchObject({ kind: 'done', warnings: [{ message: SETUP_COPY.github.notOpened.notGithub }] });
+  });
+
+  test('an answer other than yes or no is refused, and the marker stays', async () => {
+    const { deps, calls } = stand({});
+    const step = await pullRequestStep({ ...INPUT, prAnswer: 'maybe' }, deps);
+    expect(step.kind === 'refusal' && step.refusal.code).toBe(ERROR_CODES.SETUP_PR_INVALID);
+    expect(calls).toEqual([]);
   });
 
   test('a pull request that fails never fails the setup', async () => {
@@ -151,6 +160,18 @@ describe('capy setup runs the step after the folder, before the agent instructio
     const outcome = await setupOutcome(options, deps);
     expect(outcome.kind === 'refusal' && outcome.refusal.code).toBe(ERROR_CODES.GITHUB_SIGN_IN_REQUIRED);
     expect(calls).toEqual(['pr - capy setup --folder web --pr <pr> --json']);
+  });
+
+  test('a rerun of an already set up folder reports the setup the marker kept, with its warnings', async () => {
+    const pr = { url: 'https://github.com/acme/web/pull/7', base: 'main', files: ['keep.lock'] };
+    const saved = { ...CREATED, warnings: [{ code: 'ENV_IN_GIT_HISTORY' }], pull_request_pending: true };
+    const { deps } = setupDeps({ kind: 'done', fields: { pull_request: pr }, warnings: [], saved });
+    const outcome = await setupOutcome({ answers: { prAnswer: 'yes' } }, { ...deps, folder: async () => ({ kind: 'sync' }) });
+    expect(outcome.kind).toBe('done');
+    if (outcome.kind !== 'done') return;
+    expect(outcome.result).toMatchObject({ created: true, project: { id: 'p_1' }, pull_request: pr, warnings: [{ code: 'ENV_IN_GIT_HISTORY' }] });
+    expect(outcome.result.already_set_up).toBeUndefined();
+    expect(outcome.result.pull_request_pending).toBeUndefined();
   });
 
   test('the finished setup carries pull_request, and the agent instructions follow', async () => {

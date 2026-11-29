@@ -82,6 +82,32 @@ export const GITIGNORE_NOT_COMMITTED = {
   next: 'Check the .gitignore in this folder, then commit it.', // COPY-FLAG
 } as const;
 
+/**
+ * A shared setup whose commit Git refused (no identity, a hook, a lock): the project is set up, so setup finishes with
+ * this warning and the exact commands, and opens no pull request (benchmark run 2, 2026-11-29).
+ */
+export const SETUP_COMMIT_FAILED = {
+  code: 'SETUP_COMMIT_FAILED',
+  message: (reason: string): string => `The project is set up, but Git could not commit keep.lock${reason === '' ? '' : ` (${reason})`}, so no pull request was opened.`, // COPY-FLAG
+  next: (paths: readonly string[]): string => `In the project folder, run git add -- ${paths.join(' ')} and git commit --only -m "Set up Capy for this project" -- ${paths.join(' ')}, then push the commit and open a pull request so teammates get keep.lock.`, // COPY-FLAG
+} as const;
+
+/** Git's own reason, from the failed command's stderr: its first `fatal:` or `error:` line, else its first line. */
+export function gitReasonOf(error: unknown): string {
+  const stderr = (error as { stderr?: Buffer | string } | undefined)?.stderr;
+  const text = (Buffer.isBuffer(stderr) ? stderr.toString('utf8') : typeof stderr === 'string' ? stderr : '').trim();
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  const line = lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? '';
+  return line.replace(/^(fatal|error):\s*/, '').slice(0, 200);
+}
+
+/** The setup commit failed: the warning (code, message, next), with the paths Capy tried to commit. */
+export function setupCommitWarning(error: unknown): { readonly code: string; readonly message: string; readonly next: string } {
+  const details = error instanceof CapyError ? (error.details as { paths?: readonly string[]; reason?: string } | undefined) : undefined;
+  const paths = details?.paths ?? ['keep.lock'];
+  return { code: SETUP_COMMIT_FAILED.code, message: SETUP_COMMIT_FAILED.message(details?.reason ?? ''), next: SETUP_COMMIT_FAILED.next(paths) };
+}
+
 export interface InitialKeepCommit {
   /** Whether the .gitignore went into the same commit, had nothing to commit, or was left out (see GITIGNORE_NOT_COMMITTED). */
   readonly gitignore: 'committed' | 'none' | 'left';
@@ -99,7 +125,8 @@ export function commitInitialKeep(folder: string): InitialKeepCommit {
     execFileSync('git', ['add', '--', ...paths], { cwd: folder, stdio: 'pipe' });
     execFileSync('git', ['commit', '--only', '-m', 'Set up Capy for this project', '--', ...paths], { cwd: folder, stdio: 'pipe' });
   } catch (error) {
-    throw new CapyError('The project is set up locally, but Git could not commit keep.lock. In the project folder, run git add -- keep.lock and git commit --only -m "Set up Capy" -- keep.lock.', ERROR_CODES.SERVICE_ERROR, { cause: error });
+    const reason = gitReasonOf(error);
+    throw new CapyError(SETUP_COMMIT_FAILED.message(reason), SETUP_COMMIT_FAILED.code, { cause: error, paths, reason });
   }
   return { gitignore: changes === 'changed-by-capy' ? 'committed' : changes === 'none' ? 'none' : 'left' };
 }

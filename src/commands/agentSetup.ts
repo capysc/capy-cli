@@ -18,7 +18,8 @@
  * Every refusal is coded and every decision keys on a code, a status or a typed field, never on message text. JSON goes
  * to stdout and prose to stderr. No value from the `.env` is ever written to either: names and counts only.
  */
-import { GITIGNORE_NOT_COMMITTED, type InitialKeepCommit } from '../git/setupKeep';
+import { GITIGNORE_NOT_COMMITTED, SETUP_COMMIT_FAILED, setupCommitWarning, type InitialKeepCommit } from '../git/setupKeep';
+import { pullRequestReport } from '../git/setupPullRequest';
 import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { basename, dirname } from 'path';
@@ -86,8 +87,8 @@ export interface AgentSetupDeps {
   readonly configureFolder: (share: boolean) => void;
   /** Commits keep.lock, once the setup is done, when the folder shares it through Git (as the terminal does). */
   readonly commitSharedSetup: () => InitialKeepCommit | void;
-  /** CAP-954: after that commit, notes that its pull request is still to open (`capy setup`'s next step). */
-  readonly markPullRequestPending?: () => void;
+  /** CAP-954: after that commit, notes the commit and the setup's result: its pull request is `capy setup`'s next step. */
+  readonly markPullRequestPending?: (result: Readonly<Record<string, unknown>>) => void;
   readonly installGitHooks: () => void;
 }
 
@@ -677,19 +678,43 @@ function skippedOutcome(ctx: RunContext): AgentOutcome {
  * A finished setup that shares keep.lock through Git commits it, as the terminal does; a dry run commits nothing.
  * Every finished setup says which it is (`shared_through_git`).
  */
-function committed(deps: AgentSetupDeps, outcome: AgentOutcome, share: boolean, dryRun: boolean): AgentOutcome {
+function committed(deps: AgentSetupDeps, outcome: AgentOutcome, share: boolean, dryRun: boolean, prAnswer?: string): AgentOutcome {
   if (outcome.kind !== 'done') return outcome;
   const withSharing: AgentOutcome = { kind: 'done', result: { ...outcome.result, shared_through_git: share } };
   if (!share || dryRun) return withSharing;
   try {
     const commit = deps.commitSharedSetup();
-    deps.markPullRequestPending?.();
-    if (commit?.gitignore !== 'left' || withSharing.kind !== 'done') return withSharing;
+    const prior = (withSharing.result.warnings as readonly unknown[] | undefined) ?? [];
     // CAP-948: the .gitignore had changes Capy did not make, so it stayed out of the commit: say so, with the next step.
-    return { kind: 'done', result: { ...withSharing.result, warnings: [...((withSharing.result.warnings as readonly unknown[] | undefined) ?? []), GITIGNORE_NOT_COMMITTED] } };
+    const ignored = commit?.gitignore === 'left' ? [GITIGNORE_NOT_COMMITTED] : [];
+    // CAP-954: "Commit without a pull request" ends here; otherwise the pull request is `capy setup`'s next step.
+    const declined = prAnswer === 'no' ? [pullRequestReport({ kind: 'declined' }).warning] : [];
+    const warnings = [...prior, ...ignored, ...declined];
+    return {
+      kind: 'done',
+      result: { ...withSharing.result, ...(warnings.length === 0 ? {} : { warnings }), ...(prAnswer === 'no' ? { pull_request: null } : { [PR_PENDING]: true }) },
+    };
   } catch (error) {
+    // The project is set up already: a commit Git refused is a warning with the commands to run, never a stop. No PR.
+    if (error instanceof CapyError && error.code === SETUP_COMMIT_FAILED.code) {
+      const prior = (withSharing.result.warnings as readonly unknown[] | undefined) ?? [];
+      return { kind: 'done', result: { ...withSharing.result, committed: false, pull_request: null, warnings: [...prior, setupCommitWarning(error)] } };
+    }
     return refusalOutcome({ ...refusalFor(error), extra: { org: outcome.result.org, project: outcome.result.project, branch: outcome.result.branch } });
   }
+}
+
+/** Marks a result whose shared setup still has its pull request to open; `markedForPullRequest` turns it into the marker. */
+const PR_PENDING = 'pull_request_pending';
+
+/**
+ * CAP-954: once the result is whole (the Set up step and the warnings added), a setup whose pull request is still to
+ * open writes the marker with that result, so `capy setup` opens it next and still reports this setup.
+ */
+function markedForPullRequest(deps: AgentSetupDeps, outcome: AgentOutcome): AgentOutcome {
+  if (outcome.kind !== 'done' || outcome.result[PR_PENDING] !== true) return outcome;
+  deps.markPullRequestPending?.(outcome.result);
+  return outcome;
 }
 
 /** The one refusal that hands every unanswered question to the agent. Exit 3. */
@@ -742,7 +767,7 @@ async function withOrg(deps: AgentSetupDeps, setup: SetupOptions, env: EnvFacts,
   const gated = setUpStep(deps, setup, ctx, projects);
   if (gated.kind === 'stop') return gated.outcome;
   const outcome = await act(deps, gated.setup, { ...ctx, encryptConsented: true }, projects, gated.choice === 'import' ? 'existing' : 'new');
-  return withEnvHistoryWarning(withSetUp(committed(deps, outcome, sharing.share, dryRun), gated.choice, gated.setup), env);
+  return markedForPullRequest(deps, withEnvHistoryWarning(withSetUp(committed(deps, outcome, sharing.share, dryRun, setup.prAnswer), gated.choice, gated.setup), env));
 }
 
 type SetUpGate =
@@ -969,6 +994,6 @@ async function resumeSetup(deps: AgentSetupDeps, setup: SetupOptions, pending: P
 
   const project: ProjectInitResult = { org_id: org.id, project_id: pending.project_id, project_name: projectName, created: false };
   if (ctx.dryRun) return dryRunOutcome(ctx, { id: pending.project_id, name: projectName }, branchJson(plan.branch, plan.isProtected), envUnpushed ? env.value.variables : 0);
-  const finished = withEnvHistoryWarning(committed(deps, await finishSetup(deps, ctx, project, plan, branchMissing), share, ctx.dryRun), env.value);
-  return finished.kind === 'done' ? { kind: 'done', result: { ...finished.result, created: false, resumed: true } } : finished;
+  const finished = withEnvHistoryWarning(committed(deps, await finishSetup(deps, ctx, project, plan, branchMissing), share, ctx.dryRun, setup.prAnswer), env.value);
+  return markedForPullRequest(deps, finished.kind === 'done' ? { kind: 'done', result: { ...finished.result, created: false, resumed: true } } : finished);
 }

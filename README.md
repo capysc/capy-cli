@@ -117,7 +117,7 @@ capy deploy                       # ship to prod
 On first setup, choose the folder containing your app. From an agent, use its project folder or pass `capy --folder <path>`.
 
 - **Set up this folder only** *(default)*. When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.
-- **Share the setup through Git**. Capy commits `keep.lock` so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).
+- **Share the setup with your team**. Capy commits `keep.lock` (and, on GitHub, opens a pull request with it) so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).
 
 ## Demo
 
@@ -308,7 +308,7 @@ Capy tracks versions on the service in both setup modes. A folder-only setup kee
 
 A **Capy branch** is to your secrets what a git branch is to your code: a parallel state with its own values and its own access list. Switching branches changes which values `capy run` injects. As an example setup, you might keep a `development` branch open to every user while gating a `production` branch to only admins.
 
-With **Share the setup through Git**, the committed `keep.lock` pins the project and secret versions for that copy of the code. Branch names are yours to choose, just like in git: a common pattern is sharing one shared dev branch across feature work and pinning `release-*` git branches to a separate staging or production branch.
+With **Share the setup with your team**, the committed `keep.lock` pins the project and secret versions for that copy of the code. Branch names are yours to choose, just like in git: a common pattern is sharing one shared dev branch across feature work and pinning `release-*` git branches to a separate staging or production branch.
 
 For the full state model and protected-branch role enforcement, see [docs.capy.sc/using/branches/overview](https://docs.capy.sc/using/branches/overview).
 

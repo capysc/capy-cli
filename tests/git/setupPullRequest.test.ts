@@ -61,7 +61,7 @@ describe('the setup pull request', () => {
     const { dir, parent } = repo();
     const { api, calls } = fakeGithub(parent, {});
     const pushed: string[] = [];
-    const pr = await openSetupPullRequest(dir, { github: () => api, branchName: () => 'capy/setup-x', push: (_f, b) => { pushed.push(b); return true; } });
+    const pr = await openSetupPullRequest(dir, 'HEAD', { github: () => api, branchName: () => 'capy/setup-x', push: (_f, _r, b) => { pushed.push(b); return true; } });
     expect(pr).toEqual({ kind: 'opened', url: 'https://github.com/acme/web/pull/7', base: 'main', files: ['.gitignore', 'keep.lock'] });
     expect(pushed).toEqual(['capy/setup-x']);
     expect(calls).toEqual(['pull capy/setup-x->main Set up Capy for this project']);
@@ -71,7 +71,7 @@ describe('the setup pull request', () => {
     const { dir } = repo();
     const { api, calls } = fakeGithub('someone-elses-commit', { '.gitignore': 'node_modules\ndist\n' });
     const pushed: string[] = [];
-    const pr = await openSetupPullRequest(dir, { github: () => api, branchName: () => 'capy/setup-y', push: (_f, b) => { pushed.push(b); return true; } });
+    const pr = await openSetupPullRequest(dir, 'HEAD', { github: () => api, branchName: () => 'capy/setup-y', push: (_f, _r, b) => { pushed.push(b); return true; } });
     expect(pr.kind).toBe('opened');
     expect(pushed).toEqual([]);
     expect(calls).toContain('ref capy/setup-y');
@@ -82,7 +82,7 @@ describe('the setup pull request', () => {
   test('a failed push falls back to the API', async () => {
     const { dir, parent } = repo();
     const { api, calls } = fakeGithub(parent, {});
-    const pr = await openSetupPullRequest(dir, { github: () => api, branchName: () => 'capy/setup-z', push: () => false });
+    const pr = await openSetupPullRequest(dir, 'HEAD', { github: () => api, branchName: () => 'capy/setup-z', push: () => false });
     expect(pr.kind).toBe('opened');
     expect(calls).toContain('ref capy/setup-z');
   });
@@ -90,14 +90,30 @@ describe('the setup pull request', () => {
   test('the base has both already: no pull request is needed', async () => {
     const { dir } = repo();
     const { api, calls } = fakeGithub('other', { 'keep.lock': '{"project_id":"p_1"}\n', '.gitignore': 'node_modules\n# Capy\n!/keep.lock\n' });
-    expect(await openSetupPullRequest(dir, { github: () => api, branchName: () => 'b' })).toEqual({ kind: 'already-on-base', base: 'main' });
+    expect(await openSetupPullRequest(dir, 'HEAD', { github: () => api, branchName: () => 'b' })).toEqual({ kind: 'already-on-base', base: 'main' });
     expect(calls).toEqual([]);
   });
 
   test('no gh, or an origin not on GitHub', async () => {
     const { dir } = repo();
-    expect(await openSetupPullRequest(dir, { github: () => undefined, branchName: () => 'b' })).toEqual({ kind: 'gh-missing' });
+    expect(await openSetupPullRequest(dir, 'HEAD', { github: () => undefined, branchName: () => 'b' })).toEqual({ kind: 'gh-missing' });
     git(dir, 'remote', 'set-url', 'origin', 'https://gitlab.com/acme/web.git');
-    expect(await openSetupPullRequest(dir, { github: () => undefined, branchName: () => 'b' })).toEqual({ kind: 'not-github' });
+    expect(await openSetupPullRequest(dir, 'HEAD', { github: () => undefined, branchName: () => 'b' })).toEqual({ kind: 'not-github' });
+  });
+});
+
+describe('the setup commit, not whatever HEAD is later', () => {
+  test('a commit made after setup is never pushed or read as the setup commit', async () => {
+    const { dir, parent } = repo();
+    const setupCommit = git(dir, 'rev-parse', 'HEAD');
+    writeFileSync(join(dir, 'later.txt'), 'x\n');
+    git(dir, 'add', 'later.txt');
+    git(dir, 'commit', '-q', '-m', 'later work');
+    const { api } = fakeGithub(parent, {});
+    const pushed: string[] = [];
+    const pr = await openSetupPullRequest(dir, setupCommit, { github: () => api, branchName: () => 'capy/setup-s', push: (_f, rev, b) => { pushed.push(`${rev} ${b}`); return true; } });
+    expect(pushed).toEqual([`${setupCommit} capy/setup-s`]);
+    expect(pr).toMatchObject({ kind: 'opened', files: ['.gitignore', 'keep.lock'] });
+    expect(addedIgnoreLines(dir, '.gitignore', setupCommit)).toEqual(['# Capy', '!/keep.lock']);
   });
 });

@@ -1045,9 +1045,9 @@ export const ERROR_CODES = {
   SHARE_SETUP_INVALID: 'SHARE_SETUP_INVALID',
   /** `--pr` was given a word other than yes or no (CAP-954). */
   SETUP_PR_INVALID: 'SETUP_PR_INVALID',
-  /** A shared setup in a GitHub repository, and the GitHub CLI is not signed in: a `link` elicitation (purpose `github`) with gh's one-time code. Nothing is created yet. Exit 3. */
+  /** A shared setup in a GitHub repository is committed, and the GitHub CLI is not signed in: a form with one `pr` field, the terminal's "Sign in to GitHub to open the pull request?". Exit 3. */
   GITHUB_SIGN_IN_REQUIRED: 'GITHUB_SIGN_IN_REQUIRED',
-  /** The same setup's wait for that sign-in ended and the GitHub CLI is still not signed in: the same link, run it again. Exit 3. */
+  /** `--pr yes` and the GitHub CLI is not signed in yet: a `link` elicitation (purpose `github`) with gh's one-time code; its wait is run again until signed in. Exit 3. */
   GITHUB_SIGN_IN_WAITING: 'GITHUB_SIGN_IN_WAITING',
   /** `--folder` names something that is not an existing folder. */
   FOLDER_NOT_FOUND: 'FOLDER_NOT_FOUND',

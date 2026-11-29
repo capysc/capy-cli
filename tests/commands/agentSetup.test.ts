@@ -1129,7 +1129,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(field.default).toBeUndefined();
     expect(field.options).toEqual([
       { value: 'no', label: 'Set up this folder only', description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.' },
-      { value: 'yes', label: 'Share the setup through Git', description: 'Capy commits keep.lock and opens a pull request with it, so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).' },
+      { value: 'yes', label: 'Share the setup with your team', description: 'Capy commits keep.lock (and, on GitHub, opens a pull request with it), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).' },
     ]);
     expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name demo --branch development --protected no --share-setup <share> --encrypt-env yes --choice new --json');
     expect(calls.initializeProject).not.toHaveBeenCalled();
@@ -1160,6 +1160,43 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(out.exitCode).toBeUndefined();
     expect(out.json).toMatchObject({ ok: true, created: true, shared_through_git: true });
     expect(readFileSync(folder('.gitignore'), 'utf-8').split('\n')).not.toContain('/keep.lock');
+    expect(gitCommits()).toContain('Set up Capy for this project');
+  });
+
+  test('CAP-954: the shared setup notes its pull request for capy setup, with the setup commit and the result', async () => {
+    configureGitUser();
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
+    expect(out.json).toMatchObject({ ok: true, shared_through_git: true, pull_request_pending: true });
+    const marker = JSON.parse(readFileSync(folder('.capy/pending-pr'), 'utf-8'));
+    expect(marker.commit).toBe(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: process.cwd(), encoding: 'utf-8' }).trim());
+    expect(marker.result).toMatchObject({ created: true, shared_through_git: true });
+  });
+
+  test('a setup commit Git refuses finishes the setup with SETUP_COMMIT_FAILED, the git commands, and no pull request', async () => {
+    configureGitUser();
+    fakeWorld();
+    // A hook that refuses every commit stands in for a broken Git identity (benchmark run 2).
+    const hooks = folder('refuse-hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\necho "fatal: unable to auto-detect email address" >&2\nexit 1\n', { mode: 0o755 });
+    execFileSync('git', ['config', 'core.hooksPath', hooks], { cwd: process.cwd() });
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
+    expect(out.exitCode).toBeUndefined();
+    expect(out.json).toMatchObject({ ok: true, created: true, shared_through_git: true, committed: false, pull_request: null });
+    const warning = (out.json!.warnings as { code: string; message: string; next: string }[]).find((w) => w.code === 'SETUP_COMMIT_FAILED');
+    expect(warning?.message).toContain('unable to auto-detect email address');
+    expect(warning?.next).toContain('git commit --only -m "Set up Capy for this project" -- keep.lock');
+    expect(existsSync(folder('.capy/pending-pr'))).toBe(false);
+  });
+
+  test('CAP-954: --pr no commits without a pull request: no marker, and the warning says so', async () => {
+    configureGitUser();
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes', prAnswer: 'no' });
+    expect(out.json).toMatchObject({ ok: true, shared_through_git: true, pull_request: null });
+    expect(out.json!.warnings).toContainEqual(expect.objectContaining({ code: 'PULL_REQUEST_NOT_OPENED' }));
+    expect(existsSync(folder('.capy/pending-pr'))).toBe(false);
     expect(gitCommits()).toContain('Set up Capy for this project');
   });
 

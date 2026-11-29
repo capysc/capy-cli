@@ -107,8 +107,8 @@ export const SETUP_COPY = {
       description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.',
     },
     shared: {
-      label: 'Share the setup through Git',
-      description: 'Capy commits keep.lock and opens a pull request with it, so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
+      label: 'Share the setup with your team',
+      description: 'Capy commits keep.lock (and, on GitHub, opens a pull request with it), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
     },
   },
   /** CAP-954: a shared setup in a GitHub repository opens a pull request through the person's GitHub CLI (gh) sign-in. */
@@ -130,7 +130,8 @@ export const SETUP_COPY = {
     signInStarted: 'Sign in to GitHub on the page below with this one-time code. Setup opens the pull request once the GitHub CLI is signed in.',
     waitingMessage: 'The GitHub CLI is not signed in yet. Run the same command again once the human has entered the code on GitHub.',
     signInFailed: 'The GitHub CLI could not start a sign-in. Run gh auth login yourself in a terminal, then run setup again.',
-    terminalCode: (code: string, url: string): string => `Enter the code ${code} at ${url} to sign in to GitHub.`,
+    signInNotFinished: 'The GitHub CLI is not signed in to GitHub, so no pull request was opened.',
+    prInvalid: '--pr takes yes or no.',
     prTitle: 'Set up Capy for this project',
     prBody: (paths: readonly string[]): string =>
       `Shares this folder's Capy setup through Git.\n\n${paths.map((p) => `- \`${p}\``).join('\n')}\n\nkeep.lock names the Capy project and branch this code reads its secrets from, so every copy of the code points to the same project. It holds names and versions only, never a secret value.`,
@@ -143,6 +144,7 @@ export const SETUP_COPY = {
       failed: (reason: string): string => `keep.lock is committed in this folder, but the pull request could not be opened: ${reason}`,
       alreadyOnBase: (base: string): string => `keep.lock is committed in this folder. No pull request was needed: ${base} already has the same keep.lock.`,
       next: 'Push the commit "Set up Capy for this project" and open a pull request, so teammates\' copies get keep.lock.',
+      nextSignIn: 'Sign in with gh auth login, then run capy setup --pr yes: it opens the pull request.',
       nextGhMissing: 'Install the GitHub CLI (gh) and sign in with gh auth login, or push the commit "Set up Capy for this project" and open a pull request yourself.',
     },
   },

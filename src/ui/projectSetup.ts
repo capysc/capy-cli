@@ -5,7 +5,7 @@ import { isGitRepo } from '../deploy/git';
 import { isInteractive } from './interactive';
 import { folderTree, isListedFolderName, PACKAGE_MARKERS } from './folderTree';
 import { SETUP_COPY } from '../core/setupCopy';
-import { githubSignInState, openSetupPullRequest, pullRequestLines, runTerminalSignIn } from '../git/setupPullRequest';
+import { clearPullRequestPending, githubSignInState, markPullRequestPending, openSetupPullRequest, pullRequestLines, runTerminalSignIn, type GithubSignInState, type SetupPullRequest } from '../git/setupPullRequest';
 
 /** The folder picker's question and first choice; the agent's form asks the same. */
 export const FOLDER_QUESTION = SETUP_COPY.folder.question;
@@ -89,14 +89,28 @@ export function projectSubfolders(folder: string): readonly ProjectSubfolder[] {
  * opens; signed out, the one question "Sign in to GitHub to open the pull request?" (gh's own browser sign-in, or
  * commit without a pull request); gh missing or an origin not on GitHub ask nothing. Returns the lines to print.
  */
-export async function offerSetupPullRequest(folder: string, prAnswer: string | undefined): Promise<readonly string[]> {
-  if (prAnswer === 'no') return pullRequestLines({ kind: 'declined' });
-  const state = githubSignInState(folder);
-  if (state === 'not-github' || state === 'gh-missing') return pullRequestLines({ kind: state });
-  if (state === 'signed-in') return pullRequestLines(await openSetupPullRequest(folder));
-  if (!isInteractive()) return pullRequestLines({ kind: 'failed', code: 'GITHUB_SIGN_IN_REQUIRED', reason: SETUP_COPY.github.signInFailed });
+export async function offerSetupPullRequest(folder: string, prAnswer: string | undefined, deps: TerminalPullRequestDeps = terminalDeps): Promise<readonly string[]> {
+  // The marker stays until the step ends, so a sign-in left unfinished is picked up by `capy setup --pr yes`.
+  deps.mark();
+  const outcome = await terminalPullRequest(folder, prAnswer, deps);
+  if (outcome.kind !== 'signed-out') deps.clear();
+  return pullRequestLines(outcome);
+}
+
+/** What the terminal's pull request step needs; the real ones by default, stand-ins in tests. */
+export interface TerminalPullRequestDeps {
+  readonly state: () => GithubSignInState;
+  readonly interactive: () => boolean;
+  readonly ask: () => Promise<boolean>;
+  readonly signIn: () => boolean;
+  readonly open: () => Promise<SetupPullRequest>;
+  readonly mark: () => void;
+  readonly clear: () => void;
+}
+
+async function askSignIn(): Promise<boolean> {
   const copy = SETUP_COPY.github;
-  const { signIn } = prAnswer === 'yes' ? { signIn: true } : await inquirer.prompt<{ signIn: boolean }>([{
+  const { signIn } = await inquirer.prompt<{ signIn: boolean }>([{
     type: 'list',
     name: 'signIn',
     message: copy.question,
@@ -106,7 +120,26 @@ export async function offerSetupPullRequest(folder: string, prAnswer: string | u
       { name: `${copy.noPr.label}\n    ${copy.noPr.description}`, short: copy.noPr.label, value: false },
     ],
   }]);
-  if (!signIn) return pullRequestLines({ kind: 'declined' });
-  if (!runTerminalSignIn()) return pullRequestLines({ kind: 'failed', code: 'GITHUB_SIGN_IN_REQUIRED', reason: copy.signInFailed });
-  return pullRequestLines(await openSetupPullRequest(folder));
+  return signIn;
+}
+
+const terminalDeps: TerminalPullRequestDeps = {
+  state: () => githubSignInState(process.cwd()),
+  interactive: () => isInteractive(),
+  ask: askSignIn,
+  signIn: runTerminalSignIn,
+  open: () => openSetupPullRequest(process.cwd()),
+  mark: () => markPullRequestPending(process.cwd(), {}),
+  clear: () => clearPullRequestPending(process.cwd()),
+};
+
+async function terminalPullRequest(_folder: string, prAnswer: string | undefined, deps: TerminalPullRequestDeps): Promise<SetupPullRequest> {
+  if (prAnswer === 'no') return { kind: 'declined' };
+  const state = deps.state();
+  if (state === 'not-github' || state === 'gh-missing') return { kind: state };
+  if (state === 'signed-in') return deps.open();
+  if (!deps.interactive()) return { kind: 'signed-out' };
+  if (prAnswer !== 'yes' && !(await deps.ask())) return { kind: 'declined' };
+  if (!deps.signIn()) return { kind: 'signed-out' };
+  return deps.open();
 }

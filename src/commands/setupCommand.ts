@@ -248,13 +248,15 @@ function linkedResult(folder: LinkedFolder, ignoredFlags: readonly string[], bin
 /** Steps 3 and 4, once the folder is a project: the agent instructions and discovery. */
 async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Readonly<Record<string, unknown>>): Promise<Outcome> {
   const dryRun = options.dryRun === true;
-  const { ok: _ok, dry_run: _dryRun, ...rest } = folder;
+  const { ok: _ok, dry_run: _dryRun, pull_request_pending: _pending, ...rest } = folder;
   // CAP-936: skipped (or "Not now"): nothing was created, so nothing is written here either and nothing is discovered.
   if (folder.skipped === true) return { kind: 'done', result: { ok: true, setup: 'skipped', ...rest } };
   // CAP-954: a shared setup's pull request comes right after the folder is set up, and only then (progressive).
   const pr = await pullRequestOrNone(options, deps);
   if (pr.kind === 'refusal') return refusal(pr.refusal);
-  const withPr = pr.kind === 'done' ? { ...rest, ...pr.fields, ...(pr.warnings.length === 0 ? {} : { warnings: [...warningsOf(rest), ...pr.warnings] }) } : rest;
+  // A rerun reaches here as an "already set up" folder: the marker kept the setup's own result, which is reported instead.
+  const setUp = pr.kind === 'done' && pr.saved !== undefined && Object.keys(pr.saved).length > 0 ? withoutMarks(pr.saved) : rest;
+  const withPr = pr.kind === 'done' ? { ...setUp, ...pr.fields, ...(pr.warnings.length === 0 ? {} : { warnings: [...warningsOf(setUp), ...pr.warnings] }) } : rest;
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
   const discovery = inScope(discoveryOrNone(deps), options.answers);
@@ -280,6 +282,11 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
       summary_display: summaryMarkdown(summary, summaryPath),
     },
   };
+}
+
+function withoutMarks(result: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const { ok: _ok, dry_run: _dryRun, pull_request_pending: _pending, ...rest } = result;
+  return rest;
 }
 
 function warningsOf(result: Readonly<Record<string, unknown>>): readonly unknown[] {

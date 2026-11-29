@@ -5,9 +5,10 @@
  * - The GitHub CLI (gh) sign-in is checked before anything is created (`githubSignInState`). A terminal runs gh's own
  *   browser sign-in; an agent gets a `link` elicitation with the one-time code of a sign-in Capy starts in the
  *   background (`startBackgroundSignIn`), and the same setup command waits for it (`waitForSignIn`).
- * - The pull request is built from the local setup commit (HEAD) through the GitHub API, with the person's own gh
- *   login (`openSetupPullRequest`): nothing is pushed or checked out, and the local commit stays as it is, so this
- *   folder keeps working and the merged change meets the local one without a conflict.
+ * - The pull request is built from the local setup commit, whose id the marker keeps, with the person's own gh login
+ *   (`openSetupPullRequest`): that commit itself is pushed as the PR branch when it sits on the default branch's head,
+ *   else the same files are written through the GitHub API. Nothing is checked out and the local commit stays as it
+ *   is, so this folder keeps working and the merged change meets the local one without a conflict.
  *
  * Never throws: every failure is an outcome the caller reports as a warning with a next step.
  */
@@ -90,6 +91,14 @@ export function runningSignIn(now: number = Date.now()): BackgroundSignIn | unde
   }
 }
 
+function clearSignInRecord(): void {
+  try {
+    rmSync(recordPath(), { force: true });
+  } catch {
+    // Nothing to clear.
+  }
+}
+
 /** gh's non-interactive sign-in prints "First copy your one-time code: ABCD-1234". */
 export function oneTimeCodeOf(output: string): string | undefined {
   return /one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})/.exec(output)?.[1];
@@ -137,7 +146,10 @@ export async function startBackgroundSignIn(): Promise<BackgroundSignIn | undefi
 export async function waitForSignIn(timeoutMs: number = SIGN_IN_WAIT_MS): Promise<'signed-in' | 'waiting' | 'stopped'> {
   if (resolveGh() === null) return 'stopped';
   for (let waited = 0; ; waited += POLL_MS) {
-    if (ghAuthed()) return 'signed-in';
+    if (ghAuthed()) {
+      clearSignInRecord();
+      return 'signed-in';
+    }
     if (runningSignIn() === undefined) return 'stopped';
     if (waited >= timeoutMs) return 'waiting';
     await sleep(POLL_MS);
@@ -151,7 +163,7 @@ export async function waitForSignIn(timeoutMs: number = SIGN_IN_WAIT_MS): Promis
 /** What a shared setup's pull request came to. Every outcome but `opened` is reported as PULL_REQUEST_NOT_OPENED. */
 export type SetupPullRequest =
   | { readonly kind: 'opened'; readonly url: string; readonly base: string; readonly files: readonly string[] }
-  | { readonly kind: 'not-github' | 'gh-missing' | 'declined' }
+  | { readonly kind: 'not-github' | 'gh-missing' | 'declined' | 'signed-out' }
   | { readonly kind: 'already-on-base'; readonly base: string }
   | { readonly kind: 'failed'; readonly code: string; readonly reason: string };
 
@@ -166,12 +178,12 @@ function linesOf(text: string): string[] {
   return lines.map((l) => l.replace(/\r$/, ''));
 }
 
-/** The .gitignore lines the setup commit (HEAD) added, in order, or none when it did not touch the .gitignore. */
-export function addedIgnoreLines(folder: string, ignorePath: string): readonly string[] {
-  const touched = gitOut(folder, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', 'HEAD', '--', ignorePath]);
+/** The .gitignore lines the setup commit (`rev`) added, in order, or none when it did not touch the .gitignore. */
+export function addedIgnoreLines(folder: string, ignorePath: string, rev = 'HEAD'): readonly string[] {
+  const touched = gitOut(folder, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', rev, '--', ignorePath]);
   if (touched === undefined || touched.trim() === '') return [];
-  const after = linesOf(gitOut(folder, ['show', `HEAD:${ignorePath}`]) ?? '');
-  const before = new Set(linesOf(gitOut(folder, ['show', `HEAD^:${ignorePath}`]) ?? ''));
+  const after = linesOf(gitOut(folder, ['show', `${rev}:${ignorePath}`]) ?? '');
+  const before = new Set(linesOf(gitOut(folder, ['show', `${rev}^:${ignorePath}`]) ?? ''));
   const added = after.filter((l) => !before.has(l));
   while (added.length > 0 && added[0].trim() === '') added.shift();
   return added;
@@ -196,36 +208,35 @@ const realDeps: SetupPullRequestDeps = {
 export interface SetupPullRequestDeps {
   readonly github: () => GithubApi | undefined;
   readonly branchName: () => string;
-  /** `git push origin HEAD:refs/heads/<branch>`; true when it worked. */
-  readonly push?: (folder: string, branch: string) => boolean;
+  /** `git push origin <rev>:refs/heads/<branch>`; true when it worked. */
+  readonly push?: (folder: string, rev: string, branch: string) => boolean;
 }
 
-function gitPush(folder: string, branch: string): boolean {
-  const r = spawnSync('git', ['push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`], { cwd: folder, stdio: 'ignore', timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+function gitPush(folder: string, rev: string, branch: string): boolean {
+  const r = spawnSync('git', ['push', '--quiet', 'origin', `${rev}:refs/heads/${branch}`], { cwd: folder, stdio: 'ignore', timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   return r.status === 0;
 }
 
 /**
- * The setup commit (HEAD) pushed as the pull request's branch, when its parent is the default branch's head on GitHub.
- * Undefined when it is not, or when the push fails: the caller then builds the pull request through the API.
+ * The setup commit (`rev`) pushed as the pull request's branch, when its parent is the default branch's head on GitHub.
+ * Undefined when it is not, or when the push or the pull request fails: the caller then builds the pull request through
+ * the API.
  */
-async function pushSetupCommit(folder: string, repo: RepoRef, base: string, github: GithubApi, deps: SetupPullRequestDeps): Promise<SetupPullRequest | undefined> {
-  const parent = gitOut(folder, ['rev-parse', '--verify', '--quiet', 'HEAD^'])?.trim();
+async function pushSetupCommit(folder: string, rev: string, repo: RepoRef, base: string, github: GithubApi, deps: SetupPullRequestDeps): Promise<SetupPullRequest | undefined> {
+  const parent = gitOut(folder, ['rev-parse', '--verify', '--quiet', `${rev}^`])?.trim();
   if (parent === undefined || parent === '') return undefined;
   const head = await github.getBranchHead(repo, base);
   if (!head.ok || head.value.commitSha !== parent) return undefined;
-  const files = (gitOut(folder, ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD']) ?? '').split('\n').filter((f) => f !== '');
+  const files = (gitOut(folder, ['diff-tree', '--no-commit-id', '--name-only', '-r', rev]) ?? '').split('\n').filter((f) => f !== '');
   const branch = deps.branchName();
-  if (!(deps.push ?? gitPush)(folder, branch)) return undefined;
+  if (!(deps.push ?? gitPush)(folder, rev, branch)) return undefined;
   const copy = SETUP_COPY.github;
   const pull = await github.createPull(repo, { title: copy.prTitle, body: copy.prBody(files), head: branch, base });
-  return pull.ok
-    ? { kind: 'opened', url: pull.value.url, base, files }
-    : { kind: 'failed', code: 'KEEP_PR_CREATE_FAILED', reason: keepPrErrorMessage('KEEP_PR_CREATE_FAILED') };
+  return pull.ok ? { kind: 'opened', url: pull.value.url, base, files } : undefined;
 }
 
 /** Opens the setup commit's keep.lock and Capy .gitignore lines as one pull request on the default branch. */
-export async function openSetupPullRequest(folder: string, deps: SetupPullRequestDeps = realDeps): Promise<SetupPullRequest> {
+export async function openSetupPullRequest(folder: string, rev = 'HEAD', deps: SetupPullRequestDeps = realDeps): Promise<SetupPullRequest> {
   const repo = githubRepoOf(folder);
   if (repo === null) return { kind: 'not-github' };
   const github = deps.github();
@@ -233,17 +244,17 @@ export async function openSetupPullRequest(folder: string, deps: SetupPullReques
   try {
     const keepPath = repoRelPath(folder, 'keep.lock');
     const ignorePath = repoRelPath(folder, '.gitignore');
-    const keep = gitOut(folder, ['show', `HEAD:${keepPath}`]);
+    const keep = gitOut(folder, ['show', `${rev}:${keepPath}`]);
     if (keep === undefined) return { kind: 'failed', code: 'KEEP_LOCK_NOT_COMMITTED', reason: 'keep.lock is not in the setup commit.' };
     const base = await resolveDefaultBase(github, repo);
     if (!base.ok) return { kind: 'failed', code: base.code, reason: keepPrErrorMessage(base.code) };
     // Vincent (2026-11-29): when the setup commit sits right on top of the remote default branch, that very commit is
     // pushed as the pull request's branch, so the local branch and the merged one are the same history.
-    const pushed = await pushSetupCommit(folder, repo, base.base, github, deps);
+    const pushed = await pushSetupCommit(folder, rev, repo, base.base, github, deps);
     if (pushed !== undefined) return pushed;
     const [baseKeep, baseIgnore] = await Promise.all([github.getFile(repo, keepPath, base.base), github.getFile(repo, ignorePath, base.base)]);
     if (!baseKeep.ok || !baseIgnore.ok) return { kind: 'failed', code: 'KEEP_PR_READ_FAILED', reason: keepPrErrorMessage('KEEP_PR_READ_FAILED') };
-    const ignore = ignoreForBase(baseIgnore.value, addedIgnoreLines(folder, ignorePath));
+    const ignore = ignoreForBase(baseIgnore.value, addedIgnoreLines(folder, ignorePath, rev));
     const files = [
       ...(baseKeep.value === keep ? [] : [{ path: keepPath, content: keep }]),
       ...(ignore === undefined ? [] : [{ path: ignorePath, content: ignore }]),
@@ -283,6 +294,8 @@ export function pullRequestReport(pr: SetupPullRequest): { readonly pull_request
       return { warning: { code: copy.code, message: copy.notGithub, next: copy.next } };
     case 'declined':
       return { warning: { code: copy.code, message: copy.declined, next: copy.next } };
+    case 'signed-out':
+      return { warning: { code: copy.code, message: SETUP_COPY.github.signInNotFinished, next: copy.nextSignIn } };
     case 'failed':
       return { warning: { code: copy.code, message: copy.failed(pr.reason), next: copy.next } };
   }
@@ -305,17 +318,31 @@ function markerPath(folder: string): string {
   return join(folder, '.capy', 'pending-pr');
 }
 
-export function markPullRequestPending(folder: string): void {
+/** What the marker keeps: the setup commit, and the finished setup's result, so a later run reports the same setup. */
+export interface PendingPullRequest {
+  readonly commit: string;
+  readonly result: Readonly<Record<string, unknown>>;
+}
+
+/** Notes the setup commit (HEAD, right after it is made) and the setup's result. */
+export function markPullRequestPending(folder: string, result: Readonly<Record<string, unknown>>): void {
   try {
+    const commit = gitOut(folder, ['rev-parse', '--verify', 'HEAD'])?.trim();
+    if (commit === undefined || commit === '') return;
     mkdirSync(join(folder, '.capy'), { recursive: true });
-    writeFileSync(markerPath(folder), `${new Date().toISOString()}\n`, { mode: 0o600 });
+    writeFileSync(markerPath(folder), JSON.stringify({ commit, result }), { mode: 0o600 });
   } catch {
     // Without the marker the step is not offered again; the setup itself is done.
   }
 }
 
-export function pullRequestPending(folder: string): boolean {
-  return existsSync(markerPath(folder));
+export function readPullRequestPending(folder: string): PendingPullRequest | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(markerPath(folder), 'utf8')) as PendingPullRequest;
+    return typeof parsed.commit === 'string' && /^[0-9a-f]{7,64}$/.test(parsed.commit) ? { commit: parsed.commit, result: parsed.result ?? {} } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function clearPullRequestPending(folder: string): void {

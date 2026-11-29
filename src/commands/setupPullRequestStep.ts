@@ -20,13 +20,14 @@ import {
   clearPullRequestPending,
   githubSignInState,
   openSetupPullRequest,
-  pullRequestPending,
+  readPullRequestPending,
   pullRequestReport,
   runningSignIn,
   startBackgroundSignIn,
   waitForSignIn,
   type BackgroundSignIn,
   type GithubSignInState,
+  type PendingPullRequest,
   type SetupPullRequest,
 } from '../git/setupPullRequest';
 import type { Refusal } from './refusal';
@@ -34,28 +35,34 @@ import type { Refusal } from './refusal';
 /** What the step adds to a finished setup, or the stop it makes. */
 export type PullRequestStep =
   | { readonly kind: 'none' }
-  | { readonly kind: 'done'; readonly fields: Readonly<Record<string, unknown>>; readonly warnings: readonly unknown[] }
+  | {
+      readonly kind: 'done';
+      readonly fields: Readonly<Record<string, unknown>>;
+      readonly warnings: readonly unknown[];
+      /** The finished setup's own result, kept by the marker: a later run reports that setup, not "already set up". */
+      readonly saved?: Readonly<Record<string, unknown>>;
+    }
   | { readonly kind: 'refusal'; readonly refusal: Refusal };
 
 export interface PullRequestStepDeps {
-  readonly pending: () => boolean;
+  readonly pending: () => PendingPullRequest | undefined;
   readonly clear: () => void;
   readonly state: () => GithubSignInState;
   readonly running: () => BackgroundSignIn | undefined;
   readonly start: () => Promise<BackgroundSignIn | undefined>;
   readonly wait: () => Promise<'signed-in' | 'waiting' | 'stopped'>;
-  readonly open: () => Promise<SetupPullRequest>;
+  readonly open: (commit: string) => Promise<SetupPullRequest>;
 }
 
 export function realPullRequestStepDeps(folder: string): PullRequestStepDeps {
   return {
-    pending: () => pullRequestPending(folder),
+    pending: () => readPullRequestPending(folder),
     clear: () => clearPullRequestPending(folder),
     state: () => githubSignInState(folder),
     running: () => runningSignIn(),
     start: () => startBackgroundSignIn(),
     wait: () => waitForSignIn(),
-    open: () => openSetupPullRequest(folder),
+    open: (commit) => openSetupPullRequest(folder, commit),
   };
 }
 
@@ -120,31 +127,37 @@ function stop(message: string, signIn: BackgroundSignIn, input: PullRequestStepI
   };
 }
 
-function ended(deps: PullRequestStepDeps, pr: SetupPullRequest): PullRequestStep {
+function ended(deps: PullRequestStepDeps, pending: PendingPullRequest, pr: SetupPullRequest): PullRequestStep {
   deps.clear();
   const report = pullRequestReport(pr);
   return {
     kind: 'done',
     fields: report.pull_request === undefined ? { pull_request: null } : { pull_request: report.pull_request },
     warnings: report.warning === undefined ? [] : [report.warning],
+    saved: pending.result,
   };
 }
 
 export async function pullRequestStep(input: PullRequestStepInput, deps: PullRequestStepDeps): Promise<PullRequestStep> {
-  if (input.dryRun || !deps.pending()) return { kind: 'none' };
-  if (input.prAnswer === 'no') return ended(deps, { kind: 'declined' });
+  if (input.dryRun) return { kind: 'none' };
+  const pending = deps.pending();
+  if (pending === undefined) return { kind: 'none' };
+  if (input.prAnswer !== undefined && input.prAnswer !== 'yes' && input.prAnswer !== 'no') {
+    return { kind: 'refusal', refusal: { code: ERROR_CODES.SETUP_PR_INVALID, message: SETUP_COPY.github.prInvalid, exitCode: 1, extra: { options: ['yes', 'no'] } } };
+  }
+  if (input.prAnswer === 'no') return ended(deps, pending, { kind: 'declined' });
   const state = deps.state();
-  if (state === 'not-github' || state === 'gh-missing') return ended(deps, { kind: state });
-  if (state === 'signed-in') return ended(deps, await deps.open());
+  if (state === 'not-github' || state === 'gh-missing') return ended(deps, pending, { kind: state });
+  if (state === 'signed-in') return ended(deps, pending, await deps.open(pending.commit));
   // Signed out: the terminal's question first. Only its "Sign in to GitHub" starts a sign-in.
   if (input.prAnswer !== 'yes') return ask(input);
   const running = deps.running();
   if (running !== undefined) {
     const waited = await deps.wait();
-    if (waited === 'signed-in') return ended(deps, await deps.open());
+    if (waited === 'signed-in') return ended(deps, pending, await deps.open(pending.commit));
     if (waited === 'waiting') return stop(SETUP_COPY.github.waitingMessage, running, input);
   }
   const started = await deps.start();
-  if (started === undefined) return ended(deps, { kind: 'failed', code: ERROR_CODES.GITHUB_SIGN_IN_REQUIRED, reason: SETUP_COPY.github.signInFailed });
+  if (started === undefined) return ended(deps, pending, { kind: 'failed', code: ERROR_CODES.GITHUB_SIGN_IN_REQUIRED, reason: SETUP_COPY.github.signInFailed });
   return stop(SETUP_COPY.github.signInStarted, started, input);
 }

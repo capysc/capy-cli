@@ -4,6 +4,7 @@
  * The same rules serve the terminal (a typed flag answers its prompt) and agent mode (a typed flag answers its
  * question; what is left is asked once, as one form). Nothing here reads a file or calls the service.
  */
+import { SETUP_COPY } from './setupCopy';
 import { setUpFlagProblem } from './setupChoice';
 import { ERROR_CODES } from '../types/index';
 import type { SetupAnswers } from '../types/index';
@@ -50,7 +51,7 @@ export function answerProblem(answers: SetupAnswers): Problem | null {
   if (answers.prAnswer !== undefined && !SHARE_ANSWERS.includes(answers.prAnswer)) {
     return {
       code: ERROR_CODES.SETUP_PR_INVALID,
-      message: '--pr takes yes or no.', // COPY-FLAG
+      message: SETUP_COPY.github.prInvalid,
       extra: { options: SHARE_ANSWERS },
     };
   }
