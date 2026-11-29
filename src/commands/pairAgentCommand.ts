@@ -340,6 +340,20 @@ type WaitStep =
 
 type Clock = Required<Pick<PairAgentDeps, 'sleep' | 'now'>>;
 
+/** The failed poll in a row that a wait answers with its error; the ones before it are ridden out (run 18: two 502s in one wait). */
+const TRANSIENT_POLL_FAILURES = 5;
+
+/**
+ * A poll that failed for a reason that says nothing about the pairing: the service or a proxy answered 5xx, or the
+ * request never got an answer. The pairing is still pending on the service, so the wait polls again at its interval.
+ */
+function isTransientPollFailure(error: unknown): boolean {
+  if (!(error instanceof CapyError)) return false;
+  if (error.code === ERROR_CODES.NETWORK_ERROR) return true;
+  const status = (error.details as { status?: unknown } | undefined)?.status;
+  return typeof status === 'number' && status >= 500;
+}
+
 /**
  * One poll, bounded by an `AbortSignal` timeout. A timed-out poll, like any other transport failure, is a coded
  * `NETWORK_ERROR` and the pending grant is kept, so the agent can wait again. Errors the service itself coded pass through.
@@ -400,12 +414,28 @@ async function pollUntil(
     return { kind: 'waiting', intervalMs, nextPollAt: at };
   };
   let codeSent = false;
+  let failuresInARow = 0;
   const poll = async (intervalMs: number): Promise<WaitStep> => {
     codeSent = true;
     // With a code, only the service's answer ends the grant (CAP-902): it may still hold the approval.
     if (clock.now() >= expiresAtMs && confirmationCode === undefined) return { kind: 'expired' };
     const timeout = Math.min(pollTimeoutMs, Math.max(deadline - clock.now(), 1000));
-    const result = await pollOnceBounded(grant, timeout, confirmationCode);
+    let result: DeviceTokenPoll;
+    try {
+      result = await pollOnceBounded(grant, timeout, confirmationCode);
+    } catch (error) {
+      // A poll carrying the human's code is never sent twice (it could spend one of their attempts): its failure is
+      // answered at once, and the agent runs the same command again. A plain poll rides out a few transient failures.
+      if (confirmationCode !== undefined || !isTransientPollFailure(error)) throw error;
+      failuresInARow += 1;
+      if (failuresInARow >= TRANSIENT_POLL_FAILURES) {
+        // The next run still waits out the interval before it polls again.
+        remember?.(intervalMs, clock.now() + intervalMs);
+        throw error;
+      }
+      return schedule(intervalMs, clock.now() + intervalMs);
+    }
+    failuresInARow = 0;
     switch (result.status) {
       case 'confirm':
         return { kind: 'confirm', mismatch: result.mismatch, attemptsLeft: result.attemptsLeft };

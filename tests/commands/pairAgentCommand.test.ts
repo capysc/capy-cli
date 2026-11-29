@@ -1030,19 +1030,41 @@ describe('capy pair, agent mode', () => {
       quiet(await run({ wait: true }), deniedSecrets);
     });
 
-    test('a poll that times out is a coded NETWORK_ERROR, the pending file is kept, and the request carried an abort signal', async () => {
+    test('polls that keep timing out are a coded NETWORK_ERROR after 5 in a row, the same pairing is kept, and each request carried an abort signal', async () => {
       await startThenStubAny('mike@example.com', [PENDING]);
       const fetchMock = jest.fn((_url: string, init: { signal?: AbortSignal }) => new Promise<Response>((_resolve, reject) => {
         init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
       }));
       globalThis.fetch = fetchMock as unknown as typeof fetch;
-      const before = pendingRaw();
+      const before = JSON.parse(pendingRaw());
       const ran = await run({ wait: true }, { ...fakeClock(), pollTimeoutMs: 20 });
       expect(ran.exit).toBe(1);
       expect(ran.json.code).toBe(ERROR_CODES.NETWORK_ERROR);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
       expect(pendingExists()).toBe(true);
-      expect(pendingRaw()).toBe(before);
+      // The same pairing, with its next poll pushed on by the retries.
+      expect(JSON.parse(pendingRaw())).toMatchObject({ device_code: before.device_code, user_code: before.user_code });
       expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    });
+
+    test('a 502 while waiting is ridden out: the wait polls again at its interval and finishes the pairing (run 18)', async () => {
+      const BAD_GATEWAY = { status: 502, body: {} };
+      const fetchMock = await startThenStubAny('mike@example.com', [BAD_GATEWAY, PENDING, BAD_GATEWAY, CONFIRM_REQUIRED]);
+      const ran = await run({ wait: true }, fakeClock(Date.now() + 5000));
+      expect(ran.exit).toBe(3);
+      expect(ran.json.code).toBe(ERROR_CODES.PAIR_CODE_REQUIRED);
+      expect(callsTo(fetchMock, '/auth/device/token')).toHaveLength(4);
+      expect(pendingExists()).toBe(true);
+    });
+
+    test('a poll carrying the human\'s code is never resent after a 5xx: the error is answered at once', async () => {
+      await startThenStubAny('mike@example.com', [CONFIRM_REQUIRED]);
+      await run({ wait: true }, fakeClock(Date.now() + 5000));
+      const fetchMock = stubFetch([{ status: 502, body: {} }, APPROVED]);
+      const ran = await run({ wait: true, code: 'abcd' }, fakeClock(Date.now()));
+      expect(ran.exit).toBe(1);
+      expect(callsTo(fetchMock, '/auth/device/token')).toHaveLength(1);
+      expect(pendingExists()).toBe(true);
     });
 
     test('the authorize request carries no abort signal (the shared request path is unchanged for everyone else)', async () => {
