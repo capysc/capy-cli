@@ -20,6 +20,7 @@
  */
 import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
+import { basename, dirname } from 'path';
 import { isGitRepo } from '../deploy/git';
 import { tracksKeepLock } from '../git/keepTracking';
 import { projectSubfolders } from '../ui/projectSetup';
@@ -113,7 +114,8 @@ interface EnvFacts {
 
 /** Whether Git tracks `path`. False outside a repository, or when git is missing. */
 function trackedByGit(path: string): boolean {
-  return spawnSync('git', ['ls-files', '--error-unmatch', '--', path], { cwd: process.cwd(), stdio: 'ignore' }).status === 0;
+  // Asked from the file's own folder, so a --env-path into another repository is checked against that one.
+  return spawnSync('git', ['ls-files', '--error-unmatch', '--', basename(path)], { cwd: dirname(path), stdio: 'ignore' }).status === 0;
 }
 
 function envFactsOf(deps: AgentSetupDeps): EnvFacts {
@@ -926,6 +928,6 @@ async function resumeSetup(deps: AgentSetupDeps, setup: SetupOptions, pending: P
 
   const project: ProjectInitResult = { org_id: org.id, project_id: pending.project_id, project_name: projectName, created: false };
   if (ctx.dryRun) return dryRunOutcome(ctx, { id: pending.project_id, name: projectName }, branchJson(plan.branch, plan.isProtected), envUnpushed ? env.value.variables : 0);
-  const finished = committed(deps, await finishSetup(deps, ctx, project, plan, branchMissing), share, ctx.dryRun);
+  const finished = withEnvHistoryWarning(committed(deps, await finishSetup(deps, ctx, project, plan, branchMissing), share, ctx.dryRun), env.value);
   return finished.kind === 'done' ? { kind: 'done', result: { ...finished.result, created: false, resumed: true } } : finished;
 }

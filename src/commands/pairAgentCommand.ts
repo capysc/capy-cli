@@ -340,7 +340,7 @@ type WaitStep =
 
 type Clock = Required<Pick<PairAgentDeps, 'sleep' | 'now'>>;
 
-/** How many failed polls in a row a wait rides out before it answers with the error (run 18: two 502s in one wait). */
+/** The failed poll in a row that a wait answers with its error; the ones before it are ridden out (run 18: two 502s in one wait). */
 const TRANSIENT_POLL_FAILURES = 5;
 
 /**
@@ -426,8 +426,13 @@ async function pollUntil(
     } catch (error) {
       // A poll carrying the human's code is never sent twice (it could spend one of their attempts): its failure is
       // answered at once, and the agent runs the same command again. A plain poll rides out a few transient failures.
-      if (confirmationCode !== undefined || !isTransientPollFailure(error) || failuresInARow + 1 >= TRANSIENT_POLL_FAILURES) throw error;
+      if (confirmationCode !== undefined || !isTransientPollFailure(error)) throw error;
       failuresInARow += 1;
+      if (failuresInARow >= TRANSIENT_POLL_FAILURES) {
+        // The next run still waits out the interval before it polls again.
+        remember?.(intervalMs, clock.now() + intervalMs);
+        throw error;
+      }
       return schedule(intervalMs, clock.now() + intervalMs);
     }
     failuresInARow = 0;

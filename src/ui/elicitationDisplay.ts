@@ -192,7 +192,7 @@ export function setUpDisplay(input: { readonly folder: string; readonly org: str
     // With no .env there is nothing to encrypt, so the fixed line is not shown (user flow 6h).
     ...(input.encrypt === undefined ? [] : [['Always', `${input.encrypt} and manage them with Capy`] as const]), // COPY-FLAG
     // Run 18: said before the yes, since encrypting does not take the old values out of Git history.
-    ...(input.envInGit === true ? [['Note', 'This .env is committed to Git. Its current values stay in the Git history after encryption, so rotate them afterwards.'] as const] : []), // COPY-FLAG
+    ...(input.envInGit === true ? [['Note', 'This .env is committed to Git, so its current values are in the Git history, and setting up Capy does not remove them. Rotate them once setup is done.'] as const] : []), // COPY-FLAG
   ]);
 }
 

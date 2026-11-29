@@ -1276,6 +1276,28 @@ describe('a .env that Git already tracks (run 18)', () => {
     expect(out.stdout).not.toContain(SENTINEL);
   });
 
+  test('a stopped setup resumed and pushed carries the warning too', async () => {
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    trackEnv();
+    fakeWorld({ branchFails: true });
+    await run(ALL_ANSWERS);
+    mock.restore();
+    fakeWorld();
+    const finished = await run(ALL_ANSWERS);
+    expect(finished.json).toMatchObject({ ok: true, resumed: true, pushed: 1, warnings: [{ code: 'ENV_IN_GIT_HISTORY' }] });
+  });
+
+  test('--env-path into another repository is checked against that repository', async () => {
+    fakeWorld();
+    const other = mkdtempSync(join(tmpdir(), 'capy-other-repo-'));
+    dirs(other);
+    execFileSync('git', ['init', '-q'], { cwd: other });
+    writeFileSync(join(other, '.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    execFileSync('git', ['add', '.env'], { cwd: other });
+    const out = await run({ choice: undefined }, { envPath: join(other, '.env') });
+    expect(out.json!.elicitation.display).toContain('This .env is committed to Git');
+  });
+
   test('untracked: no warning', async () => {
     fakeWorld();
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
