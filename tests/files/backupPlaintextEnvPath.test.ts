@@ -28,7 +28,7 @@ describe('backupPlaintextEnv say', () => {
     const backup = join(root, '.env.pre-capy.old');
     expect(readFileSync(envPath, 'utf-8')).toBe(SOURCE);
     expect(readFileSync(backup, 'utf-8')).toContain('# API_KEY=sentinel-plain-value');
-    expect(said.mock.calls).toEqual([[`Saved plaintext backup to ${backup}`]]);
+    expect(said.mock.calls).toEqual([[`Saved plaintext backup to ${backup} (Git-ignored, so it is never committed; delete it once you no longer need the old values)`]]);
     expect(gitignore(root)).toBe('\n# Capy\n.env.pre-capy.old\n');
   });
 });
