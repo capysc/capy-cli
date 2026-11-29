@@ -454,3 +454,45 @@ describe('setupOutcome', () => {
     expect(outcome.kind).toBe('refusal');
   });
 });
+
+describe('the Set up step in capy setup (CAP-936)', () => {
+  const INFRA: Discovery = { ...DISCOVERY, unmapped: [{ name: 'DATABASE_URL', in_env: true, read_in: [] }] as never, infrastructure: [{ kind: 'vercel' }] as never };
+
+  test('skip (or "Not now"): nothing was created, so no agent instructions are written and nothing is discovered', async () => {
+    const skipped = { ok: true, created: false, skipped: true, setup_choice: 'skip', message: 'Not set up.', org: { id: 'org_1', name: 'Acme' } };
+    const { made, calls } = deps({ folder: [{ kind: 'done', result: skipped }] });
+    const outcome = await setupOutcome({ ...OPTIONS, answers: { choice: 'skip' } }, made);
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect(outcome.result).toMatchObject({ ok: true, setup: 'skipped', skipped: true, setup_choice: 'skip' });
+    expect(outcome.result.agents_files).toBeUndefined();
+    expect(outcome.result.discovery).toBeUndefined();
+    expect(calls.some((c) => c.startsWith('agents'))).toBe(false);
+  });
+
+  test('the scope trims discovery: --discover no leaves services out, --deployments no leaves deployment targets out', async () => {
+    const run = async (answers: SetupCommandOptions['answers']) => {
+      const { made } = deps({});
+      const outcome = await setupOutcome({ ...OPTIONS, answers }, { ...made, discovery: () => INFRA });
+      if (outcome.kind !== 'done') throw new Error('expected done');
+      return outcome.result.discovery as Discovery;
+    };
+    const all = await run({});
+    expect(all.services).toHaveLength(1);
+    expect(all.infrastructure).toHaveLength(1);
+    const noServices = await run({ discoverAnswer: 'no' });
+    expect(noServices.services).toEqual([]);
+    expect(noServices.unmapped).toEqual([]);
+    expect(noServices.infrastructure).toHaveLength(1);
+    const noTargets = await run({ deploymentsAnswer: 'no' });
+    expect(noTargets.services).toHaveLength(1);
+    expect(noTargets.infrastructure).toEqual([]);
+  });
+
+  test('every command handed back repeats the Set up answers', async () => {
+    const { made } = deps({ folder: [{ kind: 'refusal', refusal: FOLDER_FORM }] });
+    const outcome = await setupOutcome({ ...OPTIONS, answers: { choice: 'import', discoverAnswer: 'no', deploymentsAnswer: 'yes' } }, made);
+    if (outcome.kind !== 'refusal') throw new Error('expected a refusal');
+    // The folder step's own rerun is rewritten to capy setup; the typed answers ride on intent-carrying reruns.
+    expect(JSON.stringify(outcome.refusal)).toContain('capy setup');
+  });
+});

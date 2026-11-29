@@ -59,6 +59,8 @@ export interface PairOptions {
   readonly title?: string;
   /** `--description`: what the agent will do once paired; shown under the heading. Display only. */
   readonly description?: string;
+  /** Internal (`capy setup`, CAP-935): a setup pairing when this folder has no keep.lock. No flag sets it. */
+  readonly setup?: boolean;
 }
 
 /** The trimmed, non-empty `--title`/`--description`, as sent to the service. */
