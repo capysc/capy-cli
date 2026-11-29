@@ -447,6 +447,8 @@ export interface SetupAnswers {
   readonly discoverAnswer?: string;
   /** `--deployments` / `--no-deployments` as typed, as `yes` or `no`: the Set up step's "Manage secrets deployments". */
   readonly deploymentsAnswer?: string;
+  /** `--pr` / `--no-pr` as typed, as `yes` or `no` (CAP-954): whether a shared setup opens a pull request. No: "Commit without a pull request". */
+  readonly prAnswer?: string;
 }
 
 export interface SetupOptions extends SetupAnswers {
@@ -1041,6 +1043,12 @@ export const ERROR_CODES = {
   BRANCH_PROTECTION_INVALID: 'BRANCH_PROTECTION_INVALID',
   /** `--share-setup` was given a word other than yes or no. */
   SHARE_SETUP_INVALID: 'SHARE_SETUP_INVALID',
+  /** `--pr` was given a word other than yes or no (CAP-954). */
+  SETUP_PR_INVALID: 'SETUP_PR_INVALID',
+  /** A shared setup in a GitHub repository, and the GitHub CLI is not signed in: a `link` elicitation (purpose `github`) with gh's one-time code. Nothing is created yet. Exit 3. */
+  GITHUB_SIGN_IN_REQUIRED: 'GITHUB_SIGN_IN_REQUIRED',
+  /** The same setup's wait for that sign-in ended and the GitHub CLI is still not signed in: the same link, run it again. Exit 3. */
+  GITHUB_SIGN_IN_WAITING: 'GITHUB_SIGN_IN_WAITING',
   /** `--folder` names something that is not an existing folder. */
   FOLDER_NOT_FOUND: 'FOLDER_NOT_FOUND',
   /** `--encrypt-env` was given a word other than yes or no. */

@@ -22,6 +22,8 @@ export function bareSetupOptions(): readonly Option[] {
     new Option('--no-protected', 'Create it open to the project'),
     new Option('--share-setup [yes|no]', 'whether keep.lock is committed so copies of the same code point to the same Capy project (asked in a git repository); no sets up this folder only'), // COPY-FLAG
     new Option('--no-share-setup', SETUP_COPY.share.folderOnly.label), // COPY-FLAG
+    new Option('--pr [yes|no]', 'whether a shared setup in a GitHub repository opens a pull request with keep.lock (default yes; signs in the GitHub CLI first when needed)'), // COPY-FLAG
+    new Option('--no-pr', SETUP_COPY.github.noPr.label), // COPY-FLAG
     new Option('--encrypt-env [yes|no]', 'whether a new project encrypts this folder\'s .env and pushes its secrets (asked when the .env has any); no creates nothing'), // COPY-FLAG
     new Option('--no-encrypt-env', 'Create nothing and leave the .env as it is'), // COPY-FLAG
     new Option('--choice <existing|new|import|skip>', 'what Capy sets up here: existing (import this folder\'s .env into a new project), new (a new project, no .env), import (link this folder to an existing project) or skip (create nothing). Answering it is the yes to encrypting the .env'), // COPY-FLAG
@@ -99,6 +101,7 @@ export function setupOptionsFrom(opts: Readonly<Record<string, unknown>>): Setup
   const choice = textFrom(opts.choice)?.toLowerCase();
   const discoverAnswer = yesNoAnswerFrom(opts.discover);
   const deploymentsAnswer = yesNoAnswerFrom(opts.deployments);
+  const prAnswer = yesNoAnswerFrom(opts.pr);
   return {
     ...(org === undefined ? {} : { org }),
     ...(project === undefined ? {} : { project }),
@@ -111,6 +114,7 @@ export function setupOptionsFrom(opts: Readonly<Record<string, unknown>>): Setup
     ...(choice === undefined ? {} : { choice }),
     ...(discoverAnswer === undefined ? {} : { discoverAnswer }),
     ...(deploymentsAnswer === undefined ? {} : { deploymentsAnswer }),
+    ...(prAnswer === undefined ? {} : { prAnswer }),
     json,
     nonTty,
     agentMode: json || !isInteractive(nonTty),

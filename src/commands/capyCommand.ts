@@ -65,7 +65,8 @@ import { ACCENT } from '../ui/colors';
 import { installSyncHooks } from '../git/syncHooks';
 import { tracksKeepLock } from '../git/keepTracking';
 import { configureSetupTracking, commitInitialKeep, initialKeepCommitLines } from '../git/setupKeep';
-import { pickProjectFolder, chooseSetupSharing } from '../ui/projectSetup';
+import { markPullRequestPending } from '../git/setupPullRequest';
+import { pickProjectFolder, chooseSetupSharing, offerSetupPullRequest } from '../ui/projectSetup';
 import { isInteractive } from '../ui/interactive';
 import { initProjectQuestion, orgProjectQuestion } from '../ui/projectQuestions';
 import { setUpScreen, type SetUpScreenInput } from '../ui/setupScreen';
@@ -353,6 +354,7 @@ export class CapyCommand {
       pushEnv: (localEnv, key, branch, keep, project, auth) => this.pushAndEncryptLocalEnv(localEnv, key, branch, keep, project, auth),
       configureFolder: (share) => configureSetupTracking(process.cwd(), share),
       commitSharedSetup: () => commitInitialKeep(process.cwd()),
+      markPullRequestPending: () => markPullRequestPending(process.cwd()),
       installGitHooks: () => this.installGitHooks(),
     };
   }
@@ -595,7 +597,11 @@ export class CapyCommand {
     // First setup is the one moment the tracked keep.lock is Capy's to create: when the sync pinned the .env, the
     // file the user commits carries those pins. "up-to-date" (nothing to pin) and "stopped" leave the first write.
     if (outcome === 'changed' && !this.options.dryRun) this.writePinnedKeepOnFirstSetup();
-    if (share) initialKeepCommitLines(commitInitialKeep(process.cwd())).forEach((line) => console.log(`  ${line}`));
+    if (share) {
+      initialKeepCommitLines(commitInitialKeep(process.cwd())).forEach((line) => console.log(`  ${line}`));
+      // CAP-954: then, and only then, the pull request with the same change.
+      if (!this.options.dryRun) (await offerSetupPullRequest(process.cwd(), this.options.setup?.prAnswer)).forEach((line) => console.log(`  ${line}`));
+    }
 
     // One additional TTY-only prompt at the very end of a successful init —
     // skipped under --dry-run (a dry run must never prompt or write), and a
@@ -618,7 +624,11 @@ export class CapyCommand {
   private async initializeProject(share = false): Promise<void> {
     const completed = await this.runInitialization(share);
     if (!completed) return;
-    if (share) initialKeepCommitLines(commitInitialKeep(process.cwd())).forEach((line) => console.log(`  ${line}`));
+    if (share) {
+      initialKeepCommitLines(commitInitialKeep(process.cwd())).forEach((line) => console.log(`  ${line}`));
+      // CAP-954: then, and only then, the pull request with the same change.
+      if (!this.options.dryRun) (await offerSetupPullRequest(process.cwd(), this.options.setup?.prAnswer)).forEach((line) => console.log(`  ${line}`));
+    }
     // The same one-time, TTY-only offer as the local-only init path above —
     // same --dry-run gating.
     if (!this.options.dryRun) await offerAgentsSetupAfterInit();

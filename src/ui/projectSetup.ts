@@ -5,6 +5,7 @@ import { isGitRepo } from '../deploy/git';
 import { isInteractive } from './interactive';
 import { folderTree, isListedFolderName, PACKAGE_MARKERS } from './folderTree';
 import { SETUP_COPY } from '../core/setupCopy';
+import { githubSignInState, openSetupPullRequest, pullRequestLines, runTerminalSignIn } from '../git/setupPullRequest';
 
 /** The folder picker's question and first choice; the agent's form asks the same. */
 export const FOLDER_QUESTION = SETUP_COPY.folder.question;
@@ -81,4 +82,31 @@ export function projectSubfolders(folder: string): readonly ProjectSubfolder[] {
       return marker === undefined ? [] : [{ name, marker }];
     })
     .sort((a, b) => Number(b.marker === '.env') - Number(a.marker === '.env') || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/**
+ * CAP-954, the terminal's last step of a shared setup, after keep.lock is committed: the pull request. Signed in, it
+ * opens; signed out, the one question "Sign in to GitHub to open the pull request?" (gh's own browser sign-in, or
+ * commit without a pull request); gh missing or an origin not on GitHub ask nothing. Returns the lines to print.
+ */
+export async function offerSetupPullRequest(folder: string, prAnswer: string | undefined): Promise<readonly string[]> {
+  if (prAnswer === 'no') return pullRequestLines({ kind: 'declined' });
+  const state = githubSignInState(folder);
+  if (state === 'not-github' || state === 'gh-missing') return pullRequestLines({ kind: state });
+  if (state === 'signed-in') return pullRequestLines(await openSetupPullRequest(folder));
+  if (!isInteractive()) return pullRequestLines({ kind: 'failed', code: 'GITHUB_SIGN_IN_REQUIRED', reason: SETUP_COPY.github.signInFailed });
+  const copy = SETUP_COPY.github;
+  const { signIn } = prAnswer === 'yes' ? { signIn: true } : await inquirer.prompt<{ signIn: boolean }>([{
+    type: 'list',
+    name: 'signIn',
+    message: copy.question,
+    default: true,
+    choices: [
+      { name: `${copy.signIn.label}\n    ${copy.signIn.description}`, short: copy.signIn.label, value: true },
+      { name: `${copy.noPr.label}\n    ${copy.noPr.description}`, short: copy.noPr.label, value: false },
+    ],
+  }]);
+  if (!signIn) return pullRequestLines({ kind: 'declined' });
+  if (!runTerminalSignIn()) return pullRequestLines({ kind: 'failed', code: 'GITHUB_SIGN_IN_REQUIRED', reason: copy.signInFailed });
+  return pullRequestLines(await openSetupPullRequest(folder));
 }

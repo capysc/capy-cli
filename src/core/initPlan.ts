@@ -47,6 +47,13 @@ export function answerProblem(answers: SetupAnswers): Problem | null {
       extra: { options: SHARE_ANSWERS },
     };
   }
+  if (answers.prAnswer !== undefined && !SHARE_ANSWERS.includes(answers.prAnswer)) {
+    return {
+      code: ERROR_CODES.SETUP_PR_INVALID,
+      message: '--pr takes yes or no.', // COPY-FLAG
+      extra: { options: SHARE_ANSWERS },
+    };
+  }
   if (answers.shareAnswer !== undefined && !SHARE_ANSWERS.includes(answers.shareAnswer)) {
     return {
       code: ERROR_CODES.SHARE_SETUP_INVALID,

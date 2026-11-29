@@ -40,6 +40,7 @@ export function givenSetupFlags(setup: SetupAnswers): readonly string[] {
     ['--choice', setup.choice],
     ['--discover', setup.discoverAnswer],
     ['--deployments', setup.deploymentsAnswer],
+    ['--pr', setup.prAnswer],
   ];
   return given.filter(([, value]) => value !== undefined).map(([flag]) => flag);
 }

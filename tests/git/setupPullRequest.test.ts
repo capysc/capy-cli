@@ -1,0 +1,103 @@
+/**
+ * CAP-954: the pull request a shared setup opens carries exactly the setup commit's keep.lock and Capy's .gitignore
+ * lines. When the commit sits right on the default branch's head, that very commit is pushed as the PR branch.
+ */
+import { describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { addedIgnoreLines, ignoreForBase, oneTimeCodeOf, openSetupPullRequest } from '../../src/git/setupPullRequest';
+import type { GithubApi } from '../../src/deploy/githubApi';
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' }).trim();
+
+/** A repository on GitHub's acme/web with one commit, then the setup commit on top. */
+function repo(): { dir: string; parent: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'capy-setup-pr-'));
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'remote', 'add', 'origin', 'git@github.com:acme/web.git');
+  writeFileSync(join(dir, '.gitignore'), 'node_modules\n');
+  git(dir, 'add', '.gitignore');
+  git(dir, 'commit', '-q', '-m', 'init');
+  const parent = git(dir, 'rev-parse', 'HEAD');
+  writeFileSync(join(dir, '.gitignore'), 'node_modules\n# Capy\n!/keep.lock\n');
+  writeFileSync(join(dir, 'keep.lock'), '{"project_id":"p_1"}\n');
+  git(dir, 'add', 'keep.lock', '.gitignore');
+  git(dir, 'commit', '-q', '-m', 'Set up Capy for this project');
+  return { dir, parent };
+}
+
+function fakeGithub(headSha: string, baseFiles: Record<string, string | null>) {
+  const calls: string[] = [];
+  const api = {
+    getRepo: async () => ({ ok: true, value: { defaultBranch: 'main' } }),
+    getBranchHead: async () => ({ ok: true, value: { commitSha: headSha, treeSha: 'tree0' } }),
+    getFile: async (_r: unknown, path: string) => ({ ok: true, value: baseFiles[path] ?? null }),
+    createBlob: async (_r: unknown, content: string) => { calls.push(`blob ${content.trim().split('\n').pop()}`); return { ok: true, value: { sha: `b${calls.length}` } }; },
+    createTree: async () => { calls.push('tree'); return { ok: true, value: { sha: 'tree1' } }; },
+    createCommit: async () => { calls.push('commit'); return { ok: true, value: { sha: 'c1' } }; },
+    createRef: async (_r: unknown, branch: string) => { calls.push(`ref ${branch}`); return { ok: true, value: { ref: branch } }; },
+    createPull: async (_r: unknown, p: { head: string; base: string; title: string }) => { calls.push(`pull ${p.head}->${p.base} ${p.title}`); return { ok: true, value: { url: 'https://github.com/acme/web/pull/7' } }; },
+  } as unknown as GithubApi;
+  return { api, calls };
+}
+
+describe('the setup pull request', () => {
+  test('gh prints its one-time code, and Capy reads it', () => {
+    expect(oneTimeCodeOf('! First copy your one-time code: AB12-CD34\nOpen this URL to continue')).toBe('AB12-CD34');
+    expect(oneTimeCodeOf('nothing yet')).toBeUndefined();
+  });
+
+  test('the .gitignore lines the setup commit added, onto the base branch\'s own .gitignore', () => {
+    const { dir } = repo();
+    expect(addedIgnoreLines(dir, '.gitignore')).toEqual(['# Capy', '!/keep.lock']);
+    expect(ignoreForBase('dist\n', ['# Capy', '!/keep.lock'])).toBe('dist\n\n# Capy\n!/keep.lock\n');
+    expect(ignoreForBase(null, ['# Capy', '!/keep.lock'])).toBe('# Capy\n!/keep.lock\n');
+    expect(ignoreForBase('# Capy\n!/keep.lock\n', ['# Capy', '!/keep.lock'])).toBeUndefined();
+  });
+
+  test('on top of the default branch: the setup commit itself is pushed as the PR branch', async () => {
+    const { dir, parent } = repo();
+    const { api, calls } = fakeGithub(parent, {});
+    const pushed: string[] = [];
+    const pr = await openSetupPullRequest(dir, { github: () => api, branchName: () => 'capy/setup-x', push: (_f, b) => { pushed.push(b); return true; } });
+    expect(pr).toEqual({ kind: 'opened', url: 'https://github.com/acme/web/pull/7', base: 'main', files: ['.gitignore', 'keep.lock'] });
+    expect(pushed).toEqual(['capy/setup-x']);
+    expect(calls).toEqual(['pull capy/setup-x->main Set up Capy for this project']);
+  });
+
+  test('the default branch moved on: the same files, through the API, on its own .gitignore', async () => {
+    const { dir } = repo();
+    const { api, calls } = fakeGithub('someone-elses-commit', { '.gitignore': 'node_modules\ndist\n' });
+    const pushed: string[] = [];
+    const pr = await openSetupPullRequest(dir, { github: () => api, branchName: () => 'capy/setup-y', push: (_f, b) => { pushed.push(b); return true; } });
+    expect(pr.kind).toBe('opened');
+    expect(pushed).toEqual([]);
+    expect(calls).toContain('ref capy/setup-y');
+    expect(calls).toContain('blob !/keep.lock');
+    expect(calls.at(-1)).toBe('pull capy/setup-y->main Set up Capy for this project');
+  });
+
+  test('a failed push falls back to the API', async () => {
+    const { dir, parent } = repo();
+    const { api, calls } = fakeGithub(parent, {});
+    const pr = await openSetupPullRequest(dir, { github: () => api, branchName: () => 'capy/setup-z', push: () => false });
+    expect(pr.kind).toBe('opened');
+    expect(calls).toContain('ref capy/setup-z');
+  });
+
+  test('the base has both already: no pull request is needed', async () => {
+    const { dir } = repo();
+    const { api, calls } = fakeGithub('other', { 'keep.lock': '{"project_id":"p_1"}\n', '.gitignore': 'node_modules\n# Capy\n!/keep.lock\n' });
+    expect(await openSetupPullRequest(dir, { github: () => api, branchName: () => 'b' })).toEqual({ kind: 'already-on-base', base: 'main' });
+    expect(calls).toEqual([]);
+  });
+
+  test('no gh, or an origin not on GitHub', async () => {
+    const { dir } = repo();
+    expect(await openSetupPullRequest(dir, { github: () => undefined, branchName: () => 'b' })).toEqual({ kind: 'gh-missing' });
+    git(dir, 'remote', 'set-url', 'origin', 'https://gitlab.com/acme/web.git');
+    expect(await openSetupPullRequest(dir, { github: () => undefined, branchName: () => 'b' })).toEqual({ kind: 'not-github' });
+  });
+});

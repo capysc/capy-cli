@@ -108,7 +108,42 @@ export const SETUP_COPY = {
     },
     shared: {
       label: 'Share the setup through Git',
-      description: 'Capy commits keep.lock so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
+      description: 'Capy commits keep.lock and opens a pull request with it, so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
+    },
+  },
+  /** CAP-954: a shared setup in a GitHub repository opens a pull request through the person's GitHub CLI (gh) sign-in. */
+  github: {
+    question: 'Sign in to GitHub to open the pull request?',
+    description: 'keep.lock is committed in this folder. Its pull request, with keep.lock and Capy\'s .gitignore lines, is opened through the GitHub CLI (gh), which is not signed in on this machine yet.',
+    signIn: {
+      label: 'Sign in to GitHub',
+      description: 'GitHub opens in the browser with a one-time code to sign in the GitHub CLI; setup then goes on and opens the pull request.',
+    },
+    noPr: {
+      label: 'Commit without a pull request',
+      description: 'keep.lock is committed in this folder only, and no pull request is opened. Push the commit yourself when you are ready.',
+    },
+    /** The link elicitation's instructions (agent mode). */
+    linkInstructions: (noPrCommand: string): string =>
+      `Show the human the url as a clickable link and the code as plain text: they open GitHub, enter the code and approve the GitHub CLI. Then run answer.wait at once in the foreground (it waits up to 2 minutes for the sign-in), and run it again whenever it exits 3 with GITHUB_SIGN_IN_WAITING. Never enter the code yourself. If the human no longer wants to sign in, run \`${noPrCommand}\` instead: it finishes without a pull request.`,
+    signInMessage: 'The setup is done and keep.lock is committed in this folder. To open its pull request, the GitHub CLI (gh) needs to be signed in to GitHub.',
+    signInStarted: 'Sign in to GitHub on the page below with this one-time code. Setup opens the pull request once the GitHub CLI is signed in.',
+    waitingMessage: 'The GitHub CLI is not signed in yet. Run the same command again once the human has entered the code on GitHub.',
+    signInFailed: 'The GitHub CLI could not start a sign-in. Run gh auth login yourself in a terminal, then run setup again.',
+    terminalCode: (code: string, url: string): string => `Enter the code ${code} at ${url} to sign in to GitHub.`,
+    prTitle: 'Set up Capy for this project',
+    prBody: (paths: readonly string[]): string =>
+      `Shares this folder's Capy setup through Git.\n\n${paths.map((p) => `- \`${p}\``).join('\n')}\n\nkeep.lock names the Capy project and branch this code reads its secrets from, so every copy of the code points to the same project. It holds names and versions only, never a secret value.`,
+    opened: (url: string): string => `Opened a pull request with keep.lock: ${url}`,
+    notOpened: {
+      code: 'PULL_REQUEST_NOT_OPENED',
+      ghMissing: 'keep.lock is committed in this folder, but no pull request was opened: the GitHub CLI (gh) is not installed.',
+      notGithub: 'keep.lock is committed in this folder, but no pull request was opened: this repository\'s origin is not on GitHub.',
+      declined: 'keep.lock is committed in this folder. No pull request was opened, as asked.',
+      failed: (reason: string): string => `keep.lock is committed in this folder, but the pull request could not be opened: ${reason}`,
+      alreadyOnBase: (base: string): string => `keep.lock is committed in this folder. No pull request was needed: ${base} already has the same keep.lock.`,
+      next: 'Push the commit "Set up Capy for this project" and open a pull request, so teammates\' copies get keep.lock.',
+      nextGhMissing: 'Install the GitHub CLI (gh) and sign in with gh auth login, or push the commit "Set up Capy for this project" and open a pull request yourself.',
     },
   },
   encrypt: {

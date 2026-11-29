@@ -45,3 +45,9 @@ export function resolveGh(): string | null {
 export function ghInstalled(): boolean {
   return resolveGh() !== null;
 }
+
+/** Is `gh` installed and signed in (`gh auth status`)? The GitHub Actions connector and a shared setup's pull request (CAP-954) ask it. */
+export function ghAuthed(): boolean {
+  const gh = resolveGh();
+  return gh !== null && spawnSync(gh, ['auth', 'status'], { stdio: 'ignore' }).status === 0;
+}

@@ -86,6 +86,8 @@ export interface AgentSetupDeps {
   readonly configureFolder: (share: boolean) => void;
   /** Commits keep.lock, once the setup is done, when the folder shares it through Git (as the terminal does). */
   readonly commitSharedSetup: () => InitialKeepCommit | void;
+  /** CAP-954: after that commit, notes that its pull request is still to open (`capy setup`'s next step). */
+  readonly markPullRequestPending?: () => void;
   readonly installGitHooks: () => void;
 }
 
@@ -681,6 +683,7 @@ function committed(deps: AgentSetupDeps, outcome: AgentOutcome, share: boolean, 
   if (!share || dryRun) return withSharing;
   try {
     const commit = deps.commitSharedSetup();
+    deps.markPullRequestPending?.();
     if (commit?.gitignore !== 'left' || withSharing.kind !== 'done') return withSharing;
     // CAP-948: the .gitignore had changes Capy did not make, so it stayed out of the commit: say so, with the next step.
     return { kind: 'done', result: { ...withSharing.result, warnings: [...((withSharing.result.warnings as readonly unknown[] | undefined) ?? []), GITIGNORE_NOT_COMMITTED] } };

@@ -30,6 +30,7 @@ import { withSetupGuidance } from './setupGuidance';
 import type { PairAgentOutcome } from './pairAgentCommand';
 import { refusalFor } from './projectLifecycleCommand';
 import { refuse, settle, type Refusal } from './refusal';
+import { pullRequestStep, realPullRequestStepDeps, type PullRequestStep, type PullRequestStepInput } from './setupPullRequestStep';
 
 export interface SetupCommandOptions {
   /** `--code`: the one-time code Keep showed the person who approved the pairing. */
@@ -67,6 +68,7 @@ function typedFlags(answers: FolderAnswers): readonly string[] {
     ['--choice', answers.choice],
     ['--discover', answers.discoverAnswer],
     ['--deployments', answers.deploymentsAnswer],
+    ['--pr', answers.prAnswer],
   ];
   return typed.flatMap(([flag, value]) => (value === undefined ? [] : [flag, shellWord(value)]));
 }
@@ -127,7 +129,7 @@ export interface LinkedFolder {
   readonly pendingSetup?: { readonly branch: string; readonly protected: boolean };
 }
 
-export type FolderAnswers = Pick<SetupOptions, 'org' | 'project' | 'name' | 'branch' | 'protectedAnswer' | 'shareAnswer' | 'encryptAnswer' | 'folder' | 'choice' | 'discoverAnswer' | 'deploymentsAnswer'>;
+export type FolderAnswers = Pick<SetupOptions, 'org' | 'project' | 'name' | 'branch' | 'protectedAnswer' | 'shareAnswer' | 'encryptAnswer' | 'folder' | 'choice' | 'discoverAnswer' | 'deploymentsAnswer' | 'prAnswer'>;
 
 export type FolderOutcome = AgentOutcome | { readonly kind: 'sync'; readonly ignoredFlags?: readonly string[] } | undefined;
 
@@ -155,6 +157,8 @@ export interface SetupDeps {
   readonly envNames?: () => readonly string[];
   /** Writes the full summary file (`.capy/summary.md`) and returns its absolute path, or null when it couldn't. */
   readonly writeSummary?: (summary: SetupSummary) => string | null;
+  /** CAP-954: a shared setup's pull request, the step after the folder (absent: no such step, as in older tests). */
+  readonly pullRequest?: (input: PullRequestStepInput) => Promise<PullRequestStep>;
 }
 
 export type SetupOutcome =
@@ -247,6 +251,10 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   const { ok: _ok, dry_run: _dryRun, ...rest } = folder;
   // CAP-936: skipped (or "Not now"): nothing was created, so nothing is written here either and nothing is discovered.
   if (folder.skipped === true) return { kind: 'done', result: { ok: true, setup: 'skipped', ...rest } };
+  // CAP-954: a shared setup's pull request comes right after the folder is set up, and only then (progressive).
+  const pr = await pullRequestOrNone(options, deps);
+  if (pr.kind === 'refusal') return refusal(pr.refusal);
+  const withPr = pr.kind === 'done' ? { ...rest, ...pr.fields, ...(pr.warnings.length === 0 ? {} : { warnings: [...warningsOf(rest), ...pr.warnings] }) } : rest;
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
   const discovery = inScope(discoveryOrNone(deps), options.answers);
@@ -264,7 +272,7 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
     result: {
       ok: true,
       setup: dryRun ? 'dry_run' : 'complete',
-      ...rest,
+      ...withPr,
       agents_files: files.value,
       discovery,
       summary,
@@ -272,6 +280,28 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
       summary_display: summaryMarkdown(summary, summaryPath),
     },
   };
+}
+
+function warningsOf(result: Readonly<Record<string, unknown>>): readonly unknown[] {
+  return Array.isArray(result.warnings) ? result.warnings : [];
+}
+
+/** The pull request step, which never fails setup: anything it throws means no step. */
+async function pullRequestOrNone(options: SetupCommandOptions, deps: SetupDeps): Promise<PullRequestStep> {
+  if (deps.pullRequest === undefined) return { kind: 'none' };
+  const bin = binName(options.devMode === true);
+  const folder = options.answers.folder;
+  try {
+    return await deps.pullRequest({
+      ...(options.answers.prAnswer === undefined ? {} : { prAnswer: options.answers.prAnswer }),
+      dryRun: options.dryRun === true,
+      rerun: withFolder(`${bin} setup --pr <pr> --json`, bin, folder),
+      again: withFolder(`${bin} setup --pr yes --json`, bin, folder),
+      againWithoutPr: withFolder(`${bin} setup --pr no --json`, bin, folder),
+    });
+  } catch {
+    return { kind: 'none' };
+  }
 }
 
 /** The full summary file is a convenience and never fails setup: anything it throws means no file. */
@@ -410,6 +440,7 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
     envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
     writeSummary: (summary) => writeSummaryFile(process.cwd(), summary, undefined, binName(devMode)),
+    pullRequest: (input) => pullRequestStep(input, realPullRequestStepDeps(process.cwd())),
     discovery: () => {
       const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)));
       const walk = walkOrNone(() => walkFolder(process.cwd()));
