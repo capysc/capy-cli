@@ -132,6 +132,7 @@ function rerunCommand(input: SetupFormInput): string {
     ...flagWords('--choice', answers.choice ?? input.setUp?.fixed, input.setUp !== undefined && input.setUp.offered.length > 0 ? '<choice>' : undefined),
     ...flagWords('--discover', answers.discoverAnswer, input.setUp === undefined ? undefined : '<discover>'),
     ...flagWords('--deployments', answers.deploymentsAnswer, input.setUp === undefined ? undefined : '<deployments>'),
+    ...flagWords('--pr', answers.prAnswer, undefined),
     '--json',
   ].join(' ');
 }

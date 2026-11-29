@@ -5,6 +5,7 @@ import { isGitRepo, syncTrackedKeepFromWorkingCopy } from '../deploy/git';
 import { CapyError, ERROR_CODES } from '../types';
 import { tracksKeepLock } from './keepTracking';
 import { CAPY_GITIGNORE_ENTRIES } from '../files/fileManager';
+import { SETUP_COPY } from '../core/setupCopy';
 
 /** Set policy before the first lockfile write, including in a folder that may become a Git repository later. */
 export function configureSetupTracking(folder: string, share: boolean): void {
@@ -78,9 +79,52 @@ export function gitignoreChanges(folder: string): 'none' | 'changed-by-capy' | '
 /** CAP-948: the warning when the .gitignore holds changes that are not Capy's, so it was left out of the commit. */
 export const GITIGNORE_NOT_COMMITTED = {
   code: 'GITIGNORE_NOT_COMMITTED',
-  message: 'keep.lock is committed, but this folder\'s .gitignore was not: it has changes Capy did not make, and Capy never commits those. Until it is committed, teammates\' copies don\'t ignore Capy\'s files, such as the .env.pre-capy.old backup.', // COPY-FLAG
+  message: 'This folder\'s .gitignore stays out of the setup commit: it has changes Capy did not make, and Capy never commits those. Until it is committed, teammates\' copies don\'t ignore Capy\'s files, such as the .env.pre-capy.old backup.', // COPY-FLAG
   next: 'Check the .gitignore in this folder, then commit it.', // COPY-FLAG
 } as const;
+
+/** A shared setup whose commit Git refused: its code (the copy is SETUP_COPY.commitFailed). */
+export const SETUP_COMMIT_FAILED = { code: SETUP_COPY.commitFailed.code } as const;
+
+/** Git's own reason, from the failed command's stderr: its first `fatal:` or `error:` line, else its first line. */
+export function gitReasonOf(error: unknown): string {
+  const stderr = (error as { stderr?: Buffer | string } | undefined)?.stderr;
+  const text = (Buffer.isBuffer(stderr) ? stderr.toString('utf8') : typeof stderr === 'string' ? stderr : '').trim();
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  const line = lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? '';
+  return line.replace(/^(fatal|error):\s*/, '').slice(0, 200);
+}
+
+/** Git's reason says it has no identity to commit with (name or email). */
+export function isIdentityProblem(reason: string): boolean {
+  return /auto-detect email|tell me who you are|user\.email|user\.name|empty ident/i.test(reason);
+}
+
+/** The commands that make the setup commit by hand, exactly as Capy runs them. */
+export function setupCommitCommands(paths: readonly string[]): readonly string[] {
+  return [`git add -- ${paths.join(' ')}`, `git commit --only -m "${SETUP_COPY.commitFailed.commitMessage}" -- ${paths.join(' ')}`];
+}
+
+export interface SetupCommitWarning {
+  readonly code: string;
+  readonly message: string;
+  readonly next: string;
+  /** Run in `folder`, in order, by whoever drives setup (the agent, or the human at a terminal). */
+  readonly commands: readonly string[];
+  readonly folder: string;
+  /** Git has no identity: the human sets it first. Nobody else changes Git settings. */
+  readonly identity: boolean;
+}
+
+/** The setup commit failed: the warning with Git's reason and the commands to make the commit by hand. */
+export function setupCommitWarning(error: unknown, folder: string = process.cwd()): SetupCommitWarning {
+  const details = error instanceof CapyError ? (error.details as { paths?: readonly string[]; reason?: string } | undefined) : undefined;
+  const paths = details?.paths ?? ['keep.lock'];
+  const reason = details?.reason ?? '';
+  const identity = isIdentityProblem(reason);
+  const copy = SETUP_COPY.commitFailed;
+  return { code: copy.code, message: copy.message(reason), next: identity ? copy.nextIdentity : copy.next, commands: setupCommitCommands(paths), folder, identity };
+}
 
 export interface InitialKeepCommit {
   /** Whether the .gitignore went into the same commit, had nothing to commit, or was left out (see GITIGNORE_NOT_COMMITTED). */
@@ -93,15 +137,32 @@ export interface InitialKeepCommit {
  */
 export function commitInitialKeep(folder: string): InitialKeepCommit {
   const changes = gitignoreChanges(folder);
-  const paths = changes === 'changed-by-capy' ? ['keep.lock', '.gitignore'] : ['keep.lock'];
+  const paths = setupPaths(changes);
   try {
     syncTrackedKeepFromWorkingCopy(folder);
     execFileSync('git', ['add', '--', ...paths], { cwd: folder, stdio: 'pipe' });
-    execFileSync('git', ['commit', '--only', '-m', 'Set up Capy for this project', '--', ...paths], { cwd: folder, stdio: 'pipe' });
+    execFileSync('git', ['commit', '--only', '-m', SETUP_COPY.commitFailed.commitMessage, '--', ...paths], { cwd: folder, stdio: 'pipe' });
   } catch (error) {
-    throw new CapyError('The project is set up locally, but Git could not commit keep.lock. In the project folder, run git add -- keep.lock and git commit --only -m "Set up Capy" -- keep.lock.', ERROR_CODES.SERVICE_ERROR, { cause: error });
+    const reason = gitReasonOf(error);
+    throw new CapyError(SETUP_COPY.commitFailed.message(reason), SETUP_COMMIT_FAILED.code, { cause: error, paths, reason });
   }
   return { gitignore: changes === 'changed-by-capy' ? 'committed' : changes === 'none' ? 'none' : 'left' };
+}
+
+function setupPaths(changes: ReturnType<typeof gitignoreChanges>): readonly string[] {
+  return changes === 'changed-by-capy' ? ['keep.lock', '.gitignore'] : ['keep.lock'];
+}
+
+/** What the setup commit holds, for whoever makes it: in agent mode the agent does (CAP-954), so Capy commits nothing. */
+export interface SharedSetupFiles extends InitialKeepCommit {
+  readonly files: readonly string[];
+}
+
+/** The setup commit's files, ready to commit (keep.lock brought up to date), without committing anything. */
+export function sharedSetupFiles(folder: string): SharedSetupFiles {
+  const changes = gitignoreChanges(folder);
+  syncTrackedKeepFromWorkingCopy(folder);
+  return { files: setupPaths(changes), gitignore: changes === 'changed-by-capy' ? 'committed' : changes === 'none' ? 'none' : 'left' };
 }
 
 /** The terminal's line for a .gitignore left out of the setup commit, or nothing. */

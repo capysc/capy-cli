@@ -67,6 +67,7 @@ function typedFlags(answers: FolderAnswers): readonly string[] {
     ['--choice', answers.choice],
     ['--discover', answers.discoverAnswer],
     ['--deployments', answers.deploymentsAnswer],
+    ['--pr', answers.prAnswer],
   ];
   return typed.flatMap(([flag, value]) => (value === undefined ? [] : [flag, shellWord(value)]));
 }
@@ -127,7 +128,7 @@ export interface LinkedFolder {
   readonly pendingSetup?: { readonly branch: string; readonly protected: boolean };
 }
 
-export type FolderAnswers = Pick<SetupOptions, 'org' | 'project' | 'name' | 'branch' | 'protectedAnswer' | 'shareAnswer' | 'encryptAnswer' | 'folder' | 'choice' | 'discoverAnswer' | 'deploymentsAnswer'>;
+export type FolderAnswers = Pick<SetupOptions, 'org' | 'project' | 'name' | 'branch' | 'protectedAnswer' | 'shareAnswer' | 'encryptAnswer' | 'folder' | 'choice' | 'discoverAnswer' | 'deploymentsAnswer' | 'prAnswer'>;
 
 export type FolderOutcome = AgentOutcome | { readonly kind: 'sync'; readonly ignoredFlags?: readonly string[] } | undefined;
 

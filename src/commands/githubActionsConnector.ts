@@ -21,7 +21,7 @@
  * it running with empty values.
  */
 import { spawnSync } from 'child_process';
-import { resolveGh, ghInstalled } from '../utils/gh';
+import { resolveGh, ghInstalled, ghAuthed } from '../utils/gh';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import inquirer from 'inquirer';
@@ -75,11 +75,6 @@ export function readCliVersion(): string {
   } catch {
     return 'latest';
   }
-}
-
-function ghAuthed(): boolean {
-  const gh = resolveGh();
-  return gh !== null && spawnSync(gh, ['auth', 'status'], { stdio: 'ignore' }).status === 0;
 }
 
 function getRepoInfo(): GhRepoInfo | null {
