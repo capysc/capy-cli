@@ -107,8 +107,57 @@ export const SETUP_COPY = {
       description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.',
     },
     shared: {
-      label: 'Share the setup through Git',
-      description: 'Capy commits keep.lock so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
+      label: 'Share the setup with your team',
+      description: 'keep.lock is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
+    },
+  },
+  /**
+   * A shared setup whose commit Git refused in the terminal (benchmark run 2: no Git identity). The project is set up;
+   * the commit is made by hand. Capy never changes Git settings. In agent mode the agent makes the commit (`github.agent`).
+   */
+  commitFailed: {
+    code: 'SETUP_COMMIT_FAILED',
+    message: (reason: string): string => `The project is set up, but Git could not commit keep.lock${reason === '' ? '' : ` (${reason})`}, so the pull request is not open yet.`,
+    next: 'Run these commands in the project folder, then push the commit and open a pull request on the default branch.',
+    nextIdentity: 'Git has no name or email on this machine. Set yours first (Capy never changes Git settings), then run these commands in the project folder, push the commit and open a pull request on the default branch.',
+    commitMessage: 'Set up Capy for this project',
+  },
+  /** CAP-954: a shared setup in a GitHub repository opens a pull request through the person's GitHub CLI (gh) sign-in. */
+  github: {
+    question: 'Sign in to GitHub to open the pull request?',
+    description: 'keep.lock is committed in this folder. Its pull request, with keep.lock and Capy\'s .gitignore lines, is opened through the GitHub CLI (gh), which is not signed in on this machine yet.',
+    signIn: {
+      label: 'Sign in to GitHub',
+      description: 'GitHub opens in the browser with a one-time code to sign in the GitHub CLI; setup then goes on and opens the pull request.',
+    },
+    noPr: {
+      label: 'Commit without a pull request',
+      description: 'keep.lock is committed in this folder only, and no pull request is opened. Push the commit yourself when you are ready.',
+    },
+    signInNotFinished: 'The GitHub CLI is not signed in to GitHub, so no pull request was opened.',
+    prInvalid: '--pr takes yes or no.',
+    prTitle: 'Set up Capy for this project',
+    prBody: (...paths: readonly string[]): string =>
+      `Shares this folder's Capy setup through Git.\n\n${paths.map((p) => `- \`${p}\``).join('\n')}\n\nkeep.lock names the Capy project and branch this code reads its secrets from, so every copy of the code points to the same project. It holds names and versions only, never a secret value.`,
+    opened: (url: string): string => `Opened a pull request with keep.lock: ${url}`,
+    notOpened: {
+      code: 'PULL_REQUEST_NOT_OPENED',
+      ghMissing: 'keep.lock is committed in this folder, but no pull request was opened: the GitHub CLI (gh) is not installed.',
+      notGithub: 'keep.lock is committed in this folder, but no pull request was opened: this repository\'s origin is not on GitHub.',
+      declined: 'keep.lock is committed in this folder. No pull request was opened, as asked.',
+      failed: (reason: string): string => `keep.lock is committed in this folder, but the pull request could not be opened: ${reason}`,
+      alreadyOnBase: (base: string): string => `keep.lock is committed in this folder. No pull request was needed: ${base} already has the same keep.lock.`,
+      next: 'Push the commit "Set up Capy for this project" and open a pull request, so teammates\' copies get keep.lock.',
+      nextSignIn: 'Sign in with gh auth login, then push the commit "Set up Capy for this project" and open a pull request.',
+      nextGhMissing: 'Install the GitHub CLI (gh) and sign in with gh auth login, or push the commit "Set up Capy for this project" and open a pull request yourself.',
+    },
+    /**
+     * Agent mode (Vincent, 2026-11-29: "Most agents have git access directly"): Capy writes the files and the agent
+     * commits them and opens the pull request with its own Git and GitHub access. Capy runs no git or gh there.
+     */
+    agent: {
+      instructions: 'Capy wrote these files and committed nothing. With your own Git access, commit exactly `files` in `folder` with `commit_message` on the current branch, and open `pull_request` on `base` (the repository\'s default branch when `base` is null) with your own access to the Git host: when the parent of the new commit is the head of `base` on origin, push that commit as `branch`; otherwise make `branch` from `base` on origin with the same change (keep.lock, and Capy\'s .gitignore lines), so the pull request holds only these files. Then show the human the pull request link. Never change Git settings: if Git has no name or email, ask the human to set theirs. Without Git tools, run `commands` in `folder`.',
+      instructionsNoPr: 'Capy wrote these files and committed nothing. With your own Git access, commit exactly `files` in `folder` with `commit_message` on the current branch. No pull request is opened. Never change Git settings: if Git has no name or email, ask the human to set theirs. Without Git tools, run `commands` in `folder`.',
     },
   },
   encrypt: {

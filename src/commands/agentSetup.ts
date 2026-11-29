@@ -19,6 +19,7 @@
  * to stdout and prose to stderr. No value from the `.env` is ever written to either: names and counts only.
  */
 import { GITIGNORE_NOT_COMMITTED, type InitialKeepCommit } from '../git/setupKeep';
+import type { AgentGitAction } from '../git/setupPullRequest';
 import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { basename, dirname } from 'path';
@@ -84,8 +85,11 @@ export interface AgentSetupDeps {
   ) => Promise<PushOutcome>;
   /** Sets keep.lock's Git tracking before the first write: `share` commits it, otherwise it stays in this folder only. */
   readonly configureFolder: (share: boolean) => void;
-  /** Commits keep.lock, once the setup is done, when the folder shares it through Git (as the terminal does). */
-  readonly commitSharedSetup: () => InitialKeepCommit | void;
+  /**
+   * CAP-954: once the setup is done and the folder shares it through Git, readies keep.lock and the .gitignore and says
+   * what the agent commits and opens as a pull request itself. Capy runs no git commit, push or gh in agent mode.
+   */
+  readonly prepareSharedSetup: (prAnswer?: string) => PreparedSharedSetup;
   readonly installGitHooks: () => void;
 }
 
@@ -671,19 +675,26 @@ function skippedOutcome(ctx: RunContext): AgentOutcome {
   };
 }
 
+/** What a shared setup hands the agent: the `git` action, and whether the .gitignore had to stay out of it. */
+export interface PreparedSharedSetup extends InitialKeepCommit {
+  readonly git: AgentGitAction;
+}
+
 /**
- * A finished setup that shares keep.lock through Git commits it, as the terminal does; a dry run commits nothing.
- * Every finished setup says which it is (`shared_through_git`).
+ * A finished setup that shares keep.lock through Git ends with a `git` action: the agent commits the files and opens the
+ * pull request with its own Git and GitHub access (CAP-954, Vincent 2026-11-29). Capy commits nothing in agent mode, and
+ * a dry run readies nothing. Every finished setup says whether it shares (`shared_through_git`).
  */
-function committed(deps: AgentSetupDeps, outcome: AgentOutcome, share: boolean, dryRun: boolean): AgentOutcome {
+function committed(deps: AgentSetupDeps, outcome: AgentOutcome, share: boolean, dryRun: boolean, prAnswer?: string): AgentOutcome {
   if (outcome.kind !== 'done') return outcome;
   const withSharing: AgentOutcome = { kind: 'done', result: { ...outcome.result, shared_through_git: share } };
   if (!share || dryRun) return withSharing;
   try {
-    const commit = deps.commitSharedSetup();
-    if (commit?.gitignore !== 'left' || withSharing.kind !== 'done') return withSharing;
-    // CAP-948: the .gitignore had changes Capy did not make, so it stayed out of the commit: say so, with the next step.
-    return { kind: 'done', result: { ...withSharing.result, warnings: [...((withSharing.result.warnings as readonly unknown[] | undefined) ?? []), GITIGNORE_NOT_COMMITTED] } };
+    const prepared = deps.prepareSharedSetup(prAnswer);
+    const prior = (withSharing.result.warnings as readonly unknown[] | undefined) ?? [];
+    // CAP-948: the .gitignore had changes Capy did not make, so it stays out of the commit: say so, with the next step.
+    const warnings = [...prior, ...(prepared.gitignore === 'left' ? [GITIGNORE_NOT_COMMITTED] : [])];
+    return { kind: 'done', result: { ...withSharing.result, git: prepared.git, ...(warnings.length === 0 ? {} : { warnings }) } };
   } catch (error) {
     return refusalOutcome({ ...refusalFor(error), extra: { org: outcome.result.org, project: outcome.result.project, branch: outcome.result.branch } });
   }
@@ -739,7 +750,7 @@ async function withOrg(deps: AgentSetupDeps, setup: SetupOptions, env: EnvFacts,
   const gated = setUpStep(deps, setup, ctx, projects);
   if (gated.kind === 'stop') return gated.outcome;
   const outcome = await act(deps, gated.setup, { ...ctx, encryptConsented: true }, projects, gated.choice === 'import' ? 'existing' : 'new');
-  return withEnvHistoryWarning(withSetUp(committed(deps, outcome, sharing.share, dryRun), gated.choice, gated.setup), env);
+  return withEnvHistoryWarning(withSetUp(committed(deps, outcome, sharing.share, dryRun, setup.prAnswer), gated.choice, gated.setup), env);
 }
 
 type SetUpGate =
@@ -966,6 +977,6 @@ async function resumeSetup(deps: AgentSetupDeps, setup: SetupOptions, pending: P
 
   const project: ProjectInitResult = { org_id: org.id, project_id: pending.project_id, project_name: projectName, created: false };
   if (ctx.dryRun) return dryRunOutcome(ctx, { id: pending.project_id, name: projectName }, branchJson(plan.branch, plan.isProtected), envUnpushed ? env.value.variables : 0);
-  const finished = withEnvHistoryWarning(committed(deps, await finishSetup(deps, ctx, project, plan, branchMissing), share, ctx.dryRun), env.value);
+  const finished = withEnvHistoryWarning(committed(deps, await finishSetup(deps, ctx, project, plan, branchMissing), share, ctx.dryRun, setup.prAnswer), env.value);
   return finished.kind === 'done' ? { kind: 'done', result: { ...finished.result, created: false, resumed: true } } : finished;
 }

@@ -447,6 +447,8 @@ export interface SetupAnswers {
   readonly discoverAnswer?: string;
   /** `--deployments` / `--no-deployments` as typed, as `yes` or `no`: the Set up step's "Manage secrets deployments". */
   readonly deploymentsAnswer?: string;
+  /** `--pr` / `--no-pr` as typed, as `yes` or `no` (CAP-954): whether a shared setup opens a pull request. No: "Commit without a pull request". */
+  readonly prAnswer?: string;
 }
 
 export interface SetupOptions extends SetupAnswers {
@@ -1041,6 +1043,8 @@ export const ERROR_CODES = {
   BRANCH_PROTECTION_INVALID: 'BRANCH_PROTECTION_INVALID',
   /** `--share-setup` was given a word other than yes or no. */
   SHARE_SETUP_INVALID: 'SHARE_SETUP_INVALID',
+  /** `--pr` was given a word other than yes or no (CAP-954). In agent mode `--pr no` leaves the pull request out of `git`. */
+  SETUP_PR_INVALID: 'SETUP_PR_INVALID',
   /** `--folder` names something that is not an existing folder. */
   FOLDER_NOT_FOUND: 'FOLDER_NOT_FOUND',
   /** `--encrypt-env` was given a word other than yes or no. */
