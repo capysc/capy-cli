@@ -345,7 +345,7 @@ describe('every answer given: create, then link, then push', () => {
     const field = out.json!.elicitation.fields[0];
     expect(field.default).not.toBe('demo');
     expect(field.default).not.toBe('demo-2');
-    expect(out.json!.elicitation.display).toStartWith('demo is already a project in this organization. Choose another name.');
+    expect(out.json!.elicitation.display).toStartWith('demo is taken in this organization. Choose another name.');
     expect(out.json!.elicitation.answer.rerun).toContain('--name <name>');
     expect(calls.initializeProject).not.toHaveBeenCalled();
   });

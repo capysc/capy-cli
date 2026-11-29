@@ -276,9 +276,10 @@ const pendingOf = (project: ProjectInitResult, plan: NewProject): PendingSetup =
 
 /** Creates the project, links the folder, creates the first branch and pushes the `.env`, in that order. */
 async function createAndLink(deps: AgentSetupDeps, ctx: RunContext, plan: NewProject): Promise<AgentOutcome> {
-  deps.configureFolder(ctx.share);
   const created = await settle(() => deps.serviceClient.initializeProject(plan.name, ctx.org.id));
   if (!created.ok) return refusalOutcome(createRefusalFor(created.error));
+  // Only once the name is taken by this project: a refused name leaves the folder (and .gitignore) as it was.
+  deps.configureFolder(ctx.share);
   const project = created.value;
   const ref: ProjectRef = { id: project.project_id, name: project.project_name };
 
@@ -619,9 +620,10 @@ function nameAgain(
   const form = setupForm({
     org: ctx.org, gaps: { ...newProjectGaps(again), name: true }, answers: again, variables: ctx.env.variables,
     suggestedName: suggestedName(isTaken), envPath: deps.options.envPath, dryRun: ctx.dryRun, devMode: deps.devMode,
-    askShare: ctx.askShare, folder: process.cwd(), inGit: ctx.inGit,
+    // Only the name: sharing, if still to ask, comes on the next run, as it would have.
+    askShare: false, folder: process.cwd(), inGit: ctx.inGit,
   });
-  const why = `${name} is already a project in this organization. Choose another name.`; // COPY-FLAG
+  const why = `${name} is taken in this organization. Choose another name.`; // COPY-FLAG
   return refusalOutcome({
     code: ERROR_CODES.PROJECT_NAME_EXISTS,
     message: `${why} Ask the human for another name, then run \`answer.rerun\`.`, // COPY-FLAG
