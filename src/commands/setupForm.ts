@@ -53,6 +53,8 @@ export interface SetupFormInput {
   readonly askShare?: boolean;
   /** CAP-936: when the Set up step is the question (no `--choice`). Asked alone, after the organization. */
   readonly setUp?: SetUpQuestion;
+  /** The .env is tracked by Git: the Set up step says its values stay in Git history (run 18). */
+  readonly envInGit?: boolean;
   /** CAP-936: `--choice import`: the project question offers only existing projects. */
   readonly existingOnly?: boolean;
 }
@@ -384,6 +386,7 @@ function setUpForm(input: SetupFormInput, setUp: SetUpQuestion): ElicitationForm
       org: input.org?.name ?? '',
       ...(encrypt === undefined ? {} : { encrypt }),
       ...(setUp.offered.length === 0 && setUp.fixed !== undefined ? { fixedChoice: CHOICE_COPY[setUp.fixed].label } : {}),
+      ...(input.envInGit === true && encrypt !== undefined ? { envInGit: true } : {}),
     }),
     fields: fieldsOf(input),
     answer: { rerun: rerunCommand(input) },

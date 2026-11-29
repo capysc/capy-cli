@@ -18,7 +18,9 @@
  * Every refusal is coded and every decision keys on a code, a status or a typed field, never on message text. JSON goes
  * to stdout and prose to stderr. No value from the `.env` is ever written to either: names and counts only.
  */
+import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
+import { basename, dirname } from 'path';
 import { isGitRepo } from '../deploy/git';
 import { tracksKeepLock } from '../git/keepTracking';
 import { projectSubfolders } from '../ui/projectSetup';
@@ -106,13 +108,37 @@ const problemOutcome = (problem: Problem): AgentOutcome =>
 interface EnvFacts {
   readonly exists: boolean;
   readonly variables: number;
+  /** The .env is committed to Git, so its plaintext values stay in Git history after it is encrypted (run 18). */
+  readonly trackedInGit?: boolean;
+}
+
+/** Whether Git tracks `path`. False outside a repository, or when git is missing. */
+function trackedByGit(path: string): boolean {
+  // Asked from the file's own folder, so a --env-path into another repository is checked against that one.
+  return spawnSync('git', ['ls-files', '--error-unmatch', '--', basename(path)], { cwd: dirname(path), stdio: 'ignore' }).status === 0;
 }
 
 function envFactsOf(deps: AgentSetupDeps): EnvFacts {
-  const exists = existsSync(deps.projectManager.getEnvPath(deps.options.envPath));
+  const path = deps.projectManager.getEnvPath(deps.options.envPath);
+  const exists = existsSync(path);
   return exists
-    ? { exists, variables: Object.keys(deps.fileManager.readEnvFile(deps.options.envPath)).length }
+    ? { exists, variables: Object.keys(deps.fileManager.readEnvFile(deps.options.envPath)).length, ...(trackedByGit(path) ? { trackedInGit: true } : {}) }
     : { exists, variables: 0 };
+}
+
+/**
+ * Run 18: encrypting a .env that Git already tracks leaves its old plaintext in Git history. The result says so, with
+ * the next step: the values are exposed to anyone with the repository, so rotate them.
+ */
+const ENV_IN_GIT_HISTORY = {
+  code: 'ENV_IN_GIT_HISTORY',
+  message: 'This .env was committed to Git before Capy encrypted it, so its old values are still in the Git history. Anyone with a copy of the repository can read them.', // COPY-FLAG
+  next: 'Rotate these secrets: change each one where it was issued, then save the new value with Capy (`capy rotate` handles the providers it knows).', // COPY-FLAG
+} as const;
+
+function withEnvHistoryWarning(outcome: AgentOutcome, env: EnvFacts): AgentOutcome {
+  if (outcome.kind !== 'done' || env.trackedInGit !== true || typeof outcome.result.pushed !== 'number' || outcome.result.pushed === 0) return outcome;
+  return { kind: 'done', result: { ...outcome.result, warnings: [ENV_IN_GIT_HISTORY] } };
 }
 
 /** The silent sign-in failures that a browser cannot fix (an unreachable service, a failing refresh). */
@@ -688,7 +714,7 @@ async function withOrg(deps: AgentSetupDeps, setup: SetupOptions, env: EnvFacts,
   const gated = setUpStep(deps, setup, ctx, projects);
   if (gated.kind === 'stop') return gated.outcome;
   const outcome = await act(deps, gated.setup, { ...ctx, encryptConsented: true }, projects, gated.choice === 'import' ? 'existing' : 'new');
-  return withSetUp(committed(deps, outcome, sharing.share, dryRun), gated.choice, gated.setup);
+  return withEnvHistoryWarning(withSetUp(committed(deps, outcome, sharing.share, dryRun), gated.choice, gated.setup), env);
 }
 
 type SetUpGate =
@@ -718,6 +744,7 @@ function setUpStep(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, p
         devMode: deps.devMode,
         folder: process.cwd(),
         inGit: ctx.inGit,
+        ...(ctx.env.trackedInGit === true ? { envInGit: true } : {}),
       })),
     };
   }
@@ -901,6 +928,6 @@ async function resumeSetup(deps: AgentSetupDeps, setup: SetupOptions, pending: P
 
   const project: ProjectInitResult = { org_id: org.id, project_id: pending.project_id, project_name: projectName, created: false };
   if (ctx.dryRun) return dryRunOutcome(ctx, { id: pending.project_id, name: projectName }, branchJson(plan.branch, plan.isProtected), envUnpushed ? env.value.variables : 0);
-  const finished = committed(deps, await finishSetup(deps, ctx, project, plan, branchMissing), share, ctx.dryRun);
+  const finished = withEnvHistoryWarning(committed(deps, await finishSetup(deps, ctx, project, plan, branchMissing), share, ctx.dryRun), env.value);
   return finished.kind === 'done' ? { kind: 'done', result: { ...finished.result, created: false, resumed: true } } : finished;
 }
