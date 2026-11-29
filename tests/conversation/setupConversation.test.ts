@@ -21,7 +21,7 @@ const TRANSPORT = '0b1c2d3e-4f50-4617-8a9b-0c1d2e3f4a5b';
 
 /** The service as capy's routes frame it: numbering, the hello pin, the lease, deletion after ack. Nothing cryptographic. */
 function fakeService(clock: () => number) {
-  type Flow = { state: string; openBy: number; endsAt: number; cliPub: string; pagePub: string | null; records: StoredRecord[]; lease: string | null; last: { c2p: number; p2c: number } };
+  type Flow = { state: string; openBy: number; endsAt: number; cliPub: string; pagePub: string | null; records: StoredRecord[]; lease: string | null; last: { c2p: number; p2c: number }; pageAuth?: string };
   const flows = new Map<string, Flow>();
   const fail = (code: string, status = 409): never => { throw new ConversationApiError(code, status); };
   const get = (id: string): Flow => flows.get(id) ?? fail('CONVERSATION_NOT_FOUND', 404);
@@ -32,6 +32,7 @@ function fakeService(clock: () => number) {
       flows.set(id, { state: 'active', openBy: clock() + 15 * 60_000, endsAt: clock() + 60 * 60_000, cliPub, pagePub: null, records: [], lease: null, last: { c2p: 0, p2c: 0 } });
       return { id, openBy: new Date(clock() + 15 * 60_000).toISOString(), endsAt: new Date(clock() + 60 * 60_000).toISOString() };
     },
+    pageAuth: async (id, pageAuth) => { const f = get(id); if (f.pageAuth && f.pageAuth !== pageAuth) fail('CONVERSATION_PAGE_KEY_PINNED'); f.pageAuth = pageAuth; },
     info: async (id) => { const f = get(id); return { state: f.state, transportId: TRANSPORT, pagePub: f.pagePub, last: f.last }; },
     lease: async (id) => {
       const f = get(id);
@@ -83,6 +84,8 @@ function fakePage(state: ConversationState, kLocal: Buffer, service: ReturnType<
   const kAuth = w.authKey(kLocal, state.id, k);
   let sent = 0;
   let seen = 0;
+  /** The page's own records by number: a CLI record acknowledging one binds its hash. */
+  const mine = new Map<number, string>();
   const keys = () => w.sessionKeys(own, 'page', kAuth, ctx, cliPub, own.publicKey);
   return {
     hello: (tagKey: Buffer = kAuth) => {
@@ -94,14 +97,18 @@ function fakePage(state: ConversationState, kLocal: Buffer, service: ReturnType<
     },
     /** What the CLI sent, opened and checked: the cli-hello's tag must verify. */
     read: () => service.c2p(state.id, seen).map((r) => {
-      const body = JSON.parse(w.openRecord(keys().c2p, { id: state.id, direction: 'c2p', n: r.n, ack: r.ack, kind: r.kind, name: '' }, r.record).toString('utf8'));
+      const acked = r.ack >= 2 ? { acked: w.ackedHash(mine.get(r.ack)!) } : {};
+      const body = JSON.parse(w.openRecord(keys().c2p, { id: state.id, direction: 'c2p', n: r.n, ack: r.ack, kind: r.kind, name: '', ...acked }, r.record).toString('utf8'));
       if (r.kind === 'cli-hello') expect(w.tagsEqual(w.unb64u(body.tag), w.cliTag(kAuth, ctx, cliPub, own.publicKey))).toBe(true);
       seen = r.n;
       return { n: r.n, ack: r.ack, kind: r.kind, body };
     }),
     send: (kind: string, body: unknown, ack = seen) => {
       sent += 1;
-      service.page(state.id, { n: sent, ack, kind, record: w.sealRecord(keys().p2c, { id: state.id, direction: 'p2c', n: sent, ack, kind, name: '' }, encodeBody(body)) });
+      const prev = sent >= 3 ? { prev: w.ackedHash(mine.get(sent - 1)!) } : {};
+      const record = w.sealRecord(keys().p2c, { id: state.id, direction: 'p2c', n: sent, ack, kind, name: '', ...prev }, encodeBody(body));
+      mine.set(sent, record);
+      service.page(state.id, { n: sent, ack, kind, record });
     },
   };
 }
@@ -171,9 +178,64 @@ describe('capy setup through the Keep conversation', () => {
     expect(elicitation.url).toBe(`https://keep.example/flow/conversation?f=${id}#k=${state.k}`);
     expect(w.b64u(w.pinFor(id, w.unb64u(state.cliPub)))).toBe(state.k);
     expect(elicitation.fingerprint).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
-    expect(elicitation.answer.wait).toBe(`capy setup --wait --flow ${id} --json`);
+    expect(elicitation.answer.wait).toBe(`capy setup --wait --folder /repo --flow ${id} --json`);
     expect(goals[0]).toMatchObject({ id: 'pair', status: 'succeeded' });
     expect(JSON.stringify(outcome)).not.toContain(state.cliPrivate);
+  });
+
+  test('a step answered in chat before Keep opens is done in the goals, and the preview lists the steps Keep asks (run 19)', async () => {
+    const outcome = await openSetupConversation(projectForm, deps, { folder: 'api' });
+    if (outcome.kind !== 'refusal') throw new Error('expected the link');
+    const { goals, preview } = outcome.refusal.extra as { goals: { id: string; status: string }[]; preview: { steps: string[] } };
+    expect(goals.map((g) => `${g.id}:${g.status}`)).toEqual(['pair:succeeded', 'folder:succeeded', 'choose:succeeded', 'project:pending', 'apply:pending', 'summary:pending']);
+    expect(preview.steps).toEqual(['Choose the folder', 'Choose what to set up', 'Choose the project, branch and sharing', 'Set up the folder', 'Summary']);
+  });
+
+  test('a typed --encrypt-env never shows the folder as set up before setup runs', async () => {
+    const outcome = await openSetupConversation(folderForm, deps, { encrypt: 'yes' } as FolderAnswers);
+    if (outcome.kind !== 'refusal') throw new Error('expected the link');
+    const { goals } = outcome.refusal.extra as { goals: { id: string; status: string }[] };
+    expect(goals.find((g) => g.id === 'apply')?.status).toBe('pending');
+    expect(goals.find((g) => g.id === 'summary')?.status).toBe('pending');
+  });
+
+  test('a folder chosen in Keep is where setup runs; one that is not there is said in Keep and asked again', async () => {
+    const entered: string[] = [];
+    deps = { ...deps, inFolder: async (path, step) => { if (path !== 'api') return null; entered.push(path); return step(); } };
+    const state = await open();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    const question = page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn;
+    page.send('answer', { v: 1, turn: question.id, values: { folder: 'nope' } });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    // The next wait finds no such folder: Keep is told, and the same question comes again.
+    await wait();
+    const after = page.read();
+    expect(after.some((r) => r.body.turn?.kind === 'display' && /nope is not a folder in \/repo/.test(r.body.turn.display))).toBe(true);
+    const again = after.filter((r) => r.body.turn?.kind === 'question');
+    expect(again).toHaveLength(1);
+    expect(store.load(USER, state.id)!.answers).not.toHaveProperty('folder');
+    page.send('answer', { v: 1, turn: again[0]!.body.turn.id, values: { folder: 'api' } });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    await wait();
+    expect(entered).toEqual(['api']);
+  });
+
+  test('the agent\'s title and description are kept with the conversation and sent sealed in the cli-hello', async () => {
+    await openSetupConversation(folderForm, deps, {}, { title: 'Set up billing\u202e', description: 'Import the .env and look for services. See https://evil.example' });
+    const state = store.list(USER)[0]!;
+    // Agent text is cleaned like a note: no controls, and text with a link is left out.
+    expect(state.about).toEqual({ title: 'Set up billing' });
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    expect(page.read()[0]).toMatchObject({ kind: 'cli-hello', body: { about: { title: 'Set up billing' } } });
+  });
+
+  test('a folder typed in chat is the one the run entered: it is kept as this folder, never as a path inside it', async () => {
+    await openSetupConversation(projectForm, deps, { folder: 'api' });
+    expect(store.list(USER)[0]!.answers).toMatchObject({ folder: '.' });
   });
 
   test('a question that is not the folder form stays in chat; a machine that cannot hold a conversation says why', async () => {
@@ -227,6 +289,9 @@ describe('capy setup through the Keep conversation', () => {
     expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' } } });
     expect(store.files.size).toBe(0);
     expect(service.flows.get(state.id)!.state).toBe('done');
+    // Every goal has its outcome at the end: answered ones succeeded, one never asked (this form had no choice) skipped.
+    expect((done.result.conversation as { goals: { id: string; status: string }[] }).goals.map((g) => `${g.id}:${g.status}`))
+      .toEqual(['pair:succeeded', 'folder:succeeded', 'choose:skipped', 'project:succeeded', 'apply:succeeded', 'summary:succeeded']);
   });
 
   test('a hello without K_local (a service or another browser forging it) ends the conversation with one generic failure', async () => {
@@ -303,7 +368,7 @@ describe('capy setup through the Keep conversation', () => {
     expect(codeOf(outcome)).toBe('CONVERSATION_LEASE_INVALID');
     if (outcome.kind !== 'refusal') throw new Error('expected a refusal');
     expect(outcome.refusal.exitCode).toBe(3);
-    expect(outcome.refusal.extra?.answer).toEqual({ wait: `capy setup --wait --flow ${state.id} --json` });
+    expect(outcome.refusal.extra?.answer).toEqual({ wait: `capy setup --wait --folder /repo --flow ${state.id} --json` });
     expect(store.files.size).toBe(1);
     // The service's lease lapses while the next run waits: it takes it.
     service.flows.get(state.id)!.lease = null;
@@ -386,7 +451,44 @@ describe('capy setup through the Keep conversation', () => {
     await open();
     expect(codeOf(await wait())).toBe('CONVERSATION_CHOICE_REQUIRED');
     deps = { ...deps, folder: '/elsewhere' };
-    expect(codeOf(await wait())).toBe('CONVERSATION_NOT_FOUND');
+    const gone = await wait();
+    expect(codeOf(gone)).toBe('CONVERSATION_NOT_FOUND');
+    // Starting again still goes to Keep.
+    if (gone.kind !== 'refusal') throw new Error('expected a refusal');
+    expect(gone.refusal.extra?.next_command).toBe('capy setup --conversation --json');
+  });
+
+  test('a stop hands back a restart that keeps --conversation and the agent\'s title and description', async () => {
+    const { restartCommand } = await import('../../src/commands/setupConversation');
+    expect(restartCommand('capy')).toBe('capy setup --conversation --json');
+    expect(restartCommand('capy', { title: "Set up Bob's API", description: 'Import api/.env' }))
+      .toBe(`capy setup --conversation --title 'Set up Bob'\\''s API' --description 'Import api/.env' --json`);
+  });
+});
+
+describe('the record a CLI turn acknowledges', () => {
+  test('is bound by its hash, matching Keep (shared vector); without it, or with another, the record does not open', () => {
+    const acked = w.ackedHash('AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIj');
+    expect(w.b64u(acked)).toBe('_MOwVauJtFz51sE98j5E8ae7hiLWNitefZx7JuLaEHQ');
+    const key = Buffer.from(Array.from({ length: 32 }, (_, i) => i * 3 % 256));
+    const header = { id: '6f1e2d3c-4b5a-4987-8a7b-6c5d4e3f2a1b', direction: 'c2p' as const, n: 3, ack: 2, kind: 'turn', name: '' };
+    const nonce = Buffer.from(Array.from({ length: 12 }, (_, i) => 7 + i));
+    expect(w.sealRecordWithNonceForVectors(key, { ...header, acked }, Buffer.from('{"v":1}'), nonce)).toBe('BwgJCgsMDQ4PEBESph3V323nVCTPD-uDuhbU3nPlmUuh69o');
+    expect(() => w.sealRecord(key, header, Buffer.from('{"v":1}'))).toThrow();
+    expect(() => w.openRecord(key, { ...header, acked: Buffer.alloc(32) }, 'BwgJCgsMDQ4PEBESph3V323nVCTPD-uDuhbU3nPlmUuh69o')).toThrow();
+  });
+});
+
+describe('the page write proof', () => {
+  test('the hash the CLI registers is the one Keep derives from K_local (same vector as Keep)', () => {
+    const kLocalRaw = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1));
+    const k = Buffer.from(Array.from({ length: 32 }, (_, i) => 200 - i));
+    expect(w.pageWriteHash(kLocalRaw, '6f1e2d3c-4b5a-4987-8a7b-6c5d4e3f2a1b', k)).toBe('bfbhgNASoFTYMRFHWJVR_dN7EPAIW94nh-QUIQZ3I4s');
+  });
+
+  test('opening registers it with the service before the link is shown', async () => {
+    const state = await open();
+    expect(service.flows.get(state.id)!.pageAuth).toBe(w.pageWriteHash(kLocal, state.id, w.unb64u(state.k)));
   });
 });
 
@@ -467,5 +569,26 @@ describe('--conversation on a machine that pairs first', () => {
       next_command: 'capy setup --conversation --json',
       elicitation: { kind: 'link', answer: { wait: 'capy setup --conversation --folder api --json', other: 'capy pair --json', done: 'capy setup --conversation --json' } },
     });
+  });
+
+  test('a question asked in chat because Keep could not be used this time keeps --conversation and the title (run 19)', async () => {
+    const { withConversationFlag } = await import('../../src/commands/setupCommand');
+    const r: Refusal = { code: 'CONVERSATION_ASK_IN_CHAT', message: 'x', exitCode: 3, extra: { next_command: 'capy setup --folder api --json' } };
+    expect(withConversationFlag(r, 'capy', { title: 'Shop API', description: 'Set up api/' }).extra?.next_command)
+      .toBe("capy setup --conversation --folder api --json --title 'Shop API' --description 'Set up api/'");
+  });
+});
+
+describe('a page record after the first answer', () => {
+  test('binds the hash of the page record before it, matching Keep (shared vector); without it, or with another, it does not open', () => {
+    const prev = w.ackedHash('AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIj');
+    const key = Buffer.from(Array.from({ length: 32 }, (_, i) => i * 3 % 256));
+    const header = { id: '6f1e2d3c-4b5a-4987-8a7b-6c5d4e3f2a1b', direction: 'p2c' as const, n: 3, ack: 2, kind: 'end', name: '' };
+    const nonce = Buffer.from(Array.from({ length: 12 }, (_, i) => 7 + i));
+    const sealed = 'BwgJCgsMDQ4PEBESph3V323nVMKXf2leZlGGxorpCKUpyAQ';
+    expect(w.sealRecordWithNonceForVectors(key, { ...header, prev }, Buffer.from('{"v":1}'), nonce)).toBe(sealed);
+    expect(() => w.sealRecord(key, header, Buffer.from('{"v":1}'))).toThrow();
+    expect(() => w.openRecord(key, { ...header, prev: Buffer.alloc(32) }, sealed)).toThrow();
+    expect(() => w.sealRecord(key, { ...header, n: 2, prev }, Buffer.from('{"v":1}'))).toThrow();
   });
 });

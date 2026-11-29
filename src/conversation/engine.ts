@@ -12,12 +12,12 @@
  *   - MUST 10: the recovery file, which holds the private key, is erased at the end.
  */
 import {
-  acceptAck, acceptNumber, authKey, b64u, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
+  acceptAck, acceptNumber, ackedHash, authKey, b64u, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
   sessionKeys, tagsEqual, unb64u, type ConversationContext, type ConversationKeyPair, type SessionKeys,
 } from '../crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
 import { decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
-import { stateExpired, type ConversationState, type Outgoing, type PendingQuestion, type RecoveryStore } from './recovery';
+import { stateExpired, type ConversationAbout, type ConversationState, type Outgoing, type PendingQuestion, type RecoveryStore } from './recovery';
 
 export const SECRET_TURN_SECONDS = 15 * 60;
 /** The person has this long to open the link, and the conversation lasts this long in all (MUST 9). */
@@ -53,6 +53,8 @@ export interface OpenInput {
   readonly transportId: string;
   readonly folder: string;
   readonly answers?: Readonly<Record<string, string>>;
+  /** The agent's title and description of the work, kept with the conversation for later review (3m). Plain text. */
+  readonly about?: ConversationAbout;
 }
 
 /** The link the person opens: the pin rides in the fragment, which the service never sees. */
@@ -69,7 +71,8 @@ export function conversationFingerprint(k: string): string {
 /** Creates the conversation at the service and saves its recovery file before anything else can use it. */
 export async function openConversation(deps: EngineDeps, input: OpenInput): Promise<ConversationState> {
   if (input.purpose !== 'setup') throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
-  if (!deps.localRoot(input.orgId, input.userId)) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
+  const kLocal = deps.localRoot(input.orgId, input.userId);
+  if (!kLocal) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
   const pair = newKeyPair();
   const startedAt = (deps.now ?? Date.now)();
   const created = await deps.api.create({ cliPub: b64u(pair.publicKey), purpose: input.purpose, projectId: input.projectId });
@@ -80,6 +83,13 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
     await deps.api.cancel(created.id).catch(() => undefined);
     throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
   }
+  // Only a holder of K_local can write as the page: the service checks the page's proof against this hash.
+  try {
+    await deps.api.pageAuth(created.id, pageWriteHash(kLocal, created.id, pinFor(created.id, pair.publicKey)));
+  } catch {
+    await deps.api.cancel(created.id).catch(() => undefined);
+    throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
+  }
   const endsAt = new Date(Math.min(serviceEndsAt, startedAt + LIFETIME_SECONDS * 1000)).toISOString();
   const openBy = new Date(Math.min(serviceOpenBy, Date.parse(endsAt), startedAt + OPEN_SECONDS * 1000)).toISOString();
   const state: ConversationState = {
@@ -87,7 +97,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
     transportId: input.transportId, k: b64u(pinFor(created.id, pair.publicKey)), cliPrivate: b64u(pair.privateKey),
     cliPub: b64u(pair.publicKey), pagePub: null, unlock: null, protection: null, openBy, endsAt,
     folder: input.folder, sent: 0, received: 0, peerAck: 0, outbox: [], goals: [], pending: null, answers: input.answers ?? {},
-    secretSince: null,
+    secretSince: null, ...(input.about ? { about: input.about } : {}),
   };
   try {
     deps.store.save(state);
@@ -201,7 +211,9 @@ export class ConversationRun {
     const key = this.sessionKeys().c2p;
     const n = state.sent + 1;
     const ack = ackOverride ?? state.received;
-    const record = sealRecord(key, { id: state.id, direction: 'c2p', n, ack, kind, name: '' }, encodeBody(body));
+    if (ack >= 2 && (ack !== state.received || !state.receivedHash)) throw new ConversationStop('CONVERSATION_REFUSED', true);
+    const acked = ack >= 2 ? { acked: unb64u(state.receivedHash!) } : {};
+    const record = sealRecord(key, { id: state.id, direction: 'c2p', n, ack, kind, name: '', ...acked }, encodeBody(body));
     const outgoing: Outgoing = { n, ack, kind, record };
     return { ...state, sent: n, outbox: [...state.outbox, outgoing] };
   }
@@ -297,12 +309,16 @@ export class ConversationRun {
     if (record.n === 1) return this.hello(record, pagePub);
     if (!acceptAck(s.peerAck, record.ack, s.sent)) return this.refuse();
     let plaintext: Buffer;
+    // From n = 3 a page record binds the hash of the page record before it, which is the one this CLI accepted last:
+    // a record that follows another history than the one shown here (an answer swapped under a number) fails to open.
+    if (record.n >= 3 && !s.receivedHash) return this.refuse();
+    const prev = record.n >= 3 ? { prev: unb64u(s.receivedHash!) } : {};
     try {
-      plaintext = openRecord(this.sessionKeys().p2c, { id: s.id, direction: 'p2c', n: record.n, ack: record.ack, kind: record.kind, name: '' }, record.record);
+      plaintext = openRecord(this.sessionKeys().p2c, { id: s.id, direction: 'p2c', n: record.n, ack: record.ack, kind: record.kind, name: '', ...prev }, record.record);
     } catch {
       return this.refuse();
     }
-    const accepted = { ...s, received: record.n, peerAck: record.ack };
+    const accepted = { ...s, received: record.n, receivedHash: b64u(ackedHash(record.record)), peerAck: record.ack };
     if (record.kind === 'end') {
       let end: EndBody;
       try { end = decodeEnd(plaintext); } catch { return this.refuse(); }
@@ -343,7 +359,7 @@ export class ConversationRun {
     const pinned: ConversationState = { ...s, pagePub, unlock: hello.unlock, protection: hello.protection, received: 1, peerAck: 0 };
     this.current = pinned;
     this.keys = null;
-    this.save(this.sealInto(pinned, 'cli-hello', { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)) }, 1));
+    this.save(this.sealInto(pinned, 'cli-hello', { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)), ...(s.about ? { about: s.about } : {}) }, 1));
     await this.flush();
     return { kind: 'hello' };
   }
