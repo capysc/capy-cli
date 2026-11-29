@@ -47,6 +47,8 @@ const L = {
   c2p: `${SCHEME}/session/c2p`,
   p2c: `${SCHEME}/session/p2c`,
   msg: `${SCHEME}/msg`,
+  pageWrite: `${SCHEME}/page-write`,
+  acked: `${SCHEME}/acked`,
 } as const;
 
 export type Direction = 'c2p' | 'p2c';
@@ -120,6 +122,13 @@ const pinned = (c: ConversationContext, cliPub: Uint8Array): void => { if (!tags
 /** K_auth: proves custody of K_local for this conversation and nothing else. HMAC use only. */
 export const authKey = (kLocal: Uint8Array, id: string, k: Uint8Array): Buffer =>
   hkdf(key32(kLocal), sha256(lp(L.salt, uuid(id), key32(k))), Buffer.from(L.auth, 'utf8'));
+
+/**
+ * The hash of the page's write proof. The page derives the proof from K_local the same way (Keep wire.ts
+ * pageWriteToken); the CLI registers only this hash, so the service lets only a K_local holder write as the page.
+ */
+export const pageWriteHash = (kLocal: Uint8Array, id: string, k: Uint8Array): string =>
+  b64u(sha256(hkdf(key32(kLocal), sha256(lp(L.pageWrite, uuid(id), key32(k))), Buffer.from(L.pageWrite, 'utf8'))));
 
 export const helloTag = (kAuth: Uint8Array, c: ConversationContext, pagePub: Uint8Array, unlock: Unlock, protection: Protection): Buffer =>
   hmac(kAuth, lp(L.hello, ctxBytes(c), point(pagePub), oneOf(unlock, ['fresh', 'remembered']), oneOf(protection, ['passkey', 'passphrase'])));
@@ -200,12 +209,30 @@ export interface RecordHeader {
   readonly ack: number;
   readonly kind: string;
   readonly name: string;
+  /**
+   * A CLI record acknowledging a page record after the hello (ack >= 2) binds that record's `ackedHash`, so the
+   * service can't show the CLI one answer and the page another under the same number. Absent otherwise.
+   */
+  readonly acked?: Uint8Array;
+  /**
+   * A page record after its first answer (n >= 3) binds the `ackedHash` of the page record before it (n - 1), so a
+   * page's later record, its Stop included, commits the page's whole history: the CLI refuses one that follows a
+   * record it never saw under that number. Absent otherwise.
+   */
+  readonly prev?: Uint8Array;
 }
+/** The hash a record binds of an earlier sealed record (the one acked, or the page's previous one), exactly as stored. */
+export const ackedHash = (record: string): Buffer => sha256(lp(L.acked, text(record)));
 const aad = (h: RecordHeader): Buffer => guard(() => {
   const kind = text(h.kind);
   const name = text(h.name);
   if (kind.length === 0 || kind.length > 64 || name.length > 256) return invalid();
-  return lp(L.msg, uuid(h.id), oneOf(h.direction, ['c2p', 'p2c']), String(count(h.n, 1)), String(count(h.ack, 0)), kind, name);
+  const bound = h.direction === 'c2p' && count(h.ack, 0) >= 2;
+  if (bound !== (h.acked !== undefined)) return invalid();
+  const chained = h.direction === 'p2c' && count(h.n, 1) >= 3;
+  if (chained !== (h.prev !== undefined)) return invalid();
+  return lp(L.msg, uuid(h.id), oneOf(h.direction, ['c2p', 'p2c']), String(count(h.n, 1)), String(count(h.ack, 0)), kind, name,
+    ...(bound ? [key32(h.acked!)] : []), ...(chained ? [key32(h.prev!)] : []));
 });
 
 const seal = (key: Uint8Array, header: RecordHeader, plaintext: Uint8Array, nonce: Uint8Array): string => {

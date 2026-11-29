@@ -18,7 +18,7 @@ import { ERROR_CODES } from '../types/index';
 import type { ElicitationField, ElicitationForm } from '../ui/elicitation';
 import { conversationFingerprint, conversationUrl, ConversationRun, ConversationStop, openConversation, type EngineDeps } from '../conversation/engine';
 import { cleanNote, formValues, type Goal, type GoalStatus } from '../conversation/protocol';
-import type { ConversationState } from '../conversation/recovery';
+import type { ConversationAbout, ConversationState } from '../conversation/recovery';
 import { binName } from './binName';
 import type { Refusal } from './refusal';
 import type { FolderAnswers, SetupOutcome } from './setupCommand';
@@ -67,6 +67,11 @@ export interface ConversationSetupDeps {
   readonly setup: (answers: FolderAnswers) => Promise<SetupOutcome>;
   readonly keepOrigin: string;
   readonly folder: string;
+  /**
+   * Runs one setup step in the folder the person chose in Keep (a subfolder of `folder`), then comes back; null when
+   * it is not an existing folder. Without it, every step runs in `folder`.
+   */
+  readonly inFolder?: <T>(path: string, step: () => Promise<T>) => Promise<T | null>;
   readonly devMode?: boolean;
   readonly now?: () => number;
 }
@@ -96,15 +101,27 @@ const GOALS: ReadonlyArray<{ readonly id: string; readonly name: string; readonl
   { id: 'pair', name: 'Unlock this device', fields: [] },
   { id: 'folder', name: 'Choose the folder', fields: ['folder'] },
   { id: 'choose', name: 'Choose what to set up', fields: ['choice', 'discover', 'deployments'] },
-  { id: 'project', name: 'Choose the project and branch', fields: ['project', 'name', 'branch', 'protected'] },
-  { id: 'sharing', name: 'Choose how the setup is shared', fields: ['share'] },
-  { id: 'encrypt', name: 'Encrypt the .env', fields: ['encrypt'] },
-  { id: 'apply', name: 'Set up the folder', fields: [] },
+  // Sharing is asked in the same form as the project, so it is one step with it (run 19). Encrypting the .env is
+  // folded into the Set up step (Vincent, 2026-11-28).
+  { id: 'project', name: 'Choose the project, branch and sharing', fields: ['project', 'name', 'branch', 'protected', 'share'] }, // COPY-FLAG
+  { id: 'apply', name: 'Set up the folder', fields: ['encrypt'] },
   { id: 'summary', name: 'Summary', fields: [] },
 ];
 const goalOf = (field: string): string => GOALS.find((goal) => goal.fields.includes(field))?.id ?? 'project';
 
-const initialGoals = (): readonly Goal[] => GOALS.map((goal) => ({ id: goal.id, name: goal.name, status: goal.id === 'pair' ? 'succeeded' : 'pending' }));
+/**
+ * The goals as the conversation opens. A step already answered in chat (a typed flag such as `--folder`), or one before
+ * the first question Keep asks, is done: run 19 showed "Choose the folder" still to do after it was answered in chat.
+ */
+const initialGoals = (typed: Readonly<Record<string, string>> = {}, first?: string): readonly Goal[] => {
+  const firstIndex = first === undefined ? -1 : GOALS.findIndex((goal) => goal.id === first);
+  return GOALS.map((goal, index) => {
+    // Set up and Summary are work, not answers: a typed `--encrypt-env` never shows the folder as set up before it is.
+    const answerable = goal.fields.length > 0 && goal.id !== 'apply' && goal.id !== 'summary';
+    const done = goal.id === 'pair' || (index < firstIndex && answerable) || (goal.id !== first && answerable && goal.fields.every((field) => Object.hasOwn(typed, field)));
+    return { id: goal.id, name: goal.name, status: done ? 'succeeded' : 'pending' };
+  });
+};
 const withGoal = (goals: readonly Goal[], id: string, status: GoalStatus, result?: Readonly<Record<string, unknown>>): readonly Goal[] =>
   goals.map((goal) => (goal.id === id ? { ...goal, status, ...(result ? { result } : {}) } : goal));
 const goalList = (goals: readonly Goal[]) => goals.map(({ id, name, status }) => ({ id, name, status }));
@@ -121,7 +138,11 @@ export function conversationQuestion(r: Refusal): ElicitationForm | null {
 
 const refusal = (r: Refusal): ConversationOutcome => ({ kind: 'refusal', refusal: r });
 const shellQuote = (value: string): string => (/^[\w./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
-const waitCommand = (bin: string, id: string): string => `${bin} setup --wait --flow ${id} --json`;
+/** The wait names the folder too, so it finds the conversation from wherever the agent runs it (run 19). */
+/** Starting again in Keep: `--conversation`, with the agent's title and description kept so the new one is described too. */
+export const restartCommand = (bin: string, about?: ConversationAbout): string => `${bin} setup --conversation${
+  about?.title !== undefined ? ` --title ${shellQuote(about.title)}` : ''}${about?.description !== undefined ? ` --description ${shellQuote(about.description)}` : ''} --json`;
+const waitCommand = (bin: string, id: string, folder: string): string => `${bin} setup --wait --folder ${shellQuote(folder)} --flow ${id} --json`;
 
 /** The answers the conversation holds, as flags, with this run's typed ones winning. */
 function answersFor(state: ConversationState, typed: FolderAnswers): FolderAnswers {
@@ -137,24 +158,36 @@ function answersFor(state: ConversationState, typed: FolderAnswers): FolderAnswe
  * Where setup would ask its folder questions in chat, opens a conversation and hands back its link. Falls back to the
  * chat question (unchanged) when this machine can't hold one: nobody signed in, or keys that name no Transport.
  */
-export async function openSetupConversation(question: Refusal, deps: ConversationSetupDeps, answers: FolderAnswers): Promise<ConversationOutcome> {
+/** The agent's title and description as the conversation keeps them: plain text like a note, or left out. */
+export function aboutOf(intent: { readonly title?: string; readonly description?: string } | undefined): ConversationAbout | undefined {
+  const title = intent?.title === undefined ? null : cleanNote(intent.title);
+  const description = intent?.description === undefined ? null : cleanNote(intent.description);
+  if (title === null && description === null) return undefined;
+  return { ...(title !== null ? { title: [...title.replace(/\n+/g, ' ')].slice(0, MAX_TITLE_CHARS).join('') } : {}), ...(description !== null ? { description: [...description].slice(0, MAX_DESCRIPTION_CHARS).join('') } : {}) };
+}
+const MAX_TITLE_CHARS = 120;
+const MAX_DESCRIPTION_CHARS = 600;
+
+export async function openSetupConversation(question: Refusal, deps: ConversationSetupDeps, answers: FolderAnswers, intent?: { readonly title?: string; readonly description?: string }): Promise<ConversationOutcome> {
   if (conversationQuestion(question) === null) return refusal(question);
   const identity = await deps.identity();
   if (identity === null) return unavailable(question, deps.unavailableReason?.() ?? 'not_signed_in');
   const bin = binName(deps.devMode === true);
   const typed = Object.fromEntries(Object.entries({
-    folder: answers.folder, choice: answers.choice, discover: answers.discoverAnswer, deployments: answers.deploymentsAnswer, project: answers.project, name: answers.name, branch: answers.branch,
+    // A typed `--folder` has already been entered, so the conversation's own folder is it.
+    folder: answers.folder === undefined ? undefined : '.', choice: answers.choice, discover: answers.discoverAnswer, deployments: answers.deploymentsAnswer, project: answers.project, name: answers.name, branch: answers.branch,
     protected: answers.protectedAnswer, share: answers.shareAnswer, encrypt: answers.encryptAnswer,
   }).filter(([, value]) => value !== undefined)) as Record<string, string>;
   let state: ConversationState;
   try {
-    state = await openConversation(deps.engine, { ...identity, projectId: null, purpose: 'setup', folder: deps.folder, answers: typed });
+    const about = aboutOf(intent);
+    state = await openConversation(deps.engine, { ...identity, projectId: null, purpose: 'setup', folder: deps.folder, answers: typed, ...(about ? { about } : {}) });
   } catch (error) {
     // The service would not open one we can trust (no K_local, or deadlines that are not dates): ask in chat as before.
     if (error instanceof ConversationStop) return unavailable(question, error.code === ERROR_CODES.CONVERSATION_LOCAL_KEY_MISSING ? 'no_local_key' : 'refused');
     throw error;
   }
-  const goals = initialGoals();
+  const goals = initialGoals(typed, goalOf(conversationQuestion(question)!.fields[0]!.name));
   deps.engine.store.save({ ...state, goals });
   const fingerprint = conversationFingerprint(state.k);
   return refusal({
@@ -171,7 +204,7 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
         purpose: 'conversation',
         expires_at: state.openBy,
         instructions: 'Open this link to answer the setup questions in Keep. Keep shows the same fingerprint.', // COPY-FLAG
-        answer: { wait: waitCommand(bin, state.id) },
+        answer: { wait: waitCommand(bin, state.id, state.folder) },
       },
       preview: { title: 'To set up Capy, choose…', steps: goals.filter((goal) => goal.id !== 'pair').map((goal) => goal.name), action: 'Open Capy to answer' }, // COPY-FLAG
       goals: goalList(goals),
@@ -185,34 +218,34 @@ function pick(deps: ConversationSetupDeps, userId: string, flow: string | undefi
   const bin = binName(deps.devMode === true);
   if (flow !== undefined) {
     const state = deps.engine.store.load(userId, flow);
-    if (state === null) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation ${flow} on this machine. Run \`${bin} setup --json\` to start again.`, exitCode: 1, extra: { next_command: `${bin} setup --json` } }; // COPY-FLAG
+    if (state === null) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation ${flow} on this machine. Run \`${restartCommand(bin)}\` to start again.`, exitCode: 1, extra: { next_command: restartCommand(bin) } }; // COPY-FLAG
     // Setup runs in the folder it was opened in, never in another one the wait happens to run from.
     if (state.folder !== deps.folder) {
-      return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `This conversation sets up another folder. Run the wait from ${state.folder}.`, exitCode: 1, extra: { flow_id: flow, folder: state.folder, next_command: `cd ${shellQuote(state.folder)} && ${waitCommand(bin, flow)}` } }; // COPY-FLAG
+      return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `This conversation sets up another folder. Run the wait from ${state.folder}.`, exitCode: 1, extra: { flow_id: flow, folder: state.folder, next_command: waitCommand(bin, flow, state.folder) } }; // COPY-FLAG
     }
     return state;
   }
   const here = deps.engine.store.list(userId).filter((state) => state.folder === deps.folder);
   if (here.length === 1) return here[0]!;
-  if (here.length === 0) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation for this folder. Run \`${bin} setup --json\` to start again.`, exitCode: 1, extra: { next_command: `${bin} setup --json` } }; // COPY-FLAG
+  if (here.length === 0) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation for this folder. Run \`${restartCommand(bin)}\` to start again.`, exitCode: 1, extra: { next_command: restartCommand(bin) } }; // COPY-FLAG
   return {
     code: ERROR_CODES.CONVERSATION_CHOICE_REQUIRED,
     message: 'More than one conversation is open for this folder. Run the wait again with `--flow <id>`, naming one.', // COPY-FLAG
     exitCode: 1,
-    extra: { conversations: here.map((state) => ({ flow_id: state.id, ends_at: state.endsAt, next_command: waitCommand(bin, state.id) })) },
+    extra: { conversations: here.map((state) => ({ flow_id: state.id, ends_at: state.endsAt, next_command: waitCommand(bin, state.id, state.folder) })) },
   };
 }
 
 /** A stop as the refusal the agent gets, each with its next step. */
-function stopRefusal(stop: ConversationStop, bin: string, id: string): Refusal {
-  const again = `${bin} setup --json`;
+function stopRefusal(stop: ConversationStop, bin: string, id: string, folder: string, about?: ConversationAbout): Refusal {
+  const again = restartCommand(bin, about);
   const messages: Readonly<Record<string, string>> = {
     CONVERSATION_CANCELLED: 'The human cancelled setup in Keep, so nothing more was answered. Ask them before you start again.', // COPY-FLAG
     CONVERSATION_EXPIRED: 'The conversation ran out of time, so nothing more was answered. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_NOT_OPENED: 'This request expired before it was opened, so nothing was answered. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_ENDED: 'The conversation has ended. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_NOT_FOUND: 'The conversation is gone. Run setup again to start a new one.', // COPY-FLAG
-    CONVERSATION_PAGE_KEY_PINNED: 'The conversation was opened in a second browser, so it was ended. Run setup again to start a new one.', // COPY-FLAG
+    CONVERSATION_PAGE_KEY_PINNED: 'The conversation was opened by a browser that could not prove it holds your keys. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_LEASE_INVALID: 'Another wait on this conversation is already running. Stop this one and let that one finish.', // COPY-FLAG
     CONVERSATION_REFUSED: 'The conversation failed a security check and was ended. Nothing it sent was used. Run setup again to start a new one.', // COPY-FLAG
     CONVERSATION_LOCAL_KEY_MISSING: 'This machine no longer holds the key this conversation needs. Run setup again to start a new one.', // COPY-FLAG
@@ -225,7 +258,7 @@ function stopRefusal(stop: ConversationStop, bin: string, id: string): Refusal {
       code: stop.code === ERROR_CODES.CONVERSATION_LEASE_INVALID ? ERROR_CODES.CONVERSATION_LEASE_INVALID : ERROR_CODES.CONVERSATION_UNAVAILABLE,
       message: 'Keep could not be reached just now, or an earlier wait still holds the conversation. Run `answer.wait` again in a moment.', // COPY-FLAG
       exitCode: 3,
-      extra: { flow_id: id, ...(stop.code !== ERROR_CODES.CONVERSATION_LEASE_INVALID ? { service_code: stop.code } : {}), answer: { wait: waitCommand(bin, id) } },
+      extra: { flow_id: id, ...(stop.code !== ERROR_CODES.CONVERSATION_LEASE_INVALID ? { service_code: stop.code } : {}), answer: { wait: waitCommand(bin, id, folder) } },
     };
   }
   return { code: stop.code, message, exitCode: 1, extra: { flow_id: id, ...(stop.code === ERROR_CODES.CONVERSATION_CANCELLED ? {} : { next_command: again }) } };
@@ -271,7 +304,7 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
   const bin = binName(deps.devMode === true);
   const identity = await deps.identity();
   if (identity === null) {
-    return refusal({ code: ERROR_CODES.AUTH_FAILED, message: `Not signed in on this machine. Run \`${bin} setup --json\` to sign in.`, exitCode: 1, extra: { next_command: `${bin} setup --json` } }); // COPY-FLAG
+    return refusal({ code: ERROR_CODES.AUTH_FAILED, message: `Not signed in on this machine. Run \`${restartCommand(bin)}\` to sign in.`, exitCode: 1, extra: { next_command: restartCommand(bin) } }); // COPY-FLAG
   }
   const picked = pick(deps, identity.userId, options.flow);
   if ('code' in picked) return refusal(picked);
@@ -295,10 +328,10 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
   const waitSeconds = Math.max(1, Math.min(MAX_WAIT_SECONDS, Math.floor(options.waitSeconds ?? DEFAULT_WAIT_SECONDS)));
   const deadline = now() + waitSeconds * 1000;
   const stopped = (error: unknown): ConversationOutcome => {
-    if (error instanceof ConversationStop) return refusal(stopRefusal(error, bin, id));
+    if (error instanceof ConversationStop) return refusal(stopRefusal(error, bin, id, picked.folder, picked.about));
     // A lost connection: the conversation is still open, so the next step is the same wait.
     const code = (error as { code?: unknown } | null)?.code;
-    if (code === ERROR_CODES.NETWORK_ERROR) return refusal(stopRefusal(new ConversationStop(ERROR_CODES.NETWORK_ERROR, false), bin, id));
+    if (code === ERROR_CODES.NETWORK_ERROR) return refusal(stopRefusal(new ConversationStop(ERROR_CODES.NETWORK_ERROR, false), bin, id, picked.folder, picked.about));
     throw error;
   };
   let run: ConversationRun;
@@ -323,14 +356,14 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     code: ERROR_CODES.CONVERSATION_WAITING,
     message: 'Nothing new from Keep yet. Run `answer.wait` again.', // COPY-FLAG
     exitCode: 3,
-    extra: { flow_id: id, goals: goalList(run.state.goals), answer: { wait: waitCommand(bin, id) }, ...extra },
+    extra: { flow_id: id, goals: goalList(run.state.goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...extra },
   });
   let noteSent: string | undefined;
   for (;;) {
     if (!run.helloDone) {
       const event = await run.next(deadline);
       if (event.kind === 'timeout') return waiting({ opened: false, ...(note !== undefined ? { note_sent: false } : {}) });
-      if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id));
+      if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about));
       continue;
     }
     if (note !== undefined && noteSent === undefined) {
@@ -340,7 +373,18 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       noteSent = note;
     }
     const echo = noteSent === undefined ? {} : { note: noteSent };
-    const outcome = await deps.setup(answersFor(run.state, options.answers));
+    const answers = answersFor(run.state, options.answers);
+    const chosen = answers.folder;
+    const inChosen = chosen === undefined || chosen === '.' || deps.inFolder === undefined
+      ? await deps.setup(answers)
+      : await deps.inFolder(chosen, () => deps.setup(answers));
+    if (inChosen === null) {
+      // The folder typed in Keep is not one here: say so in Keep, then ask it again.
+      await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: `${chosen} is not a folder in ${run.state.folder}. Choose the folder again.` } }, // COPY-FLAG
+        (s) => ({ ...s, pending: null, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => field !== 'folder')), goals: withGoal(s.goals, 'folder', 'pending') }));
+      continue;
+    }
+    const outcome = inChosen;
     if (outcome.kind === 'done') return finished(run, outcome.result, echo);
     const form = conversationQuestion(outcome.refusal);
     if (form === null) {
@@ -360,7 +404,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     }
     const event = await run.next(deadline);
     if (event.kind === 'timeout') return waiting({ step: goal, ...echo });
-    if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id));
+    if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about));
     if (event.kind !== 'answer') continue;
     let values: Readonly<Record<string, string>>;
     try {
@@ -377,7 +421,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       code: ERROR_CODES.CONVERSATION_STEP_DONE,
       message: 'The human answered a step in Keep. Show it as done, then run `answer.wait` again.', // COPY-FLAG
       exitCode: 3,
-      extra: { flow_id: id, step: goal, answered_in: 'keep', answers: values, goals: goalList(goals), answer: { wait: waitCommand(bin, id) }, ...echo },
+      extra: { flow_id: id, step: goal, answered_in: 'keep', answers: values, goals: goalList(goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...echo },
     });
   }
 }
@@ -388,9 +432,12 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
     org: result.org ?? null, project: result.project ?? null, branch: result.branch ?? null, setup: result.setup ?? null,
     ...(result.discovery ? { discovery: result.discovery } : {}),
   };
+  const answered = (id: string): boolean => (GOALS.find((g) => g.id === id)?.fields ?? []).some((field) => Object.hasOwn(run.state.answers, field));
   const goals = run.state.goals.map((goal): Goal => {
     if (goal.id === 'apply' || goal.id === 'summary') return { ...goal, status: 'succeeded' };
-    return goal.status === 'pending' || goal.status === 'started' ? { ...goal, status: 'skipped' } : goal;
+    if (goal.status !== 'pending' && goal.status !== 'started') return goal;
+    // Answered in chat (typed flags) and never asked in Keep: done. Never asked at all: skipped.
+    return { ...goal, status: answered(goal.id) ? 'succeeded' : 'skipped' };
   });
   run.update((s) => ({ ...s, goals }));
   await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === 'summary')!, goals } });
@@ -404,7 +451,8 @@ export async function realConversationDeps(input: {
   readonly apiUrl?: string;
   readonly setup: (answers: FolderAnswers) => Promise<SetupOutcome>;
 }): Promise<ConversationSetupDeps> {
-  const { readFileSync } = await import('fs');
+  const { readFileSync, statSync } = await import('fs');
+  const { resolve } = await import('path');
   const { AuthService } = await import('../auth/authService');
   const { ServiceClient } = await import('../service/serviceClient');
   const { getOrgKeyPath, readLocalRoot, readSourceTransport } = await import('../config/globalConfig');
@@ -412,11 +460,14 @@ export async function realConversationDeps(input: {
   const { resolveKeepOrigin } = await import('../config/keepOrigin');
   const { conversationApi } = await import('../conversation/api');
   const { fileRecoveryStore } = await import('../conversation/recovery');
-  const auth = new AuthService(input.apiUrl, input.devMode);
+  // Read when first needed, not now: setup may pair this machine in the same run, after these deps are made (run 19).
+  let auth: InstanceType<typeof AuthService> | null = null;
+  const signedIn = () => (auth ??= new AuthService(input.apiUrl, input.devMode));
   const client = new ServiceClient(input.apiUrl, input.devMode);
-  client.setTokenProvider((rejected, refusalCode) => auth.getValidToken(rejected, refusalCode));
+  client.setTokenProvider((rejected, refusalCode) => signedIn().getValidToken(rejected, refusalCode));
   const localRoot = (orgId: string, userId: string): Buffer | null => readLocalRoot(orgId, userId);
-  let known: ConversationIdentity | null | undefined;
+  // Only a found identity is kept: a miss is looked up again, since pairing can happen between two calls.
+  let known: ConversationIdentity | undefined;
   let why: ConversationUnavailableReason = 'not_signed_in';
   return {
     engine: {
@@ -426,21 +477,29 @@ export async function realConversationDeps(input: {
     },
     identity: async () => {
       if (known !== undefined) return known;
-      const result = await auth.authenticateSilent();
+      auth = null;
+      const result = await signedIn().authenticateSilent();
       const userId = result.success ? result.user_id : undefined;
       const orgId = result.success ? result.organization_id : undefined;
-      if (!userId || !orgId) { why = 'not_signed_in'; return (known = null); }
-      if (readLocalRoot(orgId, userId) === null) { why = 'no_local_key'; return (known = null); }
+      if (!userId || !orgId) { why = 'not_signed_in'; return null; }
+      if (readLocalRoot(orgId, userId) === null) { why = 'no_local_key'; return null; }
       // Recorded beside the keys when they were installed; an older key file may still name it itself.
       const raw = (() => { try { return readFileSync(getOrgKeyPath(orgId, userId), 'utf8'); } catch { return null; } })();
       const transportId = readSourceTransport(orgId, userId) ?? (raw === null ? undefined : parseFilesystemCustodyFile(raw, orgId)?.transportId);
-      if (transportId === undefined) { why = 'no_transport_record'; return (known = null); }
+      if (transportId === undefined) { why = 'no_transport_record'; return null; }
       return (known = { userId, orgId, transportId });
     },
     unavailableReason: () => why,
     setup: input.setup,
     keepOrigin: resolveKeepOrigin(),
     folder: process.cwd(),
+    inFolder: async (path, step) => {
+      const here = process.cwd();
+      const target = resolve(here, path);
+      if (statSync(target, { throwIfNoEntry: false })?.isDirectory() !== true) return null;
+      process.chdir(target);
+      try { return await step(); } finally { process.chdir(here); }
+    },
     devMode: input.devMode,
   };
 }

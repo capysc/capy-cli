@@ -434,21 +434,27 @@ async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps
       return setupOutcome(withAnswers, realDeps(withAnswers));
     },
   });
-  if (wait !== undefined) return waitSetupConversation({ ...wait, answers: options.answers }, conversation);
+  // The wait's `--folder` only finds the conversation (the run has entered it): it never answers the folder question.
+  if (wait !== undefined) return waitSetupConversation({ ...wait, answers: { ...options.answers, folder: undefined } }, conversation);
   const outcome = await setupOutcome(options, deps);
   if (outcome.kind !== 'refusal' || options.dryRun === true) return outcome;
-  const opened = await openSetupConversation(outcome.refusal, conversation, options.answers);
+  const opened = await openSetupConversation(outcome.refusal, conversation, options.answers, options.intent);
   // A stop before the folder questions (pairing first, on a fresh machine) hands back commands that still ask for the
-  // conversation, so the questions go to Keep once the machine is paired.
-  return opened.kind === 'refusal' && !opened.refusal.code.startsWith('CONVERSATION_')
-    ? { kind: 'refusal', refusal: withConversationFlag(opened.refusal, binName(options.devMode === true)) } : opened;
+  // conversation, so the questions go to Keep once the machine is paired. So does a question asked in chat because
+  // Keep could not be used this time: the next run tries Keep again (run 19).
+  const keep = opened.kind === 'refusal' && (!opened.refusal.code.startsWith('CONVERSATION_') || opened.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT);
+  return opened.kind === 'refusal' && keep
+    ? { kind: 'refusal', refusal: withConversationFlag(opened.refusal, binName(options.devMode === true), options.intent) } : opened;
 }
 
 /** Every `capy setup` command a refusal hands back, with `--conversation` kept. */
-export function withConversationFlag(r: Refusal, bin: string): Refusal {
+export function withConversationFlag(r: Refusal, bin: string, intent?: { readonly title?: string; readonly description?: string }): Refusal {
   const prefix = `${bin} setup`;
+  // The agent's title and description ride along, so the conversation a later run opens is described too.
+  const described = (command: string): string => `${command}${intent?.title !== undefined && !/ --title /.test(command) ? ` --title ${shellWord(intent.title)}` : ''}${
+    intent?.description !== undefined && !/ --description /.test(command) ? ` --description ${shellWord(intent.description)}` : ''}`;
   const add = (command: unknown): unknown => (typeof command === 'string' && (command === prefix || command.startsWith(`${prefix} `))
-    && !/ --conversation( |$)/.test(command) ? `${prefix} --conversation${command.slice(prefix.length)}` : command);
+    && !/ --conversation( |$)/.test(command) ? described(`${prefix} --conversation${command.slice(prefix.length)}`) : command);
   const extra = r.extra;
   if (!extra) return r;
   const elicitation = extra.elicitation;

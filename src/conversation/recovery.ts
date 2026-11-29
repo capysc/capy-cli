@@ -45,6 +45,12 @@ export interface PendingQuestion {
   readonly fields: ReadonlyArray<Readonly<Record<string, unknown>>>;
 }
 
+/** The agent's own title and description of the work, cleaned like a note. Sent sealed in the cli-hello. */
+export interface ConversationAbout {
+  readonly title?: string;
+  readonly description?: string;
+}
+
 export interface ConversationState {
   readonly v: 1;
   readonly id: string;
@@ -67,6 +73,8 @@ export interface ConversationState {
   /** The last c2p number sealed, the last p2c number accepted, and the last ack the page sent. */
   readonly sent: number;
   readonly received: number;
+  /** base64url ackedHash of the page record numbered `received` (after the hello): what the next CLI record binds. */
+  readonly receivedHash?: string;
   readonly peerAck: number;
   readonly outbox: readonly Outgoing[];
   readonly goals: readonly Goal[];
@@ -75,6 +83,7 @@ export interface ConversationState {
   readonly answers: Readonly<Record<string, string>>;
   /** When the first secret turn was asked: the conversation ends 15 minutes later (Security doc F8). */
   readonly secretSince: string | null;
+  readonly about?: ConversationAbout;
 }
 
 export interface RecoveryStore {
