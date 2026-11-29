@@ -213,8 +213,31 @@ describe('setupOutcome', () => {
         env_found: true,
         agents_files: [{ path: 'AGENTS.md', action: 'created' }, { path: 'CLAUDE.md', action: 'unchanged' }],
         discovery: DISCOVERY,
+        summary: { project: 'web', org: 'Acme', branch: 'development', variable_count: 0, services: [], other: [], deployments: [] },
+        summary_display: '**web** · Acme · development · 0 variables\n\n**Detected services**\n\nNo variables yet.\n\n**Deployments**\n\nNo deployment found.',
       },
     });
+  });
+
+  test('CAP-952: the finished setup carries the summary of what is hooked up, built from the names and the targets', async () => {
+    const { made } = deps({});
+    const outcome = await setupOutcome(OPTIONS, { ...made, envNames: () => ['STRIPE_SECRET_KEY', 'APP_NAME'] });
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect(outcome.result.summary).toMatchObject({ variable_count: 2, services: [{ id: 'stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] }], other: ['APP_NAME'] });
+    expect(outcome.result.summary_display).toContain('| Stripe | 1 variable |');
+  });
+
+  test('CAP-952: with "Discover application services" off, names are not matched to services: all are Other', async () => {
+    const { made } = deps({});
+    const outcome = await setupOutcome({ ...OPTIONS, answers: { discoverAnswer: 'no' } }, { ...made, envNames: () => ['STRIPE_SECRET_KEY'] });
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect(outcome.result.summary).toMatchObject({ services: [], other: ['STRIPE_SECRET_KEY'] });
+  });
+
+  test('CAP-952: names that cannot be read leave the summary empty, and setup still finishes', async () => {
+    const { made } = deps({});
+    const outcome = await setupOutcome(OPTIONS, { ...made, envNames: () => { throw new Error('unreadable'); } });
+    expect(outcome.kind).toBe('done');
   });
 
   test('a code with a pairing waiting: the pairing is finished with that code first, then the folder', async () => {
@@ -458,7 +481,7 @@ describe('setupOutcome', () => {
 });
 
 describe('the Set up step in capy setup (CAP-936)', () => {
-  const INFRA: Discovery = { ...DISCOVERY, unmapped: [{ name: 'DATABASE_URL', in_env: true, read_in: [] }] as never, infrastructure: [{ kind: 'vercel' }] as never };
+  const INFRA: Discovery = { ...DISCOVERY, unmapped: [{ name: 'DATABASE_URL', in_env: true, read_in: [] }] as never, infrastructure: [{ target: 'vercel', label: 'Vercel', found: ['vercel.json'], environments: [], adapters: ['vercel'], needs: 'A Vercel access token.' }] };
 
   test('skip (or "Not now"): nothing was created, so no agent instructions are written and nothing is discovered', async () => {
     const skipped = { ok: true, created: false, skipped: true, setup_choice: 'skip', message: 'Not set up.', org: { id: 'org_1', name: 'Acme' } };

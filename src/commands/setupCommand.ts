@@ -18,6 +18,7 @@ import { readPendingPairGrant } from '../auth/pairing/pendingGrant';
 import { isLocalOnly } from '../config/profileConfig';
 import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
+import { setupSummary, summaryMarkdown } from '../core/summary';
 import { FileManager } from '../files/fileManager';
 import { ERROR_CODES, type CliOptions, type SetupOptions } from '../types/index';
 import type { AgentOutcome } from './agentSetup';
@@ -149,6 +150,8 @@ export interface SetupDeps {
   readonly agentsFiles: (apply: boolean) => readonly AgentsFileResult[];
   /** Discovery over the folder (names and files only; never fails setup). */
   readonly discovery: () => Discovery;
+  /** The folder's variable names for the summary (CAP-952); never a value. Missing or failing means none. */
+  readonly envNames?: () => readonly string[];
 }
 
 export type SetupOutcome =
@@ -243,6 +246,15 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   if (folder.skipped === true) return { kind: 'done', result: { ok: true, setup: 'skipped', ...rest } };
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
+  const discovery = inScope(discoveryOrNone(deps), options.answers);
+  const summary = setupSummary({
+    project: nameOf(rest.project),
+    org: nameOf(rest.org),
+    branch: nameOf(rest.branch),
+    names: deps.envNames === undefined ? [] : namesOrNone(deps.envNames),
+    discovery,
+    groupServices: options.answers.discoverAnswer !== 'no',
+  });
   return {
     kind: 'done',
     result: {
@@ -250,9 +262,16 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
       setup: dryRun ? 'dry_run' : 'complete',
       ...rest,
       agents_files: files.value,
-      discovery: inScope(discoveryOrNone(deps), options.answers),
+      discovery,
+      summary,
+      summary_display: summaryMarkdown(summary),
     },
   };
+}
+
+/** `{name}` of a result's org, project or branch, when it has one. */
+function nameOf(value: unknown): string | null {
+  return isRecord(value) && typeof value.name === 'string' && value.name !== '' ? value.name : null;
 }
 
 /**
@@ -375,6 +394,7 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
       return new CapyCommand(cliOptions, devMode).signedOutRefusal(orgId);
     },
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
+    envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
     discovery: () => {
       const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)));
       const walk = walkOrNone(() => walkFolder(process.cwd()));
