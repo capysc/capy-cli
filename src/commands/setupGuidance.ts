@@ -7,7 +7,7 @@
  * once, runs the rerun straight away, and never stops to ask whether to go on.
  */
 import { ERROR_CODES } from '../types/index';
-import { ASK_RULES_TEXT, askOf, QUESTION_TOOL_MAX_CHOICES, withAsk, type ElicitationField } from '../ui/elicitation';
+import { ASK_RULES_TEXT, askOf, QUESTION_TOOL_MAX_CHOICES, QUESTION_TOOL_MAX_QUESTIONS, withAsk, type ElicitationField } from '../ui/elicitation';
 import type { Refusal } from './refusal';
 import { shellWord } from './setupForm';
 
@@ -18,7 +18,8 @@ export const SETUP_STEP = {
   pairing: 'Pairing, unless this machine is paired already: a link the human approves in Keep, then the one-time code Keep shows them.',
   code: 'The one-time code Keep shows the human once they approve.',
   org: 'The organization, only when the human is in several.',
-  setUp: 'The Set up step: one form asking what Capy sets up.',
+  setUp: 'The Set up step: one form asking what Capy sets up, with a new project\'s name, first branch and sharing beside it.',
+  linkProject: 'Only after "Start from another project": the project to link and its branch.',
   project: 'The project questions: a new project\'s name, its first branch and sharing, or the project to link and its branch. Usually one form, sometimes two; none after "Skip project setup for now".',
   done: 'Once no question is left, setup runs and returns "setup": "complete". It writes the Capy block to AGENTS.md and CLAUDE.md: read it. Then tell the human the org, project and branch, any `warnings`, and the `discovery` table.',
 } as const;
@@ -41,6 +42,9 @@ export function formInstructions(fields: readonly ElicitationField[]): string {
     fields.length > 1
       ? `Then ask all ${fields.length} questions (${names}) together, in this one reply: the ones your question tool holds in one call of it, one question per field, and any that the sentences below send to chat in the same reply. Without a question tool, one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
       : 'Then ask its question.', // COPY-FLAG
+    ...(asked.filter(({ ask }) => ask.in === 'question_tool').length > QUESTION_TOOL_MAX_QUESTIONS
+      ? [`A question tool holds ${QUESTION_TOOL_MAX_QUESTIONS} questions per call: ask the first ${QUESTION_TOOL_MAX_QUESTIONS} in one call and the rest in a second call straight after, with nothing in between.`] // COPY-FLAG
+      : []),
     ASK_RULES_TEXT,
     ...long.map(({ field, ask }) => `\`${field.name}\` has ${ask.choices.length} choices, more than a question tool holds (${QUESTION_TOOL_MAX_CHOICES}): list every one in chat as plain text (its label, then its description) and let the human answer there. Never drop one.`), // COPY-FLAG
     ...typed.map(({ field }) => `\`${field.name}\` is typed in: ask it in chat, in this same reply.`), // COPY-FLAG
@@ -66,7 +70,8 @@ export function setupNext(r: Refusal): readonly string[] | undefined {
     case ERROR_CODES.INIT_INPUT_REQUIRED:
       if (isRecord(details.folder)) return [SETUP_STEP.pairing, SETUP_STEP.org, SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
       if (details.orgs !== undefined) return [SETUP_STEP.setUp, SETUP_STEP.project, SETUP_STEP.done];
-      if (details.step === 'set_up') return [SETUP_STEP.project, SETUP_STEP.done];
+      // CAP-941: the new project's questions are in the Set up form itself; only linking another project asks more.
+      if (details.step === 'set_up') return details.new_project_fields !== undefined ? [SETUP_STEP.linkProject, SETUP_STEP.done] : [SETUP_STEP.project, SETUP_STEP.done];
       return [SETUP_STEP.done];
     case ERROR_CODES.PROJECT_NAME_EXISTS:
       return [SETUP_STEP.done];

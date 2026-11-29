@@ -64,6 +64,11 @@ export interface SetUpQuestion {
   readonly offered: readonly SetupChoice[];
   /** The one choice that fits, when it is not asked. */
   readonly fixed?: SetupChoice;
+  /**
+   * CAP-941: a "Create a new Capy project" choice fits, so the new project's name and first branch are asked in the
+   * same form (one round trip after the code). They are used only by that choice.
+   */
+  readonly newProject?: { readonly gaps: NewProjectGaps; readonly suggestedName?: string };
 }
 
 /** The folder question's choices: this folder (its full path) and every project subfolder, with what marks each. */
@@ -118,8 +123,8 @@ function rerunCommand(input: SetupFormInput): string {
     ...(input.dryRun === true ? ['--dry-run'] : []),
     ...flagWords('--org', answers.org, input.orgChoices === undefined ? undefined : '<org>'),
     ...flagWords('--project', answers.project, input.projects === undefined ? undefined : '<project>'),
-    ...flagWords('--name', answers.name, gaps?.name === true ? '<name>' : undefined),
-    ...flagWords('--branch', answers.branch, gaps?.branch === true || input.branchChoices !== undefined ? '<branch>' : undefined),
+    ...flagWords('--name', answers.name, gaps?.name === true || input.setUp?.newProject?.gaps.name === true ? '<name>' : undefined),
+    ...flagWords('--branch', answers.branch, gaps?.branch === true || input.branchChoices !== undefined || input.setUp?.newProject?.gaps.branch === true ? '<branch>' : undefined),
     ...flagWords('--protected', answers.protectedAnswer, gaps?.isProtected === true ? '<protected>' : undefined),
     ...flagWords('--share-setup', answers.shareAnswer, input.askShare === true ? '<share>' : undefined),
     ...flagWords('--encrypt-env', answers.encryptAnswer, input.askEncrypt === undefined ? undefined : '<encrypt>'),
@@ -301,8 +306,17 @@ function fieldsOf(input: SetupFormInput): readonly ElicitationField[] {
   // The folder decides everything after it (its .env, whether it is in Git), so it is asked alone.
   if (input.folderChoices !== undefined) return [folderField(input.folderChoices)];
   // The Set up step decides which project questions follow, so it is asked alone too.
+  // CAP-941: with the new project's name, first branch and sharing in the same form, so they are one round trip.
   if (input.setUp !== undefined) {
-    return [...(input.setUp.offered.length > 0 ? [choiceField(input.setUp.offered)] : []), scopeField('discover'), scopeField('deployments')];
+    const np = input.setUp.newProject;
+    return [
+      ...(input.setUp.offered.length > 0 ? [choiceField(input.setUp.offered)] : []),
+      scopeField('discover'),
+      scopeField('deployments'),
+      ...(np?.gaps.name === true ? [nameField(np.suggestedName)] : []),
+      ...(np?.gaps.branch === true ? [branchField(input.answers)] : []),
+      ...(input.askShare === true ? [shareField()] : []),
+    ];
   }
   return [
     ...(input.orgChoices === undefined ? [] : [orgField(input.orgChoices)]),
@@ -380,6 +394,7 @@ function setUpForm(input: SetupFormInput, setUp: SetUpQuestion): ElicitationForm
       choices: setUp.offered.length > 0 ? setUp.offered : [setUp.fixed],
       always: { encrypt: SCOPE_COPY.encrypt.label, ...(encrypt === undefined ? {} : { encrypt_line: encrypt }) },
       variables: input.variables,
+      ...(setUp.newProject === undefined ? {} : { new_project_fields: fieldsOf(input).map((f) => f.name).filter((n) => n === 'name' || n === 'branch') }),
     },
     display: setUpDisplay({
       folder: input.folder ?? '.',
@@ -387,6 +402,7 @@ function setUpForm(input: SetupFormInput, setUp: SetUpQuestion): ElicitationForm
       ...(encrypt === undefined ? {} : { encrypt }),
       ...(setUp.offered.length === 0 && setUp.fixed !== undefined ? { fixedChoice: CHOICE_COPY[setUp.fixed].label } : {}),
       ...(input.envInGit === true && encrypt !== undefined ? { envInGit: true } : {}),
+      ...(setUp.newProject !== undefined && setUp.offered.some((c) => c === 'import' || c === 'skip') ? { newProjectOnly: true } : {}),
     }),
     fields: fieldsOf(input),
     answer: { rerun: rerunCommand(input) },

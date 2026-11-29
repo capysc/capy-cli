@@ -184,13 +184,15 @@ function variablesCell(count: number, projectChoice: boolean, linkOnly = false):
  * The Set up step (CAP-936): where it runs, what is always set up (the fixed encrypt line), and the choice when only one
  * fits. The checkboxes are the form's fields.
  */
-export function setUpDisplay(input: { readonly folder: string; readonly org: string; readonly encrypt?: string; readonly fixedChoice?: string; readonly envInGit?: boolean }): string {
+export function setUpDisplay(input: { readonly folder: string; readonly org: string; readonly encrypt?: string; readonly fixedChoice?: string; readonly envInGit?: boolean; readonly newProjectOnly?: boolean }): string {
   return table(['', ''], [
     ['Running in', input.folder],
     ['Org', input.org],
     ...(input.fixedChoice === undefined ? [] : [['Setting up', input.fixedChoice] as const]),
     // With no .env there is nothing to encrypt, so the fixed line is not shown (user flow 6h).
     ...(input.encrypt === undefined ? [] : [['Always', `${input.encrypt} and manage them with Capy`] as const]), // COPY-FLAG
+    // CAP-941: the name and first branch asked beside the choice only apply when it creates a project.
+    ...(input.newProjectOnly === true ? [['New project', 'The project name and first branch are used only when you create a new project'] as const] : []), // COPY-FLAG
     // Run 18: said before the yes, since encrypting does not take the old values out of Git history.
     ...(input.envInGit === true ? [['Note', 'This .env is committed to Git, so its current values are in the Git history, and setting up Capy does not remove them. Rotate them once setup is done.'] as const] : []), // COPY-FLAG
   ]);

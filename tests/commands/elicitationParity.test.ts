@@ -27,6 +27,7 @@ const SETUP_FORMS: Readonly<Record<string, SetupFormInput>> = {
   folderShort: { ...base, folderChoices: { here: '/repo', subfolders: [{ name: 'api', marker: '.env' }, { name: 'web', marker: 'package.json' }] } },
   folderLong: { ...base, folderChoices: { here: '/repo', subfolders: ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => ({ name, marker: '.env' })) } },
   setUp: { ...base, org, setUp: { offered: ['existing', 'import', 'skip'] } },
+  setUpWithProject: { ...base, org, setUp: { offered: ['existing', 'import', 'skip'] }, gaps: { name: true, branch: true, isProtected: false }, inGit: true, askShare: true, suggestedName: 'web' },
   orgs: { ...base, orgChoices: [org, { id: 'org_2', name: 'Beta' }] },
   newProject: { ...base, org, gaps: { name: true, branch: true, isProtected: false }, inGit: true, askShare: true, suggestedName: 'web' },
   importOneProject: { ...base, org, projects: [{ id: 'p1', name: 'web' }], existingOnly: true },
@@ -121,6 +122,8 @@ describe('every setup form carries its ask', () => {
           expect(ask.choices.length).toBeGreaterThanOrEqual(2);
           expect(ask.choices.length).toBeLessThanOrEqual(QUESTION_TOOL_MAX_CHOICES);
         }
+        // The instructions split a form the question tool can't hold in one call.
+        if (e.fields.filter((x) => x.ask!.in === 'question_tool').length > 4) expect(e.instructions).toContain('in a second call straight after');
         // The instructions send a chat field to chat by name.
         if (ask.in === 'chat') expect(e.instructions).toContain(`\`${f.name}\``);
       }

@@ -1333,7 +1333,8 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     expect(out.json).toMatchObject({ code: 'INIT_INPUT_REQUIRED' });
     const form = out.json!.elicitation;
     expect(form.question).toBe('What would you like Capy to set up?');
-    expect(fieldNames(out.json)).toEqual(['choice', 'discover', 'deployments']);
+    // CAP-941: a new project's name and first branch are asked in the same form, for one round trip after the code.
+    expect(fieldNames(out.json)).toEqual(['choice', 'discover', 'deployments', 'name', 'branch']);
     expect(form.fields[0].options.map((o: { value: string; label: string }) => [o.value, o.label])).toEqual([
       ['existing', 'Create a new Capy project from the existing .env file'],
       ['import', 'Start from another project'],
@@ -1342,8 +1343,12 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     expect(form.fields[1]).toMatchObject({ question: 'Discover application services?', default: 'yes' });
     expect(form.fields[2]).toMatchObject({ question: 'Manage secrets deployments?', default: 'yes' });
     expect(form.display).toContain('Encrypt these 2 secrets and manage them with Capy');
-    expect(form.details).toMatchObject({ step: 'set_up', choices: ['existing', 'import', 'skip'], always: { encrypt_line: 'Encrypt these 2 secrets' }, variables: 2 });
-    expect(form.answer.rerun).toBe('capy --folder . --share-setup no --encrypt-env yes --choice <choice> --discover <discover> --deployments <deployments> --json');
+    expect(form.details).toMatchObject({ step: 'set_up', choices: ['existing', 'import', 'skip'], always: { encrypt_line: 'Encrypt these 2 secrets' }, variables: 2, new_project_fields: ['name', 'branch'] });
+    expect(form.fields[3]).toMatchObject({ name: 'name', question: 'What should the project be called?' });
+    expect(typeof form.fields[3].default).toBe('string');
+    expect(form.fields[4]).toMatchObject({ name: 'branch', default: 'development' });
+    expect(form.display).toContain('The project name and first branch are used only when you create a new project');
+    expect(form.answer.rerun).toBe('capy --folder . --name <name> --branch <branch> --share-setup no --encrypt-env yes --choice <choice> --discover <discover> --deployments <deployments> --json');
     expect(out.stdout).not.toContain(SENTINEL);
     expect(calls.initializeProject).not.toHaveBeenCalled();
     expect(existsSync(folder('keep.lock'))).toBe(false);
@@ -1352,10 +1357,42 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
   test('only one choice fits (no .env, no projects): the choice is not asked, only the scope; the rerun names that choice', async () => {
     fakeWorld();
     const out = await run({ choice: undefined });
-    expect(fieldNames(out.json)).toEqual(['discover', 'deployments']);
+    expect(fieldNames(out.json)).toEqual(['discover', 'deployments', 'name', 'branch']);
     expect(out.json!.elicitation.display).toContain('Create a new Capy project');
+    expect(out.json!.elicitation.display).not.toContain('used only when you create a new project');
     expect(out.json!.elicitation.display).not.toContain('Encrypt these');
     expect(out.json!.elicitation.answer.rerun).toContain('--choice new --discover <discover> --deployments <deployments>');
+  });
+
+  test('CAP-941: the one form\'s answers create the project on the next run, with no further question', async () => {
+    const calls = fakeWorld();
+    writeFileSync(folder('.env'), 'A=1\n', 'utf-8');
+    const out = await run({ name: 'demo', branch: 'development', choice: 'existing', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });
+    expect(out.json).toMatchObject({ ok: true, created: true, setup_choice: 'existing' });
+    expect(calls.initializeProject).toHaveBeenCalled();
+  });
+
+  test('CAP-941: "Start from another project" ignores the one form\'s name and branch, and asks the project to link', async () => {
+    const calls = fakeWorld({ projects: [WEB] });
+    writeFileSync(folder('.env'), 'A=1\n', 'utf-8');
+    const out = await run({ name: 'demo', branch: 'development', choice: 'import', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });
+    expect(out.json).toMatchObject({ code: 'INIT_INPUT_REQUIRED' });
+    expect(fieldNames(out.json)).toEqual(['project']);
+    expect(out.json!.elicitation.answer.rerun).not.toContain('--name');
+    expect(out.json!.elicitation.answer.rerun).not.toContain('--branch development');
+    expect(calls.initializeProject).not.toHaveBeenCalled();
+  });
+
+  test('CAP-941: with "Start from another project", the form\'s default branch never picks the linked project\'s branch', async () => {
+    fakeWorld({ projects: [WEB], branches: [{ name: 'development', is_protected: false }] });
+    writeFileSync(folder('.env'), 'A=1\n', 'utf-8');
+    const first = await run({ branch: 'development', choice: 'import', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });
+    expect(fieldNames(first.json)).toEqual(['project']);
+    expect(first.json!.elicitation.answer.rerun).not.toContain('--branch development');
+    // A conversation re-applies every answer, the form's name included: once the project is answered, the branch the
+    // human then gives stands, so the branch question is not asked again.
+    const linked = await run({ name: 'demo', project: 'web', branch: 'development', choice: 'import', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });
+    expect(linked.json?.code).not.toBe('INIT_INPUT_REQUIRED');
   });
 
   test('skip: nothing is created, the .env is left as it is, and the result says so', async () => {
