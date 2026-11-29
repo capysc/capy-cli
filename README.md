@@ -248,7 +248,7 @@ Show the QR in this order:
 
 Never use an external QR service.
 
-Then run `answer.wait` (`capy pair --wait`) at once in the foreground. It can
+Then run `answer.wait` (`capy pair --wait --json`) at once in the foreground. It can
 take up to 9 minutes, because it returns only when something changes, so give it
 a tool timeout of at least 10 minutes. Run it again whenever it exits 3 with
 `PAIR_STILL_WAITING`, or if your tool stopped it early. That answer repeats the link
@@ -257,7 +257,7 @@ and only the PNG's file path, not `qr.text` or `qr.image.data_uri`. If it exits
 run its `answer.wait`. Keep showing each new link and running its `answer.wait` without stopping to ask the human, until the human gives you the one-time code or says stop, the pairing is denied, or the CLI answers PAIR_EXPIRED. The CLI renews a link at most 4 times; when the last one expires it exits 3 with PAIR_EXPIRED and a confirm: only then ask the human whether to start again, and run `answer.yes` if they say yes. After the
 human approves, Keep shows them a one-time code, and the wait exits 3 with
 `PAIR_CODE_REQUIRED` and a form with one `code` field. Ask the human for the code
-and run `capy pair --wait --code <code>`; a wrong code returns
+and run `capy pair --wait --code <code> --json`; a wrong code returns
 `PAIR_CODE_MISMATCH` with the form again, and five wrong codes cancel the
 pairing (`PAIR_CODE_FAILED`). Never fill in the code yourself: only the person
 who approved can see it, which is what stops someone else's approval from

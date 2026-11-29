@@ -190,7 +190,7 @@ async function scopeToOrg(deps: AgentSetupDeps, org: OrgRef): Promise<SignedIn> 
   if (!attempt.ok) return { ok: false, refusal: refusalFor(attempt.error) };
   if (attempt.value.success) return { ok: true, auth: attempt.value };
   if (attempt.value.error_code === 'org_not_found') {
-    return { ok: false, refusal: { code: ERROR_CODES.ORG_NOT_FOUND, message: `No organization ${org.name} is available to this account.`, exitCode: 1, extra: { org } } }; // COPY-FLAG
+    return { ok: false, refusal: { code: ERROR_CODES.ORG_NOT_FOUND, message: `No organization ${org.name} is available to this account. Run the same command without --org to choose one of yours.`, exitCode: 1, extra: { org } } }; // COPY-FLAG
   }
   return { ok: false, refusal: notSignedIn(attempt.value) };
 }
@@ -276,9 +276,10 @@ const pendingOf = (project: ProjectInitResult, plan: NewProject): PendingSetup =
 
 /** Creates the project, links the folder, creates the first branch and pushes the `.env`, in that order. */
 async function createAndLink(deps: AgentSetupDeps, ctx: RunContext, plan: NewProject): Promise<AgentOutcome> {
-  deps.configureFolder(ctx.share);
   const created = await settle(() => deps.serviceClient.initializeProject(plan.name, ctx.org.id));
   if (!created.ok) return refusalOutcome(createRefusalFor(created.error));
+  // Only once the name is taken by this project: a refused name leaves the folder (and .gitignore) as it was.
+  deps.configureFolder(ctx.share);
   const project = created.value;
   const ref: ProjectRef = { id: project.project_id, name: project.project_name };
 
@@ -313,7 +314,7 @@ async function finishSetup(
     if (!made.ok) {
       return withProject({
         code: ERROR_CODES.BRANCH_CREATE_FAILED,
-        message: `Created project ${ref.name}, but not its first branch ${plan.branch}.`, // project create's wording
+        message: `Created project ${ref.name}, but not its first branch ${plan.branch}. Run the same command again: setup finishes this project.`, // COPY-FLAG
         exitCode: 1,
         extra: { branch: branchJson(plan.branch, plan.isProtected) },
       }, ctx.org, ref);
@@ -591,14 +592,7 @@ async function actNew(
   }
   const name = setup.name as string;
   const taken = existingProjectNamed(listedIn(ctx.org, projects), ctx.org.id, name);
-  if (taken !== undefined) {
-    return refusalOutcome({
-      code: ERROR_CODES.PROJECT_NAME_EXISTS,
-      message: 'This organization already has a project with that name.', // project create's wording
-      exitCode: 1,
-      extra: { project: taken, org: ctx.org },
-    });
-  }
+  if (taken !== undefined) return nameAgain(deps, setup, ctx, projects, name, taken);
   const plan: NewProject = { name, branch: setup.branch as string, isProtected: setup.protectedAnswer === PROTECTED_YES };
   // The terminal's last question before anything is created: encrypt the .env and push it, or create nothing.
   const askEncrypt = ctx.env.variables > 0 && setup.encryptAnswer === undefined && ctx.encryptConsented !== true
@@ -607,7 +601,35 @@ async function actNew(
   if (ctx.askShare || askEncrypt !== undefined) return askShare(deps, setup, ctx, {}, askEncrypt);
   if (ctx.env.variables > 0 && setup.encryptAnswer === SHARE_NO) return skippedOutcome(ctx);
   if (ctx.dryRun) return dryRunOutcome(ctx, { name }, branchJson(plan.branch, plan.isProtected), ctx.env.variables);
-  return createAndLink(deps, ctx, plan);
+  const outcome = await createAndLink(deps, ctx, plan);
+  // The service refused the name though the list didn't have it (a deleted project's name, or a race): ask it again too.
+  if (outcome.kind === 'refusal' && outcome.refusal.code === ERROR_CODES.PROJECT_NAME_EXISTS) return nameAgain(deps, setup, ctx, projects, name);
+  return outcome;
+}
+
+/**
+ * A taken project name is asked again, never a dead end (run 20): the same setup form asking only the name, with a
+ * free default, under PROJECT_NAME_EXISTS and exit 3. Nothing has been created.
+ */
+function nameAgain(
+  deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, projects: readonly ProjectRef[], name: string, existing?: { readonly id: string; readonly name: string },
+): AgentOutcome {
+  const wanted = name.trim().toLowerCase();
+  const isTaken = (candidate: string) => candidate.trim().toLowerCase() === wanted || existingProjectNamed(listedIn(ctx.org, projects), ctx.org.id, candidate) !== undefined;
+  const again: SetupOptions = { ...setup, name: undefined };
+  const form = setupForm({
+    org: ctx.org, gaps: { ...newProjectGaps(again), name: true }, answers: again, variables: ctx.env.variables,
+    suggestedName: suggestedName(isTaken), envPath: deps.options.envPath, dryRun: ctx.dryRun, devMode: deps.devMode,
+    // Only the name: sharing, if still to ask, comes on the next run, as it would have.
+    askShare: false, folder: process.cwd(), inGit: ctx.inGit,
+  });
+  const why = `${name} is taken in this organization. Choose another name.`; // COPY-FLAG
+  return refusalOutcome({
+    code: ERROR_CODES.PROJECT_NAME_EXISTS,
+    message: `${why} Ask the human for another name, then run \`answer.rerun\`.`, // COPY-FLAG
+    exitCode: EXIT_NEEDS_INPUT,
+    extra: { ...(existing ? { project: existing } : {}), org: ctx.org, elicitation: { ...form, display: `${why}\n\n${form.display}` } },
+  });
 }
 
 /** Everything else is answered, and only "this folder only, or shared through Git" is left: the form asks it alone. */
@@ -703,7 +725,7 @@ async function withOrg(deps: AgentSetupDeps, setup: SetupOptions, env: EnvFacts,
     const cause = listed.error instanceof CapyError ? listed.error.code : ERROR_CODES.SERVICE_ERROR;
     return refusalOutcome({
       code: ERROR_CODES.PROJECT_LOOKUP_FAILED,
-      message: 'Could not read the projects of this organization, so nothing was created.', // COPY-FLAG
+      message: 'Could not read the projects of this organization, so nothing was created. Check the connection and run the same command again.', // COPY-FLAG
       exitCode: 1,
       extra: { org, cause },
     });

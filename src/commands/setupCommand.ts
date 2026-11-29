@@ -182,8 +182,9 @@ export function withFolder(command: string, bin: string, folder: string | undefi
 }
 
 function asSetupCommandIn(command: string, bin: string): string {
-  if (command.startsWith(`${bin} pair --wait --code `)) return `${bin} setup --code ${command.slice(`${bin} pair --wait --code `.length)} --json`;
-  if (command === `${bin} pair --wait`) return `${bin} setup --json`;
+  const wait = command.replace(/ --json$/, '');
+  if (wait.startsWith(`${bin} pair --wait --code `)) return `${bin} setup --code ${wait.slice(`${bin} pair --wait --code `.length)} --json`;
+  if (wait === `${bin} pair --wait`) return `${bin} setup --json`;
   // CAP-913: starting again after the last link expired is setup again, which starts a new pairing when signed out.
   if (command === `${bin} pair --json`) return `${bin} setup --json`;
   if (command.startsWith(`${bin} -`)) return `${bin} setup ${command.slice(bin.length + 1)}`;
@@ -309,7 +310,7 @@ async function linkedStep(options: SetupCommandOptions, deps: SetupDeps, progres
 
 async function afterFolder(options: SetupCommandOptions, deps: SetupDeps, folder: FolderOutcome, progress: Progress): Promise<Outcome> {
   if (folder === undefined) {
-    return refusal({ code: ERROR_CODES.SERVICE_ERROR, message: 'This folder cannot be set up here.', exitCode: 1 }); // COPY-FLAG
+    return refusal({ code: ERROR_CODES.SERVICE_ERROR, message: 'This folder cannot be set up here. Run setup in the folder you want to set up, or pass --folder.', exitCode: 1 }); // COPY-FLAG
   }
   if (folder.kind === 'sync') return linkedStep(options, deps, progress, folder.ignoredFlags ?? []);
   if (folder.kind === 'done') return finish(options, deps, folder.result);

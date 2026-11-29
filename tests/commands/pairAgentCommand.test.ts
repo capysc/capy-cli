@@ -270,7 +270,7 @@ describe('capy pair, agent mode', () => {
       expect(elicitation.url).toContain('/transport/pair?code=ABCD-EFGH');
       expect(Number.isNaN(Date.parse(elicitation.expires_at))).toBe(false);
       expect(typeof elicitation.purpose).toBe('string');
-      expect(elicitation.answer).toEqual({ wait: `${BIN} pair --wait` });
+      expect(elicitation.answer).toEqual({ wait: `${BIN} pair --wait --json` });
       // Nothing secret reaches stdout.
       expect(ran.stdout).not.toContain('device-1');
 
@@ -335,7 +335,7 @@ describe('capy pair, agent mode', () => {
         expect(form.kind).toBe('form');
         expect(form.fields).toEqual([expect.objectContaining({ name: 'code', type: 'string' })]);
         expect(form.details).toEqual({ attempts_left: 5 });
-        expect(form.answer.rerun).toBe('capy pair --wait --code <code>');
+        expect(form.answer.rerun).toBe('capy pair --wait --code <code> --json');
         expect(mockInstallDeviceGrantSession).not.toHaveBeenCalled();
         expect(pendingExists()).toBe(true);
       });
@@ -457,7 +457,7 @@ describe('capy pair, agent mode', () => {
         ...started.json.elicitation,
         qr: { image: { mime_type: 'image/png', file: started.json.elicitation.qr.image.file } },
       });
-      expect(ran.json.elicitation.answer).toEqual({ wait: `${BIN} pair --wait` });
+      expect(ran.json.elicitation.answer).toEqual({ wait: `${BIN} pair --wait --json` });
       expect(pendingExists()).toBe(true);
       // The link lives 10 minutes, past the 9-minute cap (CAP-899). Polls at 0,5,...,535 seconds, then one more interval
       // so the next run never polls early: 9 minutes in all.
@@ -564,7 +564,7 @@ describe('capy pair, agent mode', () => {
       expect(link.kind).toBe('link');
       expect(link.code).toBe('WXYZ-2345');
       expect(link.url).toContain('WXYZ-2345');
-      expect(link.answer).toEqual({ wait: `${BIN} pair --wait` });
+      expect(link.answer).toEqual({ wait: `${BIN} pair --wait --json` });
       // A link the human has not seen: the whole QR, as a start run gives it.
       expect(typeof link.qr.text).toBe('string');
       expect(link.qr.image.data_uri).toMatch(/^data:image\/png;base64,/);

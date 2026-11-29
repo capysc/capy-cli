@@ -336,12 +336,28 @@ describe('every answer given: create, then link, then push', () => {
     expect(existsSync(folder('keep.lock'))).toBe(false);
   });
 
-  test('a name the organization already has is PROJECT_NAME_EXISTS, checked again against the service, and nothing is created', async () => {
-    const calls = fakeWorld({ projects: [{ id: 'proj-demo', name: 'Demo', organization_id: ORG.id }] });
+  test('a name the organization already has is asked again (exit 3, a form for the name with a free default), and nothing is created', async () => {
+    const calls = fakeWorld({ projects: [{ id: 'proj-demo', name: 'Demo', organization_id: ORG.id }, { id: 'proj-demo2', name: 'demo-2', organization_id: ORG.id }] });
     const out = await run(ALL_ANSWERS);
-    expect(out.exitCode).toBe(1);
+    expect(out.exitCode).toBe(3);
     expect(out.json).toMatchObject({ ok: false, code: 'PROJECT_NAME_EXISTS', project: { id: 'proj-demo' } });
+    expect(fieldNames(out.json)).toEqual(['name']);
+    const field = out.json!.elicitation.fields[0];
+    expect(field.default).not.toBe('demo');
+    expect(field.default).not.toBe('demo-2');
+    expect(out.json!.elicitation.display).toStartWith('demo is taken in this organization. Choose another name.');
+    expect(out.json!.elicitation.answer.rerun).toContain('--name <name>');
     expect(calls.initializeProject).not.toHaveBeenCalled();
+  });
+
+  test('a name only the service refuses (409, a deleted project\'s name) is asked again too', async () => {
+    const calls = fakeWorld();
+    calls.initializeProject.mockImplementation(async () => { throw new CapyError('exists', ERROR_CODES.SERVICE_ERROR, { status: 409 }); });
+    const out = await run(ALL_ANSWERS);
+    expect(out.exitCode).toBe(3);
+    expect(out.json).toMatchObject({ ok: false, code: 'PROJECT_NAME_EXISTS' });
+    expect(fieldNames(out.json)).toEqual(['name']);
+    expect(out.json!.elicitation.fields[0].default).not.toBe('demo');
   });
 
   test('a name or branch that breaks the rule is refused with its code before the service is asked anything', async () => {

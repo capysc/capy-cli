@@ -107,7 +107,7 @@ function codeForm(bin: string, attemptsLeft: number | null): ElicitationForm {
     details: attemptsLeft === null ? {} : { attempts_left: attemptsLeft },
     display: pairCodeDisplay(attemptsLeft),
     fields: [{ name: 'code', type: 'string', pattern: CODE_PATTERN, question: CODE_QUESTION, description: CODE_DESCRIPTION }],
-    answer: { rerun: `${bin} pair --wait --code <code>` },
+    answer: { rerun: `${bin} pair --wait --code <code> --json` },
   };
 }
 
@@ -121,7 +121,7 @@ function linkElicitation(grant: PendingPairGrant, bin: string, qr: ElicitationLi
     expires_at: grant.expiresAt,
     ...(qr ? { qr } : {}),
     instructions: PAIR_LINK_INSTRUCTIONS,
-    answer: { wait: `${bin} pair --wait` },
+    answer: { wait: `${bin} pair --wait --json` },
   };
 }
 
