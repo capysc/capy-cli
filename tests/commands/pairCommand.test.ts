@@ -61,12 +61,16 @@ const mockReadLocalRoot = jest.fn();
 const mockSaveLocalRoot = jest.fn();
 const mockWriteOrgKeyFileRaw = jest.fn();
 const mockHasUsableOrgKeys = jest.fn();
+const mockSaveSourceTransport = jest.fn();
+const mockClearSourceTransport = jest.fn();
 mock.module('../../src/config/globalConfig', () => ({
   ...realGlobalConfig,
   hasUsableOrgKeys: mockHasUsableOrgKeys,
   readLocalRoot: mockReadLocalRoot,
   saveLocalRoot: mockSaveLocalRoot,
   writeOrgKeyFileRaw: mockWriteOrgKeyFileRaw,
+  saveSourceTransport: mockSaveSourceTransport,
+  clearSourceTransport: mockClearSourceTransport,
 }));
 
 // Masked-link work (CAP-684 follow-up): `renderTerminalQr` is mocked so
@@ -242,6 +246,8 @@ describe('pairCommand', () => {
     expect(mockCoDecryptTransport).toHaveBeenCalledWith(org, keyFile.encrypted_master_key, undefined, transportId);
     expect(mockWrapInstalledCustody).toHaveBeenCalledWith(org, inner);
     expect(mockWriteOrgKeyFileRaw).toHaveBeenCalledWith(org, expect.any(String), EXCHANGE_USER.id);
+    // key.enc no longer names the Transport; which one the keys came from is kept beside them (CAP-921).
+    expect(mockSaveSourceTransport).toHaveBeenCalledWith(org, EXCHANGE_USER.id, transportId);
   });
 
   test('a scope change to another account or organization refuses Transport access and every key write', async () => {

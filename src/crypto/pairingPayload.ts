@@ -22,6 +22,8 @@ export interface PairingEntry {
   k_local: string;
   /** `key.enc` file content, verbatim. */
   key_enc: string;
+  /** The Transport the keys came from, kept beside them once installed (a Keep conversation proves it, CAP-921). */
+  transport_id?: string;
 }
 
 export interface PairingPayload {

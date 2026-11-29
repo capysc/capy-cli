@@ -33,10 +33,36 @@ export interface ConversationIdentity {
   readonly transportId: string;
 }
 
+export type ConversationUnavailableReason = 'not_signed_in' | 'no_transport_record' | 'no_local_key' | 'refused';
+
+const UNAVAILABLE_MESSAGES: Readonly<Record<ConversationUnavailableReason, string>> = {
+  not_signed_in: 'Keep can\'t ask these questions yet: this machine is not signed in. Ask them in chat this time.', // COPY-FLAG
+  no_transport_record: 'Keep can\'t ask these questions: this machine\'s keys don\'t say which Transport they came from, so Keep can\'t prove it is talking to this machine. Ask them in chat.', // COPY-FLAG
+  no_local_key: 'Keep can\'t ask these questions: this machine has no local key for this organization. Ask them in chat.', // COPY-FLAG
+  refused: 'Keep could not open a conversation for these questions. Ask them in chat.', // COPY-FLAG
+};
+
+/**
+ * `--conversation` was asked for but can't be held: the same question, to ask in chat, under its own code (not
+ * CONVERSATION_UNAVAILABLE, which a wait uses for "try again") and the reason
+ * (never the chat question passed off as if nothing happened).
+ */
+function unavailable(question: Refusal, reason: ConversationUnavailableReason): ConversationOutcome {
+  return refusal({
+    ...question,
+    code: ERROR_CODES.CONVERSATION_ASK_IN_CHAT,
+    message: `${UNAVAILABLE_MESSAGES[reason]} ${question.message}`,
+    exitCode: 3,
+    extra: { ...question.extra, conversation_unavailable: { reason, asked_as: question.code } },
+  });
+}
+
 export interface ConversationSetupDeps {
   readonly engine: EngineDeps;
   /** Who is signed in on this machine, or null when nobody is or the keys name no Transport. */
   readonly identity: () => Promise<ConversationIdentity | null>;
+  /** Why `identity` is null, when it is: said in CONVERSATION_UNAVAILABLE instead of quietly asking in chat. */
+  readonly unavailableReason?: () => ConversationUnavailableReason;
   /** The setup steps with these answers typed (setupOutcome over the real steps). */
   readonly setup: (answers: FolderAnswers) => Promise<SetupOutcome>;
   readonly keepOrigin: string;
@@ -114,7 +140,7 @@ function answersFor(state: ConversationState, typed: FolderAnswers): FolderAnswe
 export async function openSetupConversation(question: Refusal, deps: ConversationSetupDeps, answers: FolderAnswers): Promise<ConversationOutcome> {
   if (conversationQuestion(question) === null) return refusal(question);
   const identity = await deps.identity();
-  if (identity === null) return refusal(question);
+  if (identity === null) return unavailable(question, deps.unavailableReason?.() ?? 'not_signed_in');
   const bin = binName(deps.devMode === true);
   const typed = Object.fromEntries(Object.entries({
     folder: answers.folder, choice: answers.choice, discover: answers.discoverAnswer, deployments: answers.deploymentsAnswer, project: answers.project, name: answers.name, branch: answers.branch,
@@ -125,7 +151,7 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
     state = await openConversation(deps.engine, { ...identity, projectId: null, purpose: 'setup', folder: deps.folder, answers: typed });
   } catch (error) {
     // The service would not open one we can trust (no K_local, or deadlines that are not dates): ask in chat as before.
-    if (error instanceof ConversationStop) return refusal(question);
+    if (error instanceof ConversationStop) return unavailable(question, error.code === ERROR_CODES.CONVERSATION_LOCAL_KEY_MISSING ? 'no_local_key' : 'refused');
     throw error;
   }
   const goals = initialGoals();
@@ -381,7 +407,7 @@ export async function realConversationDeps(input: {
   const { readFileSync } = await import('fs');
   const { AuthService } = await import('../auth/authService');
   const { ServiceClient } = await import('../service/serviceClient');
-  const { getOrgKeyPath, readLocalRoot } = await import('../config/globalConfig');
+  const { getOrgKeyPath, readLocalRoot, readSourceTransport } = await import('../config/globalConfig');
   const { parseFilesystemCustodyFile } = await import('../auth/pairing/filesystemCustodyFile');
   const { resolveKeepOrigin } = await import('../config/keepOrigin');
   const { conversationApi } = await import('../conversation/api');
@@ -391,6 +417,7 @@ export async function realConversationDeps(input: {
   client.setTokenProvider((rejected, refusalCode) => auth.getValidToken(rejected, refusalCode));
   const localRoot = (orgId: string, userId: string): Buffer | null => readLocalRoot(orgId, userId);
   let known: ConversationIdentity | null | undefined;
+  let why: ConversationUnavailableReason = 'not_signed_in';
   return {
     engine: {
       api: conversationApi((method, path, body, headers, timeoutMs) => client.conversationRequest(method, path, body, headers, timeoutMs)),
@@ -402,11 +429,15 @@ export async function realConversationDeps(input: {
       const result = await auth.authenticateSilent();
       const userId = result.success ? result.user_id : undefined;
       const orgId = result.success ? result.organization_id : undefined;
-      if (!userId || !orgId) return (known = null);
+      if (!userId || !orgId) { why = 'not_signed_in'; return (known = null); }
+      if (readLocalRoot(orgId, userId) === null) { why = 'no_local_key'; return (known = null); }
+      // Recorded beside the keys when they were installed; an older key file may still name it itself.
       const raw = (() => { try { return readFileSync(getOrgKeyPath(orgId, userId), 'utf8'); } catch { return null; } })();
-      const transportId = raw === null ? undefined : parseFilesystemCustodyFile(raw, orgId)?.transportId;
-      return (known = transportId === undefined || readLocalRoot(orgId, userId) === null ? null : { userId, orgId, transportId });
+      const transportId = readSourceTransport(orgId, userId) ?? (raw === null ? undefined : parseFilesystemCustodyFile(raw, orgId)?.transportId);
+      if (transportId === undefined) { why = 'no_transport_record'; return (known = null); }
+      return (known = { userId, orgId, transportId });
     },
+    unavailableReason: () => why,
     setup: input.setup,
     keepOrigin: resolveKeepOrigin(),
     folder: process.cwd(),

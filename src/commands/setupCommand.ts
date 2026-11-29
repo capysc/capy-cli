@@ -436,7 +436,31 @@ async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps
   });
   if (wait !== undefined) return waitSetupConversation({ ...wait, answers: options.answers }, conversation);
   const outcome = await setupOutcome(options, deps);
-  return outcome.kind === 'refusal' && options.dryRun !== true ? openSetupConversation(outcome.refusal, conversation, options.answers) : outcome;
+  if (outcome.kind !== 'refusal' || options.dryRun === true) return outcome;
+  const opened = await openSetupConversation(outcome.refusal, conversation, options.answers);
+  // A stop before the folder questions (pairing first, on a fresh machine) hands back commands that still ask for the
+  // conversation, so the questions go to Keep once the machine is paired.
+  return opened.kind === 'refusal' && !opened.refusal.code.startsWith('CONVERSATION_')
+    ? { kind: 'refusal', refusal: withConversationFlag(opened.refusal, binName(options.devMode === true)) } : opened;
+}
+
+/** Every `capy setup` command a refusal hands back, with `--conversation` kept. */
+export function withConversationFlag(r: Refusal, bin: string): Refusal {
+  const prefix = `${bin} setup`;
+  const add = (command: unknown): unknown => (typeof command === 'string' && (command === prefix || command.startsWith(`${prefix} `))
+    && !/ --conversation( |$)/.test(command) ? `${prefix} --conversation${command.slice(prefix.length)}` : command);
+  const extra = r.extra;
+  if (!extra) return r;
+  const elicitation = extra.elicitation;
+  return {
+    ...r,
+    extra: {
+      ...extra,
+      ...(typeof extra.next_command === 'string' ? { next_command: add(extra.next_command) } : {}),
+      ...(isRecord(elicitation) && isRecord(elicitation.answer)
+        ? { elicitation: { ...elicitation, answer: Object.fromEntries(Object.entries(elicitation.answer).map(([key, value]) => [key, add(value)])) } } : {}),
+    },
+  };
 }
 
 /** `capy setup`. The outcome is computed first and printed after; stdout is only ever the one JSON object. */

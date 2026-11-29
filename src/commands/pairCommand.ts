@@ -36,7 +36,7 @@ import { pairApprovalLink, resolvePairScope, type PairScope } from '../auth/pair
 import { pairKeyFingerprint } from '../crypto/pairFingerprint';
 import { AuthService, silentAuthFailureMessage } from '../auth/authService';
 import { ServiceClient } from '../service/serviceClient';
-import { hasUsableOrgKeys, readLocalRoot, saveLocalRoot, writeOrgKeyFileRaw } from '../config/globalConfig';
+import { clearSourceTransport, hasUsableOrgKeys, readLocalRoot, saveLocalRoot, saveSourceTransport, writeOrgKeyFileRaw } from '../config/globalConfig';
 import { renderTerminalQr, type RenderedTerminalQr } from '../ui/terminalQr';
 import { printMaskedLinkBlock, maskLink, type MaskedLinkPromptHandle } from '../ui/maskedLinkPrompt';
 import { isFullScreenQrEligible, startFullScreenQrView, printMaskedLinkFooter } from '../ui/fullScreenQr';
@@ -93,6 +93,8 @@ function writeEntry(entry: PairingEntry, force: boolean): 'written' {
   assertEntryCompatible(entry, force);
   saveLocalRoot(entry.org_id, Buffer.from(entry.k_local, 'base64url'), entry.user_id);
   writeOrgKeyFileRaw(entry.org_id, entry.key_enc, entry.user_id);
+  if (entry.transport_id !== undefined) saveSourceTransport(entry.org_id, entry.user_id, entry.transport_id);
+  else clearSourceTransport(entry.org_id, entry.user_id);
   return 'written';
 }
 
