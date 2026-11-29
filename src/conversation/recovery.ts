@@ -73,6 +73,8 @@ export interface ConversationState {
   /** The last c2p number sealed, the last p2c number accepted, and the last ack the page sent. */
   readonly sent: number;
   readonly received: number;
+  /** base64url ackedHash of the page record numbered `received` (after the hello): what the next CLI record binds. */
+  readonly receivedHash?: string;
   readonly peerAck: number;
   readonly outbox: readonly Outgoing[];
   readonly goals: readonly Goal[];

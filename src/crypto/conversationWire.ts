@@ -48,6 +48,7 @@ const L = {
   p2c: `${SCHEME}/session/p2c`,
   msg: `${SCHEME}/msg`,
   pageWrite: `${SCHEME}/page-write`,
+  acked: `${SCHEME}/acked`,
 } as const;
 
 export type Direction = 'c2p' | 'p2c';
@@ -208,12 +209,22 @@ export interface RecordHeader {
   readonly ack: number;
   readonly kind: string;
   readonly name: string;
+  /**
+   * A CLI record acknowledging a page record after the hello (ack >= 2) binds that record's `ackedHash`, so the
+   * service can't show the CLI one answer and the page another under the same number. Absent otherwise.
+   */
+  readonly acked?: Uint8Array;
 }
+/** The hash a CLI record binds of the page record it acknowledges: of the sealed record exactly as stored. */
+export const ackedHash = (record: string): Buffer => sha256(lp(L.acked, text(record)));
 const aad = (h: RecordHeader): Buffer => guard(() => {
   const kind = text(h.kind);
   const name = text(h.name);
   if (kind.length === 0 || kind.length > 64 || name.length > 256) return invalid();
-  return lp(L.msg, uuid(h.id), oneOf(h.direction, ['c2p', 'p2c']), String(count(h.n, 1)), String(count(h.ack, 0)), kind, name);
+  const bound = h.direction === 'c2p' && count(h.ack, 0) >= 2;
+  if (bound !== (h.acked !== undefined)) return invalid();
+  return lp(L.msg, uuid(h.id), oneOf(h.direction, ['c2p', 'p2c']), String(count(h.n, 1)), String(count(h.ack, 0)), kind, name,
+    ...(bound ? [key32(h.acked!)] : []));
 });
 
 const seal = (key: Uint8Array, header: RecordHeader, plaintext: Uint8Array, nonce: Uint8Array): string => {

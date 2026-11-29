@@ -84,6 +84,8 @@ function fakePage(state: ConversationState, kLocal: Buffer, service: ReturnType<
   const kAuth = w.authKey(kLocal, state.id, k);
   let sent = 0;
   let seen = 0;
+  /** The page's own records by number: a CLI record acknowledging one binds its hash. */
+  const mine = new Map<number, string>();
   const keys = () => w.sessionKeys(own, 'page', kAuth, ctx, cliPub, own.publicKey);
   return {
     hello: (tagKey: Buffer = kAuth) => {
@@ -95,14 +97,17 @@ function fakePage(state: ConversationState, kLocal: Buffer, service: ReturnType<
     },
     /** What the CLI sent, opened and checked: the cli-hello's tag must verify. */
     read: () => service.c2p(state.id, seen).map((r) => {
-      const body = JSON.parse(w.openRecord(keys().c2p, { id: state.id, direction: 'c2p', n: r.n, ack: r.ack, kind: r.kind, name: '' }, r.record).toString('utf8'));
+      const acked = r.ack >= 2 ? { acked: w.ackedHash(mine.get(r.ack)!) } : {};
+      const body = JSON.parse(w.openRecord(keys().c2p, { id: state.id, direction: 'c2p', n: r.n, ack: r.ack, kind: r.kind, name: '', ...acked }, r.record).toString('utf8'));
       if (r.kind === 'cli-hello') expect(w.tagsEqual(w.unb64u(body.tag), w.cliTag(kAuth, ctx, cliPub, own.publicKey))).toBe(true);
       seen = r.n;
       return { n: r.n, ack: r.ack, kind: r.kind, body };
     }),
     send: (kind: string, body: unknown, ack = seen) => {
       sent += 1;
-      service.page(state.id, { n: sent, ack, kind, record: w.sealRecord(keys().p2c, { id: state.id, direction: 'p2c', n: sent, ack, kind, name: '' }, encodeBody(body)) });
+      const record = w.sealRecord(keys().p2c, { id: state.id, direction: 'p2c', n: sent, ack, kind, name: '' }, encodeBody(body));
+      mine.set(sent, record);
+      service.page(state.id, { n: sent, ack, kind, record });
     },
   };
 }
@@ -457,6 +462,19 @@ describe('capy setup through the Keep conversation', () => {
     expect(restartCommand('capy')).toBe('capy setup --conversation --json');
     expect(restartCommand('capy', { title: "Set up Bob's API", description: 'Import api/.env' }))
       .toBe(`capy setup --conversation --title 'Set up Bob'\\''s API' --description 'Import api/.env' --json`);
+  });
+});
+
+describe('the record a CLI turn acknowledges', () => {
+  test('is bound by its hash, matching Keep (shared vector); without it, or with another, the record does not open', () => {
+    const acked = w.ackedHash('AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIj');
+    expect(w.b64u(acked)).toBe('_MOwVauJtFz51sE98j5E8ae7hiLWNitefZx7JuLaEHQ');
+    const key = Buffer.from(Array.from({ length: 32 }, (_, i) => i * 3 % 256));
+    const header = { id: '6f1e2d3c-4b5a-4987-8a7b-6c5d4e3f2a1b', direction: 'c2p' as const, n: 3, ack: 2, kind: 'turn', name: '' };
+    const nonce = Buffer.from(Array.from({ length: 12 }, (_, i) => 7 + i));
+    expect(w.sealRecordWithNonceForVectors(key, { ...header, acked }, Buffer.from('{"v":1}'), nonce)).toBe('BwgJCgsMDQ4PEBESph3V323nVCTPD-uDuhbU3nPlmUuh69o');
+    expect(() => w.sealRecord(key, header, Buffer.from('{"v":1}'))).toThrow();
+    expect(() => w.openRecord(key, { ...header, acked: Buffer.alloc(32) }, 'BwgJCgsMDQ4PEBESph3V323nVCTPD-uDuhbU3nPlmUuh69o')).toThrow();
   });
 });
 

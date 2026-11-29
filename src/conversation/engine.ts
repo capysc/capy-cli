@@ -12,7 +12,7 @@
  *   - MUST 10: the recovery file, which holds the private key, is erased at the end.
  */
 import {
-  acceptAck, acceptNumber, authKey, b64u, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
+  acceptAck, acceptNumber, ackedHash, authKey, b64u, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
   sessionKeys, tagsEqual, unb64u, type ConversationContext, type ConversationKeyPair, type SessionKeys,
 } from '../crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
@@ -211,7 +211,9 @@ export class ConversationRun {
     const key = this.sessionKeys().c2p;
     const n = state.sent + 1;
     const ack = ackOverride ?? state.received;
-    const record = sealRecord(key, { id: state.id, direction: 'c2p', n, ack, kind, name: '' }, encodeBody(body));
+    if (ack >= 2 && (ack !== state.received || !state.receivedHash)) throw new ConversationStop('CONVERSATION_REFUSED', true);
+    const acked = ack >= 2 ? { acked: unb64u(state.receivedHash!) } : {};
+    const record = sealRecord(key, { id: state.id, direction: 'c2p', n, ack, kind, name: '', ...acked }, encodeBody(body));
     const outgoing: Outgoing = { n, ack, kind, record };
     return { ...state, sent: n, outbox: [...state.outbox, outgoing] };
   }
@@ -312,7 +314,7 @@ export class ConversationRun {
     } catch {
       return this.refuse();
     }
-    const accepted = { ...s, received: record.n, peerAck: record.ack };
+    const accepted = { ...s, received: record.n, receivedHash: b64u(ackedHash(record.record)), peerAck: record.ack };
     if (record.kind === 'end') {
       let end: EndBody;
       try { end = decodeEnd(plaintext); } catch { return this.refuse(); }
