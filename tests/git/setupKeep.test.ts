@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { FileManager } from '../../src/files/fileManager';
 import { ProjectManager } from '../../src/core/projectManager';
 import { keepLockTracking, tracksKeepLock } from '../../src/git/keepTracking';
-import { capyLines, commitInitialKeep, configureSetupTracking, gitignoreChanges } from '../../src/git/setupKeep';
+import { isCapyLine, commitInitialKeep, configureSetupTracking, gitignoreChanges } from '../../src/git/setupKeep';
 import { git, makeRepo, makeRoot } from '../helpers/keepLockGit';
 
 const root = makeRoot('capy-setup-tracking-');
@@ -131,7 +131,49 @@ describe('CAP-948: the shared setup commit carries Capy\'s ignore rules', () => 
     expect(gitignoreChanges(repo)).toBe('changed-by-others');
   });
 
-  test('capyLines marks only the Capy block and blank lines', () => {
-    expect(capyLines('node_modules\n\n# Capy\n/keep.lock\n.env.pre-capy.old\n# mine\ndist\n')).toEqual([false, true, true, true, true, false, false, true]);
+  test('a line of the user\'s under a Capy heading is still the user\'s', () => {
+    const repo = shared('ignore-under-heading', (r) => {
+      writeFileSync(join(r, '.gitignore'), '# Capy\n!/keep.lock\n');
+      git(r, ['config', 'user.email', 'fixture@example.invalid']); git(r, ['config', 'user.name', 'Fixture']);
+      git(r, ['add', '.gitignore']); git(r, ['commit', '-q', '-m', 'ignore']);
+      writeFileSync(join(r, '.gitignore'), '# Capy\n!/keep.lock\nsecrets.txt\n');
+    });
+    expect(gitignoreChanges(repo)).toBe('changed-by-others');
+    expect(commitInitialKeep(repo)).toEqual({ gitignore: 'left' });
+  });
+
+  test('a removed line starting with dashes is still a removal', () => {
+    const repo = shared('ignore-dashes', (r) => {
+      writeFileSync(join(r, '.gitignore'), '--x\n');
+      git(r, ['config', 'user.email', 'fixture@example.invalid']); git(r, ['config', 'user.name', 'Fixture']);
+      git(r, ['add', '.gitignore']); git(r, ['commit', '-q', '-m', 'ignore']);
+      writeFileSync(join(r, '.gitignore'), '');
+    });
+    expect(gitignoreChanges(repo)).toBe('changed-by-others');
+  });
+
+  test('a staged edit of the user\'s is never overwritten', () => {
+    const repo = shared('ignore-staged', (r) => {
+      writeFileSync(join(r, '.gitignore'), 'node_modules\n');
+      git(r, ['config', 'user.email', 'fixture@example.invalid']); git(r, ['config', 'user.name', 'Fixture']);
+      git(r, ['add', '.gitignore']); git(r, ['commit', '-q', '-m', 'ignore']);
+      writeFileSync(join(r, '.gitignore'), 'node_modules\nmine\n');
+      git(r, ['add', '.gitignore']);
+      writeFileSync(join(r, '.gitignore'), 'node_modules\n');
+    });
+    expect(gitignoreChanges(repo)).toBe('changed-by-others');
+    commitInitialKeep(repo);
+    expect(git(repo, ['show', ':.gitignore']).stdout).toContain('mine');
+  });
+
+  test('an ignored .gitignore: keep.lock is still committed alone', () => {
+    const repo = shared('ignore-excluded', (r) => { writeFileSync(join(r, '.git', 'info', 'exclude'), '.gitignore\n'); });
+    expect(commitInitialKeep(repo)).toEqual({ gitignore: 'left' });
+    expect(committedFiles(repo)).toEqual(['keep.lock']);
+  });
+
+  test('isCapyLine knows only Capy\'s own lines', () => {
+    expect(['# Capy', '/keep.lock', '!/keep.lock', '.env.pre-capy.old', '', '.env.pre-capy.old\r'].every(isCapyLine)).toBe(true);
+    expect(['secrets.txt', '# mine', 'dist'].some(isCapyLine)).toBe(false);
   });
 });

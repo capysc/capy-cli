@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { isGitRepo, syncTrackedKeepFromWorkingCopy } from '../deploy/git';
 import { CapyError, ERROR_CODES } from '../types';
 import { tracksKeepLock } from './keepTracking';
+import { CAPY_GITIGNORE_ENTRIES } from '../files/fileManager';
 
 /** Set policy before the first lockfile write, including in a folder that may become a Git repository later. */
 export function configureSetupTracking(folder: string, share: boolean): void {
@@ -23,15 +24,13 @@ export function configureSetupTracking(folder: string, share: boolean): void {
   }
 }
 
-/** The lines of a .gitignore that Capy writes: a "# Capy" heading and the entries under it, up to a blank line or comment. */
-export function capyLines(contents: string): readonly boolean[] {
-  let inBlock = false;
-  return contents.split(/\r?\n/).map((line) => {
-    if (line.trim() === '# Capy') { inBlock = true; return true; }
-    if (line.trim() === '') { inBlock = false; return true; }
-    if (line.startsWith('#')) { inBlock = false; return false; }
-    return inBlock;
-  });
+/** Exactly the lines Capy writes to a .gitignore: its heading, its keep.lock rules and its own entries (CAP-948). */
+export const CAPY_GITIGNORE_LINES: ReadonlySet<string> = new Set(['# Capy', '/keep.lock', '!/keep.lock', ...CAPY_GITIGNORE_ENTRIES]);
+
+/** Whether a .gitignore line is one Capy writes, or blank. Anything else is the user's. */
+export function isCapyLine(line: string): boolean {
+  const trimmed = line.replace(/\r$/, '');
+  return trimmed.trim() === '' || CAPY_GITIGNORE_LINES.has(trimmed);
 }
 
 function git(folder: string, args: readonly string[]): { readonly ok: boolean; readonly out: string } {
@@ -48,28 +47,32 @@ export function gitignoreChanges(folder: string): 'none' | 'changed-by-capy' | '
   if (!existsSync(file)) return 'none';
   const listed = git(folder, ['ls-files', '-v', '--', '.gitignore']).out;
   if (/^[Ss] /.test(listed)) return 'changed-by-others'; // skip-worktree (sparse checkout): leave it to the user
+  // An ignored .gitignore can't be added, and a teammate's clone wouldn't get it anyway.
+  if (git(folder, ['check-ignore', '-q', '--no-index', '--', '.gitignore']).ok) return 'changed-by-others';
   const contents = readFileSync(file, 'utf8');
-  const capy = capyLines(contents);
   const hasHead = git(folder, ['rev-parse', '--verify', '--quiet', 'HEAD']).ok;
   const tracked = hasHead && git(folder, ['cat-file', '-e', 'HEAD:./.gitignore']).ok;
-  let added: number[];
+  // A staged edit of the user's own would be overwritten by the add: leave the file alone.
+  const staged = git(folder, ['diff', '--cached', '--name-only', ...(hasHead ? ['HEAD'] : []), '--', '.gitignore']).out.trim();
+  if (staged !== '') return 'changed-by-others';
+  let added: string[];
   if (!tracked) {
-    added = capy.map((_, n) => n).filter((n) => !(n === capy.length - 1 && contents.endsWith('\n')));
+    added = contents.split('\n');
+    if (contents.endsWith('\n')) added.pop();
   } else {
     const diff = git(folder, ['diff', '-U0', '--no-color', '--no-ext-diff', 'HEAD', '--', '.gitignore']);
     if (!diff.ok) return 'changed-by-others';
     added = [];
+    let inHunks = false;
     for (const line of diff.out.split('\n')) {
-      if (line.startsWith('-') && !line.startsWith('---')) return 'changed-by-others';
-      const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      if (hunk !== null) {
-        const start = Number(hunk[1]); const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
-        for (let k = 0; k < count; k += 1) added.push(start - 1 + k);
-      }
+      if (line.startsWith('@@')) { inHunks = true; continue; }
+      if (!inHunks || line === '' || line.startsWith('\\')) continue; // the file header, or "\ No newline at end of file"
+      if (line.startsWith('-')) return 'changed-by-others';
+      if (line.startsWith('+')) added.push(line.slice(1));
     }
   }
   if (added.length === 0) return 'none';
-  return added.every((n) => capy[n] === true) ? 'changed-by-capy' : 'changed-by-others';
+  return added.every(isCapyLine) ? 'changed-by-capy' : 'changed-by-others';
 }
 
 /** CAP-948: the warning when the .gitignore holds changes that are not Capy's, so it was left out of the commit. */
