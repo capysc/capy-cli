@@ -4,6 +4,7 @@
  * checks first and refuses with BRANCH_NAME_INVALID before any request. Change both together.
  */
 import { ERROR_CODES } from '../types/index';
+import { SETUP_COPY } from './setupCopy';
 
 /** Starts with a letter or number; then letters, numbers, `.`, `_` and `-`. */
 export const BRANCH_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
@@ -17,10 +18,10 @@ export const BRANCH_NAME_MAX_LENGTH = 128;
 export const DEFAULT_FIRST_BRANCH = 'development';
 
 /** What a Capy branch is. Approved wording (Vince, 2026-11-09): use it verbatim. */
-export const BRANCH_DESCRIPTION = 'A Capy branch works like a git branch. Capy branches can be used to set different variables for different environments.';
+export const BRANCH_DESCRIPTION = SETUP_COPY.firstBranch.description;
 
 /** The question for the first branch. Approved wording (Vince, 2026-11-09): use it verbatim. */
-export const FIRST_BRANCH_QUESTION = 'What should its first branch be called?';
+export const FIRST_BRANCH_QUESTION = SETUP_COPY.firstBranch.question;
 
 export interface BranchNameProblem {
   readonly code: typeof ERROR_CODES.BRANCH_NAME_INVALID;

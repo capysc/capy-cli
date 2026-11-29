@@ -26,6 +26,7 @@ import type { ElicitationForm } from '../ui/elicitation';
 import { createProjectDisplay } from '../ui/elicitationDisplay';
 import { CapyError, ERROR_CODES } from '../types/index';
 import { refuse, refusalFor, settle, type Refusal } from './projectLifecycleCommand';
+import { SETUP_COPY } from '../core/setupCopy';
 
 export interface CreateProjectOpts {
   json?: boolean;
@@ -94,9 +95,7 @@ function protectedFrom(answer: string | undefined): boolean | undefined {
 
 /** The yes/no question, worded as `capy checkout -b` asks it. Before the branch has a name it says "the first branch". */
 export function protectedQuestion(branch: string | undefined): string {
-  return branch === undefined
-    ? 'Make the first branch a protected branch? (invite-only)' // COPY-FLAG: checkout's wording, adapted for an unnamed branch
-    : `Make "${branch}" a protected branch? (invite-only)`;
+  return `${SETUP_COPY.protect.question(branch)} ${SETUP_COPY.protect.hint}`;
 }
 
 /**
@@ -133,7 +132,7 @@ function createForm(
         name: 'name',
         type: 'string',
         pattern: PROJECT_NAME_PATTERN_SOURCE,
-        question: 'What should the project be called?', // COPY-FLAG
+        question: SETUP_COPY.name.question,
         ...(nameDefault === undefined ? {} : { default: nameDefault }),
       },
       {
@@ -142,6 +141,7 @@ function createForm(
         pattern: BRANCH_NAME_PATTERN_SOURCE,
         question: FIRST_BRANCH_QUESTION,
         default: branch ?? DEFAULT_FIRST_BRANCH,
+        defaultDescription: SETUP_COPY.firstBranch.suggested,
         description: BRANCH_DESCRIPTION,
       },
       {
@@ -150,9 +150,10 @@ function createForm(
         pattern: `^(${PROTECTED_YES}|${PROTECTED_NO})$`,
         question: protectedQuestion(branch),
         default: isProtected === true ? PROTECTED_YES : PROTECTED_NO,
+        description: SETUP_COPY.access.description,
         options: [
-          { value: PROTECTED_YES, label: 'Yes' }, // COPY-FLAG
-          { value: PROTECTED_NO, label: 'No' }, // COPY-FLAG
+          { value: PROTECTED_YES, label: SETUP_COPY.yes, description: SETUP_COPY.access.protected },
+          { value: PROTECTED_NO, label: SETUP_COPY.no, description: SETUP_COPY.access.open },
         ],
       },
     ],

@@ -260,7 +260,7 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     expect(out.exitCode).toBe(3);
     expect(out.json).toMatchObject({ code: 'INIT_INPUT_REQUIRED' });
     expect(fieldNames(out.json)).toEqual(['org']);
-    expect(out.json!.elicitation.fields[0].options).toEqual([{ value: 'org-1', label: 'Acme' }, { value: 'org-2', label: 'Other' }]);
+    expect(out.json!.elicitation.fields[0].options).toEqual([{ value: 'org-1', label: 'Acme', description: 'Set up this folder\'s project in Acme.' }, { value: 'org-2', label: 'Other', description: 'Set up this folder\'s project in Other.' }]);
     expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --org <org> --share-setup no --encrypt-env yes --choice new --json');
     expect(calls.listProjects).not.toHaveBeenCalled();
     expect(calls.initializeProject).not.toHaveBeenCalled();
@@ -1106,7 +1106,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(field.question).toBe('Which folder contains your project?');
     expect(field.other).toBe(true);
     expect(field.options).toEqual([
-      { value: '.', label: 'Use this folder', description: process.cwd() },
+      { value: '.', label: 'Use this folder', description: `The folder Capy is running in: ${process.cwd()}.` },
       // A folder with a .env comes first (run 17), and each says what it holds.
       { value: 'web', label: 'web/', description: 'Has a .env' },
       { value: 'api', label: 'api/', description: 'Has a package.json, no .env' },
@@ -1160,6 +1160,28 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(out.exitCode).toBeUndefined();
     expect(out.json).toMatchObject({ ok: true, created: true, shared_through_git: true });
     expect(readFileSync(folder('.gitignore'), 'utf-8').split('\n')).not.toContain('/keep.lock');
+    expect(gitCommits()).toContain('Set up Capy for this project');
+  });
+
+  test('CAP-948: --share-setup yes commits Capy\'s .gitignore lines with keep.lock', async () => {
+    configureGitUser();
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
+    expect(out.json).toMatchObject({ ok: true, shared_through_git: true });
+    expect(out.json!.warnings ?? []).not.toContainEqual(expect.objectContaining({ code: 'GITIGNORE_NOT_COMMITTED' }));
+    expect(execFileSync('git', ['status', '--porcelain', '--', '.gitignore'], { cwd: process.cwd(), encoding: 'utf-8' })).toBe('');
+  });
+
+  test('CAP-948: a .gitignore holding the user\'s own edits stays out of the commit, with a warning and a next step', async () => {
+    configureGitUser();
+    writeFileSync(folder('.gitignore'), 'node_modules\n');
+    execFileSync('git', ['add', '.gitignore'], { cwd: process.cwd() });
+    execFileSync('git', ['commit', '-q', '-m', 'ignore'], { cwd: process.cwd() });
+    writeFileSync(folder('.gitignore'), 'node_modules\ndist\n');
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
+    expect(out.json).toMatchObject({ ok: true, shared_through_git: true });
+    expect(out.json!.warnings).toContainEqual(expect.objectContaining({ code: 'GITIGNORE_NOT_COMMITTED', next: expect.any(String) }));
     expect(gitCommits()).toContain('Set up Capy for this project');
   });
 

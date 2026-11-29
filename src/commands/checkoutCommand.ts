@@ -12,6 +12,7 @@ import { gateFirst, type GateOptions } from '../sync/gate';
 import { conflictFlagsOrExit, type RawConflictFlags } from '../sync/conflicts';
 import { pinnedHashes } from '../sync/commit';
 import { isInteractive } from '../ui/interactive';
+import { SETUP_COPY } from '../core/setupCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -432,7 +433,7 @@ export class CheckoutCommand {
     const { protect } = await inquirer.prompt([{
       type: 'confirm',
       name: 'protect',
-      message: `Make "${branchName}" a protected branch? \x1b[90m(invite-only)\x1b[0m`,
+      message: `${SETUP_COPY.protect.question(branchName)} \x1b[90m${SETUP_COPY.protect.hint}\x1b[0m`,
       default: false,
     }]);
     return protect;

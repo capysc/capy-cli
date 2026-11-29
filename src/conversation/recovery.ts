@@ -1,6 +1,6 @@
 /**
  * The recovery file of a Keep conversation (CAP-921, spec 3m "Goals and checkpoints"): everything a later
- * `capy setup --wait` needs to carry on, sealed under this machine's K_local, owner-only. It is the conversation's
+ * wait on the conversation needs to carry on, sealed under this machine's K_local, owner-only. It is the conversation's
  * only checkpoint. The service holds none.
  *
  * It holds the conversation key pair, the context, the record counters and the goal ledger. It never holds an answer

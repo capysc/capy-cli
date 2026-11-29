@@ -15,6 +15,7 @@
  * Pure: no I/O.
  */
 import { ERROR_CODES } from '../types/index';
+import { SETUP_COPY } from './setupCopy';
 
 export type SetupChoice = 'existing' | 'new' | 'import' | 'skip';
 
@@ -23,35 +24,26 @@ export const SETUP_CHOICES: readonly SetupChoice[] = ['existing', 'new', 'import
 export const YES = 'yes';
 export const NO = 'no';
 
-export const SET_UP_TITLE = 'Set up'; // COPY-FLAG
-export const SET_UP_QUESTION = 'What would you like Capy to set up?'; // COPY-FLAG
-export const CHOICE_QUESTION = 'How are you using Capy here?'; // COPY-FLAG
+export const SET_UP_TITLE = SETUP_COPY.setUp.title;
+export const SET_UP_QUESTION = SETUP_COPY.setUp.question;
+export const CHOICE_QUESTION = SETUP_COPY.choice.question;
 
-/** Labels are Vincent's (2026-11-29); `import` means: link this folder to a project that exists (2026-11-27). */
-export const CHOICE_COPY: Readonly<Record<SetupChoice, { readonly label: string; readonly description: string }>> = {
-  existing: { label: 'Create a new Capy project from the existing .env file', description: 'This folder\'s .env is imported and encrypted.' }, // COPY-FLAG
-  new: { label: 'Create a new Capy project', description: 'The project starts empty.' }, // COPY-FLAG
-  import: { label: 'Start from another project', description: 'Link this folder to a Capy project that already exists.' }, // COPY-FLAG
-  skip: { label: 'Skip project setup for now', description: 'Nothing is created and the .env is left as it is. Run setup again later.' }, // COPY-FLAG
-};
+/** Spec 3l: the choices' labels and descriptions (src/core/setupCopy.ts). */
+export const CHOICE_COPY: Readonly<Record<SetupChoice, { readonly label: string; readonly description: string }>> = SETUP_COPY.choice.options;
 
 /** 3k §3, each with its description. Encrypting is always on. */
-export const SCOPE_COPY = {
-  encrypt: { label: 'Encrypt your local .env and manage secrets with Capy', description: 'Always on.' }, // COPY-FLAG
-  discover: { label: 'Discover application services', description: 'Capy scans your codebase, finds where each secret is stored and used, and has it managed through Capy.' }, // COPY-FLAG
-  deployments: { label: 'Manage secrets deployments', description: 'Capy scans your codebase and lets you connect it to your infrastructure, to automate secrets deployments to the right environments.' }, // COPY-FLAG
-} as const;
+export const SCOPE_COPY = SETUP_COPY.scope;
 
 /** The fixed encrypt line. With no secrets it is not shown. */
 export function encryptLine(variables: number): string | undefined {
-  return variables > 0 ? `Encrypt these ${variables} secrets` : undefined; // COPY-FLAG: the terminal's own words
+  return variables > 0 ? SETUP_COPY.encrypt.line(variables) : undefined;
 }
 
 /** The button that confirms the whole step: it says what happens. */
 export function confirmLabel(choice: SetupChoice, variables: number): string {
-  if (choice === 'existing' && variables > 0) return `Encrypt ${variables} secrets and set up`; // COPY-FLAG
-  if (choice === 'import') return 'Link and set up'; // COPY-FLAG
-  return 'Set up'; // COPY-FLAG
+  if (choice === 'existing' && variables > 0) return SETUP_COPY.encrypt.confirmExisting(variables);
+  if (choice === 'import') return SETUP_COPY.encrypt.confirmImport;
+  return SETUP_COPY.setUp.title;
 }
 
 export const NOT_NOW = 'Not now'; // COPY-FLAG

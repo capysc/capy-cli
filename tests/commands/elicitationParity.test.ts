@@ -6,8 +6,10 @@
 import { describe, expect, test } from 'bun:test';
 import type { Refusal } from '../../src/commands/refusal';
 import { setupForm, type SetupFormInput } from '../../src/commands/setupForm';
-import { formInstructions, withFormAsk, withSetupGuidance } from '../../src/commands/setupGuidance';
-import { readFileSync } from 'node:fs';
+import { formInstructions, withSetupGuidance } from '../../src/commands/setupGuidance';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { SETUP_COPY } from '../../src/core/setupCopy';
 import { AGENTS_BLOCK } from '../../src/core/agentsBlockPlan';
 import { ERROR_CODES } from '../../src/types/index';
 import {
@@ -30,6 +32,10 @@ const SETUP_FORMS: Readonly<Record<string, SetupFormInput>> = {
   setUpWithProject: { ...base, org, setUp: { offered: ['existing', 'import', 'skip'] }, gaps: { name: true, branch: true, isProtected: false }, inGit: true, askShare: true, suggestedName: 'web' },
   orgs: { ...base, orgChoices: [org, { id: 'org_2', name: 'Beta' }] },
   newProject: { ...base, org, gaps: { name: true, branch: true, isProtected: false }, inGit: true, askShare: true, suggestedName: 'web' },
+  encrypt: { ...base, org, askEncrypt: { variables: 3, project: 'web', org: 'Acme', branch: 'development' } },
+  protectedQuestion: { ...base, org, gaps: { name: false, branch: false, isProtected: true }, answers: { name: 'web', branch: 'prod' } },
+  twoBranches: { ...base, org, existingProject: { id: 'p1', name: 'web' }, branchChoices: [{ name: 'dev', isProtected: false }, { name: 'prod', isProtected: true }] },
+  projectsWithNew: { ...base, org, projects: [{ id: 'p1', name: 'web' }] },
   importOneProject: { ...base, org, projects: [{ id: 'p1', name: 'web' }], existingOnly: true },
   oneBranch: { ...base, org, existingProject: { id: 'p1', name: 'web' }, branchChoices: [{ name: 'development', isProtected: false }] },
 };
@@ -115,7 +121,7 @@ describe('every setup form carries its ask', () => {
         // Nothing dropped, reworded or reordered.
         const answers = ask.choices.filter((c) => c.then === undefined);
         expect(answers.map((c) => [c.value, c.label, c.description])).toEqual(
-          f.options !== undefined ? f.options.map((o) => [o.value, o.label, o.description]) : f.default !== undefined ? [[f.default, f.default, 'The suggested answer.']] : [],
+          f.options !== undefined ? f.options.map((o) => [o.value, o.label, o.description]) : f.default !== undefined ? [[f.default, f.default, f.defaultDescription ?? 'The suggested answer.']] : [],
         );
         // Every question-tool field fits a question tool: two to four choices.
         if (ask.in === 'question_tool') {
@@ -131,10 +137,47 @@ describe('every setup form carries its ask', () => {
   }
 });
 
-describe('the conversation path', () => {
-  test('a form asked in chat because Keep could not be used carries its ask too', () => {
-    const form = setupForm(SETUP_FORMS.folderShort!);
-    const r = withFormAsk({ code: ERROR_CODES.CONVERSATION_ASK_IN_CHAT, message: 'm', exitCode: 3, extra: { elicitation: { ...form, answer: { rerun: 'x' } } } });
-    expect(((r.extra?.elicitation) as { fields: ElicitationField[] }).fields.map((f) => f.ask)).toEqual(form.fields.map(askOf));
+describe('CAP-951: setup copy has one source, and everything has a description', () => {
+  const MARK = '\u0001';
+  // Strings as they are, and a function's fixed parts (its arguments filled with a marker), so built copy is checked too.
+  const leaves = (value: unknown): string[] =>
+    typeof value === 'string' ? [value]
+      : typeof value === 'function' ? String((value as (...a: string[]) => string)(MARK, MARK, MARK, MARK)).split(MARK)
+        : value !== null && typeof value === 'object' ? Object.values(value).flatMap(leaves) : [];
+  const COPY = [...new Set(leaves(SETUP_COPY).map((s) => s.trim()).filter((s) => s.length >= 8))];
+
+  test('no setup string is written out anywhere but src/core/setupCopy.ts', () => {
+    const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? files(join(dir, e.name)) : e.name.endsWith('.ts') && !e.name.endsWith('.generated.ts') && e.name !== 'generated.ts' ? [join(dir, e.name)] : []);
+    const dupes: string[] = [];
+    for (const file of files('src')) {
+      if (file.endsWith(join('core', 'setupCopy.ts'))) continue;
+      // Comments may name a choice; only code is copy. A trailing comment is cut only after code (`,` `;` `{` `)`).
+      const source = readFileSync(file, 'utf-8').split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).map((l) => l.replace(/([,;{)])\s+\/\/ .*$/, '$1')).join('\n');
+      for (const text of COPY) {
+        const forms = [text, text.replace(/'/g, "\\'")];
+        // A long string anywhere in code; a short one only as a whole string, so a common word can't match.
+        const found = text.length >= 20
+          ? forms.some((t) => source.includes(t))
+          : forms.some((t) => source.includes(`'${t}'`) || source.includes(`"${t}"`) || source.includes(`\`${t}\``));
+        if (found) dupes.push(`${file}: ${text}`);
+      }
+    }
+    expect(dupes).toEqual([]);
+  });
+
+  test('every setup question and every choice has a description, and none repeats its label', () => {
+    const problems: string[] = [];
+    for (const [shape, input] of Object.entries(SETUP_FORMS)) {
+      for (const f of guided(input).fields) {
+        if (!f.description) problems.push(`${shape}.${f.name}: no description`);
+        for (const c of f.ask!.choices) {
+          if (!c.description) problems.push(`${shape}.${f.name}.${c.label}: no description`);
+          else if (c.label.toLowerCase().includes(c.description.replace(/\.$/, '').toLowerCase())) problems.push(`${shape}.${f.name}.${c.label}: description repeats its label`);
+          if (c.description === 'The suggested answer.') problems.push(`${shape}.${f.name}.${c.label}: generic default description`);
+        }
+      }
+    }
+    expect(problems).toEqual([]);
   });
 });

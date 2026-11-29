@@ -34,6 +34,7 @@ import { EXIT_NEEDS_INPUT } from '../ui/interactive';
 import type { ElicitationForm } from '../ui/elicitation';
 import { renameProjectDisplay } from '../ui/elicitationDisplay';
 import { CapyError, ERROR_CODES } from '../types/index';
+import { SETUP_COPY } from '../core/setupCopy';
 
 export interface RenameProjectOpts {
   json?: boolean;
@@ -126,7 +127,7 @@ function renameForm(org: OrgRef, project: ProjectRef, suggestion: string | undef
       name: 'name',
       type: 'string',
       pattern: PROJECT_RENAME_PATTERN_SOURCE,
-      question: 'What should the project be called?', // COPY-FLAG
+      question: SETUP_COPY.name.question,
       ...(suggestion === undefined ? {} : { default: suggestion }),
     }],
     answer: { rerun },

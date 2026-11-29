@@ -8,7 +8,7 @@ import { AuthResult, Organization, KeepFile, CapyError, ERROR_CODES } from '../t
 import { hasOrgKey, resolveProjectKey, KeyServiceOps } from '../crypto/keyResolver';
 import { createNewOrganization } from './orgCreation';
 import { excludeSystemProject, assertProjectNameAllowed, isReservedProjectName, PROJECT_NAME_RESERVED_MESSAGE } from '../system/reservedProjectName';
-import { configureSetupTracking, commitInitialKeep } from '../git/setupKeep';
+import { configureSetupTracking, commitInitialKeep, initialKeepCommitLines } from '../git/setupKeep';
 import { chooseSetupSharing } from '../ui/projectSetup';
 import { ACCENT } from '../ui/colors';
 import { orgProjectQuestion } from '../ui/projectQuestions';
@@ -370,7 +370,7 @@ export class OrgCommand {
     });
     this.fileManager.ensureCapyGitignore();
 
-    if (share) commitInitialKeep(process.cwd());
+    if (share) initialKeepCommitLines(commitInitialKeep(process.cwd())).forEach((line) => console.log(`  ${line}`));
 
     console.log(`\n  Switched to ${B(selectedOrg.name)} / ${B(projectResult.project_name)}`);
     console.log(`  Run ${B('capy')} to sync secrets.\n`);
