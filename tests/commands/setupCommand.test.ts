@@ -214,6 +214,7 @@ describe('setupOutcome', () => {
         agents_files: [{ path: 'AGENTS.md', action: 'created' }, { path: 'CLAUDE.md', action: 'unchanged' }],
         discovery: DISCOVERY,
         summary: { project: 'web', org: 'Acme', branch: 'development', variable_count: 0, services: [], other: [], deployments: [] },
+        summary_path: null,
         summary_display: '**web** · Acme · development · 0 variables\n\n**Detected services**\n\nNo variables yet.\n\n**Deployments**\n\nNo deployment found.',
       },
     });
@@ -225,6 +226,27 @@ describe('setupOutcome', () => {
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect(outcome.result.summary).toMatchObject({ variable_count: 2, services: [{ id: 'stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] }], other: ['APP_NAME'] });
     expect(outcome.result.summary_display).toContain('| Stripe | 1 variable |');
+  });
+
+  test('CAP-952: the full summary file is written, and summary_display ends with a link to it', async () => {
+    const { made } = deps({});
+    let written: unknown = null;
+    const outcome = await setupOutcome(OPTIONS, { ...made, envNames: () => ['STRIPE_SECRET_KEY'], writeSummary: (s) => { written = s; return '/work/my app/.capy/summary.md'; } });
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect(written).toEqual(outcome.result.summary);
+    expect(outcome.result.summary_path).toBe('/work/my app/.capy/summary.md');
+    expect(String(outcome.result.summary_display).endsWith('\n\n[See full summary](</work/my app/.capy/summary.md>)')).toBe(true);
+  });
+
+  test('CAP-952: a summary file that fails leaves no link, and setup still finishes; a dry run writes none', async () => {
+    const { made } = deps({});
+    const failed = await setupOutcome(OPTIONS, { ...made, writeSummary: () => { throw new Error('read-only'); } });
+    if (failed.kind !== 'done') throw new Error('expected done');
+    expect(failed.result.summary_path).toBeNull();
+    expect(String(failed.result.summary_display)).not.toContain('See full summary');
+    let calls = 0;
+    await setupOutcome({ ...OPTIONS, dryRun: true }, { ...made, writeSummary: () => { calls += 1; return '/x'; } });
+    expect(calls).toBe(0);
   });
 
   test('CAP-952: with "Discover application services" off, names are not matched to services: all are Other', async () => {
