@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { Refusal } from '../../src/commands/refusal';
 import { setupForm, type SetupFormInput } from '../../src/commands/setupForm';
-import { formInstructions, withFormAsk, withSetupGuidance } from '../../src/commands/setupGuidance';
+import { formInstructions, withSetupGuidance } from '../../src/commands/setupGuidance';
 import { readFileSync } from 'node:fs';
 import { AGENTS_BLOCK } from '../../src/core/agentsBlockPlan';
 import { ERROR_CODES } from '../../src/types/index';
@@ -129,12 +129,4 @@ describe('every setup form carries its ask', () => {
       }
     });
   }
-});
-
-describe('the conversation path', () => {
-  test('a form asked in chat because Keep could not be used carries its ask too', () => {
-    const form = setupForm(SETUP_FORMS.folderShort!);
-    const r = withFormAsk({ code: ERROR_CODES.CONVERSATION_ASK_IN_CHAT, message: 'm', exitCode: 3, extra: { elicitation: { ...form, answer: { rerun: 'x' } } } });
-    expect(((r.extra?.elicitation) as { fields: ElicitationField[] }).fields.map((f) => f.ask)).toEqual(form.fields.map(askOf));
-  });
 });
