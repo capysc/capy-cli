@@ -2,10 +2,10 @@
  * The Set up step (CAP-936; spec 3k §2 and §3, user flow Step 6 turn 1): what Capy sets up in a folder that is not a
  * project yet, asked once, in one screen, after sign-in and before the project questions.
  *
- *   - The choice (3k §2), only the choices that fit the folder: a `.env` with secrets offers "Use Capy in an existing
- *     codebase", no `.env` offers "Start a new project from scratch", an organization with a project offers "Import
- *     Capy into a new codebase" (link this folder to it). "Skip project setup for now" is always a way out. When only
- *     one choice fits, it is not asked.
+ *   - The choice (3k §2), only the choices that fit the folder: a `.env` with secrets offers "Create a new Capy
+ *     project from the existing .env file", no `.env` offers "Create a new Capy project", an organization with a
+ *     project offers "Start from another project" (link this folder to it). "Skip project setup for now" is always a
+ *     way out. When only one choice fits, it is not asked.
  *   - The scope (3k §3): encrypting the `.env` is always on and is not a checkbox; discovering application services
  *     and managing secrets deployments are on unless the person turns them off.
  *   - Answering it is the yes to encrypting the `.env`, so the terminal's separate encrypt confirm is not asked again.
@@ -27,11 +27,11 @@ export const SET_UP_TITLE = 'Set up'; // COPY-FLAG
 export const SET_UP_QUESTION = 'What would you like Capy to set up?'; // COPY-FLAG
 export const CHOICE_QUESTION = 'How are you using Capy here?'; // COPY-FLAG
 
-/** Labels are Vincent's (2026-11-26); "Import" means: link this folder to a project that exists (2026-11-27). */
+/** Labels are Vincent's (2026-11-29); `import` means: link this folder to a project that exists (2026-11-27). */
 export const CHOICE_COPY: Readonly<Record<SetupChoice, { readonly label: string; readonly description: string }>> = {
-  existing: { label: 'Use Capy in an existing codebase', description: 'Import this folder\'s .env into a new Capy project.' }, // COPY-FLAG
-  new: { label: 'Start a new project from scratch', description: 'Create a new Capy project. There is no .env to import.' }, // COPY-FLAG
-  import: { label: 'Import Capy into a new codebase', description: 'Link this folder to a Capy project that already exists.' }, // COPY-FLAG
+  existing: { label: 'Create a new Capy project from the existing .env file', description: 'This folder\'s .env is imported and encrypted.' }, // COPY-FLAG
+  new: { label: 'Create a new Capy project', description: 'The project starts empty.' }, // COPY-FLAG
+  import: { label: 'Start from another project', description: 'Link this folder to a Capy project that already exists.' }, // COPY-FLAG
   skip: { label: 'Skip project setup for now', description: 'Nothing is created and the .env is left as it is. Run setup again later.' }, // COPY-FLAG
 };
 
