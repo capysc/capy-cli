@@ -217,9 +217,8 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     expect(name).toMatchObject({ name: 'name', pattern: '^[a-zA-Z0-9-_]+$', question: 'What should the project be called?' });
     expect(branch).toMatchObject({ name: 'branch', question: 'What should its first branch be called?', default: 'development' });
     expect(branch.description).toBe('A Capy branch works like a git branch. Capy branches can be used to set different variables for different environments.');
-    // Protection is not asked, so the summary says the branch starts open rather than "to choose".
-    expect(out.json!.elicitation.display).toMatch(/\| Protected \| no \|/);
-    expect(out.json!.elicitation.display).not.toMatch(/\| Protected \| to choose/);
+    // Protection is not asked, so the summary has no Protected row at all (run 18).
+    expect(out.json!.elicitation.display).not.toContain('Protected');
   });
 
   test('only what is unanswered is asked, and the typed answers are repeated in the rerun', async () => {
@@ -1246,6 +1245,42 @@ describe('.gitignore after setup', () => {
     expect(ignore.split('\n').filter((l) => l === '# Capy')).toHaveLength(1);
     expect(ignore).toContain('/keep.lock');
     expect(ignore).toContain('.env.pre-capy.old');
+  });
+});
+
+describe('a .env that Git already tracks (run 18)', () => {
+  const trackEnv = () => execFileSync('git', ['add', '.env'], { cwd: process.cwd() });
+
+  test('the Set up step says, before the yes, that its values stay in Git history', async () => {
+    fakeWorld();
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    trackEnv();
+    const out = await run({ choice: undefined });
+    expect(out.json!.elicitation.display).toContain('This .env is committed to Git');
+  });
+
+  test('an untracked .env gets no such note', async () => {
+    fakeWorld();
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    const out = await run({ choice: undefined });
+    expect(out.json!.elicitation.display).not.toContain('committed to Git');
+  });
+
+  test('once pushed, the result carries ENV_IN_GIT_HISTORY with the next step, and no value', async () => {
+    fakeWorld();
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    trackEnv();
+    const out = await run({ ...ALL_ANSWERS, encryptAnswer: undefined, choice: 'existing' });
+    expect(out.json).toMatchObject({ ok: true, created: true, pushed: 1, warnings: [{ code: 'ENV_IN_GIT_HISTORY' }] });
+    expect(out.json!.warnings[0].next).toContain('Rotate these secrets');
+    expect(out.stdout).not.toContain(SENTINEL);
+  });
+
+  test('untracked: no warning', async () => {
+    fakeWorld();
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    const out = await run({ ...ALL_ANSWERS, encryptAnswer: undefined, choice: 'existing' });
+    expect(out.json!.warnings).toBeUndefined();
   });
 });
 
