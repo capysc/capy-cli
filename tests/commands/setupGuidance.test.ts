@@ -49,7 +49,7 @@ describe('formInstructions', () => {
   test('more questions than one call of a question tool holds are split across calls, none dropped', () => {
     const six = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => ({ name, type: 'string' as const, options: [{ value: 'x', label: 'X' }] }));
     const text = formInstructions(six);
-    expect(text).toContain('ask `a`, `b`, `c`, `d` in one call, then `e`, `f` in the next call straight after it');
+    expect(text).toContain('ask `a`, `b`, `c`, `d` in one call, then `e`, `f` in the next call, each call straight after the last with nothing else between.');
     expect(text).toContain('Never drop a question to fit.');
     expect(formInstructions(six.slice(0, 4))).not.toContain('questions per call');
   });
@@ -60,7 +60,7 @@ describe('formInstructions', () => {
   });
 
   test('a typed field with no default is asked in chat', () => {
-    expect(formInstructions([{ name: 'code', type: 'string', pattern: '.' }])).toContain('`code` is typed in: ask it in chat');
+    expect(formInstructions([{ name: 'code', type: 'string', pattern: '.' }])).toContain('`code` is typed in: ask it in chat, in the same reply');
   });
 });
 
