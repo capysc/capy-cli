@@ -170,7 +170,7 @@ describe('capy project create', () => {
     expect(fakePrompt).not.toHaveBeenCalled();
   });
 
-  it('the folder name is suggested only when no live project in the org has it', async () => {
+  it('the folder name is suggested when no live project in the org has it, else the first free <name>-N', async () => {
     service({});
     const folder = spyOn(ProjectManager.prototype, 'getDefaultProjectName');
 
@@ -180,7 +180,8 @@ describe('capy project create', () => {
     const free = JSON.parse((await capture(() => createProjectCommand(undefined, { json: true }))).stdout);
     folder.mockRestore();
 
-    expect(taken.elicitation.fields[0].default).toBeUndefined();
+    // Taken: the first free `<name>-2` instead (run 20), so the default is always one the service takes.
+    expect(taken.elicitation.fields[0].default).toBe('web-2');
     expect(free.elicitation.fields[0].default).toBe('fresh-folder');
   });
 
