@@ -32,6 +32,12 @@ export interface PairScope {
   readonly orgId: string | null;
   readonly projectId: string | null;
   readonly signup: boolean;
+  /**
+   * A setup pairing (CAP-935, user flow Step 5): `capy setup` in a folder with no keep.lock, so setup continues after
+   * the code. Every other pairing (a folder with keep.lock, keepless included, `capy pair`, a sign-in renewal) is not
+   * one. Only the link says so (`setup=1`), and only what Keep says after the code depends on it.
+   */
+  readonly setup?: boolean;
 }
 
 export interface PairScopeOptions {
@@ -39,6 +45,8 @@ export interface PairScopeOptions {
   readonly signup?: boolean;
   /** An org hint for a multi-org account, when this folder does not give one. */
   readonly org?: string;
+  /** Set by `capy setup` only: the pairing is a setup pairing when this folder has no keep.lock. */
+  readonly setup?: boolean;
 }
 
 function scopeRequired(message: string): CapyError {
@@ -52,18 +60,20 @@ export function resolvePairScope(options: PairScopeOptions, cwd: string = proces
   readonly hasKeys?: (orgId: string | null) => boolean;
 } = {}): PairScope {
   const project = (deps.readProject ?? readKeep)(cwd);
+  // keep.lock decides (Step 5): with one here, keepless included, there is nothing to set up after the code.
+  const setup = options.setup === true && !project ? { setup: true } : {};
   if (options.signup === true) {
     if (project) throw scopeRequired('This folder already belongs to a Capy project. Run capy pair --transport here instead of --signup.'); // COPY-FLAG
-    return { mode: 'transport', orgId: null, projectId: null, signup: true };
+    return { mode: 'transport', orgId: null, projectId: null, signup: true, ...setup };
   }
   const org = options.org?.trim() || project?.orgId || null;
   // No keys here: signing in alone would be refused after approval, so ask for the keys instead. Nobody is asked to choose.
   if (options.transport === true || !(deps.hasKeys ?? hasAnyUsableOrgKeys)(org)) {
     // The project hint only holds when it is in the hinted org.
     const projectId = project && project.orgId === org ? project.projectId : null;
-    return { mode: 'transport', orgId: org, projectId, signup: false };
+    return { mode: 'transport', orgId: org, projectId, signup: false, ...setup };
   }
-  return { mode: 'session', orgId: org, projectId: null, signup: false };
+  return { mode: 'session', orgId: org, projectId: null, signup: false, ...setup };
 }
 
 /** Whether this folder belongs to a Capy project (has a readable keep.lock). `--signup` is offered only outside one. */
@@ -71,8 +81,11 @@ export function folderHasProject(cwd: string = process.cwd(), deps: { readonly r
   return Boolean((deps.readProject ?? readKeep)(cwd));
 }
 
-/** The Keep page that approves this pairing. */
+/**
+ * The Keep page that approves this pairing. A setup pairing's link says so with `setup=1` (CAP-935), so Keep's code
+ * screen can say that setup continues where the request came from. It is not a secret.
+ */
 export function pairApprovalLink(scope: PairScope, userCode: string): string {
   const path = scope.mode === 'session' ? '/pair' : '/transport/pair';
-  return `${resolveKeepOrigin()}${path}?code=${encodeURIComponent(userCode)}`;
+  return `${resolveKeepOrigin()}${path}?code=${encodeURIComponent(userCode)}${scope.setup === true ? '&setup=1' : ''}`;
 }

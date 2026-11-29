@@ -338,7 +338,8 @@ function realDeps(options: SetupCommandOptions): SetupDeps {
     },
     pair: async (step) => {
       const { pairAgentOutcome } = await import('./pairAgentCommand');
-      return pairAgentOutcome({ json: true, wait: step.wait, code: step.code, noRenew: step.noRenew, ...(step.intent ?? {}), devMode, ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }) });
+      // CAP-935: `capy setup` starts setup pairings; the folder (keep.lock or not) decides whether this one is.
+      return pairAgentOutcome({ json: true, wait: step.wait, code: step.code, noRenew: step.noRenew, ...(step.intent ?? {}), setup: true, devMode, ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }) });
     },
     folder: async (answers) => {
       const { CapyCommand } = await import('./capyCommand');
