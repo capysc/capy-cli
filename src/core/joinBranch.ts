@@ -11,6 +11,7 @@ import ora from '../ui/spinner';
 import { Branch, CapyError, ERROR_CODES } from '../types/index';
 import { selectBranchWithServer } from './branchResolver';
 import { validateBranchNameInput } from './branchNameRule';
+import { SETUP_COPY } from './setupCopy';
 
 const grey = (s: string): string => `\x1b[90m${s}\x1b[0m`;
 
@@ -30,9 +31,9 @@ export async function promptBranchPick(
   const { selected: pick } = await inquirer.prompt([{
     type: 'list',
     name: 'selected',
-    message: 'Which branch do you want to use?',
+    message: SETUP_COPY.branch.question,
     choices: branches.map(b => ({
-      name: b.is_protected ? `${b.name}  ${grey('(protected)')}` : b.name,
+      name: b.is_protected ? `${b.name}  ${grey(SETUP_COPY.branch.protectedMark)}` : b.name,
       value: b.name,
     })),
     default: defaultName,

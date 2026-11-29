@@ -77,6 +77,7 @@ import { NEW_PROJECT, answerProblem, chooseOrg, chooseProject, orgChoiceProblem,
 import { agentResume, agentSetup, signedOutRefusal, type AgentOutcome, type AgentSetupDeps, type LinkedStep } from './agentSetup';
 import { refuse, refusalFor, settle } from './projectLifecycleCommand';
 import type { Refusal } from './refusal';
+import { SETUP_COPY } from '../core/setupCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -679,7 +680,7 @@ export class CapyCommand {
     const { orgId } = await inquirer.prompt([{
       type: 'list',
       name: 'orgId',
-      message: 'Select organization for project:',
+      message: SETUP_COPY.org.question,
       choices: [
         ...orgs.map(o => ({
           name: o.id === currentOrgId ? `${o.name}  ${ACCENT}← current\x1b[0m` : o.name,
@@ -1144,7 +1145,7 @@ export class CapyCommand {
     const { confirmEncrypt } = await inquirer.prompt([{
       type: 'confirm',
       name: 'confirmEncrypt',
-      message: `Encrypt these ${localVarCount} secrets and push to ${B(projectName)} (${orgName}) on ${B(initBranch)}?`,
+      message: SETUP_COPY.encrypt.question(SETUP_COPY.encrypt.secrets(localVarCount), B(projectName), orgName, B(initBranch)),
       default: true,
     }]);
     return confirmEncrypt;

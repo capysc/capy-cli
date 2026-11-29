@@ -7,6 +7,7 @@
  * once, runs the rerun straight away, and never stops to ask whether to go on.
  */
 import { ERROR_CODES } from '../types/index';
+import { SETUP_COPY } from '../core/setupCopy';
 import { ASK_RULES_TEXT, askOf, QUESTION_TOOL_MAX_CHOICES, QUESTION_TOOL_MAX_QUESTIONS, withAsk, type ElicitationField } from '../ui/elicitation';
 import type { Refusal } from './refusal';
 import { shellWord } from './setupForm';
@@ -19,8 +20,8 @@ export const SETUP_STEP = {
   code: 'The one-time code Keep shows the human once they approve.',
   org: 'The organization, only when the human is in several.',
   setUp: 'The Set up step: one form asking what Capy sets up, with a new project\'s name, first branch and sharing beside it.',
-  linkProject: 'Only after "Start from another project": the project to link and its branch.',
-  project: 'The project questions: a new project\'s name, its first branch and sharing, or the project to link and its branch. Usually one form, sometimes two; none after "Skip project setup for now".',
+  linkProject: `Only after "${SETUP_COPY.choice.options.import.label}": the project to link and its branch.`,
+  project: `The project questions: a new project's name, its first branch and sharing, or the project to link and its branch. Usually one form, sometimes two; none after "${SETUP_COPY.choice.options.skip.label}".`,
   done: 'Once no question is left, setup runs and returns "setup": "complete". It writes the Capy block to AGENTS.md and CLAUDE.md: read it. Then tell the human the org, project and branch, any `warnings`, and the `discovery` table.',
 } as const;
 

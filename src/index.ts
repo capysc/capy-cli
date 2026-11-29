@@ -15,6 +15,7 @@ import { conflictOption, rawConflictFlagsOf, resolveOption } from './sync/confli
 import { answersByProtocol } from './sync/gate';
 import { registerBareSetupOptions, setupOptionsFrom } from './core/bareSetupFlags';
 import { enterFolder } from './core/folderFlag';
+import { SETUP_COPY } from './core/setupCopy';
 
 // Prod talks to api.capy.sc and ~/.capy, full stop. Strip the environment's
 // attempts to move it before anything can read them — see config/prodPins.ts
@@ -760,7 +761,7 @@ program
   .option('--protected [yes|no]', 'whether the first branch is protected (invite-only)')
   .option('--no-protected', 'Create it open to the project')
   .option('--share-setup [yes|no]', 'whether keep.lock is committed so copies of the same code point to the same Capy project (asked in a git repository); no sets up this folder only') // COPY-FLAG
-  .option('--no-share-setup', 'Set up this folder only') // COPY-FLAG
+  .option('--no-share-setup', SETUP_COPY.share.folderOnly.label) // COPY-FLAG
   .option('--encrypt-env [yes|no]', 'whether a new project encrypts this folder\'s .env and pushes its secrets (asked when the .env has any); no creates nothing') // COPY-FLAG
   .option('--no-encrypt-env', 'Create nothing and leave the .env as it is') // COPY-FLAG
   .option('--choice <existing|new|import|skip>', 'what Capy sets up here: existing (import this folder\'s .env into a new project), new (a new project, no .env), import (link this folder to an existing project) or skip (create nothing). Answering it is the yes to encrypting the .env') // COPY-FLAG

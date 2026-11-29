@@ -26,6 +26,7 @@ import type { ElicitationForm } from '../ui/elicitation';
 import { createProjectDisplay } from '../ui/elicitationDisplay';
 import { CapyError, ERROR_CODES } from '../types/index';
 import { refuse, refusalFor, settle, type Refusal } from './projectLifecycleCommand';
+import { SETUP_COPY } from '../core/setupCopy';
 
 export interface CreateProjectOpts {
   json?: boolean;
@@ -133,7 +134,7 @@ function createForm(
         name: 'name',
         type: 'string',
         pattern: PROJECT_NAME_PATTERN_SOURCE,
-        question: 'What should the project be called?', // COPY-FLAG
+        question: SETUP_COPY.name.question,
         ...(nameDefault === undefined ? {} : { default: nameDefault }),
       },
       {
