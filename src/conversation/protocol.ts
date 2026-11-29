@@ -1,0 +1,149 @@
+/**
+ * What travels inside the records of a Keep conversation (capy.conv.c.v1, CAP-921, spec 3m). The service sees each
+ * record's direction, number, ack, a coarse kind and its padded length. Everything else is sealed.
+ *
+ * Kinds on the wire, and what their sealed bodies hold:
+ *   - p2c 1 `hello` (hello key): `{ v, unlock, protection, tag }`. The CLI checks `tag` (helloTag) before using any field.
+ *   - c2p 1 `cli-hello`, ack 1: `{ v, tag }` (cliTag). The page checks it before showing anything the CLI sent.
+ *   - c2p `turn`: `{ v, turn }`, one turn: a question, a goal, a note or a display.
+ *   - p2c `answer`: `{ v, turn, values }` or `{ v, turn, yes }`, naming the question it answers.
+ *   - `end`, either side: `{ v, outcome, code?, summary? }`.
+ *
+ * Records carry no `name` (it would be visible to the service): it is always empty.
+ */
+import type { ElicitationConfirm, ElicitationField, ElicitationForm } from '../ui/elicitation';
+
+export const PROTOCOL_VERSION = 1;
+export const MAX_NOTE_CHARS = 2_000;
+/** Plaintext is padded up to a multiple of this, so a record's length says little about what it holds. */
+export const PAD_BLOCK = 256;
+
+export type Unlock = 'fresh' | 'remembered';
+export type Protection = 'passkey' | 'passphrase';
+export type GoalStatus = 'pending' | 'started' | 'succeeded' | 'skipped' | 'failed' | 'cancelled';
+export type Outcome = 'succeeded' | 'cancelled' | 'failed';
+
+export interface Goal {
+  readonly id: string;
+  readonly name: string;
+  readonly status: GoalStatus;
+  /** Names, counts and ids only. Never a value. */
+  readonly result?: Readonly<Record<string, unknown>>;
+  readonly code?: string;
+}
+
+/** A question as Keep shows it: the CLI's own elicitation, without the command an agent would run. */
+export type QuestionElicitation = Omit<ElicitationForm, 'answer'> | Omit<ElicitationConfirm, 'answer'>;
+
+export type Turn =
+  | { readonly kind: 'question'; readonly id: string; readonly goal: string; readonly secret: false; readonly elicitation: QuestionElicitation }
+  | { readonly kind: 'goal'; readonly goal: Goal; readonly goals: readonly Goal[] }
+  | { readonly kind: 'note'; readonly id: string; readonly text: string }
+  | { readonly kind: 'display'; readonly id: string; readonly display: string };
+
+export interface HelloBody { readonly v: 1; readonly unlock: Unlock; readonly protection: Protection; readonly tag: string }
+export interface CliHelloBody { readonly v: 1; readonly tag: string }
+export interface TurnBody { readonly v: 1; readonly turn: Turn }
+export type AnswerBody =
+  | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>> }
+  | { readonly v: 1; readonly turn: string; readonly yes: boolean };
+export interface EndBody { readonly v: 1; readonly outcome: Outcome; readonly code?: string; readonly summary?: Readonly<Record<string, unknown>> }
+
+export class ConversationProtocolError extends Error {
+  constructor() { super('conversation record refused'); this.name = 'ConversationProtocolError'; }
+}
+const refused = (): never => { throw new ConversationProtocolError(); };
+
+/** UTF-8 JSON, padded with spaces (which JSON ignores) to the next multiple of PAD_BLOCK. */
+export function encodeBody(body: unknown): Buffer {
+  const raw = Buffer.from(JSON.stringify(body), 'utf8');
+  const size = Math.max(PAD_BLOCK, Math.ceil(raw.length / PAD_BLOCK) * PAD_BLOCK);
+  return Buffer.concat([raw, Buffer.alloc(size - raw.length, 0x20)]);
+}
+
+const record = (value: unknown): Readonly<Record<string, unknown>> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : refused();
+const keysOnly = (value: Readonly<Record<string, unknown>>, allowed: readonly string[]): void => {
+  if (!Object.keys(value).every((key) => allowed.includes(key))) refused();
+};
+const decode = (plaintext: Buffer): Readonly<Record<string, unknown>> => {
+  try {
+    const value = record(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)));
+    if (value.v !== PROTOCOL_VERSION) refused();
+    return value;
+  } catch (error) {
+    if (error instanceof ConversationProtocolError) throw error;
+    return refused();
+  }
+};
+
+export function decodeHello(plaintext: Buffer): HelloBody {
+  const value = decode(plaintext);
+  keysOnly(value, ['v', 'unlock', 'protection', 'tag']);
+  if ((value.unlock !== 'fresh' && value.unlock !== 'remembered') || (value.protection !== 'passkey' && value.protection !== 'passphrase')
+    || typeof value.tag !== 'string') refused();
+  return value as unknown as HelloBody;
+}
+
+/** An answer: which question it names and what it says. It is checked against that question before use. */
+export function decodeAnswer(plaintext: Buffer): AnswerBody {
+  const value = decode(plaintext);
+  if (typeof value.turn !== 'string' || value.turn.length === 0 || value.turn.length > 64) refused();
+  if ('yes' in value) {
+    keysOnly(value, ['v', 'turn', 'yes']);
+    if (typeof value.yes !== 'boolean') refused();
+    return value as unknown as AnswerBody;
+  }
+  keysOnly(value, ['v', 'turn', 'values']);
+  const values = record(value.values);
+  if (!Object.values(values).every((v) => typeof v === 'string' && v.length <= 4096)) refused();
+  return value as unknown as AnswerBody;
+}
+
+export function decodeEnd(plaintext: Buffer): EndBody {
+  const value = decode(plaintext);
+  keysOnly(value, ['v', 'outcome', 'code', 'summary']);
+  if (value.outcome !== 'succeeded' && value.outcome !== 'cancelled' && value.outcome !== 'failed') refused();
+  if (value.code !== undefined && (typeof value.code !== 'string' || value.code.length > 64)) refused();
+  return { v: 1, outcome: value.outcome as Outcome, ...(typeof value.code === 'string' ? { code: value.code } : {}) };
+}
+
+/**
+ * The answer's values for a form, checked against the form the CLI sent: every field answered, nothing else, each
+ * value one of the field's options (or, with `other`, any value matching its pattern). Refused otherwise.
+ */
+export function formValues(fields: readonly ElicitationField[], answer: AnswerBody): Readonly<Record<string, string>> {
+  if (!('values' in answer)) return refused();
+  const names = fields.map((field) => field.name);
+  if (Object.keys(answer.values).length !== names.length || !names.every((name) => Object.hasOwn(answer.values, name))) refused();
+  for (const field of fields) {
+    const value = answer.values[field.name]!;
+    const listed = field.options?.some((option) => option.value === value) === true;
+    const typed = (field.options === undefined || field.other === true) && safeMatch(field.pattern, value);
+    if (!listed && !typed) refused();
+  }
+  return answer.values;
+}
+
+const safeMatch = (pattern: string, value: string): boolean => {
+  try {
+    return new RegExp(pattern, 'u').test(value);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * A note from the agent, as Keep will show it: plain text only. Control characters (other than newlines) and markup
+ * are removed, links are refused, and it is cut to MAX_NOTE_CHARS. Returns null when nothing is left or it links.
+ */
+export function cleanNote(raw: string): string | null {
+  const text = raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/[`*]/g, '')
+    .trim();
+  if (text.length === 0 || /\b(?:https?|ftp|file|javascript|data):|\bwww\./i.test(text)) return null;
+  return [...text].slice(0, MAX_NOTE_CHARS).join('');
+}

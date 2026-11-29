@@ -608,6 +608,27 @@ export class ServiceClient {
     return readJsonWithin(res, timeoutMs) as Promise<T>;
   }
 
+  /**
+   * CAP-921: one Keep conversation call. The status and body come back as they are, so the caller branches on the
+   * service's `code`; only a rejected token is retried, once, with a different one. A network failure still throws.
+   */
+  async conversationRequest(method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}, timeoutMs = 30_000): Promise<{ readonly status: number; readonly data: Readonly<Record<string, unknown>> }> {
+    const attempt = async (token: ServiceToken | null): Promise<Response> => this.fetchOnce(method, path, {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token.access_token}` } : {}),
+      ...extraHeaders,
+    }, body, timeoutMs);
+    const token = await this.tokenFor(undefined);
+    let res = await attempt(token);
+    if (res.status === 401 && this.tokenProvider) {
+      const retry = await this.tokenProvider(token?.access_token);
+      if (retry && retry.access_token !== token?.access_token) res = await attempt(retry);
+    }
+    if (res.status === 204) return { status: 204, data: {} };
+    const data = await readJsonWithin(res, timeoutMs).catch(() => ({})) as unknown;
+    return { status: res.status, data: data !== null && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : {} };
+  }
+
   async initializeProject(projectName: string, organizationId: string): Promise<ProjectInitResult> {
     try {
       const data = await this.request<{ id: string; name: string; organization_id: string; s3_prefix: string }>(

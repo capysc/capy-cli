@@ -1,0 +1,95 @@
+/**
+ * The service's Keep conversation routes (capy `service/src/routes/conversations.ts`, mounted at `/flows`), as the CLI
+ * calls them. The service checks framing and ownership only; it never sees a key or a plaintext.
+ */
+export interface StoredRecord {
+  readonly direction: 'c2p' | 'p2c';
+  readonly n: number;
+  readonly ack: number;
+  readonly kind: string;
+  readonly name: string;
+  readonly record: string;
+}
+
+export interface Lease {
+  readonly leaseId: string;
+  readonly pagePub: string | null;
+  readonly last: { readonly c2p: number; readonly p2c: number };
+  readonly openBy: string;
+  readonly endsAt: string;
+}
+
+export interface ReadResult {
+  readonly state: string;
+  readonly pagePub: string | null;
+  readonly records: readonly StoredRecord[];
+}
+
+export interface ConversationInfo {
+  readonly state: string;
+  readonly transportId: string | null;
+  readonly pagePub: string | null;
+  readonly last: { readonly c2p: number; readonly p2c: number };
+}
+
+export interface ConversationApi {
+  readonly create: (input: { readonly cliPub: string; readonly purpose: string; readonly projectId: string | null }) => Promise<{ readonly id: string; readonly openBy: string; readonly endsAt: string }>;
+  readonly info: (id: string) => Promise<ConversationInfo>;
+  readonly lease: (id: string, waitSeconds: number) => Promise<Lease>;
+  readonly release: (id: string, leaseId: string) => Promise<void>;
+  readonly cancel: (id: string) => Promise<void>;
+  /** `stored` covers a resend of a record the service already has. */
+  readonly post: (id: string, record: Omit<StoredRecord, 'direction' | 'name'>, leaseId: string) => Promise<'stored' | 'ended'>;
+  readonly read: (id: string, after: number, waitMs: number) => Promise<ReadResult>;
+}
+
+/** A refusal from the service, by its code. */
+export class ConversationApiError extends Error {
+  constructor(readonly code: string, readonly status: number) {
+    super(code);
+    this.name = 'ConversationApiError';
+  }
+}
+
+export type Call = (method: string, path: string, body?: unknown, headers?: Record<string, string>, timeoutMs?: number) =>
+  Promise<{ readonly status: number; readonly data: Readonly<Record<string, unknown>> }>;
+
+const string = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+const last = (value: unknown): { c2p: number; p2c: number } => {
+  const v = (value ?? {}) as Record<string, unknown>;
+  return { c2p: Number(v.c2p ?? 0), p2c: Number(v.p2c ?? 0) };
+};
+
+/** The routes over a call that carries the session (ServiceClient.conversationRequest). */
+export function conversationApi(call: Call): ConversationApi {
+  const ok = async (method: string, path: string, body?: unknown, headers?: Record<string, string>, timeoutMs?: number) => {
+    const res = await call(method, `/flows${path}`, body, headers, timeoutMs);
+    if (res.status >= 400) throw new ConversationApiError(string(res.data.code) ?? `HTTP_${res.status}`, res.status);
+    return res.data;
+  };
+  return {
+    create: async ({ cliPub, purpose, projectId }) => {
+      const data = await ok('POST', '/conversation', { cli_pub: cliPub, purpose, project_id: projectId });
+      return { id: String(data.id), openBy: String(data.open_by), endsAt: String(data.ends_at) };
+    },
+    info: async (id) => {
+      const data = await ok('GET', `/${id}/conversation`);
+      return { state: String(data.state), transportId: string(data.transport_id), pagePub: string(data.page_pub), last: last(data.last) };
+    },
+    lease: async (id, waitSeconds) => {
+      const data = await ok('POST', `/${id}/lease`, { wait_seconds: waitSeconds });
+      return { leaseId: String(data.lease_id), pagePub: string(data.page_pub), last: last(data.last), openBy: String(data.open_by), endsAt: String(data.ends_at) };
+    },
+    release: async (id, leaseId) => { await ok('DELETE', `/${id}/lease`, undefined, { 'x-capy-lease-id': leaseId }); },
+    cancel: async (id) => { await ok('POST', `/${id}/conversation/cancel`); },
+    post: async (id, record, leaseId) => {
+      const data = await ok('POST', `/${id}/records`, { direction: 'c2p', n: record.n, ack: record.ack, kind: record.kind, name: '', record: record.record, lease_id: leaseId });
+      return data.ended === true ? 'ended' : 'stored';
+    },
+    read: async (id, after, waitMs) => {
+      const data = await ok('GET', `/${id}/records?after=${after}&wait_ms=${Math.max(0, Math.min(25_000, Math.floor(waitMs)))}`, undefined, undefined, waitMs + 15_000);
+      const records = Array.isArray(data.records) ? data.records as StoredRecord[] : [];
+      return { state: String(data.state), pagePub: string(data.page_pub), records };
+    },
+  };
+}
