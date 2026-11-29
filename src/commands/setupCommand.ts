@@ -253,6 +253,7 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
     branch: nameOf(rest.branch),
     names: deps.envNames === undefined ? [] : namesOrNone(deps.envNames),
     discovery,
+    groupServices: options.answers.discoverAnswer !== 'no',
   });
   return {
     kind: 'done',

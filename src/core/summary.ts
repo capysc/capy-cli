@@ -45,6 +45,8 @@ export interface SummaryInput {
   /** The project's variable names (never values). */
   readonly names: readonly string[];
   readonly discovery: Pick<Discovery, 'infrastructure'>;
+  /** "Discover application services" turned off (CAP-936): names are not matched to services, so all are Other. */
+  readonly groupServices?: boolean;
 }
 
 export const SUMMARY_COPY = {
@@ -62,7 +64,7 @@ export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): S
   const byService = new Map<string, string[]>();
   const other: string[] = [];
   for (const name of names) {
-    const service = serviceFor(name, catalog);
+    const service = input.groupServices === false ? undefined : serviceFor(name, catalog);
     if (service === undefined) other.push(name);
     else byService.set(service.id, [...(byService.get(service.id) ?? []), name]);
   }

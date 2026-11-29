@@ -227,6 +227,13 @@ describe('setupOutcome', () => {
     expect(outcome.result.summary_display).toContain('| Stripe | 1 variable |');
   });
 
+  test('CAP-952: with "Discover application services" off, names are not matched to services: all are Other', async () => {
+    const { made } = deps({});
+    const outcome = await setupOutcome({ ...OPTIONS, answers: { discoverAnswer: 'no' } }, { ...made, envNames: () => ['STRIPE_SECRET_KEY'] });
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect(outcome.result.summary).toMatchObject({ services: [], other: ['STRIPE_SECRET_KEY'] });
+  });
+
   test('CAP-952: names that cannot be read leave the summary empty, and setup still finishes', async () => {
     const { made } = deps({});
     const outcome = await setupOutcome(OPTIONS, { ...made, envNames: () => { throw new Error('unreadable'); } });
