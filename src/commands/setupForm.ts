@@ -293,7 +293,7 @@ function scopeField(name: 'discover' | 'deployments'): ElicitationField {
     name,
     type: 'string',
     pattern: `^(${YES}|${NO})$`,
-    question: `${copy.label}?`,
+    question: SETUP_COPY.scope.question(copy.label),
     default: YES,
     description: copy.description,
     options: [
@@ -349,7 +349,7 @@ export function setupForm(input: SetupFormInput): ElicitationForm {
   if (input.setUp !== undefined) return setUpForm(input, input.setUp);
   return {
     kind: 'form',
-    question: 'How should Capy set up this folder?', // COPY-FLAG
+    question: SETUP_COPY.formQuestion,
     details: {
       ...(input.folderChoices === undefined ? {} : { folder: { here: input.folderChoices.here, subfolders: input.folderChoices.subfolders.map((s) => s.name) } }),
       ...(input.org === undefined ? {} : { org: { id: input.org.id, name: input.org.name } }),

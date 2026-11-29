@@ -36,14 +36,14 @@ export const SCOPE_COPY = SETUP_COPY.scope;
 
 /** The fixed encrypt line. With no secrets it is not shown. */
 export function encryptLine(variables: number): string | undefined {
-  return variables > 0 ? `Encrypt these ${variables} secrets` : undefined; // COPY-FLAG: the terminal's own words
+  return variables > 0 ? SETUP_COPY.encrypt.line(variables) : undefined;
 }
 
 /** The button that confirms the whole step: it says what happens. */
 export function confirmLabel(choice: SetupChoice, variables: number): string {
-  if (choice === 'existing' && variables > 0) return `Encrypt ${variables} secrets and set up`; // COPY-FLAG
-  if (choice === 'import') return 'Link and set up'; // COPY-FLAG
-  return 'Set up'; // COPY-FLAG
+  if (choice === 'existing' && variables > 0) return SETUP_COPY.encrypt.confirmExisting(variables);
+  if (choice === 'import') return SETUP_COPY.encrypt.confirmImport;
+  return SETUP_COPY.setUp.title;
 }
 
 export const NOT_NOW = 'Not now'; // COPY-FLAG

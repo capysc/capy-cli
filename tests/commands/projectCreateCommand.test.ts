@@ -151,6 +151,7 @@ describe('capy project create', () => {
       pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]*$',
       question: 'What should its first branch be called?',
       default: 'development',
+      defaultDescription: 'Capy\'s usual name for a first branch.',
       description: BRANCH_DESCRIPTION,
     });
     expect(body.elicitation.fields[2]).toEqual({
@@ -159,7 +160,11 @@ describe('capy project create', () => {
       pattern: '^(yes|no)$',
       question: 'Make the first branch a protected branch? (invite-only)',
       default: 'no',
-      options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }],
+      description: 'A protected branch is invite-only: only people added to the branch can read or change its secrets.',
+      options: [
+        { value: 'yes', label: 'Yes', description: 'Invite-only: only people added to the branch can use its secrets' },
+        { value: 'no', label: 'No', description: 'Everyone on the project can use its secrets' },
+      ],
     });
     expect(body.elicitation.answer).toEqual({ rerun: 'capy project create <name> --branch <branch> --protected <protected> --json' });
     expect(body.elicitation.display).toContain('| Protected | to choose |');

@@ -10,6 +10,7 @@ import {
 } from '../types/index';
 import { validateProjectNameInput } from '../core/projectNameRule';
 import { BRANCH_DESCRIPTION, DEFAULT_FIRST_BRANCH, FIRST_BRANCH_QUESTION, validateBranchNameInput } from '../core/branchNameRule';
+import { SETUP_COPY } from '../core/setupCopy';
 
 export class PromptEngine {
   async promptForProjectName(defaultName: string): Promise<string> {
@@ -17,7 +18,7 @@ export class PromptEngine {
       {
         type: 'input',
         name: 'projectName',
-        message: `📁 Project name (default: "${defaultName}"):`,
+        message: SETUP_COPY.name.question,
         default: defaultName,
         validate: validateProjectNameInput,
       }
@@ -37,15 +38,15 @@ export class PromptEngine {
       name: 'initialBranchChoice',
       message: FIRST_BRANCH_QUESTION,
       choices: [
-        { name: `${DEFAULT_FIRST_BRANCH} (default)`, value: DEFAULT_FIRST_BRANCH },
-        { name: 'another branch', value: 'other' },
+        { name: SETUP_COPY.firstBranch.defaultChoice(DEFAULT_FIRST_BRANCH), value: DEFAULT_FIRST_BRANCH },
+        { name: SETUP_COPY.firstBranch.otherChoice, value: 'other' },
       ],
     }]);
     if (initialBranchChoice !== 'other') return String(initialBranchChoice);
     const { branchName } = await inquirer.prompt([{
       type: 'input',
       name: 'branchName',
-      message: 'Branch name:',
+      message: SETUP_COPY.firstBranch.typeName,
       validate: validateBranchNameInput,
     }]);
     return String(branchName).trim();
@@ -56,7 +57,7 @@ export class PromptEngine {
     const { protect } = await inquirer.prompt([{
       type: 'confirm',
       name: 'protect',
-      message: `Make "${branchName}" a protected branch? \x1b[90m(invite-only)\x1b[0m`,
+      message: `${SETUP_COPY.protect.question(branchName)} \x1b[90m${SETUP_COPY.protect.hint}\x1b[0m`,
       default: false,
     }]);
     return protect === true;

@@ -40,6 +40,7 @@ export const SETUP_COPY = {
     } satisfies Record<SetupChoiceKey, { readonly label: string; readonly description: string }>,
   },
   scope: {
+    question: (label: string): string => `${label}?`,
     encrypt: { label: 'Encrypt your local .env and manage secrets with Capy', description: 'Always on.' },
     discover: {
       label: 'Discover application services',
@@ -58,11 +59,15 @@ export const SETUP_COPY = {
     question: 'Which project do you want to use?',
     description: 'The Capy project this folder links to.',
     newLabel: 'New project',
+    newLabelNamed: (name: string): string => `New project (${name})`,
+    onlyNew: 'The project name and first branch are used only when you create a new project',
     newWithEnv: 'Import this folder\'s .env into a new project',
     newEmpty: 'Start a new project for this folder',
     existingWithEnv: 'Link this folder to it. Its secrets replace this .env, and a copy of the old one is kept',
     existingEmpty: 'Link this folder to it',
   },
+  /** The whole form's question while the project questions are asked. */
+  formQuestion: 'How should Capy set up this folder?',
   name: {
     question: 'What should the project be called?',
     description: 'The name your team sees in Keep. It can be renamed later.',
@@ -74,6 +79,15 @@ export const SETUP_COPY = {
     /** Approved wording (Vince, 2026-11-09): use it verbatim. */
     description: 'A Capy branch works like a git branch. Capy branches can be used to set different variables for different environments.',
     suggested: 'Capy\'s usual name for a first branch.',
+    /** The terminal's two-step ask: the usual name, or another typed in. */
+    defaultChoice: (name: string): string => `${name} (default)`,
+    otherChoice: 'another branch',
+    typeName: 'Branch name:',
+  },
+  protect: {
+    /** `capy checkout -b`'s question; before the branch has a name it says "the first branch". */
+    question: (branch: string | undefined): string => `Make ${branch === undefined ? 'the first branch' : `"${branch}"`} a protected branch?`,
+    hint: '(invite-only)',
   },
   branch: {
     question: 'Which branch do you want to use?',
@@ -98,6 +112,9 @@ export const SETUP_COPY = {
     },
   },
   encrypt: {
+    line: (variables: number): string => `Encrypt these ${variables} secrets`,
+    confirmExisting: (variables: number): string => `Encrypt ${variables} secrets and set up`,
+    confirmImport: 'Link and set up',
     secrets: (variables: number): string => `${variables} secrets`,
     question: (secrets: string, project: string, org: string, branch: string): string => `Encrypt these ${secrets} and push to ${project} (${org}) on ${branch}?`,
     yes: (project: string, secrets: string): string => `Create ${project}, encrypt the .env and push its ${secrets}`,

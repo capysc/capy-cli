@@ -43,9 +43,9 @@ export function discoveryProjectQuestion(
 ): any {
   return searchableSelectQuestion({
     name: 'projectChoice',
-    message: 'Which project should this folder use?',
+    message: SETUP_COPY.project.question,
     choices: [
-      { name: `New project (${defaultName})`, value: newProjectValue },
+      { name: SETUP_COPY.project.newLabelNamed(defaultName), value: newProjectValue },
       ...existing.map((p) => ({ name: p.name, value: p.id })),
     ],
     default: newProjectValue,
