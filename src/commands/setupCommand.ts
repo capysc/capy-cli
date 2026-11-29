@@ -40,10 +40,6 @@ export interface SetupCommandOptions {
   readonly dryRun?: boolean;
   readonly devMode?: boolean;
   readonly apiUrl?: string;
-  /** CAP-921: ask the folder questions in a Keep conversation instead of in chat (opt-in until the Keep page ships). */
-  readonly conversation?: boolean;
-  /** CAP-921: one bounded wait on the open conversation (`--wait`), or `--cancel`, `--note -` and `--wait-seconds` with it. */
-  readonly conversationWait?: { readonly flow?: string; readonly waitSeconds?: number; readonly note?: string; readonly cancel?: boolean };
 }
 
 /** The agent's own words for what it is doing, as typed. Keep shows them to the human who approves the pairing. */
@@ -420,64 +416,15 @@ function namesOrNone(names: () => readonly string[]): readonly string[] {
   }
 }
 
-/**
- * CAP-921: a wait on the conversation, or setup with its folder questions moved into a new conversation when the run
- * asked for one. Anything else is setup as it was.
- */
-async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps): Promise<Outcome> {
-  const wait = options.conversationWait;
-  if (wait === undefined && options.conversation !== true) {
-    // CAP-940: on the chat path each stop says how to ask it and what is still to come.
-    const outcome = await setupOutcome(options, deps);
-    return outcome.kind === 'refusal' ? { kind: 'refusal', refusal: withSetupGuidance(outcome.refusal, binName(options.devMode === true), intentOf(options.intent)) } : outcome;
-  }
-  const { realConversationDeps, waitSetupConversation, openSetupConversation } = await import('./setupConversation');
-  const conversation = await realConversationDeps({
-    devMode: options.devMode === true,
-    ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
-    setup: (answers) => {
-      const withAnswers: SetupCommandOptions = { ...options, answers, conversation: false, conversationWait: undefined };
-      return setupOutcome(withAnswers, realDeps(withAnswers));
-    },
-  });
-  // The wait's `--folder` only finds the conversation (the run has entered it): it never answers the folder question.
-  if (wait !== undefined) return waitSetupConversation({ ...wait, answers: { ...options.answers, folder: undefined } }, conversation);
+/** Setup as asked in chat: each stop says how to ask it and what is still to come (CAP-940). */
+async function chatSetup(options: SetupCommandOptions, deps: SetupDeps): Promise<Outcome> {
   const outcome = await setupOutcome(options, deps);
-  if (outcome.kind !== 'refusal' || options.dryRun === true) return outcome;
-  const opened = await openSetupConversation(outcome.refusal, conversation, options.answers, options.intent);
-  // A stop before the folder questions (pairing first, on a fresh machine) hands back commands that still ask for the
-  // conversation, so the questions go to Keep once the machine is paired. So does a question asked in chat because
-  // Keep could not be used this time: the next run tries Keep again (run 19).
-  const keep = opened.kind === 'refusal' && (!opened.refusal.code.startsWith('CONVERSATION_') || opened.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT);
-  return opened.kind === 'refusal' && keep
-    ? { kind: 'refusal', refusal: withFormAsk(withConversationFlag(opened.refusal, binName(options.devMode === true), options.intent)) } : opened;
-}
-
-/** Every `capy setup` command a refusal hands back, with `--conversation` kept. */
-export function withConversationFlag(r: Refusal, bin: string, intent?: { readonly title?: string; readonly description?: string }): Refusal {
-  const prefix = `${bin} setup`;
-  // The agent's title and description ride along, so the conversation a later run opens is described too.
-  const described = (command: string): string => `${command}${intent?.title !== undefined && !/ --title /.test(command) ? ` --title ${shellWord(intent.title)}` : ''}${
-    intent?.description !== undefined && !/ --description /.test(command) ? ` --description ${shellWord(intent.description)}` : ''}`;
-  const add = (command: unknown): unknown => (typeof command === 'string' && (command === prefix || command.startsWith(`${prefix} `))
-    && !/ --conversation( |$)/.test(command) ? described(`${prefix} --conversation${command.slice(prefix.length)}`) : command);
-  const extra = r.extra;
-  if (!extra) return r;
-  const elicitation = extra.elicitation;
-  return {
-    ...r,
-    extra: {
-      ...extra,
-      ...(typeof extra.next_command === 'string' ? { next_command: add(extra.next_command) } : {}),
-      ...(isRecord(elicitation) && isRecord(elicitation.answer)
-        ? { elicitation: { ...elicitation, answer: Object.fromEntries(Object.entries(elicitation.answer).map(([key, value]) => [key, add(value)])) } } : {}),
-    },
-  };
+  return outcome.kind === 'refusal' ? { kind: 'refusal', refusal: withSetupGuidance(outcome.refusal, binName(options.devMode === true), intentOf(options.intent)) } : outcome;
 }
 
 /** `capy setup`. The outcome is computed first and printed after; stdout is only ever the one JSON object. */
 export async function setupCommand(options: SetupCommandOptions, deps: SetupDeps = realDeps(options)): Promise<void> {
-  const settled = await settle(() => conversationOrSetup(options, deps));
+  const settled = await settle(() => chatSetup(options, deps));
   const outcome: Outcome = settled.ok ? settled.value : refusal(refusalFor(settled.error));
   if (outcome.kind === 'refusal') return refuse(true, outcome.refusal);
   console.log(JSON.stringify(outcome.result, null, 2));

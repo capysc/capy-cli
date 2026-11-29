@@ -1053,7 +1053,7 @@ export const ERROR_CODES = {
   SETUP_CHOICE_UNAVAILABLE: 'SETUP_CHOICE_UNAVAILABLE',
   /** `capy setup` is about to start a pairing and the agent gave no `--title` / `--description` for Keep's unlock request. Nothing is started. Exit 1. */
   SETUP_INTENT_REQUIRED: 'SETUP_INTENT_REQUIRED',
-  // CAP-921: the Keep conversation (capy setup --conversation, --wait --flow).
+  // CAP-921: the Keep conversation.
   CONVERSATION_OPEN: 'CONVERSATION_OPEN',
   CONVERSATION_WAITING: 'CONVERSATION_WAITING',
   CONVERSATION_STEP_DONE: 'CONVERSATION_STEP_DONE',
