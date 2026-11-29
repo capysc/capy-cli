@@ -24,7 +24,7 @@ import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
 import { binName } from './binName';
 import { shellWord } from './setupForm';
-import { withFormAsk, withSetupGuidance } from './setupGuidance';
+import { withSetupGuidance } from './setupGuidance';
 import type { PairAgentOutcome } from './pairAgentCommand';
 import { refusalFor } from './projectLifecycleCommand';
 import { refuse, settle, type Refusal } from './refusal';
