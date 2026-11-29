@@ -39,6 +39,10 @@ export interface SetupCommandOptions {
   readonly dryRun?: boolean;
   readonly devMode?: boolean;
   readonly apiUrl?: string;
+  /** CAP-921: ask the folder questions in a Keep conversation instead of in chat (opt-in until the Keep page ships). */
+  readonly conversation?: boolean;
+  /** CAP-921: one bounded wait on the open conversation (`--wait`), or `--cancel`, `--note -` and `--wait-seconds` with it. */
+  readonly conversationWait?: { readonly flow?: string; readonly waitSeconds?: number; readonly note?: string; readonly cancel?: boolean };
 }
 
 /** The agent's own words for what it is doing, as typed. Keep shows them to the human who approves the pairing. */
@@ -150,10 +154,11 @@ export interface SetupDeps {
   readonly discovery: () => Discovery;
 }
 
-type Outcome =
+export type SetupOutcome =
   | { readonly kind: 'refusal'; readonly refusal: Refusal }
   | { readonly kind: 'done'; readonly result: Readonly<Record<string, unknown>> };
 
+type Outcome = SetupOutcome;
 const refusal = (r: Refusal): Outcome => ({ kind: 'refusal', refusal: r });
 
 /**
@@ -338,7 +343,7 @@ export async function setupOutcome(options: SetupCommandOptions, deps: SetupDeps
   return folderStep(options, deps, { mayPair: true, resumed: false });
 }
 
-function realDeps(options: SetupCommandOptions): SetupDeps {
+export function realDeps(options: SetupCommandOptions): SetupDeps {
   const devMode = options.devMode === true;
   const setup: SetupOptions = { ...options.answers, json: true, nonTty: true, agentMode: true };
   const cliOptions: CliOptions = { envPath: options.envPath, dryRun: options.dryRun, protocol: true, setup };
@@ -413,9 +418,30 @@ function namesOrNone(names: () => readonly string[]): readonly string[] {
   }
 }
 
+/**
+ * CAP-921: a wait on the conversation, or setup with its folder questions moved into a new conversation when the run
+ * asked for one. Anything else is setup as it was.
+ */
+async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps): Promise<Outcome> {
+  const wait = options.conversationWait;
+  if (wait === undefined && options.conversation !== true) return setupOutcome(options, deps);
+  const { realConversationDeps, waitSetupConversation, openSetupConversation } = await import('./setupConversation');
+  const conversation = await realConversationDeps({
+    devMode: options.devMode === true,
+    ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
+    setup: (answers) => {
+      const withAnswers: SetupCommandOptions = { ...options, answers, conversation: false, conversationWait: undefined };
+      return setupOutcome(withAnswers, realDeps(withAnswers));
+    },
+  });
+  if (wait !== undefined) return waitSetupConversation({ ...wait, answers: options.answers }, conversation);
+  const outcome = await setupOutcome(options, deps);
+  return outcome.kind === 'refusal' && options.dryRun !== true ? openSetupConversation(outcome.refusal, conversation, options.answers) : outcome;
+}
+
 /** `capy setup`. The outcome is computed first and printed after; stdout is only ever the one JSON object. */
 export async function setupCommand(options: SetupCommandOptions, deps: SetupDeps = realDeps(options)): Promise<void> {
-  const settled = await settle(() => setupOutcome(options, deps));
+  const settled = await settle(() => conversationOrSetup(options, deps));
   const outcome: Outcome = settled.ok ? settled.value : refusal(refusalFor(settled.error));
   if (outcome.kind === 'refusal') return refuse(true, outcome.refusal);
   console.log(JSON.stringify(outcome.result, null, 2));
