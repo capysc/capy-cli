@@ -120,9 +120,3 @@ export function withSetupGuidance(r: Refusal, bin: string, intent?: { readonly t
   };
 }
 
-/** CAP-942: a refusal's form with each field's `ask`, for setup stops that get no other guidance (the conversation path). */
-export function withFormAsk(r: Refusal): Refusal {
-  const elicitation = r.extra?.elicitation;
-  if (!isRecord(elicitation) || elicitation.kind !== 'form' || !Array.isArray(elicitation.fields)) return r;
-  return { ...r, extra: { ...r.extra, elicitation: { ...elicitation, fields: withAsk(elicitation.fields as readonly ElicitationField[]) } } };
-}
