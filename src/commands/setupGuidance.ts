@@ -7,12 +7,11 @@
  * once, runs the rerun straight away, and never stops to ask whether to go on.
  */
 import { ERROR_CODES } from '../types/index';
-import type { ElicitationField } from '../ui/elicitation';
+import { ASK_RULES, askOf, QUESTION_TOOL_MAX_CHOICES, withAsk, type ElicitationField } from '../ui/elicitation';
 import type { Refusal } from './refusal';
 import { shellWord } from './setupForm';
 
-/** The most choices a question tool holds (Claude Code's holds 4); a longer list goes in chat as text. */
-export const QUESTION_TOOL_MAX_CHOICES = 4;
+export { QUESTION_TOOL_MAX_CHOICES };
 
 // COPY-FLAG: the steps of `capy setup` as `next` names them, spec 3o.
 export const SETUP_STEP = {
@@ -28,22 +27,24 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function choicesOf(field: ElicitationField): number {
-  return (field.options?.length ?? 0) + (field.other === true ? 1 : 0);
-}
-
-/** How to ask a form, written from its fields. Fixed sentences only, so every agent reads the same words. */
+/**
+ * How to ask a form, written from its fields' `ask` (CAP-942), so these sentences, `capy help` and the AGENTS block
+ * can't disagree with the choices the form carries. Fixed sentences only, so every agent reads the same words.
+ */
 export function formInstructions(fields: readonly ElicitationField[]): string {
-  const long = fields.filter((f) => choicesOf(f) > QUESTION_TOOL_MAX_CHOICES);
-  const typed = fields.filter((f) => f.options === undefined && f.default === undefined);
+  const asked = fields.map((f) => ({ field: f, ask: askOf(f) }));
+  const long = asked.filter(({ ask }) => ask.in === 'chat' && ask.choices.length > 0);
+  const typed = asked.filter(({ ask }) => ask.in === 'chat' && ask.choices.length === 0);
   const names = fields.map((f) => `\`${f.name}\``).join(', ');
   return [
     'Write `display` in your reply exactly as given.', // COPY-FLAG
     fields.length > 1
       ? `Then ask all ${fields.length} questions (${names}) together, in this one reply: the ones your question tool holds in one call of it, one question per field, and any that the sentences below send to chat in the same reply. Without a question tool, one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
       : 'Then ask its question.', // COPY-FLAG
-    ...long.map((f) => `\`${f.name}\` has ${choicesOf(f)} choices, more than a question tool holds: list every one in chat as plain text (its label, then its description) and let the human answer by name or path. Never drop one.`), // COPY-FLAG
-    ...typed.map((f) => `\`${f.name}\` is typed in: ask it in chat and wait for the human to type it.`), // COPY-FLAG
+    ASK_RULES.ask,
+    ASK_RULES.other,
+    ...long.map(({ field, ask }) => `\`${field.name}\` has ${ask.choices.length} choices, more than a question tool holds (${QUESTION_TOOL_MAX_CHOICES}): list every one in chat as plain text (its label, then its description) and let the human answer by name or path. Never drop one.`), // COPY-FLAG
+    ...typed.map(({ field }) => `\`${field.name}\` is typed in: ask it in chat and wait for the human to type it.`), // COPY-FLAG
     'Never answer for the human. Once they have answered, run `answer.rerun` at once with every answer filled in, without asking them to confirm: `next` says what follows.', // COPY-FLAG
   ].join(' ');
 }
@@ -106,6 +107,7 @@ export function withSetupGuidance(r: Refusal, bin: string, intent?: { readonly t
       elicitation: {
         ...elicitation,
         ...(elicitation.kind === 'form' && fields !== undefined && typeof elicitation.instructions !== 'string' ? { instructions: formInstructions(fields) } : {}),
+        ...(elicitation.kind === 'form' && fields !== undefined ? { fields: withAsk(fields) } : {}),
         ...(next === undefined ? {} : { next }),
         ...(answer === undefined ? {} : { answer }),
       },
