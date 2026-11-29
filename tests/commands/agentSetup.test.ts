@@ -260,7 +260,7 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     expect(out.exitCode).toBe(3);
     expect(out.json).toMatchObject({ code: 'INIT_INPUT_REQUIRED' });
     expect(fieldNames(out.json)).toEqual(['org']);
-    expect(out.json!.elicitation.fields[0].options).toEqual([{ value: 'org-1', label: 'Acme' }, { value: 'org-2', label: 'Other' }]);
+    expect(out.json!.elicitation.fields[0].options).toEqual([{ value: 'org-1', label: 'Acme', description: 'Set up this folder\'s project in Acme.' }, { value: 'org-2', label: 'Other', description: 'Set up this folder\'s project in Other.' }]);
     expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --org <org> --share-setup no --encrypt-env yes --choice new --json');
     expect(calls.listProjects).not.toHaveBeenCalled();
     expect(calls.initializeProject).not.toHaveBeenCalled();
@@ -1106,7 +1106,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(field.question).toBe('Which folder contains your project?');
     expect(field.other).toBe(true);
     expect(field.options).toEqual([
-      { value: '.', label: 'Use this folder', description: process.cwd() },
+      { value: '.', label: 'Use this folder', description: `The folder Capy is running in: ${process.cwd()}.` },
       // A folder with a .env comes first (run 17), and each says what it holds.
       { value: 'web', label: 'web/', description: 'Has a .env' },
       { value: 'api', label: 'api/', description: 'Has a package.json, no .env' },

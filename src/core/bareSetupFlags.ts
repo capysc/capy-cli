@@ -9,6 +9,7 @@
 import { Option, type Command } from 'commander';
 import { isInteractive } from '../ui/interactive';
 import type { SetupOptions } from '../types/index';
+import { SETUP_COPY } from './setupCopy';
 
 /** The flags, as commander options. `capy help --json` lists the same ones. */
 export function bareSetupOptions(): readonly Option[] {
@@ -20,7 +21,7 @@ export function bareSetupOptions(): readonly Option[] {
     new Option('--protected [yes|no]', 'whether the first branch is protected (invite-only)'),
     new Option('--no-protected', 'Create it open to the project'),
     new Option('--share-setup [yes|no]', 'whether keep.lock is committed so copies of the same code point to the same Capy project (asked in a git repository); no sets up this folder only'), // COPY-FLAG
-    new Option('--no-share-setup', 'Set up this folder only'), // COPY-FLAG
+    new Option('--no-share-setup', SETUP_COPY.share.folderOnly.label), // COPY-FLAG
     new Option('--encrypt-env [yes|no]', 'whether a new project encrypts this folder\'s .env and pushes its secrets (asked when the .env has any); no creates nothing'), // COPY-FLAG
     new Option('--no-encrypt-env', 'Create nothing and leave the .env as it is'), // COPY-FLAG
     new Option('--choice <existing|new|import|skip>', 'what Capy sets up here: existing (import this folder\'s .env into a new project), new (a new project, no .env), import (link this folder to an existing project) or skip (create nothing). Answering it is the yes to encrypting the .env'), // COPY-FLAG

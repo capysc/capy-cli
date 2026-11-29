@@ -6,6 +6,7 @@
  * messages are the ones the pickers have always shown, word for word.
  */
 import { searchableSelectQuestion } from './searchPrompts';
+import { SETUP_COPY } from '../core/setupCopy';
 
 export interface ProjectRef {
   readonly id: string;
@@ -16,9 +17,9 @@ export interface ProjectRef {
 export function initProjectQuestion(existing: readonly ProjectRef[], createNewProjectValue: string): any {
   return searchableSelectQuestion({
     name: 'projectChoice',
-    message: 'Which project do you want to use?',
+    message: SETUP_COPY.project.question,
     choices: [
-      { name: 'New project', value: createNewProjectValue },
+      { name: SETUP_COPY.project.newLabel, value: createNewProjectValue },
       ...existing.map((p) => ({ name: p.name, value: p.id })),
     ],
     default: createNewProjectValue,
@@ -42,9 +43,9 @@ export function discoveryProjectQuestion(
 ): any {
   return searchableSelectQuestion({
     name: 'projectChoice',
-    message: 'Which project should this folder use?',
+    message: SETUP_COPY.project.question,
     choices: [
-      { name: `New project (${defaultName})`, value: newProjectValue },
+      { name: SETUP_COPY.project.newLabelNamed(defaultName), value: newProjectValue },
       ...existing.map((p) => ({ name: p.name, value: p.id })),
     ],
     default: newProjectValue,

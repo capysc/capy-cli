@@ -10,7 +10,8 @@ import inquirer from 'inquirer';
 import ora from '../ui/spinner';
 import { Branch, CapyError, ERROR_CODES } from '../types/index';
 import { selectBranchWithServer } from './branchResolver';
-import { validateBranchNameInput } from './branchNameRule';
+import { DEFAULT_FIRST_BRANCH, validateBranchNameInput } from './branchNameRule';
+import { SETUP_COPY } from './setupCopy';
 
 const grey = (s: string): string => `\x1b[90m${s}\x1b[0m`;
 
@@ -30,9 +31,9 @@ export async function promptBranchPick(
   const { selected: pick } = await inquirer.prompt([{
     type: 'list',
     name: 'selected',
-    message: 'Which branch do you want to use?',
+    message: SETUP_COPY.branch.question,
     choices: branches.map(b => ({
-      name: b.is_protected ? `${b.name}  ${grey('(protected)')}` : b.name,
+      name: b.is_protected ? `${b.name}  ${grey(SETUP_COPY.branch.protectedMark)}` : b.name,
       value: b.name,
     })),
     default: defaultName,
@@ -45,10 +46,10 @@ export async function askInitialBranchChoice(): Promise<string> {
   const { initialBranchChoice } = await inquirer.prompt([{
     type: 'list',
     name: 'initialBranchChoice',
-    message: 'What branch should this project start with?',
+    message: SETUP_COPY.firstBranch.question,
     choices: [
-      { name: 'development (default)', value: 'development' },
-      { name: 'another branch', value: 'other' },
+      { name: SETUP_COPY.firstBranch.defaultChoice(DEFAULT_FIRST_BRANCH), value: DEFAULT_FIRST_BRANCH },
+      { name: SETUP_COPY.firstBranch.otherChoice, value: 'other' },
     ],
   }]);
   return initialBranchChoice;
@@ -59,7 +60,7 @@ export async function askCustomBranchName(): Promise<string> {
   const { branchName } = await inquirer.prompt([{
     type: 'input',
     name: 'branchName',
-    message: 'Branch name:',
+    message: SETUP_COPY.firstBranch.typeName,
     validate: validateBranchNameInput,
   }]);
   return String(branchName).trim();
