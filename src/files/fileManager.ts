@@ -136,6 +136,16 @@ function placeholderNotes(
   };
 }
 
+/** Every entry `ensureCapyGitignore` writes. setupKeep.ts (CAP-948) treats exactly these as Capy's own lines. */
+export const CAPY_GITIGNORE_ENTRIES = [
+  '.env',
+  '!/.capy/',
+  '/.capy/*',
+  '!/.capy/deploy.json',
+  '.env.pre-capy.old',
+  '.env.*.decrypted',
+] as const;
+
 export class FileManager {
   private projectRoot: string;
 
@@ -580,15 +590,7 @@ export class FileManager {
   }
 
   ensureCapyGitignore(): void {
-    const requiredEntries = [
-      '.env',
-      '!/.capy/',
-      '/.capy/*',
-      '!/.capy/deploy.json',
-      '.env.pre-capy.old',
-      '.env.*.decrypted',
-    ] as const;
-    this.updateGitignore(requiredEntries);
+    this.updateGitignore(CAPY_GITIGNORE_ENTRIES);
   }
 
   /**

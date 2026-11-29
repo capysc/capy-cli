@@ -1163,6 +1163,28 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(gitCommits()).toContain('Set up Capy for this project');
   });
 
+  test('CAP-948: --share-setup yes commits Capy\'s .gitignore lines with keep.lock', async () => {
+    configureGitUser();
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
+    expect(out.json).toMatchObject({ ok: true, shared_through_git: true });
+    expect(out.json!.warnings ?? []).not.toContainEqual(expect.objectContaining({ code: 'GITIGNORE_NOT_COMMITTED' }));
+    expect(execFileSync('git', ['status', '--porcelain', '--', '.gitignore'], { cwd: process.cwd(), encoding: 'utf-8' })).toBe('');
+  });
+
+  test('CAP-948: a .gitignore holding the user\'s own edits stays out of the commit, with a warning and a next step', async () => {
+    configureGitUser();
+    writeFileSync(folder('.gitignore'), 'node_modules\n');
+    execFileSync('git', ['add', '.gitignore'], { cwd: process.cwd() });
+    execFileSync('git', ['commit', '-q', '-m', 'ignore'], { cwd: process.cwd() });
+    writeFileSync(folder('.gitignore'), 'node_modules\ndist\n');
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
+    expect(out.json).toMatchObject({ ok: true, shared_through_git: true });
+    expect(out.json!.warnings).toContainEqual(expect.objectContaining({ code: 'GITIGNORE_NOT_COMMITTED', next: expect.any(String) }));
+    expect(gitCommits()).toContain('Set up Capy for this project');
+  });
+
   test('--share-setup no: this folder only; keep.lock is ignored by Git and nothing is committed', async () => {
     configureGitUser();
     fakeWorld();
