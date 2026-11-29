@@ -176,6 +176,8 @@ const elicitationAnswer = (r: Refusal) => (r.extra?.elicitation as { answer: Rec
 describe('asSetupCommand', () => {
   test('the pairing wait, the pairing code and the folder answers all become capy setup', () => {
     expect(asSetupCommand('capy pair --wait', 'capy')).toBe('capy setup --json');
+    expect(asSetupCommand('capy pair --wait --json', 'capy')).toBe('capy setup --json');
+    expect(asSetupCommand('capy pair --wait --code <code> --json', 'capy')).toBe('capy setup --code <code> --json');
     expect(asSetupCommand('capy pair --wait --code <code>', 'capy')).toBe('capy setup --code <code> --json');
     // CAP-913: starting again after the last link expired is setup again.
     expect(asSetupCommand('capy pair --json', 'capy')).toBe('capy setup --json');

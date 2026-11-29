@@ -103,9 +103,10 @@ export function protectedQuestion(branch: string | undefined): string {
  * The folder's name as a project name, when it is allowed as one and no live project in the org has it already.
  * The init prompt offers the same name; a taken one would only be refused with PROJECT_NAME_EXISTS, so it is never offered.
  */
-export function suggestedName(isTaken: (name: string) => boolean): string | undefined {
-  const folderName = new ProjectManager().getDefaultProjectName();
-  return projectNameProblem(folderName) === null && !isTaken(folderName) ? folderName : undefined;
+export function suggestedName(isTaken: (name: string) => boolean, folderName: string = new ProjectManager().getDefaultProjectName()): string | undefined {
+  // Taken already (run 20): the first free `<name>-2` to `<name>-9`, so the default is always one the service takes.
+  return [folderName, ...Array.from({ length: 8 }, (_, i) => `${folderName}-${i + 2}`)]
+    .find((candidate) => projectNameProblem(candidate) === null && !isTaken(candidate));
 }
 
 /**

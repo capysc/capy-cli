@@ -56,7 +56,7 @@ export const PAIRING_PRESENTATION = {
     'Never send the pairing link to an external QR service.', // COPY-FLAG
     'Then run `answer.wait` at once in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. Run it again whenever it exits 3 with PAIR_STILL_WAITING, or if your tool stopped it early. The wait response does not repeat `qr.text` or `qr.image.data_uri`. A wait that exits 3 with PAIR_LINK_RENEWED carries a new link with its full QR, because the old one expired: show the human the new link, code and QR, then run `answer.wait` again.', // COPY-FLAG
     PAIR_KEEP_WAITING_RULE, // CAP-913: the same sentence as the link instructions and the AGENTS block
-    'After the human approves, Keep shows them a one-time code and the wait exits 3 with PAIR_CODE_REQUIRED and a form with one `code` field: ask the human for that code and run `answer.rerun` (`capy pair --wait --code <code>`). Never fill in the code yourself; only the person who approved can see it. A wrong code returns PAIR_CODE_MISMATCH with the form again.', // COPY-FLAG
+    'After the human approves, Keep shows them a one-time code and the wait exits 3 with PAIR_CODE_REQUIRED and a form with one `code` field: ask the human for that code and run `answer.rerun` (`capy pair --wait --code <code> --json`). Never fill in the code yourself; only the person who approved can see it. A wrong code returns PAIR_CODE_MISMATCH with the form again.', // COPY-FLAG
     'When the keys are already on this machine, the pairing only signs in: the result says `"keys": "already_present"`.', // COPY-FLAG
   ],
 } as const;
