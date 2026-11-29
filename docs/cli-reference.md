@@ -483,7 +483,7 @@ capy summary [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--json` | emit machine-readable JSON instead of the table: `summary` and `summary_display` |  |
+| `--json` | emit machine-readable JSON instead of the table: `summary`, `summary_path` and `summary_display` |  |
 
 JSON support: yes (`--json`)
 

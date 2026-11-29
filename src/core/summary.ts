@@ -57,6 +57,22 @@ export const SUMMARY_COPY = {
   noDeployments: 'No deployment found.', // COPY-FLAG
   state: { connected: 'Connected', needs_token: 'Needs a token' } as Readonly<Record<DeploymentState, string>>, // COPY-FLAG
   count: (n: number): string => `${n} ${n === 1 ? 'variable' : 'variables'}`, // COPY-FLAG
+  /** The link at the end of `summary_display` to the full summary file. */
+  fullSummary: 'See full summary', // COPY-FLAG
+  /** The terminal's last line after `capy summary`'s table. */
+  fullSummaryAt: (path: string): string => `See full summary: ${path}`, // COPY-FLAG
+  /** The full summary file's heading when the folder has no project name. */
+  documentTitle: 'Setup summary', // COPY-FLAG
+  /** The full summary file's dated line, so a stale copy is plain. `when` is an ISO time. */
+  generated: (when: string): string => `Generated ${when}`, // COPY-FLAG
+  /** The full summary file's last section: a prompt the person copies to an agent to run discovery again. */
+  rediscover: 'Run discovery again', // COPY-FLAG
+  rediscoverHint: 'Copy this prompt into your agent to scan the folder again and refresh this summary.', // COPY-FLAG
+  rediscoverPrompt: (bin: string): string => `Run \`${bin} summary --json\` in this folder to scan it again and refresh .capy/summary.md. Then write its summary_display in your reply as given. If you can see a service or deployment it missed, tell me the file and the variable name.`, // COPY-FLAG
+  deploymentColumn: 'Deployment', // COPY-FLAG
+  stateColumn: 'State', // COPY-FLAG
+  serviceColumn: 'Service', // COPY-FLAG
+  variablesColumn: 'Variables', // COPY-FLAG
 } as const;
 
 export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): SetupSummary {
@@ -117,17 +133,86 @@ export function summaryLines(summary: SetupSummary): string[] {
 }
 
 const cell = (text: string): string => text.replace(/\|/g, '\\|');
+const html = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/**
+ * Text from the folder or the service (project, org and branch names) as plain inline markdown: one line, no HTML, and
+ * markdown punctuation escaped, so a name can't open a tag, a link or emphasis.
+ */
+const inline = (text: string): string => html(text.replace(/[\r\n]+/g, ' ')).replace(/[\\`*_[\]{}()#+!|~]/g, '\\$&');
 
-/** The agent's copy: markdown with the same two sections, for a client that renders neither the card nor Keep. */
-export function summaryMarkdown(summary: SetupSummary): string {
+/**
+ * A markdown link target: angle brackets keep a path with spaces or parentheses in one piece. Backslashes (Windows)
+ * become forward slashes, which Windows accepts and markdown does not read as escapes.
+ */
+const target = (path: string): string => `<${path.replace(/\\/g, '/').replace(/[<>\r\n]/g, '')}>`;
+
+/**
+ * The agent's copy: markdown with the same two sections, then a link to the full summary file when one was written
+ * (`fullPath`, absolute). Written in chat as given.
+ */
+export function summaryMarkdown(summary: SetupSummary, fullPath: string | null = null): string {
   const { title, detail } = summaryHeader(summary);
-  const head = [title !== '' ? `**${cell(title)}**` : '', cell(detail)].filter((part) => part !== '').join(' · ');
+  const head = [title !== '' ? `**${inline(title)}**` : '', inline(detail)].filter((part) => part !== '').join(' · ');
   const rows = serviceRows(summary);
   const services = rows.length === 0
     ? SUMMARY_COPY.noServices
-    : ['| Service | Variables |', '| --- | --- |', ...rows.map((row) => `| ${cell(row.label)} | ${SUMMARY_COPY.count(row.names.length)} |`)].join('\n'); // COPY-FLAG
+    : [`| ${SUMMARY_COPY.serviceColumn} | ${SUMMARY_COPY.variablesColumn} |`, '| --- | --- |', ...rows.map((row) => `| ${cell(row.label)} | ${SUMMARY_COPY.count(row.names.length)} |`)].join('\n');
   const deployments = summary.deployments.length === 0
     ? SUMMARY_COPY.noDeployments
-    : ['| Deployment | State |', '| --- | --- |', ...summary.deployments.map((d) => `| ${cell(d.label)} | ${SUMMARY_COPY.state[d.state]} |`)].join('\n'); // COPY-FLAG
-  return [head, `**${SUMMARY_COPY.services}**`, services, `**${SUMMARY_COPY.deployments}**`, deployments].join('\n\n');
+    : [`| ${SUMMARY_COPY.deploymentColumn} | ${SUMMARY_COPY.stateColumn} |`, '| --- | --- |', ...summary.deployments.map((d) => `| ${cell(d.label)} | ${SUMMARY_COPY.state[d.state]} |`)].join('\n');
+  const link = fullPath === null ? [] : [`[${SUMMARY_COPY.fullSummary}](${target(fullPath)})`];
+  return [head, `**${SUMMARY_COPY.services}**`, services, `**${SUMMARY_COPY.deployments}**`, deployments, ...link].join('\n\n');
+}
+
+/** Icons sit next to the file, so the links are relative and work wherever the folder is. */
+export const SUMMARY_ICON_DIR = 'icons';
+/**
+ * The icon file a row links: the service's mark when one is vendored, otherwise a box with its initial (as Keep's
+ * ServiceMark draws it), so every row lines up. Other gets a dot.
+ */
+export function summaryIconFile(slug: string | undefined, label: string, marks: Readonly<Record<string, string>>): string {
+  if (slug !== undefined && Object.hasOwn(marks, slug)) return `${slug}.svg`;
+  const letter = /[A-Za-z0-9]/.exec(label)?.[0]?.toUpperCase();
+  return label === SUMMARY_COPY.other || letter === undefined ? 'initial-dot.svg' : `initial-${letter.toLowerCase()}.svg`;
+}
+const icon = (slug: string | undefined, label: string, marks: Readonly<Record<string, string>>): string =>
+  `<img src="${SUMMARY_ICON_DIR}/${summaryIconFile(slug, label, marks)}" width="16" height="16" alt="">&nbsp;`;
+
+/**
+ * The full summary file (`.capy/summary.md`): the same header and two sections, for any harness that renders markdown.
+ * Each service is a collapsed `<details>` row (logo, name, count) that opens to its names; deployments are a table.
+ * Logos are relative image links to `icons/<slug>.svg`, so a full renderer shows them and a plain one shows nothing
+ * extra. `marks` is the set of slugs that have an icon file. Names only, never a value. The file is always built
+ * whole from the current state, never edited in place; `generatedAt` dates it.
+ */
+export function summaryDocument(summary: SetupSummary, marks: Readonly<Record<string, string>>, generatedAt?: string, bin = 'capy'): string {
+  const { title, detail } = summaryHeader(summary);
+  const out: string[] = [`# ${title !== '' ? inline(title) : SUMMARY_COPY.documentTitle}`, ''];
+  if (detail !== '') out.push(inline(detail), '');
+  if (generatedAt !== undefined) out.push(`<sub>${html(SUMMARY_COPY.generated(generatedAt))}</sub>`, '');
+  out.push(`## ${SUMMARY_COPY.services}`, '');
+  const rows: { label: string; logo?: string; names: readonly string[] }[] = [...summary.services.map((row) => ({ label: row.label, logo: row.logo, names: row.names })),
+    ...(summary.other.length > 0 ? [{ label: SUMMARY_COPY.other, names: summary.other }] : [])];
+  if (rows.length === 0) out.push(SUMMARY_COPY.noServices, '');
+  for (const row of rows) {
+    out.push('<details>', `<summary>${icon(row.logo, row.label, marks)}<b>${html(row.label)}</b> · ${SUMMARY_COPY.count(row.names.length)}</summary>`, '');
+    // A code span keeps underscores literal; a name with a backtick (not a dotenv key) falls back to escaped HTML.
+    out.push(...row.names.map((name) => (/[`\r\n]/.test(name) ? `- <code>${html(name).replace(/_/g, '&#95;')}</code>` : `- \`${name}\``)), '', '</details>', '');
+  }
+  out.push(`## ${SUMMARY_COPY.deployments}`, '');
+  if (summary.deployments.length === 0) out.push(SUMMARY_COPY.noDeployments, '');
+  else {
+    out.push(`| ${SUMMARY_COPY.deploymentColumn} | ${SUMMARY_COPY.stateColumn} |`, '| --- | --- |');
+    out.push(...summary.deployments.map((d) => `| ${icon(d.logo, d.label, marks)}${cell(html(d.label))} | ${SUMMARY_COPY.state[d.state]} |`), '');
+  }
+  // A fenced block: renderers that have a copy button (GitHub, most chat apps and IDE previews) put one on it.
+  out.push(`## ${SUMMARY_COPY.rediscover}`, '', SUMMARY_COPY.rediscoverHint, '', '```text', SUMMARY_COPY.rediscoverPrompt(bin), '```', '');
+  return out.join('\n');
+}
+
+/** The icon files `summaryDocument` links, so the writer puts exactly those next to it. */
+export function summaryIconFiles(summary: SetupSummary, marks: Readonly<Record<string, string>>): string[] {
+  const files = [...summary.services.map((s) => summaryIconFile(s.logo, s.label, marks)), ...summary.deployments.map((d) => summaryIconFile(d.logo, d.label, marks)),
+    ...(summary.other.length > 0 ? [summaryIconFile(undefined, SUMMARY_COPY.other, marks)] : [])];
+  return [...new Set(files)].sort();
 }
