@@ -59,6 +59,12 @@ const ORIGIN = process.cwd();
 const dirs = mock((_: string) => undefined);
 
 beforeEach(() => {
+  // The Set up step's one screen (CAP-936): "Not now" when the person declines the .env encrypt, else set up.
+  spyOn(CapyCommand.prototype as any, 'resolveSetUpScreen').mockImplementation(async () => {
+    asked('setUp', undefined);
+    if (interruptAt() === 'setUp') throw new Error('User force closed the prompt');
+    return { choice: confirmEncryptAnswer() ? 'new' : 'skip', discover: true, deployments: true };
+  });
   const dir = mkdtempSync(join(tmpdir(), 'capy-setup-cancel-'));
   dirs(dir);
   execFileSync('git', ['init', '-q'], { cwd: dir });
@@ -162,10 +168,10 @@ describe('stopping at a question creates nothing', () => {
     expect(folderEntries()).toEqual([]);
   });
 
-  test('at the encrypt-your-.env question: nothing is created, and the .env is not touched', async () => {
+  test('at the Set up step, which asks to encrypt the .env: nothing is created, and the .env is not touched', async () => {
     const { createProject, createBranch } = fakeService();
     writeFileSync(join(process.cwd(), '.env'), 'API_KEY=one\n', 'utf-8');
-    interruptAt.mockReturnValue('confirmEncrypt');
+    interruptAt.mockReturnValue('setUp');
     const log = spyOn(console, 'log').mockImplementation(() => {});
 
     try {
@@ -199,7 +205,7 @@ describe('the questions come before the creation', () => {
     }
 
     expect(askedWhenCreated).toHaveBeenCalledTimes(1);
-    expect(askedWhenCreated.mock.calls[0][0]).toEqual(['orgId', 'initialBranchChoice', 'confirmEncrypt']);
+    expect(askedWhenCreated.mock.calls[0][0]).toEqual(['orgId', 'setUp', 'initialBranchChoice']);
   });
 
   test('a custom branch is the one created, and no line names a branch that is not that one', async () => {

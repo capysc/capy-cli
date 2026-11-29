@@ -144,6 +144,8 @@ describe('CapyCommand', () => {
   beforeEach(() => {
     // Mock process.exit globally to prevent child process crashes
     spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    // The Set up step's one screen (CAP-936) is answered "set up" here; its own tests are in tests/ui/setupScreen.test.ts.
+    spyOn(CapyCommand.prototype as any, 'resolveSetUpScreen').mockResolvedValue({ choice: 'new', discover: true, deployments: true });
 
     // Create mock instances
     mockProjectManager = {

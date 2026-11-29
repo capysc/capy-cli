@@ -39,6 +39,7 @@ import {
   chooseOrg,
   chooseProject,
   hasGaps,
+  NEW_PROJECT,
   newProjectGaps,
   orgChoiceProblem,
   projectChoiceProblem,
@@ -51,6 +52,7 @@ import { refusalFor, settle, type Refusal } from './projectLifecycleCommand';
 import { PROTECTED_YES, createRefusalFor, existingProjectNamed, suggestedName } from './projectCreateCommand';
 import type { ElicitationForm } from '../ui/elicitation';
 import { SHARE_NO, SHARE_YES, setupForm, type EncryptQuestion } from './setupForm';
+import { NOT_NOW_MESSAGE, choiceFitProblem, fittingChoices, offeredChoices, typedSetUp, type SetupChoice } from '../core/setupChoice';
 
 /** The result of a push of the `.env`, as `CapyCommand.pushAndEncryptLocalEnv` reports it. */
 export type PushOutcome =
@@ -187,6 +189,8 @@ interface RunContext {
   readonly askShare: boolean;
   /** `--share-setup yes`: keep.lock is committed so copies of the code share the setup. Otherwise keepless. */
   readonly share: boolean;
+  /** CAP-936: the Set up step was answered, which is the yes to encrypting the .env: its confirm is not asked again. */
+  readonly encryptConsented?: boolean;
 }
 
 /** The first branch's name and protection, as every JSON result reports it. */
@@ -419,11 +423,27 @@ function dryRunOutcome(ctx: RunContext, project: object, branch: object, pushes:
 }
 
 /** Everything is answered: validate it against the service once more, then act. */
-async function act(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, projects: readonly ProjectRef[]): Promise<AgentOutcome> {
+async function act(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, projects: readonly ProjectRef[], kind: 'new' | 'existing'): Promise<AgentOutcome> {
+  // CAP-936: "Use Capy in an existing codebase" and "Start a new project from scratch" are a new project: the project
+  // question is not asked (a typed existing --project was refused by the Set up step).
+  if (kind === 'new') return actNew(deps, setup, ctx, projects, undefined);
   const choice = chooseProject(projects, setup);
   if (choice.kind === 'unknown' || choice.kind === 'ambiguous') return problemOutcome(projectChoiceProblem(choice, ctx.org));
   if (choice.kind === 'existing') return actExisting(deps, setup, ctx, choice.project);
-  return actNew(deps, setup, ctx, projects, choice.kind === 'ask' ? choice.projects : undefined);
+  // "Import Capy into a new codebase" links an existing project, so only those are offered.
+  return needsInput(setupForm({
+    org: ctx.org,
+    projects,
+    existingOnly: true,
+    answers: setup,
+    variables: ctx.env.variables,
+    envPath: deps.options.envPath,
+    dryRun: ctx.dryRun,
+    devMode: deps.devMode,
+    askShare: ctx.askShare,
+    folder: process.cwd(),
+    inGit: ctx.inGit,
+  }));
 }
 
 /**
@@ -555,7 +575,7 @@ async function actNew(
   }
   const plan: NewProject = { name, branch: setup.branch as string, isProtected: setup.protectedAnswer === PROTECTED_YES };
   // The terminal's last question before anything is created: encrypt the .env and push it, or create nothing.
-  const askEncrypt = ctx.env.variables > 0 && setup.encryptAnswer === undefined
+  const askEncrypt = ctx.env.variables > 0 && setup.encryptAnswer === undefined && ctx.encryptConsented !== true
     ? { variables: ctx.env.variables, project: name, org: ctx.org.name, branch: plan.branch }
     : undefined;
   if (ctx.askShare || askEncrypt !== undefined) return askShare(deps, setup, ctx, {}, askEncrypt);
@@ -664,8 +684,69 @@ async function withOrg(deps: AgentSetupDeps, setup: SetupOptions, env: EnvFacts,
   }
   const projects: readonly ProjectRef[] = excludeSystemProject(listed.value.filter((p) => p.organization_id === org.id)).map((p) => ({ id: p.id, name: p.name }));
   const dryRun = deps.options.dryRun === true;
-  const outcome = await act(deps, setup, { org, auth: scoped.auth, userId, env, dryRun, ...sharing }, projects);
-  return committed(deps, outcome, sharing.share, dryRun);
+  const ctx: RunContext = { org, auth: scoped.auth, userId, env, dryRun, ...sharing };
+  const gated = setUpStep(deps, setup, ctx, projects);
+  if (gated.kind === 'stop') return gated.outcome;
+  const outcome = await act(deps, gated.setup, { ...ctx, encryptConsented: true }, projects, gated.choice === 'import' ? 'existing' : 'new');
+  return withSetUp(committed(deps, outcome, sharing.share, dryRun), gated.choice, gated.setup);
+}
+
+type SetUpGate =
+  | { readonly kind: 'stop'; readonly outcome: AgentOutcome }
+  | { readonly kind: 'go'; readonly choice: SetupChoice; readonly setup: SetupOptions };
+
+/**
+ * CAP-936, the Set up step (spec 3k §2 and §3, user flow Step 6 turn 1). No `--choice`: the form asks it alone, with
+ * only the choices that fit. A typed one that doesn't fit is refused with the choices that do. Skip creates nothing.
+ * Existing and new are a new project, and answering the step is the yes to encrypting the .env (no second confirm).
+ * Import links an existing project, so only existing projects are offered after it.
+ */
+function setUpStep(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, projects: readonly ProjectRef[]): SetUpGate {
+  const variables = ctx.env.variables;
+  if (setup.choice === undefined) {
+    const offered = offeredChoices(variables, projects.length);
+    const fixed = offered.length === 0 ? fittingChoices(variables, projects.length)[0] : undefined;
+    return {
+      kind: 'stop',
+      outcome: needsInput(setupForm({
+        org: ctx.org,
+        setUp: { offered, ...(fixed === undefined ? {} : { fixed }) },
+        answers: setup,
+        variables,
+        envPath: deps.options.envPath,
+        dryRun: ctx.dryRun,
+        devMode: deps.devMode,
+        folder: process.cwd(),
+        inGit: ctx.inGit,
+      })),
+    };
+  }
+  const choice = setup.choice as SetupChoice;
+  const misfit = choiceFitProblem(choice, variables, projects.length, setup.project, NEW_PROJECT);
+  if (misfit !== null) return { kind: 'stop', outcome: problemOutcome(misfit) };
+  if (choice === 'skip') return { kind: 'stop', outcome: notNowOutcome(ctx) };
+  // A typed --encrypt-env no still means what it means in the terminal: nothing is created.
+  if (choice !== 'import' && variables > 0 && setup.encryptAnswer === SHARE_NO) return { kind: 'stop', outcome: skippedOutcome(ctx) };
+  // Existing and new: a new project, and the step's yes is the yes to encrypting (`encryptConsented`).
+  return { kind: 'go', choice, setup };
+}
+
+/** Skip, or "Not now": nothing is created and the .env is left as it is. Signed in, with this machine's keys. */
+function notNowOutcome(ctx: RunContext): AgentOutcome {
+  return {
+    kind: 'done',
+    result: { ok: true, created: false, skipped: true, setup_choice: 'skip', message: NOT_NOW_MESSAGE, org: ctx.org, env_found: ctx.env.exists },
+  };
+}
+
+/** Every result of a run that answered the Set up step says what was chosen and what is in scope. */
+function withSetUp(outcome: AgentOutcome, choice: SetupChoice, setup: SetupOptions): AgentOutcome {
+  if (outcome.kind !== 'done') return outcome;
+  const scope = typedSetUp(setup);
+  return {
+    kind: 'done',
+    result: { ...outcome.result, setup_choice: choice, scope: { encrypt: true, discover: scope?.discover ?? true, deployments: scope?.deployments ?? true } },
+  };
 }
 
 /**

@@ -68,7 +68,7 @@ function parseRenew(value: unknown, mode: PairMode): PendingPairGrant['renew'] |
   const intentTitle = str(r.intent_title);
   const intentDescription = str(r.intent_description);
   return {
-    scope: { mode, orgId, projectId, signup: r.signup },
+    scope: { mode, orgId, projectId, signup: r.signup, ...(r.setup === true ? { setup: true } : {}) },
     ...(intentTitle !== undefined ? { intentTitle } : {}),
     ...(intentDescription !== undefined ? { intentDescription } : {}),
   };
@@ -164,6 +164,7 @@ export function savePendingPairGrant(grant: PendingPairGrant): void {
         org_id: grant.renew.scope.orgId,
         project_id: grant.renew.scope.projectId,
         signup: grant.renew.scope.signup,
+        ...(grant.renew.scope.setup === true ? { setup: true } : {}),
         ...(grant.renew.intentTitle !== undefined ? { intent_title: grant.renew.intentTitle } : {}),
         ...(grant.renew.intentDescription !== undefined ? { intent_description: grant.renew.intentDescription } : {}),
       },

@@ -763,17 +763,22 @@ program
   .option('--no-share-setup', 'Set up this folder only') // COPY-FLAG
   .option('--encrypt-env [yes|no]', 'whether a new project encrypts this folder\'s .env and pushes its secrets (asked when the .env has any); no creates nothing') // COPY-FLAG
   .option('--no-encrypt-env', 'Create nothing and leave the .env as it is') // COPY-FLAG
+  .option('--choice <existing|new|import|skip>', 'what Capy sets up here: existing (import this folder\'s .env into a new project), new (a new project, no .env), import (link this folder to an existing project) or skip (create nothing). Answering it is the yes to encrypting the .env') // COPY-FLAG
+  .option('--discover [yes|no]', 'whether setup discovers the application services this folder uses (default yes)') // COPY-FLAG
+  .option('--no-discover', 'Do not discover application services') // COPY-FLAG
+  .option('--deployments [yes|no]', 'whether setup looks for deployment targets to manage secrets deployments to (default yes)') // COPY-FLAG
+  .option('--no-deployments', 'Do not look for deployment targets') // COPY-FLAG
   .option('--json', 'accepted for symmetry: setup always answers in JSON') // COPY-FLAG
   .addHelpText('after', '\nAgents: run `capy setup --title "<what you are setting up and why>" --description "<what you will do once approved>" --json`, in your own words: when setup starts a pairing, Keep shows them to the human on the unlock request (without them it refuses with SETUP_INTENT_REQUIRED). On exit 3, show the human the elicitation and ask its questions, then run the command in its `answer`. Never answer for the human. The result with "setup": "complete" names the organization, project and branch, and ends with `discovery`: the application services found from variable names, code and dependencies (`services`), names that match no provider (`unmapped`), and the deployment targets found (`infrastructure`: Dokploy, Vercel, AWS SSM, Cloudflare) with what each needs and the next command. Names and file paths only, never values. Show it to the human as a table and run nothing in it until they choose. If you can see a service or target it missed, say so, with the file and variable name. Discovery against a provider needs a token that an owner or admin saves with `capy system set`. A run that waits on a pairing can take up to 9 minutes, so give it a tool timeout of at least 10 minutes.\n') // COPY-FLAG
   .action(async (options, command) => {
     const { setupCommand } = await import('./commands/setupCommand');
     const merged = command.optsWithGlobals();
     // `--folder` is the program's own option, so it is read from the merged options.
-    const { org, project, name, branch, protectedAnswer, shareAnswer, encryptAnswer, folder } = setupOptionsFrom({ ...options, folder: merged.folder });
+    const { org, project, name, branch, protectedAnswer, shareAnswer, encryptAnswer, folder, choice, discoverAnswer, deploymentsAnswer } = setupOptionsFrom({ ...options, folder: merged.folder });
     await setupCommand({
       code: options.code,
       intent: { title: options.title, description: options.description },
-      answers: { org, project, name, branch, protectedAnswer, shareAnswer, encryptAnswer, folder },
+      answers: { org, project, name, branch, protectedAnswer, shareAnswer, encryptAnswer, folder, choice, discoverAnswer, deploymentsAnswer },
       envPath: merged.envPath,
       dryRun: merged.dryRun === true,
     });

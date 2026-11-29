@@ -8,12 +8,13 @@
  */
 import type { ElicitationField, ElicitationForm } from '../ui/elicitation';
 import { SETUP_SHARING_QUESTION, SHARE_CHOICE, THIS_FOLDER_CHOICE, FOLDER_QUESTION, type ProjectSubfolder } from '../ui/projectSetup';
-import { folderQuestionDisplay, setupDisplay } from '../ui/elicitationDisplay';
+import { folderQuestionDisplay, setUpDisplay, setupDisplay } from '../ui/elicitationDisplay';
 import type { SetupAnswers } from '../types/index';
 import { BRANCH_DESCRIPTION, BRANCH_NAME_PATTERN_SOURCE, DEFAULT_FIRST_BRANCH, FIRST_BRANCH_QUESTION } from '../core/branchNameRule';
 import { PROJECT_NAME_PATTERN_SOURCE } from '../core/projectNameRule';
 import { NEW_PROJECT, type NewProjectGaps, type OrgRef, type ProjectRef } from '../core/initPlan';
 import { binName } from './binName';
+import { CHOICE_COPY, CHOICE_QUESTION, NO, SCOPE_COPY, SET_UP_QUESTION, YES, encryptLine, type SetupChoice } from '../core/setupChoice';
 import { PROTECTED_NO, PROTECTED_YES, protectedQuestion } from './projectCreateCommand';
 
 export interface SetupFormInput {
@@ -50,6 +51,17 @@ export interface SetupFormInput {
   readonly askEncrypt?: EncryptQuestion;
   /** True when "keep this setup to the folder, or share it through Git" is a question (a git repository, no `--share-setup`). */
   readonly askShare?: boolean;
+  /** CAP-936: when the Set up step is the question (no `--choice`). Asked alone, after the organization. */
+  readonly setUp?: SetUpQuestion;
+  /** CAP-936: `--choice import`: the project question offers only existing projects. */
+  readonly existingOnly?: boolean;
+}
+
+/** The Set up step: the choices that fit (none when one fits, then `fixed`), and the scope's defaults. */
+export interface SetUpQuestion {
+  readonly offered: readonly SetupChoice[];
+  /** The one choice that fits, when it is not asked. */
+  readonly fixed?: SetupChoice;
 }
 
 /** The folder question's choices: this folder (its full path) and every project subfolder, with what marks each. */
@@ -109,6 +121,9 @@ function rerunCommand(input: SetupFormInput): string {
     ...flagWords('--protected', answers.protectedAnswer, gaps?.isProtected === true ? '<protected>' : undefined),
     ...flagWords('--share-setup', answers.shareAnswer, input.askShare === true ? '<share>' : undefined),
     ...flagWords('--encrypt-env', answers.encryptAnswer, input.askEncrypt === undefined ? undefined : '<encrypt>'),
+    ...flagWords('--choice', answers.choice ?? input.setUp?.fixed, input.setUp !== undefined && input.setUp.offered.length > 0 ? '<choice>' : undefined),
+    ...flagWords('--discover', answers.discoverAnswer, input.setUp === undefined ? undefined : '<discover>'),
+    ...flagWords('--deployments', answers.deploymentsAnswer, input.setUp === undefined ? undefined : '<deployments>'),
     '--json',
   ].join(' ');
 }
@@ -124,19 +139,19 @@ function orgField(orgs: readonly OrgRef[]): ElicitationField {
   };
 }
 
-function projectField(projects: readonly ProjectRef[], variables: number): ElicitationField {
+function projectField(projects: readonly ProjectRef[], variables: number, existingOnly = false): ElicitationField {
   return {
     name: 'project',
     type: 'string',
-    pattern: oneOf([NEW_PROJECT, ...projects.map((p) => p.id)]),
+    pattern: oneOf([...(existingOnly ? [] : [NEW_PROJECT]), ...projects.map((p) => p.id)]),
     question: 'Which project do you want to use?', // the terminal's own wording
     description: 'The Capy project this folder links to.', // COPY-FLAG: spec 3l
     options: [
-      {
+      ...(existingOnly ? [] : [{
         value: NEW_PROJECT,
         label: 'New project', // the terminal's own wording
         description: variables > 0 ? 'Import this folder\'s .env into a new project' : 'Start a new project for this folder', // COPY-FLAG
-      },
+      }]),
       ...projects.map((p) => ({
         value: p.id,
         label: p.name,
@@ -250,13 +265,46 @@ function encryptField(q: EncryptQuestion): ElicitationField {
   };
 }
 
+/** CAP-936: the choice (3k §2), only the choices that fit, with the CLI's own labels and descriptions. */
+function choiceField(offered: readonly SetupChoice[]): ElicitationField {
+  return {
+    name: 'choice',
+    type: 'string',
+    pattern: oneOf(offered),
+    question: CHOICE_QUESTION,
+    description: 'Only the choices that fit this folder are offered.', // COPY-FLAG
+    options: offered.map((c) => ({ value: c, label: CHOICE_COPY[c].label, description: CHOICE_COPY[c].description })),
+  };
+}
+
+/** CAP-936: one scope checkbox (3k §3), on by default. */
+function scopeField(name: 'discover' | 'deployments'): ElicitationField {
+  const copy = SCOPE_COPY[name];
+  return {
+    name,
+    type: 'string',
+    pattern: `^(${YES}|${NO})$`,
+    question: `${copy.label}?`,
+    default: YES,
+    description: copy.description,
+    options: [
+      { value: YES, label: 'Yes', description: copy.label }, // COPY-FLAG
+      { value: NO, label: 'No', description: name === 'discover' ? 'Set up without discovering services' : 'Set up without looking for deployment targets' }, // COPY-FLAG
+    ],
+  };
+}
+
 function fieldsOf(input: SetupFormInput): readonly ElicitationField[] {
   const { gaps } = input;
   // The folder decides everything after it (its .env, whether it is in Git), so it is asked alone.
   if (input.folderChoices !== undefined) return [folderField(input.folderChoices)];
+  // The Set up step decides which project questions follow, so it is asked alone too.
+  if (input.setUp !== undefined) {
+    return [...(input.setUp.offered.length > 0 ? [choiceField(input.setUp.offered)] : []), scopeField('discover'), scopeField('deployments')];
+  }
   return [
     ...(input.orgChoices === undefined ? [] : [orgField(input.orgChoices)]),
-    ...(input.projects === undefined ? [] : [projectField(input.projects, input.variables)]),
+    ...(input.projects === undefined ? [] : [projectField(input.projects, input.variables, input.existingOnly === true)]),
     ...(input.branchChoices === undefined ? [] : [existingBranchField(input.branchChoices)]),
     ...(gaps?.name === true ? [nameField(input.suggestedName)] : []),
     ...(gaps?.branch === true ? [branchField(input.answers)] : []),
@@ -280,6 +328,7 @@ function sharingCell(input: SetupFormInput): { readonly sharing?: 'ask' | 'share
 }
 
 export function setupForm(input: SetupFormInput): ElicitationForm {
+  if (input.setUp !== undefined) return setUpForm(input, input.setUp);
   return {
     kind: 'form',
     question: 'How should Capy set up this folder?', // COPY-FLAG
@@ -302,11 +351,39 @@ export function setupForm(input: SetupFormInput): ElicitationForm {
       isProtected: input.answers.protectedAnswer === PROTECTED_YES,
       variables: input.variables,
       projectChoice: input.projects !== undefined,
+      linkOnly: input.existingOnly === true,
       existingProject: input.existingProject !== undefined,
       firstBranchOfExisting: input.existingProject !== undefined && input.gaps?.branch === true,
       branchDescription: BRANCH_DESCRIPTION,
       ...(input.folderChoices === undefined ? { folder: input.folder } : {}),
       ...sharingCell(input),
+    }),
+    fields: fieldsOf(input),
+    answer: { rerun: rerunCommand(input) },
+  };
+}
+
+/**
+ * CAP-936: the Set up step as the agent asks it. The encrypt line is fixed (in `display` and `details`), never a field:
+ * answering the step is the yes to it, and choosing skip creates nothing. Declining the whole step (Cancel) stops.
+ */
+function setUpForm(input: SetupFormInput, setUp: SetUpQuestion): ElicitationForm {
+  const encrypt = encryptLine(input.variables);
+  return {
+    kind: 'form',
+    question: SET_UP_QUESTION,
+    details: {
+      step: 'set_up',
+      ...(input.org === undefined ? {} : { org: { id: input.org.id, name: input.org.name } }),
+      choices: setUp.offered.length > 0 ? setUp.offered : [setUp.fixed],
+      always: { encrypt: SCOPE_COPY.encrypt.label, ...(encrypt === undefined ? {} : { encrypt_line: encrypt }) },
+      variables: input.variables,
+    },
+    display: setUpDisplay({
+      folder: input.folder ?? '.',
+      org: input.org?.name ?? '',
+      ...(encrypt === undefined ? {} : { encrypt }),
+      ...(setUp.offered.length === 0 && setUp.fixed !== undefined ? { fixedChoice: CHOICE_COPY[setUp.fixed].label } : {}),
     }),
     fields: fieldsOf(input),
     answer: { rerun: rerunCommand(input) },

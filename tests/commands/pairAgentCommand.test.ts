@@ -578,6 +578,24 @@ describe('capy pair, agent mode', () => {
       expect(mockInstallDeviceGrantSession).not.toHaveBeenCalled();
     });
 
+    // CAP-935: a setup pairing's renewed link is a setup pairing's link too.
+    test('a setup pairing renews as one: the new link keeps setup=1', async () => {
+      await startThenStub('mike@example.com', [EXPIRED], { setup: true });
+      expect(JSON.parse(pendingRaw()).device_link).toContain('&setup=1');
+      stubFetch([EXPIRED], RENEWED_BODY);
+      const ran = await run({ wait: true });
+      expect(ran.json.code).toBe(ERROR_CODES.PAIR_LINK_RENEWED);
+      expect(ran.json.elicitation.url).toMatch(/code=WXYZ-2345&setup=1$/);
+      expect(JSON.parse(pendingRaw()).renew.setup).toBe(true);
+    });
+
+    test('a pairing that is not a setup has no setup=1, and nor does its renewal', async () => {
+      await startThenStub('mike@example.com', [EXPIRED]);
+      stubFetch([EXPIRED], RENEWED_BODY);
+      const ran = await run({ wait: true });
+      expect(ran.json.elicitation.url).not.toContain('setup=');
+    });
+
     // CAP-913 (Vincent, 2026-11-26: "repeat 4 times max"): a link is renewed at most 4 times, then the agent asks.
     test('renewals 1 to 4 each give a new link and count up in the pending file', async () => {
       await startThenStub('mike@example.com', [EXPIRED]);
