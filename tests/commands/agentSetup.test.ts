@@ -1383,6 +1383,18 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     expect(calls.initializeProject).not.toHaveBeenCalled();
   });
 
+  test('CAP-941: with "Start from another project", the form\'s default branch never picks the linked project\'s branch', async () => {
+    fakeWorld({ projects: [WEB], branches: [{ name: 'development', is_protected: false }] });
+    writeFileSync(folder('.env'), 'A=1\n', 'utf-8');
+    const first = await run({ branch: 'development', choice: 'import', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });
+    expect(fieldNames(first.json)).toEqual(['project']);
+    expect(first.json!.elicitation.answer.rerun).not.toContain('--branch development');
+    // A conversation re-applies every answer, the form's name included: once the project is answered, the branch the
+    // human then gives stands, so the branch question is not asked again.
+    const linked = await run({ name: 'demo', project: 'web', branch: 'development', choice: 'import', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });
+    expect(linked.json?.code).not.toBe('INIT_INPUT_REQUIRED');
+  });
+
   test('skip: nothing is created, the .env is left as it is, and the result says so', async () => {
     const calls = fakeWorld({ projects: [WEB] });
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');

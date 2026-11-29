@@ -780,9 +780,13 @@ function setUpStep(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, p
   const misfit = choiceFitProblem(choice, variables, projects.length, setup.project, NEW_PROJECT);
   if (misfit !== null) return { kind: 'stop', outcome: problemOutcome(misfit) };
   if (choice === 'skip') return { kind: 'stop', outcome: notNowOutcome(ctx) };
-  // CAP-941: a name typed with "Start from another project" came from the one form, where it belongs to the new-project
-  // choices; so do its branch's placeholder answer. Both are dropped, and the project and its branch are asked next.
-  if (choice === 'import' && setup.name !== undefined) return { kind: 'go', choice, setup: { ...setup, name: undefined, branch: undefined } };
+  // CAP-941: the one form's name and first branch belong to the new-project choices. With "Start from another project"
+  // the name is never used, and a branch is only one of the linked project's own once that project is answered: until
+  // then a typed branch (the form's default) is dropped, so the project's branch is always asked, never picked for the
+  // human. Once the project is answered the branch answer stands, so a conversation re-applying its answers moves on.
+  if (choice === 'import' && (setup.name !== undefined || (setup.project === undefined && setup.branch !== undefined))) {
+    return { kind: 'go', choice, setup: { ...setup, name: undefined, ...(setup.project === undefined ? { branch: undefined } : {}) } };
+  }
   // A typed --encrypt-env no still means what it means in the terminal: nothing is created.
   if (choice !== 'import' && variables > 0 && setup.encryptAnswer === SHARE_NO) return { kind: 'stop', outcome: skippedOutcome(ctx) };
   // Existing and new: a new project, and the step's yes is the yes to encrypting (`encryptConsented`).
