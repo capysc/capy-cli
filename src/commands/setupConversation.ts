@@ -93,6 +93,7 @@ export function conversationQuestion(r: Refusal): ElicitationForm | null {
 }
 
 const refusal = (r: Refusal): ConversationOutcome => ({ kind: 'refusal', refusal: r });
+const shellQuote = (value: string): string => (/^[\w./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
 const waitCommand = (bin: string, id: string): string => `${bin} setup --wait --flow ${id} --json`;
 
 /** The answers the conversation holds, as flags, with this run's typed ones winning. */
@@ -160,7 +161,7 @@ function pick(deps: ConversationSetupDeps, userId: string, flow: string | undefi
     if (state === null) return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `No open conversation ${flow} on this machine. Run \`${bin} setup --json\` to start again.`, exitCode: 1, extra: { next_command: `${bin} setup --json` } }; // COPY-FLAG
     // Setup runs in the folder it was opened in, never in another one the wait happens to run from.
     if (state.folder !== deps.folder) {
-      return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `This conversation sets up another folder. Run the wait from ${state.folder}.`, exitCode: 1, extra: { flow_id: flow, folder: state.folder, next_command: waitCommand(bin, flow) } }; // COPY-FLAG
+      return { code: ERROR_CODES.CONVERSATION_NOT_FOUND, message: `This conversation sets up another folder. Run the wait from ${state.folder}.`, exitCode: 1, extra: { flow_id: flow, folder: state.folder, next_command: `cd ${shellQuote(state.folder)} && ${waitCommand(bin, flow)}` } }; // COPY-FLAG
     }
     return state;
   }

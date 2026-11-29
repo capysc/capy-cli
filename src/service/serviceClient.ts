@@ -409,11 +409,6 @@ export function rateInfoOf(res: Response, now: number = Date.now()): RateInfo | 
   return remaining === undefined || resetSeconds === undefined ? undefined : { remaining, resetAt: now + resetSeconds * 1000 };
 }
 
-/**
- * The response body, read within `timeoutMs`. The request's own timer covers the
- * connection and the headers; this covers a server that answers and then stalls
- * mid-body, which would otherwise wait forever.
- */
 /** A conversation read holds a few padded records: anything past this is not an answer the CLI will use. */
 const CONVERSATION_MAX_RESPONSE_BYTES = 1024 * 1024;
 
@@ -441,6 +436,11 @@ async function readJsonCapped(res: Response, timeoutMs: number, maxBytes: number
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
 
+/**
+ * The response body, read within `timeoutMs`. The request's own timer covers the
+ * connection and the headers; this covers a server that answers and then stalls
+ * mid-body, which would otherwise wait forever.
+ */
 function readJsonWithin(res: Response, timeoutMs: number): Promise<unknown> {
   return new Promise<unknown>((resolve, reject) => {
     const timer = setTimeout(

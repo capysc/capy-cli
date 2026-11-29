@@ -158,9 +158,10 @@ export function fileRecoveryStore(
         const path = join(dir, name);
         const age = (() => { try { return at - statSync(path).mtimeMs; } catch { return 0; } })();
         // Leftovers of a killed save, and files no run has touched since their conversation must have ended (MUST 10).
-        if ((name.endsWith('.tmp') && age > LOCK_STALE_MS) || (name.endsWith('.json') && age > STALE_MS)) { rmSync(path, { force: true }); continue; }
+        if (((name.endsWith('.tmp') || name.endsWith('.lock') || name.endsWith('.break')) && age > STALE_MS) || (name.endsWith('.json') && age > STALE_MS)) { rmSync(path, { force: true }); continue; }
         if (!name.endsWith('.json') || !UUID.test(name.slice(0, -5))) continue;
-        const state = open(readFileSync(path, 'utf8'), userId, name.slice(0, -5));
+        const raw = (() => { try { return readFileSync(path, 'utf8'); } catch { return null; } })();
+        const state = raw === null ? null : open(raw, userId, name.slice(0, -5));
         if (state === null) continue;
         if (stateExpired(state, at)) { rmSync(path, { force: true }); continue; }
         live.push(state);
@@ -175,16 +176,40 @@ export function fileRecoveryStore(
       const dir = directory(userId);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const path = join(dir, `${id}.lock`);
+      // The lock names its holder (pid and a random token): a lock whose process is gone is taken over at once, so a
+      // wait the agent's tool killed never shuts out the next one.
+      const token = `${process.pid}:${randomBytes(8).toString('hex')}`;
       const take = (): boolean => {
-        try { closeSync(openSync(path, 'wx', 0o600)); return true; } catch { return false; }
+        try {
+          const fd = openSync(path, 'wx', 0o600);
+          try { writeFileSync(fd, token); } finally { closeSync(fd); }
+          return true;
+        } catch { return false; }
+      };
+      const holderGone = (): boolean => {
+        let held: string;
+        try { held = readFileSync(path, 'utf8'); } catch { return true; }
+        const pid = Number(held.split(':')[0]);
+        const age = (() => { try { return now() - statSync(path).mtimeMs; } catch { return 0; } })();
+        if (age > LOCK_STALE_MS) return true;
+        // No pid yet: another run is between creating the file and writing to it.
+        if (!Number.isSafeInteger(pid) || pid <= 0) return age > 5_000;
+        if (pid === process.pid) return false;
+        try { process.kill(pid, 0); return false; } catch (error) { return (error as { code?: string }).code === 'ESRCH'; }
       };
       if (!take()) {
-        const age = (() => { try { return now() - statSync(path).mtimeMs; } catch { return 0; } })();
-        if (age <= LOCK_STALE_MS) return null;
-        rmSync(path, { force: true });
-        if (!take()) return null;
+        if (!holderGone()) return null;
+        // Break it only if it is still the lock we judged, so two runs breaking it at once can't both get in.
+        const judged = (() => { try { return readFileSync(path, 'utf8'); } catch { return null; } })();
+        const breaker = `${path}.${token}.break`;
+        try { renameSync(path, breaker); } catch { return null; }
+        const moved = (() => { try { return readFileSync(breaker, 'utf8'); } catch { return null; } })();
+        rmSync(breaker, { force: true });
+        if (moved !== judged || !take()) return null;
       }
-      return () => { rmSync(path, { force: true }); };
+      return () => {
+        try { if (readFileSync(path, 'utf8') === token) rmSync(path, { force: true }); } catch { /* already gone */ }
+      };
     },
   };
 }

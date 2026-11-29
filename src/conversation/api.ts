@@ -97,6 +97,8 @@ export function conversationApi(call: Call): ConversationApi {
     },
     read: async (id, after, waitMs) => {
       const data = await ok('GET', `/${id}/records?after=${after}&wait_ms=${Math.max(0, Math.min(25_000, Math.floor(waitMs)))}`, undefined, undefined, waitMs + 15_000);
+      // A body that is cut off, too large or not the read's shape is a failed read, never an ended conversation.
+      if (typeof data.state !== 'string' || !['active', 'done', 'cancelled', 'expired'].includes(data.state)) throw new ConversationApiError('CONVERSATION_READ_FAILED', 502);
       // Each record is checked before use; these only bound what the CLI holds (a few records, each one padded body).
       const records = (Array.isArray(data.records) ? data.records : []).slice(0, MAX_RECORDS_PER_READ).filter(isStoredRecord);
       return { state: String(data.state), pagePub: string(data.page_pub), records };

@@ -3,7 +3,7 @@
  * way capy's service does, and a page built from the same wire module Keep mirrors.
  */
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, readdirSync, statSync } from 'fs';
+import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { randomBytes, randomUUID } from 'crypto';
@@ -434,6 +434,16 @@ describe('the recovery file', () => {
     const release = files.lock(USER, id)!;
     expect(files.lock(USER, id)).toBeNull();
     release();
-    expect(files.lock(USER, id)).not.toBeNull();
+    const again = files.lock(USER, id)!;
+    expect(again).not.toBeNull();
+    again();
+    // A wait the agent's tool killed leaves its lock behind: a lock whose process is gone is taken over at once.
+    writeFileSync(join(home, 'conversations', USER, `${id}.lock`), '999999999:dead');
+    const after = files.lock(USER, id);
+    expect(after).not.toBeNull();
+    // Releasing a lock someone else now holds leaves it alone.
+    writeFileSync(join(home, 'conversations', USER, `${id}.lock`), `${process.pid}:other`);
+    after!();
+    expect(readFileSync(join(home, 'conversations', USER, `${id}.lock`), 'utf8')).toBe(`${process.pid}:other`);
   });
 });
