@@ -24,7 +24,7 @@ import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
 import { binName } from './binName';
 import { shellWord } from './setupForm';
-import { withSetupGuidance } from './setupGuidance';
+import { withFormAsk, withSetupGuidance } from './setupGuidance';
 import type { PairAgentOutcome } from './pairAgentCommand';
 import { refusalFor } from './projectLifecycleCommand';
 import { refuse, settle, type Refusal } from './refusal';
@@ -450,7 +450,7 @@ async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps
   // Keep could not be used this time: the next run tries Keep again (run 19).
   const keep = opened.kind === 'refusal' && (!opened.refusal.code.startsWith('CONVERSATION_') || opened.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT);
   return opened.kind === 'refusal' && keep
-    ? { kind: 'refusal', refusal: withConversationFlag(opened.refusal, binName(options.devMode === true), options.intent) } : opened;
+    ? { kind: 'refusal', refusal: withFormAsk(withConversationFlag(opened.refusal, binName(options.devMode === true), options.intent)) } : opened;
 }
 
 /** Every `capy setup` command a refusal hands back, with `--conversation` kept. */
