@@ -177,7 +177,7 @@ const ALL_ANSWERS = { name: 'demo', branch: 'development', protectedAnswer: 'no'
 const fieldNames = (json: Record<string, any> | undefined): string[] => (json?.elicitation.fields as Array<{ name: string }>).map((f) => f.name);
 
 describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or written', () => {
-  test('one organization with projects, "Import Capy into a new codebase": asks which existing project only; not the organization or protection', async () => {
+  test('one organization with projects, "Start from another project": asks which existing project only; not the organization or protection', async () => {
     const calls = fakeWorld({ projects: [{ id: 'proj-web', name: 'web', organization_id: ORG.id }] });
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\nDB_URL=other\n`, 'utf-8');
 
@@ -507,7 +507,7 @@ describe('an existing project', () => {
   /** What the form tells the human about the folder's variables, which the human approves before choosing a project. */
   const variablesRowOf = (display: string): string => display.split('\n').find((line) => line.includes('Variables')) ?? '';
 
-  test('"Import Capy into a new codebase": the summary states what linking does, and choosing an existing project does what it says (secrets: replaced, copy kept, nothing pushed)', async () => {
+  test('"Start from another project": the summary states what linking does, and choosing an existing project does what it says (secrets: replaced, copy kept, nothing pushed)', async () => {
     const calls = fakeWorld({ projects: [WEB], branches: [{ name: 'development', is_protected: false }] });
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\nDB_URL=other\n`, 'utf-8');
 
@@ -1319,8 +1319,8 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     expect(form.question).toBe('What would you like Capy to set up?');
     expect(fieldNames(out.json)).toEqual(['choice', 'discover', 'deployments']);
     expect(form.fields[0].options.map((o: { value: string; label: string }) => [o.value, o.label])).toEqual([
-      ['existing', 'Use Capy in an existing codebase'],
-      ['import', 'Import Capy into a new codebase'],
+      ['existing', 'Create a new Capy project from the existing .env file'],
+      ['import', 'Start from another project'],
       ['skip', 'Skip project setup for now'],
     ]);
     expect(form.fields[1]).toMatchObject({ question: 'Discover application services?', default: 'yes' });
@@ -1337,7 +1337,7 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     fakeWorld();
     const out = await run({ choice: undefined });
     expect(fieldNames(out.json)).toEqual(['discover', 'deployments']);
-    expect(out.json!.elicitation.display).toContain('Start a new project from scratch');
+    expect(out.json!.elicitation.display).toContain('Create a new Capy project');
     expect(out.json!.elicitation.display).not.toContain('Encrypt these');
     expect(out.json!.elicitation.answer.rerun).toContain('--choice new --discover <discover> --deployments <deployments>');
   });
