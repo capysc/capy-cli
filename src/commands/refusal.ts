@@ -16,7 +16,10 @@ export interface Refusal {
 /** The refusal on the right stream: JSON on stdout under `--json`, prose on stderr otherwise. Never returns. */
 export function refuse(json: boolean, r: Refusal): never {
   if (json) {
-    console.log(JSON.stringify({ ok: false, code: r.code, error: r.message, ...(r.extra ?? {}) }, null, 2));
+    // One line, no indentation (CAP-959): an agent's shell tool cuts the middle out of a long output (a common one at
+    // about 10,000 characters), and a setup form printed with indentation passed that, so the agent ran setup again
+    // just to read the part it lost.
+    console.log(JSON.stringify({ ok: false, code: r.code, error: r.message, ...(r.extra ?? {}) }));
   } else {
     console.error(r.message);
     (r.lines ?? []).forEach((l) => console.error(l));

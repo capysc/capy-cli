@@ -463,5 +463,6 @@ export async function setupCommand(options: SetupCommandOptions, deps: SetupDeps
   const settled = await settle(() => chatSetup(options, deps));
   const outcome: Outcome = settled.ok ? settled.value : refusal(refusalFor(settled.error));
   if (outcome.kind === 'refusal') return refuse(true, outcome.refusal);
-  console.log(JSON.stringify(outcome.result, null, 2));
+  // One line, as the refusal prints it (CAP-959): a long result must not be cut in an agent's shell tool.
+  console.log(JSON.stringify(outcome.result));
 }
