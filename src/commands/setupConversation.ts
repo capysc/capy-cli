@@ -567,15 +567,28 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
   }
 }
 
-/** The setup finished: every goal gets its outcome, the summary goes to Keep, and the conversation ends. */
-async function finished(run: ConversationRun, result: Readonly<Record<string, unknown>>, echo: Readonly<Record<string, unknown>>): Promise<ConversationOutcome> {
-  const summary = {
+/** What one sealed record can hold of the end body, in UTF-8 bytes: 64K of base64url is about 48K of padded plaintext. */
+export const END_BODY_BUDGET = 44_000;
+
+/**
+ * The end record's summary: names and ids only. CAP-968: it carries `setup_summary`, the same summary the agent gets
+ * (Detected services, Other, Deployments), which Keep draws with its kit. When the whole end body would not fit one
+ * sealed record, `setup_summary` is left out and Keep shows project and branch only.
+ */
+export function endSummary(result: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const base = {
     org: result.org ?? null, project: result.project ?? null, branch: result.branch ?? null, setup: result.setup ?? null,
     ...(result.discovery ? { discovery: result.discovery } : {}),
-    // CAP-952: the same summary the agent gets (Detected services, Other, Deployments), which Keep draws with its kit.
-    // A summary too big for one sealed record (64K) is left out; Keep then shows project and branch only.
-    ...(result.summary && JSON.stringify(result.summary).length <= 40_000 ? { setup_summary: result.summary } : {}),
   };
+  if (!result.summary) return base;
+  const full = { ...base, setup_summary: result.summary };
+  const bytes = Buffer.byteLength(JSON.stringify({ v: 1, outcome: 'succeeded', summary: full }), 'utf8');
+  return bytes <= END_BODY_BUDGET ? full : base;
+}
+
+/** The setup finished: every goal gets its outcome, the summary goes to Keep, and the conversation ends. */
+async function finished(run: ConversationRun, result: Readonly<Record<string, unknown>>, echo: Readonly<Record<string, unknown>>): Promise<ConversationOutcome> {
+  const summary = endSummary(result);
   const answered = (id: string): boolean => (GOALS.find((g) => g.id === id)?.fields ?? []).some((field) => Object.hasOwn(run.state.answers, field));
   const goals = run.state.goals.map((goal): Goal => {
     if (goal.id === 'apply' || goal.id === 'summary') return { ...goal, status: 'succeeded' };

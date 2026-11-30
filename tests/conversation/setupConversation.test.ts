@@ -11,8 +11,9 @@ import * as w from '../../src/crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type StoredRecord } from '../../src/conversation/api';
 import { encodeBody } from '../../src/conversation/protocol';
 import { fileRecoveryStore, memoryRecoveryStore, type ConversationState } from '../../src/conversation/recovery';
-import { asTurnElicitation, keepFolderAndDisplay, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
+import { asTurnElicitation, endSummary, keepFolderAndDisplay, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
 import type { FolderAnswers, SetupOutcome } from '../../src/commands/setupCommand';
+import { setupSummary } from '../../src/core/summary';
 import type { Refusal } from '../../src/commands/refusal';
 
 const USER = 'user_conv_test';
@@ -756,5 +757,25 @@ describe('CAP-957: the folder goes to Keep as the turn folder, not a "Running in
   test('no display, or none with the row, is unchanged', () => {
     expect(keepFolderAndDisplay(undefined)).toEqual({});
     expect(keepFolderAndDisplay('| a | b |\n| --- | --- |\n| Org | Doan |')).toEqual({ display: '| a | b |\n| --- | --- |\n| Org | Doan |' });
+  });
+});
+
+describe('the end record summary (CAP-968)', () => {
+  const discovery = { services: [], infrastructure: [], unmapped: [] } as never;
+  const built = (count: number) => setupSummary({ project: 'billing', org: 'Acme', branch: 'development', discovery,
+    names: Array.from({ length: count }, (_, i) => `SOME_FAIRLY_LONG_VARIABLE_NAME_${i}`) });
+  const sealedChars = (summary: Readonly<Record<string, unknown>>) => Math.ceil((12 + encodeBody({ v: 1, outcome: 'succeeded', summary }).length + 16) / 3) * 4;
+
+  test('carries the summary the agent gets, built by the one builder', () => {
+    const summary = built(3);
+    expect(endSummary({ project: { name: 'billing' }, summary }).setup_summary).toEqual(summary);
+  });
+
+  test('leaves the summary out when the whole end body would not fit one sealed record, and always fits', () => {
+    for (const count of [10, 500, 900, 1_000, 1_100, 1_200, 2_000, 5_000]) {
+      const result = { project: { name: 'billing' }, discovery: { blob: 'x'.repeat(6_000) }, summary: built(count) };
+      expect(sealedChars(endSummary(result))).toBeLessThanOrEqual(64 * 1024);
+    }
+    expect(endSummary({ project: { name: 'billing' }, summary: built(5_000) }).setup_summary).toBeUndefined();
   });
 });
