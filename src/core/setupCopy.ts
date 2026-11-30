@@ -172,9 +172,4 @@ export const SETUP_COPY = {
   },
   yes: 'Yes',
   no: 'No',
-  // CAP-958: the short label a question tool shows above each question (at most 12 characters), by field name.
-  questionHeader: {
-    folder: 'Folder', org: 'Org', choice: 'Set up', discover: 'Discover', deployments: 'Deploy', name: 'Name',
-    branch: 'Branch', share: 'Sharing', project: 'Project', code: 'Code', encrypt: 'Encrypt', protected: 'Access',
-  } as Readonly<Record<string, string>>,
 } as const;
