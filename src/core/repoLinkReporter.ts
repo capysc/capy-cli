@@ -31,7 +31,7 @@ import { join } from 'path';
 import { ERROR_CODES } from '../types/index';
 import { getGlobalCapyDir } from '../config/globalConfig';
 import { tracksKeepLock } from '../git/keepTracking';
-import { originRemoteUrl, repoRelPath } from '../deploy/git';
+import { committedKeepLock, originRemoteUrl, repoRelPath } from '../deploy/git';
 import { RepoRef, RemoteRef, parseRemote, parseRepoId, repoIdArgs } from '../deploy/githubApi';
 import { resolveGh } from '../utils/gh';
 import { isReservedProjectName } from '../system/reservedProjectName';
@@ -59,6 +59,7 @@ export interface RepoLinkDeps {
   readonly originUrl: (cwd: string) => string | null;
   /** `git rev-parse --show-prefix` of `cwd`: `''` at the repo root, else `dir/sub/`. */
   readonly showPrefix: (cwd: string) => string;
+  readonly committedKeepLock?: (cwd: string, projectId: string) => string | undefined;
   /** GitHub's numeric id, or `undefined` (no gh, not logged in, slow). Never rejects. */
   readonly githubRepoId: (repo: RepoRef) => Promise<number | undefined>;
   /** When this key was last reported, in ms since the epoch. */
@@ -151,7 +152,7 @@ export function buildReport(
 /** Stable key for a (project, repo, folder) triple; the repo part is case-insensitive like the service's uniqueness. */
 export function throttleKey(projectId: string, report: ProjectRepoReport): string {
   const id = `${projectId}\u0000${report.host}/${report.owner.toLowerCase()}/${report.name.toLowerCase()}\u0000${report.path}`;
-  return createHash('sha256').update(id).digest('hex').slice(0, 32);
+  return createHash('sha256').update(report.keep_lock_commit ? id + '\u0000committed' : id).digest('hex').slice(0, 32);
 }
 
 export function isThrottled(lastReportedMs: number | undefined, nowMs: number): boolean {
@@ -197,12 +198,15 @@ async function reportOnce(input: RepoLinkInput, deps: RepoLinkDeps): Promise<Rep
   const base = buildReport(deps.originUrl(input.cwd), folder);
   if (base === null) return SKIPPED;
 
-  const key = throttleKey(input.projectId, base);
+  const commit = deps.committedKeepLock?.(input.cwd, input.projectId);
+  const link = commit === undefined ? base : { ...base, keep_lock_commit: commit };
+  // A freshly committed lock must be reported even after an unverified report today.
+  const key = throttleKey(input.projectId, link);
   if (isThrottled(deps.readStamp(key), deps.nowMs())) return { status: 'throttled', warnings: [] };
 
   const ref = githubRepoRef(base);
   const repoId = ref === undefined ? undefined : await deps.githubRepoId(ref);
-  const report: ProjectRepoReport = repoId === undefined ? base : { ...base, github_repo_id: repoId };
+  const report: ProjectRepoReport = repoId === undefined ? link : { ...link, github_repo_id: repoId };
 
   const response = await input.client.putProjectRepo(input.orgId, input.projectId, report, REQUEST_TIMEOUT_MS);
   deps.writeStamp(key, deps.nowMs());
@@ -332,6 +336,7 @@ export const realDeps: RepoLinkDeps = {
   isGitRepo: tracksKeepLock,
   originUrl: originRemoteUrl,
   showPrefix: (cwd) => repoRelPath(cwd, ''),
+  committedKeepLock,
   githubRepoId: ghRepoId,
   readStamp: readStampFile,
   writeStamp: writeStampFile,
