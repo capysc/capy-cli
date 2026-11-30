@@ -14,7 +14,7 @@ import { isProjectDeletedError } from '../errors/projectDeleted';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
-type RemoteFailure = 'access_denied' | 'network_error' | 'no_data';
+type RemoteFailure = 'access_denied' | 'network_error' | 'not_signed_in' | 'no_data';
 
 /** Why the remote column is missing: the sentence a person reads, and the verdict the report branches on. */
 interface RemoteSkip {
@@ -36,11 +36,16 @@ interface RemoteSkip {
  * itself had just assigned four lines earlier. That case is now set where it
  * is known and never re-read.
  */
-function classifyRemoteFailure(err: unknown): RemoteFailure {
-  if (err instanceof CapyError && err.code === ERROR_CODES.PERMISSION_DENIED) {
-    return 'access_denied';
-  }
+export function classifyRemoteFailure(err: unknown): RemoteFailure {
+  if (!(err instanceof CapyError)) return 'network_error';
+  if (err.code === ERROR_CODES.PERMISSION_DENIED) return 'access_denied';
+  if (err.code === ERROR_CODES.AUTH_FAILED) return authFailureKind(err.details?.reason);
   return 'network_error';
+}
+
+/** A sign-in that failed for a reason the network or the service explains is a network failure; any other reason (or none) means there is no usable sign-in. */
+function authFailureKind(reason: unknown): RemoteFailure {
+  return reason === 'network' || reason === 'server_error' ? 'network_error' : 'not_signed_in';
 }
 
 /**
@@ -113,7 +118,9 @@ export class StatusCommand {
       // The message becomes the skip reason, which the report shows.
       // "auth failed" told the reader nothing about whether to sign in again or
       // check the network.
-      if (!authResult.success) throw new Error(silentAuthFailureMessage(authResult));
+      if (!authResult.success) {
+        throw new CapyError(silentAuthFailureMessage(authResult), ERROR_CODES.AUTH_FAILED, { reason: authResult.error_code });
+      }
 
       const keyOps = {
         coDecrypt: (oid: string, ct: string) => this.serviceClient.coDecrypt(oid, ct).then(r => r.plaintext),
@@ -349,6 +356,7 @@ export class StatusCommand {
 
     const failureLabel = remoteFailure === 'access_denied' ? '(access denied)'
       : remoteFailure === 'network_error' ? '(network error)'
+      : remoteFailure === 'not_signed_in' ? '(not signed in)' // COPY-FLAG
       : remoteFailure === 'no_data' ? '(no data)' : undefined;
 
     for (const diff of diffs) {

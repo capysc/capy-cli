@@ -2,7 +2,8 @@ import { AuthService } from '../auth/authService';
 import { ProjectManager } from '../core/projectManager';
 import { ServiceClient } from '../service/serviceClient';
 import { isProjectDeletedError } from '../errors/projectDeleted';
-import type { AuthResult } from '../types/index';
+import { ERROR_CODES, type AuthResult } from '../types/index';
+import { isInteractive } from '../ui/interactive';
 
 const DIM = '\x1b[90m';
 const RESET = '\x1b[0m';
@@ -34,13 +35,33 @@ export async function projectStateFor(client: ProjectStateClient, projectId: str
   }
 }
 
-/** Silent sign-in for the folder's org, then any org; only a folder with a keep.lock may fall back to a browser sign-in. */
-async function authenticateForInfo(authService: AuthService, organizationId: string | undefined, hasKeep: boolean): Promise<AuthResult> {
+/**
+ * Silent sign-in for the folder's org, then any org. Only a folder with a keep.lock, on a machine with a
+ * terminal, may fall back to a browser sign-in: without a terminal nobody can finish it, so the silent
+ * failure is returned as it is.
+ */
+export async function authenticateForInfo(
+  authService: Pick<AuthService, 'authenticate' | 'authenticateSilent'>,
+  organizationId: string | undefined,
+  hasKeep: boolean,
+  hasTerminal: boolean,
+): Promise<AuthResult> {
   const scoped = await authService.authenticateSilent(organizationId);
   if (scoped.success) return scoped;
   const any = await authService.authenticateSilent();
-  if (any.success || !hasKeep) return any;
+  if (any.success || !hasKeep || !hasTerminal) return any;
   return authService.authenticate(organizationId!);
+}
+
+/** The coded refusal that info prints with --json, on stdout, when nobody is signed in and nobody can be asked to sign in. */
+export function notSignedInRefusal(failed: AuthResult, bin: string): Record<string, unknown> {
+  return {
+    ok: false,
+    code: ERROR_CODES.AUTH_FAILED,
+    error: 'Not signed in.', // COPY-FLAG
+    reason: failed.error_code ?? 'no_session',
+    next_command: `${bin} pair`,
+  };
 }
 
 /** The user's role in the org, best effort: `{ slug: null, label: '—' }` when it cannot be read. */
@@ -80,9 +101,15 @@ export class InfoCommand {
     // belong to, etc. Fall through to a session-only view when there's no
     // keep.lock instead of forcing the user to init a project first.
     const authService = new AuthService(this.apiUrl, this.devMode, projectState.userId);
-    const authResult = await authenticateForInfo(authService, projectState.organizationId, hasKeep);
+    const hasTerminal = isInteractive();
+    const authResult = await authenticateForInfo(authService, projectState.organizationId, hasKeep, hasTerminal);
     if (!authResult.success) {
-      console.error(`Not signed in. Run ${B('capy')} to authenticate.`);
+      // No terminal to sign in on (container, CI, agent): answer in the shape a caller can parse.
+      if (opts.json && hasKeep && !hasTerminal) {
+        console.log(JSON.stringify(notSignedInRefusal(authResult, this.devMode ? 'capy-dev' : 'capy'), null, 2));
+      } else {
+        console.error(`Not signed in. Run ${B('capy')} to authenticate.`);
+      }
       process.exit(1);
     }
 
