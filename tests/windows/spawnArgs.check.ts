@@ -142,7 +142,7 @@ const checksFor = (label: string, go: Runner): ReadonlyArray<{ readonly name: st
     argsCheck('node_modules/.bin shim by relative path', '.\\node_modules\\.bin\\echo-shim', [], join(root, 'proj'), []),
     argsCheck('node_modules/.bin shim by relative path with forward slashes', './node_modules/.bin/echo-shim', [], join(root, 'proj'), []),
     {
-      name: `${label}: the reported example, php -r "echo 'hello world';" shaped argv`,
+      name: `${label}: php -r "echo 'hello world';" shaped argv`,
       problem: (): string | undefined => {
         const want = ['-r', "echo 'hello world';"];
         const r = go('node', ['-e', 'console.log(JSON.stringify(process.argv.slice(1)))', '--', ...want], root, []);
@@ -150,7 +150,7 @@ const checksFor = (label: string, go: Runner): ReadonlyArray<{ readonly name: st
       },
     },
     {
-      name: `${label}: join('|') of the arguments, as in the report`,
+      name: `${label}: join('|') of the arguments`,
       problem: (): string | undefined => {
         const r = go('node', ['-e', "console.log(process.argv.slice(1).join('|'))", 'hello world', 'a&b', '100%', 'say "hi"'], root, []);
         return r.stdout.trim() === 'hello world|a&b|100%|say "hi"' ? undefined : `got ${r.stdout.trim()} ${r.stderr.trim()}`;
