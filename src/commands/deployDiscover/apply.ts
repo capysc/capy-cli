@@ -19,7 +19,7 @@
 import { ERROR_CODES } from '../../types/index';
 import type { TargetConfig } from '../../deploy/adapter';
 import type { GithubApi, RepoRef } from '../../deploy/githubApi';
-import { codeForApiFailure, openFilesPullRequest, resolveDefaultBase } from '../keepLockPr';
+import { codeForApiFailure, openFilesPullRequest, resolveDefaultBase, stackedBase } from '../keepLockPr';
 import { ExistingTarget, ParsedDeployJson, ServiceFacts, byText, configuredTarget, parseDeployJson, uniqueSorted } from './facts';
 import type { KindOverrides } from './kind';
 import { TargetToWrite, uniqueName } from './evaluate';
@@ -163,8 +163,10 @@ async function applyRepo(repo: RepoRef, targets: readonly TargetToWrite[], deps:
   const fail = (code: string): RepoOutcome => ({ kind: 'failed', failure: { repo: label, code } });
   const { github } = deps;
   if (github === undefined) return fail(ERROR_CODES.KEEP_PR_GH_UNAVAILABLE);
-  const base = await resolveDefaultBase(github, repo);
-  if (!base.ok) return fail(base.code);
+  const defaultBase = await resolveDefaultBase(github, repo);
+  if (!defaultBase.ok) return fail(defaultBase.code);
+  // CAP-955: read and write on top of any open Capy pull request, so the two never conflict.
+  const base = { base: await stackedBase(github, repo, defaultBase.base) };
 
   const paths = uniqueSorted(targets.map((t) => t.file));
   const planned = await Promise.all(
@@ -184,6 +186,7 @@ async function applyRepo(repo: RepoRef, targets: readonly TargetToWrite[], deps:
     {
       repo,
       base: base.base,
+      stack: false,
       files: changed.map((f) => ({ path: f.path, content: f.content })),
       ...words,
     },

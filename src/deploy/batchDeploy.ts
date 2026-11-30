@@ -48,7 +48,7 @@ import { seenResolutions, targetResolutions, type ConflictScope, type Resolution
 import { callWithBackoff, retryOnRateLimit } from '../service/capyCalls';
 import { PACING_RESERVE, PoolItem, RateInfo, runPool } from '../utils/pool';
 import type { Sleep } from '../utils/backoff';
-import { KeepLockFileSpec, codeForApiFailure, newPrBranchName, openKeepLockPullRequest, readKeepLockBases } from '../commands/keepLockPr';
+import { KeepLockFileSpec, codeForApiFailure, newPrBranchName, openKeepLockPullRequest, readKeepLockBases, stackedBase } from '../commands/keepLockPr';
 import { GITHUB_HOST, KeyResolver, RepoTarget, keepLockPathOf, realGithub, repoKey, repoLabel, resolveBases } from '../commands/secretsSet';
 import { createRunKeyResolver } from '../crypto/keyResolver';
 import { followGitLinks, placeOnBase } from '../commands/repoLinksFollowGit';
@@ -297,7 +297,16 @@ export async function planBatchDeploy(
     ),
   );
   const allTargets = perLocation.flatMap((p) => p.targets);
-  const targets = allTargets.filter((t, i) => allTargets.findIndex((o) => targetKeyOf(o) === targetKeyOf(t)) === i);
+  const unstacked = allTargets.filter((t, i) => allTargets.findIndex((o) => targetKeyOf(o) === targetKeyOf(t)) === i);
+  // CAP-955: each target's PR opens on the stack top over its base, and is judged against that same branch. Read only
+  // (no restack: planning is also the dry run); one lookup per repo and base.
+  const stacked = new Map<string, Promise<string>>();
+  const stackOf = (t: BatchTarget): Promise<string> => {
+    const key = `${t.repo.owner}/${t.repo.name}\u0000${t.base}`;
+    if (!stacked.has(key)) stacked.set(key, github === undefined ? Promise.resolve(t.base) : stackedBase(github, t.repo, t.base, { restack: false }));
+    return stacked.get(key)!;
+  };
+  const targets = await Promise.all(unstacked.map(async (t) => ({ ...t, base: await stackOf(t) })));
   const failures = used
     .flatMap((l) => {
       const read = readByKey[`${repoKey(l)}\u0000${l.path}`];
@@ -777,6 +786,8 @@ export async function openTargetPr(env: BatchEnv, pushed: Pushed): Promise<PrOut
       repo: pushed.item.repo,
       files: [specFor(pushed)],
       base: pushed.item.base,
+      // The plan put `base` on the stack top already, and the push was judged against it (CAP-955).
+      stack: false,
       wording: { commitMessage: `chore(deploy): ${label}`, title: `deploy: ${label}`, body: buildDeployPrBody(config) },
     },
     { github, branchName: env.branchName },

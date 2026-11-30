@@ -97,6 +97,26 @@ describe('the setup pull request', () => {
   });
 });
 
+describe('CAP-955: the setup pull request stacks on an open Capy pull request', () => {
+  test('its files go through the API onto the open Capy branch, and the body says so', async () => {
+    const { dir, parent } = repo();
+    const { api, calls } = fakeGithub(parent, {});
+    let body = '';
+    const stacked = {
+      ...api,
+      getBranchHead: async (_r: unknown, b: string) => ({ ok: true as const, value: { commitSha: b === 'main' ? parent : 'capy-head', treeSha: 'tree0' } }),
+      listOpenPulls: async () => ({ ok: true as const, value: [{ number: 3, head: 'capy/keep-lock-a', base: 'main', createdAt: '2026-11-29T00:00:00Z' }] }),
+      createPull: async (r: unknown, p: { head: string; base: string; title: string; body: string }) => { body = p.body; return api.createPull(r as never, p); },
+    } as GithubApi;
+    const pushed: string[] = [];
+    const pr = await openSetupPullRequest(dir, 'HEAD', { github: () => stacked, branchName: () => 'capy/setup-s', push: (_f, _r, b) => { pushed.push(b); return true; } });
+    expect(pr).toMatchObject({ kind: 'opened', base: 'capy/keep-lock-a' });
+    expect(pushed).toEqual([]);
+    expect(calls.at(-1)).toBe('pull capy/setup-s->capy/keep-lock-a Set up Capy for this project');
+    expect(body).toContain('Stacked on the Capy pull request from `capy/keep-lock-a`');
+  });
+});
+
 describe('the setup commit, not whatever HEAD is later', () => {
   test('a commit made after setup is never pushed or read as the setup commit', async () => {
     const { dir, parent } = repo();

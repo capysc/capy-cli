@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { SETUP_COPY } from '../core/setupCopy';
 import { originRemoteUrl, repoRelPath } from '../deploy/git';
 import { createGhApi, parseGithubRemote, spawnGhRunner, type GithubApi, type RepoRef } from '../deploy/githubApi';
-import { keepPrErrorMessage, newPrBranchName, openFilesPullRequest, resolveDefaultBase } from '../commands/keepLockPr';
+import { CAPY_PR_BRANCH_PREFIX, keepPrErrorMessage, newPrBranchName, openFilesPullRequest, resolveDefaultBase, stackedBase, stackedNote } from '../commands/keepLockPr';
 import { ghAuthed, resolveGh } from '../utils/gh';
 import { setupCommitCommands } from './setupKeep';
 
@@ -121,7 +121,8 @@ async function pushSetupCommit(folder: string, rev: string, repo: RepoRef, base:
   const branch = deps.branchName();
   if (!(deps.push ?? gitPush)(folder, rev, branch)) return undefined;
   const copy = SETUP_COPY.github;
-  const pull = await github.createPull(repo, { title: copy.prTitle, body: copy.prBody(...files), head: branch, base });
+  const body = base.startsWith(CAPY_PR_BRANCH_PREFIX) ? `${copy.prBody(...files)}\n\n${stackedNote(base)}` : copy.prBody(...files);
+  const pull = await github.createPull(repo, { title: copy.prTitle, body, head: branch, base });
   return pull.ok ? { kind: 'opened', url: pull.value.url, base, files } : undefined;
 }
 
@@ -136,8 +137,10 @@ export async function openSetupPullRequest(folder: string, rev = 'HEAD', deps: S
     const ignorePath = repoRelPath(folder, '.gitignore');
     const keep = gitOut(folder, ['show', `${rev}:${keepPath}`]);
     if (keep === undefined) return { kind: 'failed', code: 'KEEP_LOCK_NOT_COMMITTED', reason: 'keep.lock is not in the setup commit.' };
-    const base = await resolveDefaultBase(github, repo);
-    if (!base.ok) return { kind: 'failed', code: base.code, reason: keepPrErrorMessage(base.code) };
+    const branchBase = await resolveDefaultBase(github, repo);
+    if (!branchBase.ok) return { kind: 'failed', code: branchBase.code, reason: keepPrErrorMessage(branchBase.code) };
+    // CAP-955: on top of any open Capy pull request, so the two never conflict over keep.lock.
+    const base = { base: await stackedBase(github, repo, branchBase.base) };
     // Vincent (2026-11-29): when the setup commit sits right on top of the remote default branch, that very commit is
     // pushed as the pull request's branch, so the local branch and the merged one are the same history.
     const pushed = await pushSetupCommit(folder, rev, repo, base.base, github, deps);
@@ -152,7 +155,7 @@ export async function openSetupPullRequest(folder: string, rev = 'HEAD', deps: S
     if (files.length === 0) return { kind: 'already-on-base', base: base.base };
     const copy = SETUP_COPY.github;
     const pr = await openFilesPullRequest(
-      { repo, base: base.base, files, commitMessage: copy.prTitle, title: copy.prTitle, body: copy.prBody(...files.map((f) => f.path)) },
+      { repo, base: base.base, stack: false, files, commitMessage: copy.prTitle, title: copy.prTitle, body: copy.prBody(...files.map((f) => f.path)) },
       { github, branchName: deps.branchName },
     );
     return pr.ok
