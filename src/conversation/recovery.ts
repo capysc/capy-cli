@@ -84,6 +84,8 @@ export interface ConversationState {
   /** When the first secret turn was asked: the conversation ends 15 minutes later (Security doc F8). */
   readonly secretSince: string | null;
   readonly about?: ConversationAbout;
+  /** CAP-957: the last stop shown in Keep (code and message), so a rerun that hits the same stop doesn't repeat it. */
+  readonly shownStop?: string;
 }
 
 export interface RecoveryStore {
