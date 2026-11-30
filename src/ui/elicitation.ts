@@ -137,6 +137,8 @@ export interface ElicitationForm {
   readonly instructions?: string;
   /** CAP-940 (`capy setup` only): the steps still to come after this one. */
   readonly next?: readonly string[];
+  /** CAP-958 (`capy setup` only): the question-tool questions, ready to pass to a question tool as is. */
+  readonly question_tool_calls?: readonly unknown[];
   readonly answer: { readonly rerun: string };
 }
 
