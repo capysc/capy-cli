@@ -1415,7 +1415,8 @@ program.parse(process.argv);
 /** CAP-921: the Keep conversation flags of `capy setup`. `--note -` reads the note from stdin. */
 async function conversationFlagsFrom(options: Record<string, unknown>): Promise<{ conversation?: boolean; conversationWait?: { flow?: string; waitSeconds?: number; note?: string; cancel?: boolean } }> {
   const waiting = options.wait === true || options.cancel === true || options.note !== undefined || options.flow !== undefined;
-  if (!waiting) return options.conversation === true ? { conversation: true } : {};
+  // CAP-957 experiment: the capy-staging-conversation build sets CAPY_SETUP_CONVERSATION=1, so setup asks in Keep by default.
+  if (!waiting) return options.conversation === true || process.env.CAPY_SETUP_CONVERSATION === '1' ? { conversation: true } : {};
   let note = typeof options.note === 'string' ? options.note : undefined;
   if (note === '-') {
     // Read at most 64 KiB: the note is cut to 2,000 characters anyway, and stdin may never end.
