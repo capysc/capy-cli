@@ -8,7 +8,7 @@
  */
 import type { ElicitationField, ElicitationForm } from '../ui/elicitation';
 import { SETUP_SHARING_QUESTION, SHARE_CHOICE, THIS_FOLDER_CHOICE, FOLDER_QUESTION, type ProjectSubfolder } from '../ui/projectSetup';
-import { folderQuestionDisplay, setUpDisplay, setupDisplay } from '../ui/elicitationDisplay';
+import { folderQuestionDisplay, setupDisplay } from '../ui/elicitationDisplay';
 import type { SetupAnswers } from '../types/index';
 import { BRANCH_DESCRIPTION, BRANCH_NAME_PATTERN_SOURCE, DEFAULT_FIRST_BRANCH, FIRST_BRANCH_QUESTION } from '../core/branchNameRule';
 import { PROJECT_NAME_PATTERN_SOURCE } from '../core/projectNameRule';
@@ -285,7 +285,6 @@ function choiceField(offered: readonly SetupChoice[]): ElicitationField {
     type: 'string',
     pattern: oneOf(offered),
     question: CHOICE_QUESTION,
-    description: SETUP_COPY.choice.description,
     options: offered.map((c) => ({ value: c, label: CHOICE_COPY[c].label, description: CHOICE_COPY[c].description })),
   };
 }
@@ -421,14 +420,8 @@ function setUpForm(input: SetupFormInput, setUp: SetUpQuestion): ElicitationForm
       ...((setUp.scripts?.length ?? 0) > 0 ? { scripts: setUp.scripts } : {}),
       ...(setUp.newProject === undefined ? {} : { new_project_fields: fieldsOf(input).map((f) => f.name).filter((n) => n === 'name' || n === 'branch') }),
     },
-    display: setUpDisplay({
-      folder: input.folder ?? '.',
-      org: input.org?.name ?? '',
-      ...(encrypt === undefined ? {} : { encrypt }),
-      ...(setUp.offered.length === 0 && setUp.fixed !== undefined ? { fixedChoice: CHOICE_COPY[setUp.fixed].label } : {}),
-      ...(input.envInGit === true && encrypt !== undefined ? { envInGit: true } : {}),
-      ...(setUp.newProject !== undefined && setUp.offered.some((c) => c === 'import' || c === 'skip') ? { newProjectOnly: true } : {}),
-    }),
+    // No summary box on the Set up step (Vincent, 2026-11-30): the question and its fields say it all.
+    display: '',
     fields: fieldsOf(input),
     answer: { rerun: rerunCommand(input) },
   };
