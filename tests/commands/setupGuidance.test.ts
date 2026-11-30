@@ -64,6 +64,7 @@ describe('questionToolCalls (CAP-958)', () => {
     const asked = projectForm.fields.filter((f) => askOf(f).in === 'question_tool');
     expect(calls.flatMap((c) => c.questions).length).toBe(asked.length);
     for (const call of calls) expect(call.questions.length).toBeLessThanOrEqual(4);
+    expect(calls.flatMap((c) => c.fields)).toEqual(asked.map((f) => f.name));
     calls.flatMap((c) => c.questions).forEach((q, i) => {
       const f = asked[i]!;
       expect(q.question).toBe(f.description === undefined ? f.question! : `${f.question} ${f.description}`);
@@ -73,6 +74,28 @@ describe('questionToolCalls (CAP-958)', () => {
       expect(q.options.length).toBeGreaterThanOrEqual(2);
     });
     expect(formInstructions(projectForm.fields)).toContain('`question_tool_calls` holds the question-tool questions ready to use');
+    expect(formInstructions(projectForm.fields)).toContain('so ask that question again with its choices');
+  });
+
+  test('six question-tool fields go in one call of 4, then one of 2, in field order', () => {
+    const six = ['choice', 'discover', 'deployments', 'name', 'branch', 'share'].map((name) => ({ name, type: 'string' as const, question: `${name}?`, options: [{ value: 'x', label: 'X', description: 'x.' }, { value: 'y', label: 'Y', description: 'y.' }] }));
+    const calls = questionToolCalls(six, 'Form?');
+    expect(calls.map((c) => c.fields)).toEqual([['choice', 'discover', 'deployments', 'name'], ['branch', 'share']]);
+  });
+
+  test('a field with no header in the copy, a blank description or two labels alike is left to its `ask`', () => {
+    const odd = [
+      { name: 'service_id', type: 'string' as const, question: 'Q?', options: [{ value: 'a', label: 'A', description: 'a' }, { value: 'b', label: 'B', description: 'b' }] },
+      { name: 'org', type: 'string' as const, question: 'Q?', options: [{ value: '1', label: 'Acme', description: 'x' }, { value: '2', label: 'Acme', description: 'y' }] },
+      { name: 'project', type: 'string' as const, question: 'Q?', options: [{ value: '1', label: 'web', description: '' }, { value: '2', label: 'api', description: 'y' }] },
+    ];
+    expect(questionToolCalls(odd, 'Form?')).toEqual([]);
+  });
+
+  test('the wrap-up shows the summary as given and leaves the AGENTS block for later', () => {
+    expect(SETUP_STEP.done).toContain('write its `summary_display` in your reply exactly as given');
+    expect(SETUP_STEP.done).toContain('read it before you run another Capy command, not now');
+    expect(SETUP_STEP.done).toContain('when it has `git`, follow its `instructions`');
   });
 
   test('a field that goes to chat is not in them, and a form with none has no calls or sentence', () => {

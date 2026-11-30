@@ -22,21 +22,17 @@ export const SETUP_STEP = {
   setUp: 'The Set up step: one form asking what Capy sets up, with a new project\'s name, first branch and sharing beside it.',
   linkProject: `Only after "${SETUP_COPY.choice.options.import.label}": the project to link and its branch.`,
   project: `The project questions: a new project's name, its first branch and sharing, or the project to link and its branch. Usually one form, sometimes two; none after "${SETUP_COPY.choice.options.skip.label}".`,
-  done: 'Once no question is left, setup runs and returns "setup": "complete". Then write its `summary_display` in your reply exactly as given, and tell the human each of its `warnings` with its `next` step. Setup writes the Capy block to AGENTS.md and CLAUDE.md: read it before you run another Capy command, not now.',
+  done: 'Once no question is left, setup runs and returns "setup": "complete". Then write its `summary_display` in your reply exactly as given, and tell the human each of its `warnings` with its `next` step; when it has `git`, follow its `instructions`. Setup writes the Capy block to AGENTS.md and CLAUDE.md: read it before you run another Capy command, not now.',
 } as const;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// COPY-FLAG: the short label a question tool shows above each question (at most 12 characters), CAP-958.
-const QUESTION_HEADER: Readonly<Record<string, string>> = {
-  folder: 'Folder', org: 'Org', choice: 'Set up', discover: 'Discover', deployments: 'Deployments', name: 'Name',
-  branch: 'Branch', share: 'Sharing', project: 'Project', code: 'Code', encrypt: 'Encrypt', protected: 'Access',
-};
-
 /** One call of a question tool shaped like Claude Code's AskUserQuestion, ready to pass as is (CAP-958). */
 export interface QuestionToolCall {
+  /** The field each question asks, in the same order, so each answer maps back to its field's `ask.choices`. */
+  readonly fields: readonly string[];
   readonly questions: readonly {
     readonly question: string;
     readonly header: string;
@@ -51,20 +47,36 @@ export interface QuestionToolCall {
  * so ours is left out; "Cancel" stays. Fields that `ask` sends to chat are not here.
  */
 export function questionToolCalls(fields: readonly ElicitationField[], formQuestion: string): readonly QuestionToolCall[] {
-  const questions = fields
+  const ready = fields
     .map((field) => ({ field, ask: askOf(field) }))
     .filter(({ ask }) => ask.in === 'question_tool')
     .map(({ field, ask }) => {
       const question = field.question ?? formQuestion;
+      const options = ask.choices.filter((c) => c.then !== 'type_in_chat');
       return {
+        field,
+        header: SETUP_COPY.questionHeader[field.name],
+        options,
         question: field.description === undefined ? question : `${question} ${field.description}`,
-        header: (QUESTION_HEADER[field.name] ?? field.name).slice(0, 12),
-        multiSelect: false as const,
-        options: ask.choices.filter((c) => c.then !== 'type_in_chat').map((c) => ({ label: c.label, description: c.description ?? '' })),
       };
-    });
+    })
+    // Only what a question tool can show word for word: a header from the copy, at least 2 options, each with a real
+    // description, and no two labels alike (a picked label must name one value). Anything else is asked by `ask`.
+    .filter(({ header, options }) => header !== undefined && header.length <= 12 && options.length >= 2
+      && options.every((o) => (o.description ?? '').trim() !== '') && new Set(options.map((o) => o.label)).size === options.length);
   const calls: QuestionToolCall[] = [];
-  for (let i = 0; i < questions.length; i += QUESTION_TOOL_MAX_QUESTIONS) calls.push({ questions: questions.slice(i, i + QUESTION_TOOL_MAX_QUESTIONS) });
+  for (let i = 0; i < ready.length; i += QUESTION_TOOL_MAX_QUESTIONS) {
+    const chunk = ready.slice(i, i + QUESTION_TOOL_MAX_QUESTIONS);
+    calls.push({
+      fields: chunk.map(({ field }) => field.name),
+      questions: chunk.map(({ question, header, options }) => ({
+        question,
+        header: header!,
+        multiSelect: false as const,
+        options: options.map((o) => ({ label: o.label, description: o.description! })),
+      })),
+    });
+  }
   return calls;
 }
 
@@ -79,8 +91,8 @@ export function formInstructions(fields: readonly ElicitationField[]): string {
   const names = fields.map((f) => `\`${f.name}\``).join(', ');
   return [
     'Write `display` in your reply exactly as given.', // COPY-FLAG
-    ...(asked.some(({ ask }) => ask.in === 'question_tool')
-      ? ['`question_tool_calls` holds the question-tool questions ready to use, these rules already applied: if your question tool takes `questions` with `question`, `header`, `options` and `multiSelect`, pass each entry to it as is, one call straight after the other, and fill in the `value` of each picked label from that field\'s `ask.choices`; its own free-text "Other" is the "Other" choice.'] // COPY-FLAG
+    ...(questionToolCalls(fields, '').length > 0
+      ? ['`question_tool_calls` holds the question-tool questions ready to use, these rules already applied, for a question tool that takes `questions` with `question`, `header`, `options` and `multiSelect` and adds its own free-text "Other": pass each entry\'s `questions` to it as is, one call straight after the other, and fill in the `value` of each picked label from the `ask.choices` of the field `fields` names at the same place. Its own "Other" is the "Other" choice of a field that has one; on a field whose `ask.choices` has no "Other", a typed answer is not one of its values, so ask that question again with its choices. A question tool without its own "Other" asks each field with its `ask` instead. A field not in `question_tool_calls` is asked as its `ask` says.'] // COPY-FLAG
       : []),
     fields.length > 1
       ? `Then ask all ${fields.length} questions (${names}) together, in this one reply: the ones your question tool holds in one call of it, one question per field, and any that the sentences below send to chat in the same reply. Without a question tool, one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
@@ -144,6 +156,7 @@ export function withSetupGuidance(r: Refusal, bin: string, intent?: { readonly t
   if (!isRecord(elicitation)) return r;
   const next = setupNext(r);
   const fields = Array.isArray(elicitation.fields) ? (elicitation.fields as readonly ElicitationField[]) : undefined;
+  const calls = elicitation.kind === 'form' && fields !== undefined ? questionToolCalls(fields, String(elicitation.question ?? '')) : undefined;
   const isFolderQuestion = r.code === ERROR_CODES.INIT_INPUT_REQUIRED && isRecord(elicitation.details) && isRecord(elicitation.details.folder);
   const answer = isRecord(elicitation.answer) && isFolderQuestion && typeof elicitation.answer.rerun === 'string'
     ? { ...elicitation.answer, rerun: described(elicitation.answer.rerun, bin, intent) } : elicitation.answer;
@@ -155,8 +168,7 @@ export function withSetupGuidance(r: Refusal, bin: string, intent?: { readonly t
         ...elicitation,
         ...(elicitation.kind === 'form' && fields !== undefined && typeof elicitation.instructions !== 'string' ? { instructions: formInstructions(fields) } : {}),
         ...(elicitation.kind === 'form' && fields !== undefined ? { fields: withAsk(fields) } : {}),
-        ...(elicitation.kind === 'form' && fields !== undefined && questionToolCalls(fields, String(elicitation.question ?? '')).length > 0
-          ? { question_tool_calls: questionToolCalls(fields, String(elicitation.question ?? '')) } : {}),
+        ...(calls !== undefined && calls.length > 0 ? { question_tool_calls: calls } : {}),
         ...(next === undefined ? {} : { next }),
         ...(answer === undefined ? {} : { answer }),
       },
