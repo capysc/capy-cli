@@ -71,7 +71,8 @@ function linesOf(text: string): string[] {
 
 /** The .gitignore lines the setup commit (`rev`) added, in order, or none when it did not touch the .gitignore. */
 export function addedIgnoreLines(folder: string, ignorePath: string, rev = 'HEAD'): readonly string[] {
-  const touched = gitOut(folder, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', rev, '--', ignorePath]);
+  // `ignorePath` is from the repository's top, so the pathspec is too (the command runs in the folder).
+  const touched = gitOut(folder, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', rev, '--', `:(top)${ignorePath}`]);
   if (touched === undefined || touched.trim() === '') return [];
   const after = linesOf(gitOut(folder, ['show', `${rev}:${ignorePath}`]) ?? '');
   const before = new Set(linesOf(gitOut(folder, ['show', `${rev}^:${ignorePath}`]) ?? ''));
@@ -148,7 +149,7 @@ export async function openSetupPullRequest(folder: string, rev = 'HEAD', deps: S
     if (pushed !== undefined) return pushed;
     // CAP-960: when the setup commit wrapped the scripts in package.json, the base's package.json gets the same wrapping.
     const pkgPath = repoRelPath(folder, 'package.json');
-    const pkgTouched = (gitOut(folder, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', rev, '--', pkgPath]) ?? '').trim() !== '';
+    const pkgTouched = (gitOut(folder, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', rev, '--', `:(top)${pkgPath}`]) ?? '').trim() !== '';
     const [baseKeep, baseIgnore, basePkg] = await Promise.all([
       github.getFile(repo, keepPath, base.base),
       github.getFile(repo, ignorePath, base.base),
@@ -156,7 +157,7 @@ export async function openSetupPullRequest(folder: string, rev = 'HEAD', deps: S
     ]);
     if (!baseKeep.ok || !baseIgnore.ok || !basePkg.ok) return { kind: 'failed', code: 'KEEP_PR_READ_FAILED', reason: keepPrErrorMessage('KEEP_PR_READ_FAILED') };
     const ignore = ignoreForBase(baseIgnore.value, addedIgnoreLines(folder, ignorePath, rev));
-    const pkg = pkgTouched ? wrapForBase(basePkg.value, gitOut(folder, ['show', `${rev}:${pkgPath}`])) : undefined;
+    const pkg = pkgTouched ? wrapForBase(basePkg.value, gitOut(folder, ['show', `${rev}^:${pkgPath}`]), gitOut(folder, ['show', `${rev}:${pkgPath}`])) : undefined;
     const files = [
       ...(baseKeep.value === keep ? [] : [{ path: keepPath, content: keep }]),
       ...(ignore === undefined ? [] : [{ path: ignorePath, content: ignore }]),

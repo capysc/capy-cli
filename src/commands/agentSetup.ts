@@ -57,7 +57,7 @@ import { binName } from './binName';
 import { PROTECTED_YES, createRefusalFor, existingProjectNamed, suggestedName } from './projectCreateCommand';
 import type { ElicitationForm } from '../ui/elicitation';
 import { SHARE_NO, SHARE_YES, setupForm, type EncryptQuestion } from './setupForm';
-import { NO, NOT_NOW_MESSAGE, choiceFitProblem, fittingChoices, offeredChoices, typedSetUp, type SetupChoice } from '../core/setupChoice';
+import { YES, NOT_NOW_MESSAGE, choiceFitProblem, fittingChoices, offeredChoices, typedSetUp, type SetupChoice } from '../core/setupChoice';
 import { folderScriptPlan, runReport, wireScripts, type WiredScripts } from '../core/runScripts';
 
 /** The result of a push of the `.env`, as `CapyCommand.pushAndEncryptLocalEnv` reports it. */
@@ -833,7 +833,7 @@ function withScripts(outcome: AgentOutcome, setup: SetupOptions, bin: string): A
   if (outcome.kind !== 'done' || outcome.result.created === false && outcome.result.skipped === true) return outcome;
   let scripts: WiredScripts | undefined;
   try {
-    scripts = wireScripts(process.cwd(), bin, setup.runScriptsAnswer !== NO);
+    scripts = wireScripts(process.cwd(), bin, setup.runScriptsAnswer === YES);
   } catch {
     // An unreadable or unwritable package.json is not a failed setup: the result still says how to run the app.
     scripts = undefined;
@@ -847,7 +847,7 @@ function withSetUp(outcome: AgentOutcome, choice: SetupChoice, setup: SetupOptio
   const scope = typedSetUp(setup);
   return {
     kind: 'done',
-    result: { ...outcome.result, setup_choice: choice, scope: { encrypt: true, discover: scope?.discover ?? true, deployments: scope?.deployments ?? true, run_scripts: scope?.runScripts ?? true } },
+    result: { ...outcome.result, setup_choice: choice, scope: { encrypt: true, discover: scope?.discover ?? true, deployments: scope?.deployments ?? true, run_scripts: scope?.runScripts ?? false } },
   };
 }
 

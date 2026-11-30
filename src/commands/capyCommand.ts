@@ -601,6 +601,8 @@ export class CapyCommand {
     // First setup is the one moment the tracked keep.lock is Capy's to create: when the sync pinned the .env, the
     // file the user commits carries those pins. "up-to-date" (nothing to pin) and "stopped" leave the first write.
     if (outcome === 'changed' && !this.options.dryRun) this.writePinnedKeepOnFirstSetup();
+    // Local-only setup asks no Set up step, so package.json is not changed; the run line is still printed (CAP-960).
+    if (!this.options.dryRun) this.wireScriptsAfterSetup();
     if (share) await this.commitAndOfferPullRequest();
 
     // One additional TTY-only prompt at the very end of a successful init —
@@ -641,7 +643,7 @@ export class CapyCommand {
     const completed = await this.runInitialization(share);
     if (!completed) return;
     // CAP-960: before the setup commit, so a shared setup commits package.json with keep.lock.
-    if (!this.options.dryRun) this.wireScriptsAfterSetup();
+    if (!this.options.dryRun && !this.envSyncFailed) this.wireScriptsAfterSetup();
     if (share) await this.commitAndOfferPullRequest();
     // The same one-time, TTY-only offer as the local-only init path above —
     // same --dry-run gating.
@@ -927,6 +929,8 @@ export class CapyCommand {
       syncSpinner.fail(`Failed to sync variables: ${syncError.message}`);
       console.log(`You can run ${B('capy')} again to retry syncing`);
       if (isStaleBase(syncResult.error)) throw syncResult.error;
+      // The .env was not encrypted, so package.json is not changed either (CAP-960): the agent path does the same.
+      this.envSyncFailed = true;
     }
     return true;
   }
@@ -1021,6 +1025,9 @@ export class CapyCommand {
 
   /** Set when the Set up step was answered: its answer is the yes to encrypting the `.env`. */
   private encryptConsented = false;
+
+  /** The first push of the .env failed: setup is not done, so package.json is left alone. */
+  private envSyncFailed = false;
 
   /** The Set up step's answer, once given: `runScripts` says whether package.json's local scripts start with `capy run`. */
   private setUpAnswer: SetUpAnswer | undefined;

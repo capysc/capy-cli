@@ -60,13 +60,13 @@ export const SETUP_COPY = {
       description: (scripts: readonly string[], bin: string): string =>
         `After setup the .env holds ciphertext, so your app only gets the real values through ${bin} run. Capy changes ${listOf(scripts)} in package.json to start with "${bin} run --". Build, deploy and install scripts are not changed.`,
       yes: (bin: string): string => `The listed scripts start with "${bin} run --", so npm run dev and the others work as before.`,
-      no: (bin: string): string => `package.json is left as it is. Start the app with ${bin} run -- npm run dev.`,
+      no: (bin: string): string => `package.json is left as it is. Start the app with ${bin} run -- <your command>.`,
     },
   },
   /** CAP-960: what every finished setup says about running the app (terminal line, JSON `run`, AGENTS block). */
   run: {
     wrapped: (scripts: readonly string[], bin: string): string => `Your app reads the encrypted .env through ${bin} run: ${listOf(scripts)} in package.json now start with it.`,
-    prefix: (bin: string): string => `Your .env is now encrypted. To run your app with decrypted secrets, start it with ${bin} run, e.g. ${bin} run -- npm run dev.`,
+    prefix: (bin: string): string => `Your .env is now encrypted. To run your app with decrypted secrets, start it with ${bin} run -- <your command>.`,
     skipped: (scripts: readonly string[], bin: string): string => `Not changed, because ${scripts.length === 1 ? 'it chains' : 'they chain'} several shell commands: ${listOf(scripts)}. Put ${bin} run -- in front of the command that needs the secrets.`,
     agentsLine: 'To start the app, its tests or any command that reads the .env, use the package.json script when it already starts with `capy run`; otherwise run it as `capy run -- <command>` (for example `capy run -- npm run dev`, `capy run -- make dev`, `capy run -- python app.py`). Without it the app gets ciphertext. Never decrypt the .env any other way.',
   },
@@ -193,7 +193,7 @@ export const SETUP_COPY = {
 } as const;
 
 /** "dev", "dev and test", "dev, test and e2e". */
-function listOf(names: readonly string[]): string {
-  const quoted = names.map((n) => `"${n}"`);
+function listOf(names: readonly string[] | string): string {
+  const quoted = (typeof names === 'string' ? [names] : names).map((n) => `"${n}"`);
   return quoted.length <= 1 ? quoted.join('') : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
 }

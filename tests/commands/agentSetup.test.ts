@@ -296,7 +296,7 @@ describe('every answer given: create, then link, then push', () => {
       pushed: 2,
       env_found: true,
       setup_choice: 'existing',
-      scope: { encrypt: true, discover: true, deployments: true, run_scripts: true },
+      scope: { encrypt: true, discover: true, deployments: true, run_scripts: false },
       run: { command: null, message: SETUP_COPY.run.prefix('capy') },
     });
     expect(readJson(folder('keep.lock'))).toMatchObject({ org_id: 'org-1', project_id: 'proj-new', project_name: 'demo' });
@@ -1228,7 +1228,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     execFileSync('git', ['add', 'package.json'], { cwd: process.cwd() });
     execFileSync('git', ['commit', '-q', '-m', 'pkg'], { cwd: process.cwd() });
     fakeWorld();
-    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes', runScriptsAnswer: 'yes' });
     expect(readJson(folder('package.json')).scripts).toEqual({ dev: 'capy run -- next dev', build: 'next build', e2e: 'a && b' });
     expect(out.json).toMatchObject({
       ok: true,
@@ -1238,6 +1238,15 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
       git: { files: ['keep.lock', '.gitignore', 'package.json'] },
     });
     expect(gitCommits()).not.toContain('Set up Capy for this project');
+  });
+
+  test('CAP-960: without --run-scripts yes package.json is never changed (no silent default)', async () => {
+    const text = `${JSON.stringify({ scripts: { dev: 'next dev' } }, null, 2)}\n`;
+    writeFileSync(folder('package.json'), text);
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'no' });
+    expect(readFileSync(folder('package.json'), 'utf-8')).toBe(text);
+    expect(out.json).toMatchObject({ ok: true, scope: { run_scripts: false }, scripts: { wrapped: [] } });
   });
 
   test('CAP-960: --run-scripts no leaves package.json as it is and says to start the app with capy run', async () => {
