@@ -180,4 +180,26 @@ describe('CAP-951: setup copy has one source, and everything has a description',
     }
     expect(problems).toEqual([]);
   });
+
+  test('CAP-958: question_tool_calls are the question-tool fields word for word, with real descriptions and unique labels', () => {
+    const problems: string[] = [];
+    for (const [shape, input] of Object.entries(SETUP_FORMS)) {
+      const g = guided(input) as unknown as { fields: ElicitationField[]; question_tool_calls?: { fields: string[]; questions: { header: string; options: { label: string; description: string }[] }[] }[] };
+      const byName = new Map(g.fields.map((f) => [f.name, f]));
+      for (const call of g.question_tool_calls ?? []) {
+        if (call.questions.length > 4) problems.push(`${shape}: ${call.questions.length} questions in one call`);
+        if (call.fields.length !== call.questions.length) problems.push(`${shape}: fields and questions differ in length`);
+        call.questions.forEach((q, i) => {
+          const f = byName.get(call.fields[i]!)!;
+          const want = f.ask!.choices.filter((c) => c.then !== 'type_in_chat').map((c) => c.label);
+          if (JSON.stringify(q.options.map((o) => o.label)) !== JSON.stringify(want)) problems.push(`${shape}.${f.name}: options differ from ask`);
+          if (q.options.length < 2) problems.push(`${shape}.${f.name}: fewer than 2 options`);
+          if (q.options.some((o) => o.description.trim() === '')) problems.push(`${shape}.${f.name}: blank description`);
+          if (new Set(q.options.map((o) => o.label)).size !== q.options.length) problems.push(`${shape}.${f.name}: duplicate labels`);
+          if (q.header.length === 0 || q.header.length > 12) problems.push(`${shape}.${f.name}: header ${q.header}`);
+        });
+      }
+    }
+    expect(problems).toEqual([]);
+  });
 });
