@@ -58,7 +58,7 @@ export function notSignedInRefusal(failed: AuthResult, bin: string): Record<stri
   return {
     ok: false,
     code: ERROR_CODES.AUTH_FAILED,
-    error: 'Not signed in.', // COPY-FLAG
+    error: 'Not signed in.',
     reason: failed.error_code ?? 'no_session',
     next_command: `${bin} pair`,
   };
@@ -162,7 +162,7 @@ export class InfoCommand {
       ['Org ID', activeOrgId || '—'],
       ['WorkOS Org ID', workosOrgId || '—'],
       ['Role', roleLabel],
-      ['Project', projectStatus === 'deleted' ? `${projectState.projectName || '—'} ${YELLOW}(deleted)${RESET}` : projectState.projectName || '—'], // COPY-FLAG
+      ['Project', projectStatus === 'deleted' ? `${projectState.projectName || '—'} ${YELLOW}(deleted)${RESET}` : projectState.projectName || '—'],
       ['Project ID', projectState.projectId || '—'],
       ['Branch', (hasKeep && branch) || '—'],
     ];

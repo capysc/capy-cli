@@ -356,7 +356,7 @@ export class StatusCommand {
 
     const failureLabel = remoteFailure === 'access_denied' ? '(access denied)'
       : remoteFailure === 'network_error' ? '(network error)'
-      : remoteFailure === 'not_signed_in' ? '(not signed in)' // COPY-FLAG
+      : remoteFailure === 'not_signed_in' ? '(not signed in)'
       : remoteFailure === 'no_data' ? '(no data)' : undefined;
 
     for (const diff of diffs) {
