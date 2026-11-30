@@ -2,6 +2,7 @@ import { spawnSync } from 'child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, delimiter, join, resolve } from 'path';
+import { planSpawnHere } from './windowsSpawn';
 
 /**
  * `capy run -- docker compose …` support.
@@ -112,11 +113,9 @@ export type ComposeEnvFiles = Record<string, string[]>;
  * YAML. `--no-interpolate` keeps `env_file` instead of inlining its values.
  */
 export function readComposeEnvFiles(head: readonly string[], globals: readonly string[], cwd: string): ComposeEnvFiles | undefined {
-  const r = spawnSync(head[0], [...head.slice(1), ...globals, 'config', '--format', 'json', '--no-interpolate'], {
-    cwd,
-    encoding: 'utf-8',
-    shell: process.platform === 'win32',
-  });
+  const plan = planSpawnHere(head[0], [...head.slice(1), ...globals, 'config', '--format', 'json', '--no-interpolate'], process.env, cwd);
+  if (plan.kind === 'refused') return undefined;
+  const r = spawnSync(plan.file, [...plan.args], { cwd, encoding: 'utf-8', ...plan.options });
   if (r.status !== 0 || !r.stdout) return undefined;
   try {
     const services: Record<string, { env_file?: unknown }> = JSON.parse(r.stdout).services ?? {};

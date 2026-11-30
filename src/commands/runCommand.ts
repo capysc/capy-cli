@@ -8,6 +8,7 @@ import { resolveActiveUrl } from '../config/profileConfig';
 import type { ParsedSecretsBlob } from '../crypto/deployRuntime';
 import { ERROR_CODES } from '../types/index';
 import { planComposeForwardDetailed, OVERRIDE_FD, type ComposePlan } from './composeForward';
+import { planSpawnHere } from './windowsSpawn';
 
 /**
  * Writes `.capy/next-env.js`, a CommonJS module mapping each decrypted env var
@@ -64,13 +65,20 @@ function spawnChildDetailed(
   pipe?: string,
 ): Promise<ChildExit> {
   // On Windows, node_modules/.bin entries are .cmd shims that Node's spawn
-  // won't execute without a shell — bare `cross-env`/`nodemon` fail with
-  // ENOENT. shell:true delegates to cmd.exe so PATHEXT resolution kicks in.
+  // won't execute directly. windowsSpawn.ts resolves the command through PATH +
+  // PATHEXT and runs a shim through cmd.exe with every argument escaped, so the
+  // arguments reach the child exactly as given (no `shell: true`).
   // `pipe` is written to the child's fd OVERRIDE_FD (composeForward.ts).
-  const child: ChildProcess = spawn(args[0], args.slice(1), {
-    env: withRunMarker(env) as Record<string, string>,
+  const childEnv = withRunMarker(env) as Record<string, string>;
+  const plan = planSpawnHere(args[0], args.slice(1), childEnv);
+  if (plan.kind === 'refused') {
+    console.error(`capy run: spawn ${plan.command} ${plan.code}`);
+    return Promise.resolve({ code: 1, interrupted: false });
+  }
+  const child: ChildProcess = spawn(plan.file, [...plan.args], {
+    env: childEnv,
     stdio: pipe === undefined ? 'inherit' : ['inherit', 'inherit', 'inherit', 'pipe'],
-    shell: process.platform === 'win32',
+    ...plan.options,
   });
   if (pipe !== undefined) {
     const fd = child.stdio[OVERRIDE_FD] as NodeJS.WritableStream | null;

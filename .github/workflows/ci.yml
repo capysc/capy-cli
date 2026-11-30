@@ -52,6 +52,18 @@ jobs:
           }
           & $exe --help | Select-Object -First 3
 
+      # `capy run -- php -r "echo 'hello world';"` used to hand php only `echo`:
+      # commands went through cmd.exe unquoted. This spawns real executables and
+      # generated .cmd/.bat shims through src/commands/windowsSpawn.ts, and then
+      # through the capy.exe built above, and checks every argument arrives
+      # unchanged and that an argument like `& echo INJECTED` runs nothing.
+      - name: Check that arguments reach spawned commands intact
+        shell: bash
+        run: |
+          set -euo pipefail
+          node_modules/.bin/esbuild tests/windows/spawnArgs.check.ts --bundle --platform=node --target=node22 --format=cjs --outfile="$RUNNER_TEMP/spawnArgs.cjs"
+          node "$RUNNER_TEMP/spawnArgs.cjs" "$(pwd -W)/build-win/capy.exe"
+
   test:
     runs-on: ubuntu-latest
 
