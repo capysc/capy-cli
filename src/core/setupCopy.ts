@@ -30,7 +30,6 @@ export const SETUP_COPY = {
   },
   choice: {
     question: 'How are you using Capy here?',
-    description: 'Only the choices that fit this folder are offered.',
     /** Labels are Vincent's (2026-11-29); `import` means: link this folder to a project that exists (2026-11-27). */
     options: {
       existing: { label: 'Create a new Capy project from the existing .env file', description: 'This folder\'s .env is imported and encrypted.' },
@@ -75,7 +74,6 @@ export const SETUP_COPY = {
     description: 'The Capy project this folder links to.',
     newLabel: 'New project',
     newLabelNamed: (name: string): string => `New project (${name})`,
-    onlyNew: 'The project name and first branch are used only when you create a new project',
     newWithEnv: 'Import this folder\'s .env into a new project',
     newEmpty: 'Start a new project for this folder',
     existingWithEnv: 'Link this folder to it. Its secrets replace this .env, and a copy of the old one is kept',

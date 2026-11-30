@@ -171,7 +171,8 @@ describe('CAP-951: setup copy has one source, and everything has a description',
     const problems: string[] = [];
     for (const [shape, input] of Object.entries(SETUP_FORMS)) {
       for (const f of guided(input).fields) {
-        if (!f.description) problems.push(`${shape}.${f.name}: no description`);
+        // The choice's options carry the descriptions; its own sentence was cut (Vincent, 2026-11-30: "useless sentence").
+        if (!f.description && f.name !== 'choice') problems.push(`${shape}.${f.name}: no description`);
         for (const c of f.ask!.choices) {
           if (!c.description) problems.push(`${shape}.${f.name}.${c.label}: no description`);
           else if (c.label.toLowerCase().includes(c.description.replace(/\.$/, '').toLowerCase())) problems.push(`${shape}.${f.name}.${c.label}: description repeats its label`);

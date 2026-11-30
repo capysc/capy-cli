@@ -1373,19 +1373,12 @@ describe('.gitignore after setup', () => {
 describe('a .env that Git already tracks (run 18)', () => {
   const trackEnv = () => execFileSync('git', ['add', '.env'], { cwd: process.cwd() });
 
-  test('the Set up step says, before the yes, that its values stay in Git history', async () => {
+  test('the Set up step has no summary box, tracked .env or not (Vincent, 2026-11-30)', async () => {
     fakeWorld();
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
     trackEnv();
     const out = await run({ choice: undefined });
-    expect(out.json!.elicitation.display).toContain('This .env is committed to Git');
-  });
-
-  test('an untracked .env gets no such note', async () => {
-    fakeWorld();
-    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
-    const out = await run({ choice: undefined });
-    expect(out.json!.elicitation.display).not.toContain('committed to Git');
+    expect(out.json!.elicitation.display).toBe('');
   });
 
   test('once pushed, the result carries ENV_IN_GIT_HISTORY with the next step, and no value', async () => {
@@ -1416,8 +1409,8 @@ describe('a .env that Git already tracks (run 18)', () => {
     execFileSync('git', ['init', '-q'], { cwd: other });
     writeFileSync(join(other, '.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
     execFileSync('git', ['add', '.env'], { cwd: other });
-    const out = await run({ choice: undefined }, { envPath: join(other, '.env') });
-    expect(out.json!.elicitation.display).toContain('This .env is committed to Git');
+    const out = await run({ ...ALL_ANSWERS, encryptAnswer: undefined, choice: 'existing' }, { envPath: join(other, '.env') });
+    expect(out.json).toMatchObject({ ok: true, warnings: [{ code: 'ENV_IN_GIT_HISTORY' }] });
   });
 
   test('untracked: no warning', async () => {
@@ -1448,12 +1441,11 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     ]);
     expect(form.fields[1]).toMatchObject({ question: 'Discover application services?', default: 'yes' });
     expect(form.fields[2]).toMatchObject({ question: 'Manage secrets deployments?', default: 'yes' });
-    expect(form.display).toContain('Encrypt these 2 secrets and manage them with Capy');
+    expect(form.display).toBe('');
     expect(form.details).toMatchObject({ step: 'set_up', choices: ['existing', 'import', 'skip'], always: { encrypt_line: 'Encrypt these 2 secrets' }, variables: 2, new_project_fields: ['name', 'branch'] });
     expect(form.fields[3]).toMatchObject({ name: 'name', question: 'What should the project be called?' });
     expect(typeof form.fields[3].default).toBe('string');
     expect(form.fields[4]).toMatchObject({ name: 'branch', default: 'development' });
-    expect(form.display).toContain('The project name and first branch are used only when you create a new project');
     expect(form.answer.rerun).toBe('capy --folder . --name <name> --branch <branch> --share-setup no --encrypt-env yes --choice <choice> --discover <discover> --deployments <deployments> --json');
     expect(out.stdout).not.toContain(SENTINEL);
     expect(calls.initializeProject).not.toHaveBeenCalled();
@@ -1464,9 +1456,7 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     fakeWorld();
     const out = await run({ choice: undefined });
     expect(fieldNames(out.json)).toEqual(['discover', 'deployments', 'name', 'branch']);
-    expect(out.json!.elicitation.display).toContain('Create a new Capy project');
-    expect(out.json!.elicitation.display).not.toContain('used only when you create a new project');
-    expect(out.json!.elicitation.display).not.toContain('Encrypt these');
+    expect(out.json!.elicitation.display).toBe('');
     expect(out.json!.elicitation.answer.rerun).toContain('--choice new --discover <discover> --deployments <deployments>');
   });
 
