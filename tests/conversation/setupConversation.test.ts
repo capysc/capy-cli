@@ -446,9 +446,17 @@ describe('capy setup through the Keep conversation', () => {
     expect(store.files.size).toBe(0);
   });
 
-  test('without the flow id, the wait picks the one conversation opened in this folder', async () => {
-    await open();
-    await open();
+  test('without the flow id, the wait picks the one conversation opened in this folder; setup again resumes it (CAP-957)', async () => {
+    const first = await open();
+    const again = await openSetupConversation(folderForm, deps, {});
+    if (again.kind !== 'refusal') throw new Error('expected the link');
+    // A second `setup --conversation` in the same folder hands back the open one: never two side by side.
+    expect(again.refusal.extra).toMatchObject({ flow_id: first.id, resumed: true });
+    expect((again.refusal.extra as { elicitation: { url: string } }).elicitation.url).toBe(`https://keep.example/flow/conversation?f=${first.id}#k=${first.k}`);
+    expect(store.list(USER)).toHaveLength(1);
+    expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
+    // Two open here (left by an older CLI) still need the agent to name one.
+    store.save({ ...first, id: randomUUID() });
     expect(codeOf(await wait())).toBe('CONVERSATION_CHOICE_REQUIRED');
     deps = { ...deps, folder: '/elsewhere' };
     const gone = await wait();
@@ -463,6 +471,119 @@ describe('capy setup through the Keep conversation', () => {
     expect(restartCommand('capy')).toBe('capy setup --conversation --json');
     expect(restartCommand('capy', { title: "Set up Bob's API", description: 'Import api/.env' }))
       .toBe(`capy setup --conversation --title 'Set up Bob'\\''s API' --description 'Import api/.env' --json`);
+  });
+});
+
+describe('CAP-957: every refusal reaches Keep, and conversations resume', () => {
+  /** Setup as the service answers it: the folder, the project form, then each step's outcome in turn. */
+  const setupThen = (after: Array<(answers: FolderAnswers) => SetupOutcome | Error>) => async (answers: FolderAnswers): Promise<SetupOutcome> => {
+    calls.push(answers);
+    if (answers.folder === undefined) return { kind: 'refusal', refusal: folderForm };
+    if (answers.project === undefined) return { kind: 'refusal', refusal: projectForm };
+    const next = after.length > 1 ? after.shift()! : after[0]!;
+    const outcome = next(answers);
+    if (outcome instanceof Error) throw outcome;
+    return outcome;
+  };
+  const complete = (answers: FolderAnswers): SetupOutcome => ({ kind: 'done', result: { ok: true, setup: 'complete', org: { id: ORG }, project: { id: 'prj_1', name: answers.name }, branch: { name: answers.branch ?? 'development' } } });
+  const nameTaken = (answers: FolderAnswers): SetupOutcome => (answers.name === 'billing' ? { kind: 'refusal', refusal: {
+    code: 'PROJECT_NAME_EXISTS', message: 'billing is already a project in this organization.', exitCode: 3,
+    extra: { elicitation: { kind: 'form', question: 'What should the new project be called?', details: {}, display: '| Name | billing (taken) |',
+      fields: [{ name: 'name', type: 'string', pattern: '^[a-z0-9-]+$', default: 'billing-2' }], answer: { rerun: 'capy setup --name <name> --json' } } },
+  } } : complete(answers));
+  /** Opens, says hello and answers the folder and project questions in Keep; returns the page. */
+  const toProject = async (values: Record<string, string>) => {
+    const state = await open();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    const folder = page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn;
+    page.send('answer', { v: 1, turn: folder.id, values: { folder: '.' } });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    await wait();
+    const project = page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn;
+    page.send('answer', { v: 1, turn: project.id, values });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    return { state, page };
+  };
+
+  test('run 20: a taken name given in Keep is said in Keep and asked again there, never handed to the agent', async () => {
+    deps = { ...deps, setup: setupThen([nameTaken]) };
+    const { page } = await toProject({ project: 'new', name: 'billing' });
+    // The next wait hits PROJECT_NAME_EXISTS: Keep says why, then asks only the name. The agent sees only a wait.
+    expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
+    const seen = page.read();
+    expect(seen.some((r) => r.body.turn?.kind === 'display' && r.body.turn.display === 'billing is already a project in this organization. Choose another name.')).toBe(true);
+    const again = seen.filter((r) => r.body.turn?.kind === 'question');
+    expect(again).toHaveLength(1);
+    expect(again[0]!.body.turn.elicitation.fields.map((f: { name: string }) => f.name)).toEqual(['name']);
+    page.send('answer', { v: 1, turn: again[0]!.body.turn.id, values: { name: 'billing-2' } });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    const done = await wait();
+    expect(codeOf(done)).toBe('CONVERSATION_DONE');
+    expect(calls.at(-1)).toMatchObject({ project: 'new', name: 'billing-2' });
+  });
+
+  test('a refused answer with no form of its own is cleared, said in Keep, and asked again by setup\'s own question', async () => {
+    const branchGone = (answers: FolderAnswers): SetupOutcome => (answers.branch === 'staging'
+      ? { kind: 'refusal', refusal: { code: 'BRANCH_NOT_FOUND', message: 'No branch staging.', exitCode: 1 } } : complete(answers));
+    const branchForm: Refusal = { code: 'INIT_INPUT_REQUIRED', message: 'questions left', exitCode: 3, extra: { elicitation: { kind: 'form', question: 'Which branch?', details: {},
+      fields: [{ name: 'branch', type: 'string', pattern: '^.+$', options: [{ value: 'development', label: 'development' }], other: true }], answer: { rerun: 'capy setup --branch <branch> --json' } } } };
+    deps = { ...deps, setup: setupThen([(a) => (a.branch === undefined ? { kind: 'refusal', refusal: branchForm } : branchGone(a))]) };
+    const { page } = await toProject({ project: 'new', name: 'api' });
+    await wait();
+    const branch = page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn;
+    page.send('answer', { v: 1, turn: branch.id, values: { branch: 'staging' } });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
+    const seen = page.read();
+    expect(seen.some((r) => r.body.turn?.kind === 'display' && /staging is not a branch of this project/.test(r.body.turn.display))).toBe(true);
+    const asked = seen.filter((r) => r.body.turn?.kind === 'question');
+    expect(asked[0]!.body.turn.elicitation.question).toBe('Which branch?');
+    expect(store.list(USER)[0]!.answers).not.toHaveProperty('branch');
+    page.send('answer', { v: 1, turn: asked[0]!.body.turn.id, values: { branch: 'development' } });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    expect(codeOf(await wait())).toBe('CONVERSATION_DONE');
+  });
+
+  test('any other stop, even an error thrown mid-step, is shown in Keep once, its step failed, and the same wait carries on', async () => {
+    let failures = 2;
+    deps = { ...deps, setup: setupThen([(a) => (failures-- > 0 ? new Error('Service unavailable (503). Run `capy setup --json` again.') : complete(a))]) };
+    const { state, page } = await toProject({ project: 'new', name: 'api' });
+    const stopped = await wait();
+    expect(codeOf(stopped)).toBe('SERVICE_ERROR');
+    if (stopped.kind !== 'refusal') throw new Error('expected a stop');
+    expect(stopped.refusal.extra).toMatchObject({ flow_id: state.id, shown_in_keep: true, answer: { wait: `capy setup --wait --folder /repo --flow ${state.id} --json` } });
+    const shown = page.read();
+    const displays = shown.filter((r) => r.body.turn?.kind === 'display');
+    // Keep shows the CLI's own words without the command, and says the answers are kept.
+    expect(displays.map((r) => r.body.turn.display)).toEqual(['Service unavailable (503). Your answers are kept: your agent tells you what to do next, and this conversation carries on from here.']);
+    expect(shown.find((r) => r.body.turn?.kind === 'goal')!.body.turn.goal).toMatchObject({ status: 'failed' });
+    // The same stop again is not repeated in Keep.
+    expect(codeOf(await wait())).toBe('SERVICE_ERROR');
+    expect(page.read().filter((r) => r.body.turn?.kind === 'display')).toHaveLength(0);
+    // Then it goes through: setup finishes from the saved answers, with nothing asked again.
+    const done = await wait();
+    expect(codeOf(done)).toBe('CONVERSATION_DONE');
+    if (done.kind !== 'done') throw new Error('expected done');
+    expect((done.result.conversation as { goals: { status: string }[] }).goals.every((g) => g.status !== 'failed')).toBe(true);
+    expect(calls.at(-1)).toMatchObject({ folder: '.', project: 'new', name: 'api' });
+  });
+
+  test('a restarted agent resumes the open conversation from its answers; one that ended restarts with them as flags, never the encrypt answer', async () => {
+    const { state } = await toProject({ project: 'new', name: 'api' });
+    // A new agent runs setup again: the same conversation comes back, already past the folder and project.
+    const resumed = await openSetupConversation(folderForm, deps, {});
+    if (resumed.kind !== 'refusal') throw new Error('expected the link');
+    expect(resumed.refusal.extra).toMatchObject({ flow_id: state.id, resumed: true });
+    expect(store.list(USER)[0]!.answers).toMatchObject({ folder: '.', project: 'new', name: 'api' });
+    // The hour runs out before it finishes: the restart carries every Keep answer as a flag.
+    store.save({ ...store.list(USER)[0]!, answers: { ...store.list(USER)[0]!.answers, encrypt: 'yes', share: 'no' } });
+    now += 61 * 60_000;
+    const expired = await waitSetupConversation({ answers: {} }, deps);
+    expect(codeOf(expired)).toBe('CONVERSATION_EXPIRED');
+    if (expired.kind !== 'refusal') throw new Error('expected a refusal');
+    expect(expired.refusal.extra?.next_command).toBe('capy setup --conversation --folder . --project new --name api --share-setup no --json');
   });
 });
 

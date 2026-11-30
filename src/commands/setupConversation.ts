@@ -22,6 +22,7 @@ import type { ConversationAbout, ConversationState } from '../conversation/recov
 import { binName } from './binName';
 import type { Refusal } from './refusal';
 import type { FolderAnswers, SetupOutcome } from './setupCommand';
+import { refusalFor } from './projectLifecycleCommand';
 
 export const DEFAULT_WAIT_SECONDS = 55;
 export const MAX_WAIT_SECONDS = 300;
@@ -126,22 +127,59 @@ const withGoal = (goals: readonly Goal[], id: string, status: GoalStatus, result
   goals.map((goal) => (goal.id === id ? { ...goal, status, ...(result ? { result } : {}) } : goal));
 const goalList = (goals: readonly Goal[]) => goals.map(({ id, name, status }) => ({ id, name, status }));
 
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isForm = (value: unknown): value is ElicitationForm =>
   typeof value === 'object' && value !== null && (value as { kind?: unknown }).kind === 'form' && Array.isArray((value as { fields?: unknown }).fields);
 
-/** The setup question this refusal carries, when it is one Keep can ask: the folder form, with fields that map to flags. */
+/**
+ * The setup question this refusal carries, when it is one Keep can ask: any form whose fields all map to flags,
+ * whatever the refusal's code (CAP-957; run 20 died because only INIT_INPUT_REQUIRED reached Keep, CAP-949).
+ */
 export function conversationQuestion(r: Refusal): ElicitationForm | null {
   const elicitation = r.extra?.elicitation;
-  if (r.code !== ERROR_CODES.INIT_INPUT_REQUIRED || !isForm(elicitation)) return null;
+  if (!isForm(elicitation) || elicitation.fields.length === 0) return null;
   return elicitation.fields.every((field) => Object.hasOwn(ANSWER_KEYS, field.name)) ? elicitation : null;
 }
+
+/**
+ * CAP-957 (spec 3m "Every error handled, and conversations resumable"): a refused answer given in Keep is cleared and
+ * asked again in Keep, after Keep says why. Keyed by the refusal's code: the answers it clears and what Keep says.
+ */
+const REASK: Readonly<Record<string, { readonly fields: readonly string[]; readonly says: (answers: Readonly<Record<string, string>>) => string }>> = {
+  [ERROR_CODES.PROJECT_NAME_EXISTS]: { fields: ['name'], says: (a) => `${a.name ?? 'That name'} is already a project in this organization. Choose another name.` }, // COPY-FLAG
+  [ERROR_CODES.PROJECT_NOT_FOUND]: { fields: ['project'], says: () => 'That project is no longer in this organization. Choose the project again.' }, // COPY-FLAG
+  [ERROR_CODES.BRANCH_NOT_FOUND]: { fields: ['branch'], says: (a) => `${a.branch ?? 'That branch'} is not a branch of this project. Choose the branch again.` }, // COPY-FLAG
+  [ERROR_CODES.SETUP_CHOICE_UNAVAILABLE]: { fields: ['choice'], says: () => 'That choice is not available for this folder. Choose again.' }, // COPY-FLAG
+  [ERROR_CODES.SETUP_CHOICE_INVALID]: { fields: ['choice'], says: () => 'That choice is not available for this folder. Choose again.' }, // COPY-FLAG
+  [ERROR_CODES.SETUP_SCOPE_INVALID]: { fields: ['discover', 'deployments'], says: () => 'Answer yes or no. Choose again.' }, // COPY-FLAG
+};
+
+/** What Keep shows for a stop it can't ask: the CLI's own words, without any command (Keep copy names no CLI command). */
+export function keepStopText(r: Refusal): string {
+  const sentences = r.message.split(/(?<=[.!?])\s+/).filter((sentence) => sentence.trim() !== '' && !sentence.includes('`'));
+  const said = sentences.join(' ').trim() || 'Setup stopped before this step finished.'; // COPY-FLAG
+  return `${said} Your answers are kept: your agent tells you what to do next, and this conversation carries on from here.`; // COPY-FLAG
+}
+const stopKey = (r: Refusal): string => `${r.code}:${createHash('sha256').update(r.message).digest('hex').slice(0, 16)}`;
 
 const refusal = (r: Refusal): ConversationOutcome => ({ kind: 'refusal', refusal: r });
 const shellQuote = (value: string): string => (/^[\w./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
 /** The wait names the folder too, so it finds the conversation from wherever the agent runs it (run 19). */
 /** Starting again in Keep: `--conversation`, with the agent's title and description kept so the new one is described too. */
-export const restartCommand = (bin: string, about?: ConversationAbout): string => `${bin} setup --conversation${
-  about?.title !== undefined ? ` --title ${shellQuote(about.title)}` : ''}${about?.description !== undefined ? ` --description ${shellQuote(about.description)}` : ''} --json`;
+export const restartCommand = (bin: string, about?: ConversationAbout, answers: Readonly<Record<string, string>> = {}): string => `${bin} setup --conversation${
+  about?.title !== undefined ? ` --title ${shellQuote(about.title)}` : ''}${about?.description !== undefined ? ` --description ${shellQuote(about.description)}` : ''}${answerFlags(answers)} --json`;
+
+/**
+ * CAP-957: every answer given in Keep, as the flags a new conversation starts from, so it shows those steps done. The
+ * encrypt answer is never carried over: it is consent to that run only.
+ */
+const RESTART_FLAGS: ReadonlyArray<readonly [string, string]> = [
+  ['folder', '--folder'], ['choice', '--choice'], ['discover', '--discover'], ['deployments', '--deployments'], ['project', '--project'],
+  ['name', '--name'], ['branch', '--branch'], ['protected', '--protected'], ['share', '--share-setup'],
+];
+function answerFlags(answers: Readonly<Record<string, string>>): string {
+  return RESTART_FLAGS.flatMap(([field, flag]) => (typeof answers[field] === 'string' && answers[field] !== '' ? [` ${flag} ${shellQuote(answers[field]!)}`] : [])).join('');
+}
 const waitCommand = (bin: string, id: string, folder: string): string => `${bin} setup --wait --folder ${shellQuote(folder)} --flow ${id} --json`;
 
 /** The answers the conversation holds, as flags, with this run's typed ones winning. */
@@ -173,6 +211,10 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
   const identity = await deps.identity();
   if (identity === null) return unavailable(question, deps.unavailableReason?.() ?? 'not_signed_in');
   const bin = binName(deps.devMode === true);
+  // CAP-957: a conversation already open for this folder is resumed, never a second one opened beside it (a restarted
+  // agent, or one that ran setup again). Its link and wait come back as they were; the wait carries on from its answers.
+  const open = deps.engine.store.list(identity.userId).filter((state) => state.folder === deps.folder && state.orgId === identity.orgId && state.purpose === 'setup');
+  if (open.length > 0) return linkRefusal(open[0]!, open[0]!.goals, deps, bin, true);
   const typed = Object.fromEntries(Object.entries({
     // A typed `--folder` has already been entered, so the conversation's own folder is it.
     folder: answers.folder === undefined ? undefined : '.', choice: answers.choice, discover: answers.discoverAnswer, deployments: answers.deploymentsAnswer, project: answers.project, name: answers.name, branch: answers.branch,
@@ -189,10 +231,17 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
   }
   const goals = initialGoals(typed, goalOf(conversationQuestion(question)!.fields[0]!.name));
   deps.engine.store.save({ ...state, goals });
+  return linkRefusal(state, goals, deps, bin, false);
+}
+
+/** The conversation's link, as the agent shows it (CONVERSATION_OPEN, exit 3). */
+function linkRefusal(state: ConversationState, goals: readonly Goal[], deps: ConversationSetupDeps, bin: string, resumed: boolean): ConversationOutcome {
   const fingerprint = conversationFingerprint(state.k);
   return refusal({
     code: ERROR_CODES.CONVERSATION_OPEN,
-    message: 'Setup continues in Keep. Show the human the link, then run `answer.wait` at once and again whenever it exits 3.', // COPY-FLAG
+    message: resumed
+      ? 'Setup for this folder is already open in Keep, so it carries on there. Show the human the link again, then run `answer.wait` at once and again whenever it exits 3.' // COPY-FLAG
+      : 'Setup continues in Keep. Show the human the link, then run `answer.wait` at once and again whenever it exits 3.', // COPY-FLAG
     exitCode: 3,
     extra: {
       flow_id: state.id,
@@ -209,6 +258,7 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
       preview: { title: 'To set up Capy, choose…', steps: goals.filter((goal) => goal.id !== 'pair').map((goal) => goal.name), action: 'Open Capy to answer' }, // COPY-FLAG
       goals: goalList(goals),
       ends_at: state.endsAt,
+      ...(resumed ? { resumed: true } : {}),
     },
   });
 }
@@ -237,8 +287,8 @@ function pick(deps: ConversationSetupDeps, userId: string, flow: string | undefi
 }
 
 /** A stop as the refusal the agent gets, each with its next step. */
-function stopRefusal(stop: ConversationStop, bin: string, id: string, folder: string, about?: ConversationAbout): Refusal {
-  const again = restartCommand(bin, about);
+function stopRefusal(stop: ConversationStop, bin: string, id: string, folder: string, about?: ConversationAbout, answers: Readonly<Record<string, string>> = {}): Refusal {
+  const again = restartCommand(bin, about, answers);
   const messages: Readonly<Record<string, string>> = {
     CONVERSATION_CANCELLED: 'The human cancelled setup in Keep, so nothing more was answered. Ask them before you start again.', // COPY-FLAG
     CONVERSATION_EXPIRED: 'The conversation ran out of time, so nothing more was answered. Run setup again to start a new one.', // COPY-FLAG
@@ -328,13 +378,15 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
   const waitSeconds = Math.max(1, Math.min(MAX_WAIT_SECONDS, Math.floor(options.waitSeconds ?? DEFAULT_WAIT_SECONDS)));
   const deadline = now() + waitSeconds * 1000;
   const stopped = (error: unknown): ConversationOutcome => {
-    if (error instanceof ConversationStop) return refusal(stopRefusal(error, bin, id, picked.folder, picked.about));
+    // The answers as the run last saved them, so a restart carries every answer given in Keep (CAP-957).
+    const answers = run?.state.answers ?? picked.answers;
+    if (error instanceof ConversationStop) return refusal(stopRefusal(error, bin, id, picked.folder, picked.about, answers));
     // A lost connection: the conversation is still open, so the next step is the same wait.
     const code = (error as { code?: unknown } | null)?.code;
-    if (code === ERROR_CODES.NETWORK_ERROR) return refusal(stopRefusal(new ConversationStop(ERROR_CODES.NETWORK_ERROR, false), bin, id, picked.folder, picked.about));
+    if (code === ERROR_CODES.NETWORK_ERROR) return refusal(stopRefusal(new ConversationStop(ERROR_CODES.NETWORK_ERROR, false), bin, id, picked.folder, picked.about, answers));
     throw error;
   };
-  let run: ConversationRun;
+  let run: ConversationRun | undefined;
   try {
     run = await startRun(deps, picked, waitSeconds, deadline);
   } catch (error) {
@@ -348,6 +400,10 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
     await run.release();
   }
 }
+
+/** The goal a stop belongs to: the one under way, else the first not yet done (the Set up step when all are). */
+const stoppedGoal = (goals: readonly Goal[]): string =>
+  goals.find((goal) => goal.status === 'started')?.id ?? goals.find((goal) => goal.status === 'pending' || goal.status === 'failed')?.id ?? 'apply';
 
 async function steps(run: ConversationRun, options: WaitOptions, deps: ConversationSetupDeps, deadline: number, note: string | undefined): Promise<ConversationOutcome> {
   const bin = binName(deps.devMode === true);
@@ -363,7 +419,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     if (!run.helloDone) {
       const event = await run.next(deadline);
       if (event.kind === 'timeout') return waiting({ opened: false, ...(note !== undefined ? { note_sent: false } : {}) });
-      if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about));
+      if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about, run.state.answers));
       continue;
     }
     if (note !== undefined && noteSent === undefined) {
@@ -375,9 +431,16 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     const echo = noteSent === undefined ? {} : { note: noteSent };
     const answers = answersFor(run.state, options.answers);
     const chosen = answers.folder;
-    const inChosen = chosen === undefined || chosen === '.' || deps.inFolder === undefined
-      ? await deps.setup(answers)
-      : await deps.inFolder(chosen, () => deps.setup(answers));
+    let inChosen: SetupOutcome | null;
+    try {
+      inChosen = chosen === undefined || chosen === '.' || deps.inFolder === undefined
+        ? await deps.setup(answers)
+        : await deps.inFolder(chosen, () => deps.setup(answers));
+    } catch (error) {
+      // CAP-957: an error thrown mid-step is a stop like any other, so Keep hears it too (never only the agent).
+      if (error instanceof ConversationStop) throw error;
+      inChosen = { kind: 'refusal', refusal: refusalFor(error) };
+    }
     if (inChosen === null) {
       // The folder typed in Keep is not one here: say so in Keep, then ask it again.
       await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: `${chosen} is not a folder in ${run.state.folder}. Choose the folder again.` } }, // COPY-FLAG
@@ -386,10 +449,46 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     }
     const outcome = inChosen;
     if (outcome.kind === 'done') return finished(run, outcome.result, echo);
-    const form = conversationQuestion(outcome.refusal);
-    if (form === null) {
-      // A stop Keep can't ask (an error, or a question with no flag): the agent gets it as it is, and the conversation stays open.
+    const reask = REASK[outcome.refusal.code];
+    if (reask !== undefined) {
+      // Only answers given in Keep are asked again there; a refused answer the agent typed as a flag goes back to the agent.
+      const fromKeep = reask.fields.filter((field) => Object.hasOwn(run.state.answers, field) && options.answers[ANSWER_KEYS[field]!] === undefined);
+      const own = conversationQuestion(outcome.refusal);
+      if (fromKeep.length > 0 && own === null) {
+        // A refused answer given in Keep, with no question of its own: Keep says why, the answer is cleared (every other
+        // one kept), and setup asks it again with its own question.
+        const says = reask.says(run.state.answers);
+        await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: says } },
+          (s) => ({ ...s, pending: null, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => !reask.fields.includes(field))) }));
+        continue;
+      }
+      if (fromKeep.length > 0 && own !== null && run.state.pending?.fingerprint !== fingerprintOf(own)) {
+        // One that carries its own question (a taken name): Keep says why once, then asks it. The refused answer stays
+        // until the new one replaces it, so the reruns in between ask the same question, never a different one.
+        await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: reask.says(run.state.answers) } }, (s) => ({ ...s, pending: null }));
+      }
+    }
+    const asked = conversationQuestion(outcome.refusal);
+    if (asked !== null && asked.fields.some((field) => options.answers[ANSWER_KEYS[field.name]!] !== undefined)) {
+      // It asks again for an answer the agent typed as a flag, which would win over any answer given in Keep: it goes
+      // back to the agent, with the same wait once it has the human's answer (spec 3m).
       return refusal({ ...outcome.refusal, extra: { ...outcome.refusal.extra, flow_id: id, goals: goalList(run.state.goals), ...echo } });
+    }
+    const form = asked;
+    if (form === null) {
+      // CAP-957: a stop Keep can't ask is shown in Keep once, with the CLI's own words, and its step is marked failed. The
+      // agent gets it as it is, with the same wait: the conversation stays open, and the next wait carries on from here.
+      const key = stopKey(outcome.refusal);
+      const goal = stoppedGoal(run.state.goals);
+      if (run.state.shownStop !== key) {
+        const goals = withGoal(run.state.goals, goal, 'failed');
+        await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } }, (s) => ({ ...s, goals }));
+        await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: keepStopText(outcome.refusal) } }, (s) => ({ ...s, shownStop: key }));
+      }
+      return refusal({
+        ...outcome.refusal,
+        extra: { ...outcome.refusal.extra, flow_id: id, goals: goalList(run.state.goals), shown_in_keep: true, answer: { ...(isRecord(outcome.refusal.extra?.answer) ? outcome.refusal.extra.answer : {}), wait: waitCommand(bin, id, run.state.folder) }, ...echo },
+      });
     }
     const goal = goalOf(form.fields[0]!.name);
     const fingerprint = fingerprintOf(form);
@@ -400,11 +499,11 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       const n = run.nextNumber;
       const questionId = `q-${n}`;
       const pending = { id: questionId, n, goal, fingerprint, kind: 'form' as const, fields: form.fields as unknown as Readonly<Record<string, unknown>>[] };
-      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form) } }, (s) => ({ ...s, pending }));
+      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form) } }, (s) => ({ ...s, pending, shownStop: undefined }));
     }
     const event = await run.next(deadline);
     if (event.kind === 'timeout') return waiting({ step: goal, ...echo });
-    if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about));
+    if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about, run.state.answers));
     if (event.kind !== 'answer') continue;
     let values: Readonly<Record<string, string>>;
     try {
@@ -435,6 +534,8 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
   const answered = (id: string): boolean => (GOALS.find((g) => g.id === id)?.fields ?? []).some((field) => Object.hasOwn(run.state.answers, field));
   const goals = run.state.goals.map((goal): Goal => {
     if (goal.id === 'apply' || goal.id === 'summary') return { ...goal, status: 'succeeded' };
+    // A step that stopped and then went through on a later wait is done (CAP-957).
+    if (goal.status === 'failed') return { ...goal, status: 'succeeded' };
     if (goal.status !== 'pending' && goal.status !== 'started') return goal;
     // Answered in chat (typed flags) and never asked in Keep: done. Never asked at all: skipped.
     return { ...goal, status: answered(goal.id) ? 'succeeded' : 'skipped' };
