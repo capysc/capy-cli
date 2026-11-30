@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { Refusal } from '../../src/commands/refusal';
 import { setupForm, type SetupFormInput } from '../../src/commands/setupForm';
-import { formInstructions, withSetupGuidance } from '../../src/commands/setupGuidance';
+import { formInstructions, withFormAsk, withSetupGuidance } from '../../src/commands/setupGuidance';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SETUP_COPY } from '../../src/core/setupCopy';
@@ -181,5 +181,13 @@ describe('CAP-951: setup copy has one source, and everything has a description',
       }
     }
     expect(problems).toEqual([]);
+  });
+});
+
+describe('the conversation path', () => {
+  test('a form asked in chat because Keep could not be used carries its ask too', () => {
+    const form = setupForm(SETUP_FORMS.folderShort!);
+    const r = withFormAsk({ code: ERROR_CODES.CONVERSATION_ASK_IN_CHAT, message: 'm', exitCode: 3, extra: { elicitation: { ...form, answer: { rerun: 'x' } } } });
+    expect(((r.extra?.elicitation) as { fields: ElicitationField[] }).fields.map((f) => f.ask)).toEqual(form.fields.map(askOf));
   });
 });
