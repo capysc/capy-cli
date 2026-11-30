@@ -31,6 +31,8 @@ export function bareSetupOptions(): readonly Option[] {
     new Option('--no-discover', 'Do not discover application services'), // COPY-FLAG
     new Option('--deployments [yes|no]', 'whether setup looks for deployment targets to manage secrets deployments to (default yes)'), // COPY-FLAG
     new Option('--no-deployments', 'Do not look for deployment targets'), // COPY-FLAG
+    new Option('--run-scripts [yes|no]', SETUP_COPY.runScriptsFlag), // COPY-FLAG
+    new Option('--no-run-scripts', SETUP_COPY.runScriptsNoFlag), // COPY-FLAG
     new Option('--json', 'emit machine-readable JSON instead of the human UI'),
     new Option('--non-tty', 'same as --json: never ask, and answer in JSON (agents/CI)'),
   ];
@@ -102,6 +104,7 @@ export function setupOptionsFrom(opts: Readonly<Record<string, unknown>>): Setup
   const discoverAnswer = yesNoAnswerFrom(opts.discover);
   const deploymentsAnswer = yesNoAnswerFrom(opts.deployments);
   const prAnswer = yesNoAnswerFrom(opts.pr);
+  const runScriptsAnswer = yesNoAnswerFrom(opts.runScripts);
   return {
     ...(org === undefined ? {} : { org }),
     ...(project === undefined ? {} : { project }),
@@ -115,6 +118,7 @@ export function setupOptionsFrom(opts: Readonly<Record<string, unknown>>): Setup
     ...(discoverAnswer === undefined ? {} : { discoverAnswer }),
     ...(deploymentsAnswer === undefined ? {} : { deploymentsAnswer }),
     ...(prAnswer === undefined ? {} : { prAnswer }),
+    ...(runScriptsAnswer === undefined ? {} : { runScriptsAnswer }),
     json,
     nonTty,
     agentMode: json || !isInteractive(nonTty),

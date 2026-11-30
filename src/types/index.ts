@@ -449,6 +449,8 @@ export interface SetupAnswers {
   readonly deploymentsAnswer?: string;
   /** `--pr` / `--no-pr` as typed, as `yes` or `no` (CAP-954): whether a shared setup opens a pull request. No: "Commit without a pull request". */
   readonly prAnswer?: string;
+  /** `--run-scripts` / `--no-run-scripts` as typed, as `yes` or `no` (CAP-960): the Set up step's "Run your scripts with the encrypted .env". */
+  readonly runScriptsAnswer?: string;
 }
 
 export interface SetupOptions extends SetupAnswers {

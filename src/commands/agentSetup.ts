@@ -53,10 +53,12 @@ import {
 } from '../core/initPlan';
 import { EXIT_NEEDS_INPUT } from '../ui/interactive';
 import { refusalFor, settle, type Refusal } from './projectLifecycleCommand';
+import { binName } from './binName';
 import { PROTECTED_YES, createRefusalFor, existingProjectNamed, suggestedName } from './projectCreateCommand';
 import type { ElicitationForm } from '../ui/elicitation';
 import { SHARE_NO, SHARE_YES, setupForm, type EncryptQuestion } from './setupForm';
-import { NOT_NOW_MESSAGE, choiceFitProblem, fittingChoices, offeredChoices, typedSetUp, type SetupChoice } from '../core/setupChoice';
+import { NO, NOT_NOW_MESSAGE, choiceFitProblem, fittingChoices, offeredChoices, typedSetUp, type SetupChoice } from '../core/setupChoice';
+import { folderScriptPlan, runReport, wireScripts, type WiredScripts } from '../core/runScripts';
 
 /** The result of a push of the `.env`, as `CapyCommand.pushAndEncryptLocalEnv` reports it. */
 export type PushOutcome =
@@ -749,7 +751,8 @@ async function withOrg(deps: AgentSetupDeps, setup: SetupOptions, env: EnvFacts,
   const ctx: RunContext = { org, auth: scoped.auth, userId, env, dryRun, ...sharing };
   const gated = setUpStep(deps, setup, ctx, projects);
   if (gated.kind === 'stop') return gated.outcome;
-  const outcome = await act(deps, gated.setup, { ...ctx, encryptConsented: true }, projects, gated.choice === 'import' ? 'existing' : 'new');
+  const acted = await act(deps, gated.setup, { ...ctx, encryptConsented: true }, projects, gated.choice === 'import' ? 'existing' : 'new');
+  const outcome = dryRun ? acted : withScripts(acted, gated.setup, binName(deps.devMode === true));
   return withEnvHistoryWarning(withSetUp(committed(deps, outcome, sharing.share, dryRun, setup.prAnswer), gated.choice, gated.setup), env);
 }
 
@@ -777,7 +780,7 @@ function setUpStep(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, p
       kind: 'stop',
       outcome: needsInput(setupForm({
         org: ctx.org,
-        setUp: { offered, ...(fixed === undefined ? {} : { fixed }), ...(newProject === undefined ? {} : { newProject }) },
+        setUp: { offered, ...(fixed === undefined ? {} : { fixed }), ...(newProject === undefined ? {} : { newProject }), ...scriptsQuestion() },
         askShare: ctx.askShare,
         answers: setup,
         variables,
@@ -815,13 +818,36 @@ function notNowOutcome(ctx: RunContext): AgentOutcome {
   };
 }
 
+/** CAP-960: the Set up step asks about package.json's scripts only when some can be wrapped with `capy run`. */
+function scriptsQuestion(): { readonly scripts?: readonly string[] } {
+  const wrap = folderScriptPlan(process.cwd())?.wrap ?? [];
+  return wrap.length === 0 ? {} : { scripts: wrap };
+}
+
+/**
+ * CAP-960: once the project is set up, the local scripts in package.json start with `capy run` (unless the human said
+ * no), and the result says how to run the app (`run`) and what changed (`scripts`). Capy writes package.json in agent
+ * mode too; a shared setup lists it in `git.files`, so the agent commits it with keep.lock.
+ */
+function withScripts(outcome: AgentOutcome, setup: SetupOptions, bin: string): AgentOutcome {
+  if (outcome.kind !== 'done' || outcome.result.created === false && outcome.result.skipped === true) return outcome;
+  let scripts: WiredScripts | undefined;
+  try {
+    scripts = wireScripts(process.cwd(), bin, setup.runScriptsAnswer !== NO);
+  } catch {
+    // An unreadable or unwritable package.json is not a failed setup: the result still says how to run the app.
+    scripts = undefined;
+  }
+  return { kind: 'done', result: { ...outcome.result, ...(scripts === undefined ? {} : { scripts }), run: runReport(scripts, bin) } };
+}
+
 /** Every result of a run that answered the Set up step says what was chosen and what is in scope. */
 function withSetUp(outcome: AgentOutcome, choice: SetupChoice, setup: SetupOptions): AgentOutcome {
   if (outcome.kind !== 'done') return outcome;
   const scope = typedSetUp(setup);
   return {
     kind: 'done',
-    result: { ...outcome.result, setup_choice: choice, scope: { encrypt: true, discover: scope?.discover ?? true, deployments: scope?.deployments ?? true } },
+    result: { ...outcome.result, setup_choice: choice, scope: { encrypt: true, discover: scope?.discover ?? true, deployments: scope?.deployments ?? true, run_scripts: scope?.runScripts ?? true } },
   };
 }
 
@@ -977,6 +1003,6 @@ async function resumeSetup(deps: AgentSetupDeps, setup: SetupOptions, pending: P
 
   const project: ProjectInitResult = { org_id: org.id, project_id: pending.project_id, project_name: projectName, created: false };
   if (ctx.dryRun) return dryRunOutcome(ctx, { id: pending.project_id, name: projectName }, branchJson(plan.branch, plan.isProtected), envUnpushed ? env.value.variables : 0);
-  const finished = withEnvHistoryWarning(committed(deps, await finishSetup(deps, ctx, project, plan, branchMissing), share, ctx.dryRun, setup.prAnswer), env.value);
+  const finished = withEnvHistoryWarning(committed(deps, withScripts(await finishSetup(deps, ctx, project, plan, branchMissing), setup, binName(deps.devMode === true)), share, ctx.dryRun, setup.prAnswer), env.value);
   return finished.kind === 'done' ? { kind: 'done', result: { ...finished.result, created: false, resumed: true } } : finished;
 }

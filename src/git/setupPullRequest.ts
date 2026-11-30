@@ -14,6 +14,7 @@
  * Never throws: every failure is an outcome the caller reports as a warning with a next step.
  */
 import { spawnSync } from 'node:child_process';
+import { wrapForBase } from '../core/runScripts';
 import { SETUP_COPY } from '../core/setupCopy';
 import { originRemoteUrl, repoRelPath } from '../deploy/git';
 import { createGhApi, parseGithubRemote, spawnGhRunner, type GithubApi, type RepoRef } from '../deploy/githubApi';
@@ -145,12 +146,21 @@ export async function openSetupPullRequest(folder: string, rev = 'HEAD', deps: S
     // pushed as the pull request's branch, so the local branch and the merged one are the same history.
     const pushed = await pushSetupCommit(folder, rev, repo, base.base, github, deps);
     if (pushed !== undefined) return pushed;
-    const [baseKeep, baseIgnore] = await Promise.all([github.getFile(repo, keepPath, base.base), github.getFile(repo, ignorePath, base.base)]);
-    if (!baseKeep.ok || !baseIgnore.ok) return { kind: 'failed', code: 'KEEP_PR_READ_FAILED', reason: keepPrErrorMessage('KEEP_PR_READ_FAILED') };
+    // CAP-960: when the setup commit wrapped the scripts in package.json, the base's package.json gets the same wrapping.
+    const pkgPath = repoRelPath(folder, 'package.json');
+    const pkgTouched = (gitOut(folder, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', rev, '--', pkgPath]) ?? '').trim() !== '';
+    const [baseKeep, baseIgnore, basePkg] = await Promise.all([
+      github.getFile(repo, keepPath, base.base),
+      github.getFile(repo, ignorePath, base.base),
+      pkgTouched ? github.getFile(repo, pkgPath, base.base) : Promise.resolve({ ok: true as const, value: null }),
+    ]);
+    if (!baseKeep.ok || !baseIgnore.ok || !basePkg.ok) return { kind: 'failed', code: 'KEEP_PR_READ_FAILED', reason: keepPrErrorMessage('KEEP_PR_READ_FAILED') };
     const ignore = ignoreForBase(baseIgnore.value, addedIgnoreLines(folder, ignorePath, rev));
+    const pkg = pkgTouched ? wrapForBase(basePkg.value, gitOut(folder, ['show', `${rev}:${pkgPath}`])) : undefined;
     const files = [
       ...(baseKeep.value === keep ? [] : [{ path: keepPath, content: keep }]),
       ...(ignore === undefined ? [] : [{ path: ignorePath, content: ignore }]),
+      ...(pkg === undefined ? [] : [{ path: pkgPath, content: pkg }]),
     ];
     if (files.length === 0) return { kind: 'already-on-base', base: base.base };
     const copy = SETUP_COPY.github;

@@ -29,6 +29,7 @@ const SETUP_FORMS: Readonly<Record<string, SetupFormInput>> = {
   folderShort: { ...base, folderChoices: { here: '/repo', subfolders: [{ name: 'api', marker: '.env' }, { name: 'web', marker: 'package.json' }] } },
   folderLong: { ...base, folderChoices: { here: '/repo', subfolders: ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => ({ name, marker: '.env' })) } },
   setUp: { ...base, org, setUp: { offered: ['existing', 'import', 'skip'] } },
+  setUpScripts: { ...base, org, setUp: { offered: ['existing', 'import', 'skip'], scripts: ['dev', 'test'] } },
   setUpWithProject: { ...base, org, setUp: { offered: ['existing', 'import', 'skip'] }, gaps: { name: true, branch: true, isProtected: false }, inGit: true, askShare: true, suggestedName: 'web' },
   orgs: { ...base, orgChoices: [org, { id: 'org_2', name: 'Beta' }] },
   newProject: { ...base, org, gaps: { name: true, branch: true, isProtected: false }, inGit: true, askShare: true, suggestedName: 'web' },

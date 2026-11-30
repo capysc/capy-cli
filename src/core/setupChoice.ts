@@ -65,6 +65,8 @@ export interface SetUpAnswer {
   readonly choice: SetupChoice;
   readonly discover: boolean;
   readonly deployments: boolean;
+  /** CAP-960: wrap package.json's local scripts with `capy run` (asked only when there are some; on unless turned off). */
+  readonly runScripts: boolean;
 }
 
 export interface ChoiceProblem {
@@ -73,12 +75,12 @@ export interface ChoiceProblem {
   readonly extra?: Readonly<Record<string, unknown>>;
 }
 
-/** A typed `--choice`, `--discover` or `--deployments` that is not one of its values. Checked before anything is read. */
-export function setUpFlagProblem(answers: { readonly choice?: string; readonly discoverAnswer?: string; readonly deploymentsAnswer?: string }): ChoiceProblem | null {
+/** A typed `--choice`, `--discover`, `--deployments` or `--run-scripts` that is not one of its values. Checked before anything is read. */
+export function setUpFlagProblem(answers: { readonly choice?: string; readonly discoverAnswer?: string; readonly deploymentsAnswer?: string; readonly runScriptsAnswer?: string }): ChoiceProblem | null {
   if (answers.choice !== undefined && !SETUP_CHOICES.includes(answers.choice as SetupChoice)) {
     return { code: ERROR_CODES.SETUP_CHOICE_INVALID, message: `--choice takes ${SETUP_CHOICES.join(', ')}.`, extra: { options: SETUP_CHOICES } }; // COPY-FLAG
   }
-  for (const [flag, value] of [['--discover', answers.discoverAnswer], ['--deployments', answers.deploymentsAnswer]] as const) {
+  for (const [flag, value] of [['--discover', answers.discoverAnswer], ['--deployments', answers.deploymentsAnswer], ['--run-scripts', answers.runScriptsAnswer]] as const) {
     if (value !== undefined && value !== YES && value !== NO) {
       return { code: ERROR_CODES.SETUP_SCOPE_INVALID, message: `${flag} takes yes or no.`, extra: { options: [YES, NO] } }; // COPY-FLAG
     }
@@ -122,7 +124,7 @@ export function choiceFitProblem(choice: SetupChoice, variables: number, project
 }
 
 /** The answer the typed flags give, when `--choice` was typed: scope items default to on. */
-export function typedSetUp(answers: { readonly choice?: string; readonly discoverAnswer?: string; readonly deploymentsAnswer?: string }): SetUpAnswer | undefined {
+export function typedSetUp(answers: { readonly choice?: string; readonly discoverAnswer?: string; readonly deploymentsAnswer?: string; readonly runScriptsAnswer?: string }): SetUpAnswer | undefined {
   if (answers.choice === undefined) return undefined;
-  return { choice: answers.choice as SetupChoice, discover: answers.discoverAnswer !== NO, deployments: answers.deploymentsAnswer !== NO };
+  return { choice: answers.choice as SetupChoice, discover: answers.discoverAnswer !== NO, deployments: answers.deploymentsAnswer !== NO, runScripts: answers.runScriptsAnswer !== NO };
 }
