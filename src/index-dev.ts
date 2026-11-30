@@ -554,6 +554,12 @@ program
   .option('--no-discover', 'Do not discover application services') // COPY-FLAG
   .option('--deployments [yes|no]', 'whether setup looks for deployment targets to manage secrets deployments to (default yes)') // COPY-FLAG
   .option('--no-deployments', 'Do not look for deployment targets') // COPY-FLAG
+  .option('--conversation', 'ask the folder questions in a Keep conversation instead of in chat: setup opens one and returns its link') // COPY-FLAG
+  .option('--wait', 'wait once on the open Keep conversation, for the length of --wait-seconds, then exit; run it again whenever it exits 3') // COPY-FLAG
+  .option('--flow <id>', 'the conversation to wait on (needed only when more than one is open for this folder)') // COPY-FLAG
+  .option('--wait-seconds <n>', 'how long one --wait waits, in seconds (default 55, at most 300)') // COPY-FLAG
+  .option('--note <text>', 'with --wait: a plain-text note for the human, shown in Keep in its own box; "-" reads it from stdin (at most 2,000 characters, no links)') // COPY-FLAG
+  .option('--cancel', 'with --wait: end the open Keep conversation') // COPY-FLAG
   .option('--json', 'accepted for symmetry: setup always answers in JSON') // COPY-FLAG
   .addHelpText('after', '\nAgents: run `capy setup --title "<what you are setting up and why>" --description "<what you will do once approved>" --json`, in your own words: when setup starts a pairing, Keep shows them to the human on the unlock request (without them it refuses with SETUP_INTENT_REQUIRED). On exit 3, show the human the elicitation and ask its questions, then run the command in its `answer`. Never answer for the human. The result with "setup": "complete" names the organization, project and branch, and ends with `discovery`: the application services found from variable names, code and dependencies (`services`), names that match no provider (`unmapped`), and the deployment targets found (`infrastructure`: Dokploy, Vercel, AWS SSM, Cloudflare) with what each needs and the next command. Names and file paths only, never values. Show it to the human as a table and run nothing in it until they choose. It also carries `summary` (CAP-952: what is hooked up: Detected services, one row per service with its variable names, and Deployments with their state) and `summary_display`, the same as markdown ending with a "See full summary" link to `summary_path` (`.capy/summary.md`, Git-ignored: the full summary with logos and the variable names of each service). Write `summary_display` in your reply as given; if your client can open a markdown file in a viewer or side panel, open `summary_path` there too. If you can see a service or target it missed, say so, with the file and variable name. Discovery against a provider needs a token that an owner or admin saves with `capy system set`.\n') // COPY-FLAG
   .action(async (options, command) => {
@@ -567,6 +573,7 @@ program
       answers: { org, project, name, branch, protectedAnswer, shareAnswer, encryptAnswer, folder, choice, discoverAnswer, deploymentsAnswer, prAnswer },
       envPath: merged.envPath,
       dryRun: merged.dryRun === true,
+      ...(await conversationFlagsFrom(options)),
       devMode: true,
       apiUrl: process.env.CAPY_API_URL,
     });
@@ -1403,3 +1410,30 @@ registerBareSetupOptions(program, process.argv);
 
 program.parse(process.argv);
 
+/** CAP-921: the Keep conversation flags of `capy setup`. `--note -` reads the note from stdin. */
+async function conversationFlagsFrom(options: Record<string, unknown>): Promise<{ conversation?: boolean; conversationWait?: { flow?: string; waitSeconds?: number; note?: string; cancel?: boolean } }> {
+  const waiting = options.wait === true || options.cancel === true || options.note !== undefined || options.flow !== undefined;
+  if (!waiting) return options.conversation === true ? { conversation: true } : {};
+  let note = typeof options.note === 'string' ? options.note : undefined;
+  if (note === '-') {
+    // Read at most 64 KiB: the note is cut to 2,000 characters anyway, and stdin may never end.
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of process.stdin) {
+      const piece = Buffer.from(chunk as Buffer);
+      chunks.push(piece);
+      size += piece.length;
+      if (size >= 64 * 1024) break;
+    }
+    note = Buffer.concat(chunks).subarray(0, 64 * 1024).toString('utf8');
+  }
+  const seconds = typeof options.waitSeconds === 'string' ? Number(options.waitSeconds) : undefined;
+  return {
+    conversationWait: {
+      ...(typeof options.flow === 'string' ? { flow: options.flow } : {}),
+      ...(seconds !== undefined && Number.isFinite(seconds) ? { waitSeconds: seconds } : {}),
+      ...(note !== undefined ? { note } : {}),
+      ...(options.cancel === true ? { cancel: true } : {}),
+    },
+  };
+}
