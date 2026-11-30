@@ -15,6 +15,10 @@ describe('which scripts are wrapped', () => {
     expect(plan.wrap).toEqual(['dev', 'test', 'test:e2e', 'storybook']);
   });
 
+  test('variants that build, ship or install are not local', () => {
+    expect(planScripts({ storybook: 'storybook dev', 'storybook:build': 'storybook build', 'dev:deploy': 'x', 'serve:prod': 'y', 'test:watch': 'vitest -w' }).wrap).toEqual(['storybook', 'test:watch']);
+  });
+
   test('start counts only when there is no dev script', () => {
     expect(planScripts({ start: 'react-scripts start', build: 'react-scripts build' }).wrap).toEqual(['start']);
     expect(planScripts({ dev: 'next dev', start: 'next start' }).wrap).toEqual(['dev']);
@@ -128,7 +132,10 @@ describe('the shared setup commit', () => {
     const after = pkg({ dev: 'capy run -- next dev' });
     expect(onlyCapyWrapped(before, after)).toBe(true);
     expect(onlyCapyWrapped(undefined, after)).toBe(false);
-    expect(JSON.parse(wrapForBase(pkg({ dev: 'next dev --turbo' }), after)!).scripts.dev).toBe('capy run -- next dev --turbo');
-    expect(wrapForBase(after, after)).toBeUndefined();
+    // Only what the setup commit wrapped, and only where the base still has that command.
+    expect(JSON.parse(wrapForBase(pkg({ dev: 'next dev', test: 'vitest' }), before, after)!).scripts).toEqual({ dev: 'capy run -- next dev', test: 'vitest' });
+    expect(wrapForBase(pkg({ dev: 'next dev --turbo' }), before, after)).toBeUndefined();
+    expect(wrapForBase(after, before, after)).toBeUndefined();
+    expect(onlyCapyWrapped(before, after.replace(/\n/g, '\r\n'))).toBe(true);
   });
 });

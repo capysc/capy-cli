@@ -16,6 +16,13 @@ import { SETUP_COPY } from './setupCopy';
 /** The local scripts, by name: these run the app or its tests on the developer's machine. `name:variant` counts too. */
 const LOCAL_SCRIPT = /^(dev|develop|serve|preview|test|e2e|storybook)(:.+)?$/;
 
+/** A variant that builds, ships or installs (`storybook:build`, `dev:deploy`, `serve:prod`): CI and hosts run those without Capy. */
+const NOT_LOCAL_PART = /^(build|deploy|release|publish|install|prepare|prod|production|ci|export|generate)$/;
+
+function isLocalName(name: string): boolean {
+  return LOCAL_SCRIPT.test(name) && !name.split(':').slice(1).some((part) => NOT_LOCAL_PART.test(part));
+}
+
 /** A command line that already runs through Capy (`capy run`, `capy-staging run`, `capy-dev run`). */
 const ALREADY_WRAPPED = /(^|[\s;&|(])capy(-staging|-dev)?\s+run(\s|$)/;
 
@@ -66,7 +73,7 @@ export function isShellChain(command: string): boolean {
 /** Which scripts setup wraps. `start` counts as local only when there is no `dev` script (where it is the local command). */
 export function planScripts(scripts: Readonly<Record<string, string>>): ScriptPlan {
   const hasDev = Object.prototype.hasOwnProperty.call(scripts, 'dev');
-  const local = Object.keys(scripts).filter((name) => LOCAL_SCRIPT.test(name) || (name === 'start' && !hasDev));
+  const local = Object.keys(scripts).filter((name) => isLocalName(name) || (name === 'start' && !hasDev));
   const wrap: string[] = [];
   const skipped: { name: string; reason: NotWrappedReason }[] = [];
   for (const name of local) {
@@ -154,11 +161,16 @@ export function wireScripts(folder: string, bin: string, run: boolean): WiredScr
  * (as CAP-948 does for the .gitignore). `committed` is the file at HEAD; undefined when it is not tracked.
  */
 export function onlyCapyWrapped(committed: string | undefined, current: string): boolean {
-  if (committed === undefined || committed === current) return false;
-  const scripts = scriptsOf(committed);
+  if (committed === undefined) return false;
+  // Git can hand back LF while the working file has CRLF (core.autocrlf): compare the text, not the line endings.
+  const lf = (text: string) => text.replace(/\r\n/g, '\n');
+  const before = lf(committed);
+  const now = lf(current);
+  if (before === now) return false;
+  const scripts = scriptsOf(before);
   if (scripts === undefined) return false;
   const wrap = planScripts(scripts).wrap;
-  return CAPY_BINS.some((bin) => wrapScriptsText(committed, wrap, bin) === current);
+  return CAPY_BINS.some((bin) => wrapScriptsText(before, wrap, bin) === now);
 }
 
 /** The names Capy runs as; setup writes the one it was run as. */
@@ -168,12 +180,19 @@ const CAPY_BINS = ['capy', 'capy-staging', 'capy-dev'] as const;
  * CAP-960: the base branch's package.json with the same wrapping the setup commit made, for a pull request built through
  * the API. Undefined when the setup commit wrapped nothing or the base needs no change.
  */
-export function wrapForBase(base: string | null, committed: string | undefined): string | undefined {
-  if (base === null || committed === undefined) return undefined;
-  const bin = Object.values(scriptsOf(committed) ?? {}).map((c) => c.match(/^(capy(?:-staging|-dev)?) run -- /)?.[1]).find((b) => b !== undefined);
-  const scripts = scriptsOf(base);
-  if (bin === undefined || scripts === undefined) return undefined;
-  const out = wrapScriptsText(base, planScripts(scripts).wrap, bin);
+export function wrapForBase(base: string | null, before: string | undefined, after: string | undefined): string | undefined {
+  if (base === null || before === undefined || after === undefined) return undefined;
+  const was = scriptsOf(before) ?? {};
+  const now = scriptsOf(after) ?? {};
+  const onBase = scriptsOf(base);
+  if (onBase === undefined) return undefined;
+  // Exactly the scripts the setup commit wrapped, and only where the base still has the command it wrapped.
+  const changed = Object.keys(now).flatMap((name) => {
+    const m = now[name].match(/^(capy(?:-staging|-dev)?) run -- (.*)$/s);
+    return m !== null && was[name] === m[2] && onBase[name] === m[2] ? [{ name, bin: m[1] }] : [];
+  });
+  if (changed.length === 0) return undefined;
+  const out = wrapScriptsText(base, changed.map((c) => c.name), changed[0].bin);
   return out === base ? undefined : out;
 }
 
@@ -194,16 +213,19 @@ export interface RunReport {
   readonly note?: string;
 }
 
+/** The scripts that start the app, in the order a person reaches for them. */
+const APP_SCRIPTS: readonly string[] = ['dev', 'develop', 'start', 'serve', 'preview'];
+
 export function runReport(scripts: WiredScripts | undefined, bin: string, folder: string = process.cwd()): RunReport {
   const runner = packageRunner(folder);
   const chained = (scripts?.skipped ?? []).filter((s) => s.reason === 'shell_chain').map((s) => s.name);
   const note = chained.length === 0 ? {} : { note: SETUP_COPY.run.skipped(chained, bin) };
   if (scripts !== undefined && scripts.wrapped.length > 0) {
-    const first = scripts.wrapped.find((n) => n === 'dev') ?? scripts.wrapped[0];
-    return { command: `${runner} ${first}`, message: SETUP_COPY.run.wrapped(scripts.wrapped, bin), ...note };
+    const first = APP_SCRIPTS.find((n) => scripts.wrapped.includes(n));
+    return { command: first === undefined ? null : `${runner} ${first}`, message: SETUP_COPY.run.wrapped(scripts.wrapped, bin), ...note };
   }
   const already = (scripts?.skipped ?? []).find((s) => s.reason === 'already_wrapped');
-  if (already !== undefined) return { command: `${runner} ${already.name}`, message: SETUP_COPY.run.wrapped([already.name], bin), ...note };
+  if (already !== undefined) return { command: APP_SCRIPTS.includes(already.name) ? `${runner} ${already.name}` : null, message: SETUP_COPY.run.wrapped([already.name], bin), ...note };
   const pkg = existsSync(join(folder, 'package.json')) ? scriptsOf(readFileSync(join(folder, 'package.json'), 'utf8')) : undefined;
   const local = pkg === undefined ? undefined : ['dev', 'start'].find((n) => pkg[n] !== undefined);
   return { command: local === undefined ? null : `${bin} run -- ${runner} ${local}`, message: SETUP_COPY.run.prefix(bin), ...note };

@@ -65,7 +65,7 @@ export interface SetUpAnswer {
   readonly choice: SetupChoice;
   readonly discover: boolean;
   readonly deployments: boolean;
-  /** CAP-960: wrap package.json's local scripts with `capy run` (asked only when there are some; on unless turned off). */
+  /** CAP-960: wrap package.json's local scripts with `capy run`. Only a yes changes package.json: never wrapped unasked. */
   readonly runScripts: boolean;
 }
 
@@ -126,5 +126,5 @@ export function choiceFitProblem(choice: SetupChoice, variables: number, project
 /** The answer the typed flags give, when `--choice` was typed: scope items default to on. */
 export function typedSetUp(answers: { readonly choice?: string; readonly discoverAnswer?: string; readonly deploymentsAnswer?: string; readonly runScriptsAnswer?: string }): SetUpAnswer | undefined {
   if (answers.choice === undefined) return undefined;
-  return { choice: answers.choice as SetupChoice, discover: answers.discoverAnswer !== NO, deployments: answers.deploymentsAnswer !== NO, runScripts: answers.runScriptsAnswer !== NO };
+  return { choice: answers.choice as SetupChoice, discover: answers.discoverAnswer !== NO, deployments: answers.deploymentsAnswer !== NO, runScripts: answers.runScriptsAnswer === YES };
 }
