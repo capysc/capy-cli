@@ -162,7 +162,7 @@ export class InfoCommand {
       ['Org ID', activeOrgId || '—'],
       ['WorkOS Org ID', workosOrgId || '—'],
       ['Role', roleLabel],
-      ['Project', projectStatus === 'deleted' ? `${projectState.projectName || '—'} ${YELLOW}(deleted)${RESET}` : projectState.projectName || '—'],
+      ['Project', projectStatus === 'deleted' ? `${projectState.projectName || '—'} ${YELLOW}(deleted)${RESET}` : projectState.projectName || '—'], // COPY-FLAG
       ['Project ID', projectState.projectId || '—'],
       ['Branch', (hasKeep && branch) || '—'],
     ];
