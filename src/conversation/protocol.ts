@@ -27,7 +27,8 @@
  *     cancelled.
  *   - End: the page's `outcome` is `cancelled` when the person stops, `failed` on an error. The CLI chooses what the
  *     agent is told from the outcome alone, never from the page's `code`. The CLI's end carries `summary`
- *     (org, project, branch, setup, discovery), names and ids only.
+ *     (org, project, branch, setup, discovery, and `setup_summary` when the record has room; CAP-968), names and ids
+ *     only.
  *   - A p2c kind the CLI does not know is counted and ignored. `confirm` answers (`yes`) are defined for later turns;
  *     setup sends no confirm question yet.
  */
