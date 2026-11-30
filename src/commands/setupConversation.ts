@@ -99,14 +99,14 @@ export type ConversationOutcome = SetupOutcome;
  */
 const ANSWER_KEYS: Readonly<Record<string, keyof FolderAnswers>> = {
   folder: 'folder', choice: 'choice', discover: 'discoverAnswer', deployments: 'deploymentsAnswer', project: 'project', name: 'name', branch: 'branch',
-  protected: 'protectedAnswer', share: 'shareAnswer', encrypt: 'encryptAnswer',
+  protected: 'protectedAnswer', share: 'shareAnswer', encrypt: 'encryptAnswer', run_scripts: 'runScriptsAnswer',
 };
 
 /** The setup goals, in order (spec 3m "Goals and checkpoints"), and which question fields belong to each. */
 const GOALS: ReadonlyArray<{ readonly id: string; readonly name: string; readonly fields: readonly string[] }> = [
   { id: 'pair', name: 'Unlock this device', fields: [] },
   { id: 'folder', name: 'Choose the folder', fields: ['folder'] },
-  { id: 'choose', name: 'Choose what to set up', fields: ['choice', 'discover', 'deployments'] },
+  { id: 'choose', name: 'Choose what to set up', fields: ['choice', 'discover', 'deployments', 'run_scripts'] },
   // Sharing is asked in the same form as the project, so it is one step with it (run 19). Encrypting the .env is
   // folded into the Set up step (Vincent, 2026-11-28).
   { id: 'project', name: 'Choose the project, branch and sharing', fields: ['project', 'name', 'branch', 'protected', 'share'] }, // COPY-FLAG
@@ -180,7 +180,7 @@ export const restartCommand = (bin: string, about?: ConversationAbout, answers: 
  */
 const RESTART_FLAGS: ReadonlyArray<readonly [string, string]> = [
   ['folder', '--folder'], ['choice', '--choice'], ['discover', '--discover'], ['deployments', '--deployments'], ['project', '--project'],
-  ['name', '--name'], ['branch', '--branch'], ['protected', '--protected'], ['share', '--share-setup'],
+  ['name', '--name'], ['branch', '--branch'], ['protected', '--protected'], ['share', '--share-setup'], ['run_scripts', '--run-scripts'],
 ];
 function answerFlags(answers: Readonly<Record<string, string>>): string {
   return RESTART_FLAGS.flatMap(([field, flag]) => (typeof answers[field] === 'string' && answers[field] !== '' ? [` ${flag} ${shellQuote(answers[field]!)}`] : [])).join('');
@@ -223,7 +223,7 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
   const typed = Object.fromEntries(Object.entries({
     // A typed `--folder` has already been entered, so the conversation's own folder is it.
     folder: answers.folder === undefined ? undefined : '.', choice: answers.choice, discover: answers.discoverAnswer, deployments: answers.deploymentsAnswer, project: answers.project, name: answers.name, branch: answers.branch,
-    protected: answers.protectedAnswer, share: answers.shareAnswer, encrypt: answers.encryptAnswer,
+    protected: answers.protectedAnswer, share: answers.shareAnswer, encrypt: answers.encryptAnswer, run_scripts: answers.runScriptsAnswer,
   }).filter(([, value]) => value !== undefined)) as Record<string, string>;
   let state: ConversationState;
   try {
