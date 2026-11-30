@@ -357,8 +357,8 @@ const pickKeys = (value: object, keys: readonly string[]): Record<string, unknow
   Object.fromEntries(Object.entries(value).filter(([key, v]) => keys.includes(key) && v !== undefined));
 const RUNNING_IN = /^\| Running in \| (.*) \|$/; // COPY-FLAG: the row elicitationDisplay writes
 /**
- * Keep shows the folder a question runs in as its own address bar (turn `folder`), so the display table's "Running in"
- * row is taken out of it and sent as the turn's folder. A table left with no rows is not sent.
+ * Keep shows the folder a question runs in as its own address bar (turn `folder`), taken from the display table's
+ * "Running in" row. The display itself never goes to Keep: anything said to the person there is a note (CAP-964).
  */
 export const keepFolderAndDisplay = (display: string | undefined): { readonly folder?: string; readonly display?: string } => {
   if (display === undefined) return {};
@@ -372,7 +372,6 @@ export const keepFolderAndDisplay = (display: string | undefined): { readonly fo
 };
 export const asTurnElicitation = (form: ElicitationForm): Readonly<Record<string, unknown>> => ({
   ...pickKeys(form, FORM_KEYS.filter((key) => key !== 'fields' && key !== 'display')),
-  ...(keepFolderAndDisplay(form.display).display !== undefined ? { display: keepFolderAndDisplay(form.display).display } : {}),
   fields: form.fields.map((field) => ({
     ...pickKeys(field, FIELD_KEYS.filter((key) => key !== 'options')),
     ...(field.options ? { options: field.options.map((option) => pickKeys(option, OPTION_KEYS)) } : {}),
@@ -488,7 +487,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     }
     if (inChosen === null) {
       // The folder typed in Keep is not one here: say so in Keep, then ask it again.
-      await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: `${chosen} is not a folder in ${run.state.folder}. Choose the folder again.` } }, // COPY-FLAG
+      await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: `${chosen} is not a folder in ${run.state.folder}. Choose the folder again.` } }, // COPY-FLAG
         (s) => ({ ...s, pending: null, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => field !== 'folder')), goals: withGoal(s.goals, 'folder', 'pending') }));
       continue;
     }
@@ -503,14 +502,14 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
         // A refused answer given in Keep, with no question of its own: Keep says why, the answer is cleared (every other
         // one kept), and setup asks it again with its own question.
         const says = reask.says(run.state.answers);
-        await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: says } },
+        await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: says } },
           (s) => ({ ...s, pending: null, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => !reask.fields.includes(field))) }));
         continue;
       }
       if (fromKeep.length > 0 && own !== null && run.state.pending?.fingerprint !== fingerprintOf(own)) {
         // One that carries its own question (a taken name): Keep says why once, then asks it. The refused answer stays
         // until the new one replaces it, so the reruns in between ask the same question, never a different one.
-        await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: reask.says(run.state.answers) } }, (s) => ({ ...s, pending: null }));
+        await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: reask.says(run.state.answers) } }, (s) => ({ ...s, pending: null }));
       }
     }
     const asked = conversationQuestion(outcome.refusal);
@@ -528,7 +527,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       if (run.state.shownStop !== key) {
         const goals = withGoal(run.state.goals, goal, 'failed');
         await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } }, (s) => ({ ...s, goals }));
-        await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: keepStopText(outcome.refusal) } }, (s) => ({ ...s, shownStop: key }));
+        await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: [...keepStopText(outcome.refusal)].slice(0, 2000).join('') } }, (s) => ({ ...s, shownStop: key }));
       }
       return refusal({
         ...outcome.refusal,
@@ -555,7 +554,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       values = formValues(event.question.fields as unknown as ElicitationField[], event.answer);
     } catch {
       // The page sent an answer that doesn't fit the question: say so in Keep, then ask it again.
-      await run.send('turn', { v: 1, turn: { kind: 'display', id: `d-${run.nextNumber}`, display: 'That answer did not fit the question, so it is asked again.' } }, (s) => ({ ...s, pending: null })); // COPY-FLAG
+      await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: 'That answer did not fit the question, so it is asked again.' } }, (s) => ({ ...s, pending: null })); // COPY-FLAG
       continue;
     }
     const answeredGoals = new Set(Object.keys(values).map(goalOf));
