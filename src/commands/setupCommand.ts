@@ -481,7 +481,15 @@ async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps
   if (wait !== undefined) return waitSetupConversation({ ...wait, answers: { ...options.answers, folder: undefined } }, conversation);
   const outcome = await setupOutcome(options, deps);
   if (outcome.kind !== 'refusal' || options.dryRun === true) return outcome;
-  const opened = await openSetupConversation(outcome.refusal, conversation, options.answers, options.intent);
+  let opened = await openSetupConversation(outcome.refusal, conversation, options.answers, options.intent);
+  // CAP-957 (spec 3m "An unpaired machine"): nobody is signed in, so setup pairs first, with the same unlock link and
+  // intent, instead of asking the folder in chat. The commands the pairing hands back keep --conversation, so once it
+  // is paired the folder question goes to Keep.
+  if (opened.kind === 'refusal' && opened.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT
+    && (opened.refusal.extra?.conversation_unavailable as { reason?: string } | undefined)?.reason === 'not_signed_in') {
+    const signedOut = await deps.session(undefined);
+    if (signedOut !== undefined && needsPairing(signedOut)) opened = await pairThenFolder(options, deps, signedOut, { mayPair: true, resumed: false });
+  }
   // A stop before the folder questions (pairing first, on a fresh machine) hands back commands that still ask for the
   // conversation, so the questions go to Keep once the machine is paired. So does a question asked in chat because
   // Keep could not be used this time: the next run tries Keep again (run 19).
