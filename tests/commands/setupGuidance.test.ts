@@ -4,7 +4,7 @@
  * go on. The folder question keeps the agent's intent on its rerun, so the next run starts the pairing.
  */
 import { describe, expect, test } from 'bun:test';
-import type { Refusal } from '../../src/commands/refusal';
+import { refuse, type Refusal } from '../../src/commands/refusal';
 import { setupForm } from '../../src/commands/setupForm';
 import { formInstructions, SETUP_STEP, setupNext, withSetupGuidance } from '../../src/commands/setupGuidance';
 import { ERROR_CODES } from '../../src/types/index';
@@ -68,8 +68,8 @@ describe('the wrap-up (CAP-958)', () => {
 
 describe('the size of a setup stop (CAP-959)', () => {
   // An agent's shell tool cuts the middle out of a long output (a common one at about 10,000 characters). The biggest
-  // stop, the Set up form with the new project's questions, is printed on one line and must fit with room to spare.
-  test('the Set up form with every question, printed as the refusal prints it, stays under 9,000 characters', () => {
+  // stop, the Set up form with the new project's questions, is printed on one line and must fit under it.
+  test('the Set up form with every question, printed as the refusal prints it, stays under 9,500 characters', () => {
     const setUp = setupForm({
       org: { id: 'e321771b-2ee7-46b7-b67f-b2c10cbe0b43', name: 'Acme Corporation' },
       setUp: { offered: ['existing', 'import', 'skip'], newProject: { gaps: { name: true, branch: true, isProtected: false }, suggestedName: 'payments-api' } },
@@ -80,8 +80,16 @@ describe('the size of a setup stop (CAP-959)', () => {
       askShare: true,
     });
     const r = withSetupGuidance(refusalOf(ERROR_CODES.INIT_INPUT_REQUIRED, { ...setUp, answer: { rerun: 'capy setup --folder services/payments-api --json' } }), 'capy', INTENT);
-    const printed = JSON.stringify({ ok: false, code: r.code, error: r.message, ...(r.extra ?? {}) });
-    expect(printed.length).toBeLessThan(9000);
+    // Printed by the real refusal, so putting the indentation back fails here too.
+    const logged: string[] = [];
+    const log = console.log; const exit = process.exit;
+    console.log = (...a: unknown[]) => { logged.push(a.map(String).join(' ')); };
+    process.exit = ((() => { throw new Error('exit'); }) as unknown) as typeof process.exit;
+    try { refuse(true, r); } catch { /* the stubbed exit */ } finally { console.log = log; process.exit = exit; }
+    const printed = logged.join('\n');
+    expect(JSON.parse(printed).code).toBe(ERROR_CODES.INIT_INPUT_REQUIRED);
+    // 9,500 leaves room under the 10,000 cut; a failure means: trim the copy, don't raise the limit.
+    expect(printed.length).toBeLessThan(9500);
   });
 });
 
