@@ -29,6 +29,7 @@ import { serializeKeep } from '../files/fileManager';
 import { EditSaveRecord, foldEditSaveIntoKeep } from '../deploy/keepGate';
 import { isGitRepo, originRemoteUrl, repoRelPath } from '../deploy/git';
 import {
+  type OpenPull,
   ApiFailure,
   GithubApi,
   RepoRef,
@@ -248,7 +249,7 @@ export function recordsForRemoval(branch: string, names: readonly string[]): rea
 // Pure helpers
 // ---------------------------------------------------------------------------
 
-/** Default branch first, then the rest in their given order, de-duplicated. */
+/** The first branch (the default, or the stack top over it), then the rest in their given order, de-duplicated. */
 export function orderBranches(defaultBranch: string, branches: readonly string[]): readonly string[] {
   return [...new Set([defaultBranch, ...branches])];
 }
@@ -377,13 +378,15 @@ async function resolveBase(
   target: Target,
   deps: KeepLockPrDeps,
 ): Promise<Step<string>> {
+  // `--pr-base` is exactly the base; otherwise the PR stacks on any open Capy pull request (CAP-955).
   if (flags.prBase !== undefined) return ok(flags.prBase.trim());
   const info = await target.github.getRepo(target.repo);
   if (!info.ok) return failApi(info, ERROR_CODES.KEEP_PR_BASE_UNRESOLVED);
-  if (!interactive) return ok(info.value.defaultBranch);
+  const top = await stackedBase(target.github, target.repo, info.value.defaultBranch);
+  if (!interactive) return ok(top);
   const listed = await target.github.listBranches(target.repo);
   if (!listed.ok) return failApi(listed, ERROR_CODES.KEEP_PR_READ_FAILED);
-  const picked = await deps.pickBase(orderBranches(info.value.defaultBranch, listed.value));
+  const picked = await deps.pickBase(orderBranches(top, [info.value.defaultBranch, ...listed.value]));
   return picked === null ? { ok: false, report: { changed: true, committed: false }, cancelled: true } : ok(picked);
 }
 
@@ -539,7 +542,7 @@ async function publishFiles(
   if (!ref.ok) return failApi(ref, ERROR_CODES.KEEP_PR_BRANCH_FAILED).report;
   const pull = await github.createPull(repo, {
     title: wording.title,
-    body: wording.body,
+    body: base.startsWith(CAPY_PR_BRANCH_PREFIX) ? `${wording.body}\n\n${stackedNote(base)}` : wording.body,
     head: branch,
     base,
   });
@@ -592,6 +595,8 @@ export interface KeepLockPullRequest {
   readonly files: readonly KeepLockFileSpec[];
   /** The PR base. Absent: the repo's default branch. */
   readonly base?: string;
+  /** CAP-955: false keeps exactly `base`; otherwise the PR opens on the stack top over it (`stackedBase`). */
+  readonly stack?: boolean;
   /** The commit message, title and body to use instead of the keep.lock wording (names only, never a value). */
   readonly wording?: PullWording;
 }
@@ -613,6 +618,129 @@ export type KeepLockPullRequestResult =
 function failureCode(failure: Failure): string {
   const report = failure.report;
   return report.changed && !report.committed && report.error ? report.error.code : ERROR_CODES.KEEP_PR_READ_FAILED;
+}
+
+/** CAP-955: the branches Capy opens its pull requests from. */
+export const CAPY_PR_BRANCH_PREFIX = 'capy/';
+
+/** The line a stacked pull request's body ends with. */
+export const stackedNote = (base: string): string => `Stacked on the Capy pull request from \`${base}\`. Merge that one first.`; // COPY-FLAG
+
+/**
+ * CAP-955 (Vincent, 2026-11-29: "Maybe all capy PRs are stacked on top of one another"): the stack top over `base`,
+ * the newest open Capy pull request (head `capy/…`) whose chain of bases reaches `base` and that no other open Capy
+ * pull request is based on. Undefined when none is open. `pulls` are newest first.
+ */
+export function stackTopOf(pulls: readonly OpenPull[], base: string): OpenPull | undefined {
+  const capy = pulls.filter((p) => p.head.startsWith(CAPY_PR_BRANCH_PREFIX));
+  const byHead = new Map(capy.map((p) => [p.head, p]));
+  const reaches = (pull: OpenPull): boolean => {
+    const seen = new Set<string>();
+    for (let at: OpenPull | undefined = pull; at !== undefined; at = byHead.get(at.base)) {
+      if (at.base === base) return true;
+      if (seen.has(at.head)) return false;
+      seen.add(at.head);
+    }
+    return false;
+  };
+  const onBase = capy.filter(reaches);
+  const based = new Set(onBase.map((p) => p.base));
+  return onBase.find((p) => !based.has(p.head));
+}
+
+/**
+ * The branch a Capy pull request opens on: the stack top over `base` when a Capy pull request is open, else `base`.
+ * First the open stack is restacked (`restackCapyPulls`), so a squash-merged pull request below leaves no conflict.
+ * Never fails: anything that goes wrong reading the open pull requests means `base`, as before stacking.
+ */
+export async function stackedBase(github: GithubApi, repo: RepoRef, base: string): Promise<string> {
+  try {
+    const listed = await github.listOpenPulls?.(repo);
+    if (listed?.ok !== true) return base;
+    const pulls = await restackCapyPulls(github, repo, base, listed.value);
+    return stackTopOf(pulls, base)?.head ?? base;
+  } catch {
+    return base;
+  }
+}
+
+/** The files a Capy pull request writes: keep.lock, the .gitignore lines of a setup, .capy/deploy.json. */
+export function isCapyPullFile(path: string): boolean {
+  const name = path.split('/').pop() ?? '';
+  return name === 'keep.lock' || name === '.gitignore' || path === '.capy/deploy.json' || path.endsWith('/.capy/deploy.json');
+}
+
+/**
+ * CAP-955 restacking (Vincent, 2026-11-29; the terminal's pull requests, since an agent restacks its own): when the
+ * Capy pull request below one is merged (squashed, most often), the one above conflicts over keep.lock. Each open
+ * Capy pull request whose base is gone (`capy/…` and no longer open: it goes to `base`), or that GitHub can't merge,
+ * or that sits on one rebuilt just now, is rebuilt as its one commit on the head of its base, with the same files.
+ *
+ * Only when that is safe: the branch's head is one commit, touching only Capy's files (`isCapyPullFile`), and the base
+ * holds each of those files exactly as the commit's parent did (so the base changed them no further). Anything else
+ * is left as it is for a person. Returns the pulls with their bases as they are now. Never throws.
+ */
+export async function restackCapyPulls(github: GithubApi, repo: RepoRef, base: string, pulls: readonly OpenPull[]): Promise<readonly OpenPull[]> {
+  if (github.getCommit === undefined || github.getPullMergeable === undefined || github.updateRef === undefined || github.updatePullBase === undefined) return pulls;
+  const capy = pulls.filter((p) => p.head.startsWith(CAPY_PR_BRANCH_PREFIX));
+  const openHeads = new Set(capy.map((p) => p.head));
+  const bases = new Map(pulls.map((p) => [p.number, p.base]));
+  const rebuilt = new Set<string>();
+  const queue = capy.filter((p) => !openHeads.has(p.base));
+  const visited = new Set<string>();
+  while (queue.length > 0) {
+    const pull = queue.shift()!;
+    if (visited.has(pull.head)) continue;
+    visited.add(pull.head);
+    try {
+      const orphan = pull.base.startsWith(CAPY_PR_BRANCH_PREFIX) && !openHeads.has(pull.base);
+      const target = orphan ? base : pull.base;
+      const needed = orphan || rebuilt.has(pull.base) || (await cannotMerge(github, repo, pull.number));
+      if (needed && (await rebuildOnto(github, repo, pull.head, target))) {
+        rebuilt.add(pull.head);
+        if (target !== pull.base && (await github.updatePullBase(repo, pull.number, target)).ok) bases.set(pull.number, target);
+      }
+    } catch {
+      // Left as it is: a person can rebase it.
+    }
+    queue.push(...capy.filter((c) => c.base === pull.head));
+  }
+  return pulls.map((p) => ({ ...p, base: bases.get(p.number) ?? p.base }));
+}
+
+/** GitHub says the pull request can't be merged as it is (null, still working it out, is not a no). */
+async function cannotMerge(github: GithubApi, repo: RepoRef, number: number): Promise<boolean> {
+  const mergeable = await github.getPullMergeable?.(repo, number);
+  return mergeable?.ok === true && mergeable.value === false;
+}
+
+/** Rebuilds `branch`'s one commit on `target`'s head, when that is safe (see `restackCapyPulls`). True when done or not needed. */
+async function rebuildOnto(github: GithubApi, repo: RepoRef, branch: string, target: string): Promise<boolean> {
+  const head = await github.getBranchHead(repo, branch);
+  const onto = await github.getBranchHead(repo, target);
+  if (!head.ok || !onto.ok || github.getCommit === undefined || github.updateRef === undefined) return false;
+  const commit = await github.getCommit(repo, head.value.commitSha);
+  if (!commit.ok || commit.value.parents.length !== 1 || commit.value.files.length === 0 || !commit.value.files.every(isCapyPullFile)) return false;
+  const parent = commit.value.parents[0];
+  if (parent === onto.value.commitSha) return true;
+  const files: { path: string; content: string }[] = [];
+  for (const path of commit.value.files) {
+    const [atTarget, atParent, atHead] = await Promise.all([
+      github.getFile(repo, path, onto.value.commitSha),
+      github.getFile(repo, path, parent),
+      github.getFile(repo, path, head.value.commitSha),
+    ]);
+    if (!atTarget.ok || !atParent.ok || !atHead.ok || atHead.value === null || atTarget.value !== atParent.value) return false;
+    files.push({ path, content: atHead.value });
+  }
+  const blobs = await Promise.all(files.map((f) => github.createBlob(repo, f.content)));
+  if (!blobs.every((b) => b.ok)) return false;
+  const entries = files.map((f, i) => ({ path: f.path, blobSha: (blobs[i] as { ok: true; value: { sha: string } }).value.sha }));
+  const tree = await github.createTree(repo, { baseTree: onto.value.treeSha, entries });
+  if (!tree.ok) return false;
+  const made = await github.createCommit(repo, { message: commit.value.message, tree: tree.value.sha, parent: onto.value.commitSha });
+  if (!made.ok) return false;
+  return (await github.updateRef(repo, branch, made.value.sha)).ok;
 }
 
 /** The repo's default branch (the PR base when none is given). */
@@ -647,9 +775,10 @@ export async function openKeepLockPullRequest(
 ): Promise<KeepLockPullRequestResult> {
   try {
     const target: Target = { repo: req.repo, github: deps.github };
-    const base =
+    const given =
       req.base !== undefined ? { ok: true as const, base: req.base } : await resolveDefaultBase(deps.github, req.repo);
-    if (!base.ok) return { ok: false, code: base.code };
+    if (!given.ok) return { ok: false, code: given.code };
+    const base = { ok: true as const, base: req.stack === false ? given.base : await stackedBase(deps.github, req.repo, given.base) };
     const plan = await planCommit(target, base.base, req.files);
     if (!plan.ok) {
       const report = plan.report;
@@ -685,6 +814,8 @@ export interface FilesPullRequest {
   readonly repo: RepoRef;
   /** The PR base. Absent: the repo's default branch. */
   readonly base?: string;
+  /** CAP-955: false keeps exactly `base`; otherwise the PR opens on the stack top over it (`stackedBase`). */
+  readonly stack?: boolean;
   readonly files: ReadonlyArray<{ readonly path: string; readonly content: string }>;
   readonly commitMessage: string;
   readonly title: string;
@@ -707,9 +838,10 @@ export async function openFilesPullRequest(
 ): Promise<FilesPullRequestResult> {
   try {
     const target: Target = { repo: req.repo, github: deps.github };
-    const base =
+    const given =
       req.base !== undefined ? { ok: true as const, base: req.base } : await resolveDefaultBase(deps.github, req.repo);
-    if (!base.ok) return { ok: false, code: base.code };
+    if (!given.ok) return { ok: false, code: given.code };
+    const base = { ok: true as const, base: req.stack === false ? given.base : await stackedBase(deps.github, req.repo, given.base) };
     const head = await deps.github.getBranchHead(req.repo, base.base);
     if (!head.ok) {
       return {

@@ -47,6 +47,21 @@ export function treeEntriesOf(params: CreateTreeParams): readonly TreeEntry[] {
 }
 
 /** Injectable seam: tests implement this directly, no network and no `gh`. */
+/** An open pull request, as the stacking of Capy pull requests needs it (CAP-955). */
+export interface OpenPull {
+  readonly number: number;
+  readonly head: string;
+  readonly base: string;
+  readonly createdAt: string;
+}
+
+/** A commit as restacking needs it. */
+export interface CommitInfo {
+  readonly parents: readonly string[];
+  readonly message: string;
+  readonly files: readonly string[];
+}
+
 export interface GithubApi {
   getRepo(repo: RepoRef): Promise<ApiResult<{ readonly defaultBranch: string }>>;
   /**
@@ -60,6 +75,19 @@ export interface GithubApi {
     opts?: { readonly signal?: AbortSignal },
   ): Promise<ApiResult<ReadonlyArray<string | null>>>;
   listBranches(repo: RepoRef): Promise<ApiResult<readonly string[]>>;
+  /**
+   * CAP-955: the repo's open pull requests whose head is a branch of the repo itself, newest first. Optional so
+   * stand-ins without it mean "none open" (Capy pull requests then open on the default branch, as before).
+   */
+  listOpenPulls?(repo: RepoRef): Promise<ApiResult<readonly OpenPull[]>>;
+  /** CAP-955 restacking: one commit's parents, message and the paths it changed. */
+  getCommit?(repo: RepoRef, sha: string): Promise<ApiResult<CommitInfo>>;
+  /** CAP-955 restacking: whether GitHub can merge the pull request as it is; null while GitHub is still working it out. */
+  getPullMergeable?(repo: RepoRef, number: number): Promise<ApiResult<boolean | null>>;
+  /** CAP-955 restacking: moves a branch to `sha` (a force update: only ever Capy's own `capy/` branches). */
+  updateRef?(repo: RepoRef, branch: string, sha: string): Promise<ApiResult<{ readonly sha: string }>>;
+  /** CAP-955 restacking: points an open pull request at another base branch. */
+  updatePullBase?(repo: RepoRef, number: number, base: string): Promise<ApiResult<{ readonly base: string }>>;
   getBranchHead(repo: RepoRef, branch: string): Promise<ApiResult<{ readonly commitSha: string; readonly treeSha: string }>>;
   /** `value: null` when the file does not exist at `ref`. */
   getFile(repo: RepoRef, path: string, ref: string): Promise<ApiResult<string | null>>;
@@ -323,7 +351,7 @@ function parseJson(text: string): unknown {
 
 async function request(
   run: GhRunner,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PATCH',
   endpoint: string,
   body?: unknown,
   opts?: GhRunOptions,
@@ -423,6 +451,51 @@ export function createGhApi(rawRun: GhRunner, sleep: Sleep = realSleep): GithubA
       const results = await Promise.all(chunks.map((chunk) => defaultBranchChunk(run, chunk, opts?.signal)));
       const failed = results.find((r) => !r.ok);
       return failed && !failed.ok ? failed : { ok: true, value: results.flatMap((r) => (r.ok ? r.value : [])) };
+    },
+
+    async listOpenPulls(repo) {
+      // One tab-separated line per pull request across every page; forks' heads are left out (their branch is not ours).
+      const jq = `.[] | select((.head.repo.full_name // "" | ascii_downcase) == "${`${repo.owner}/${repo.name}`.toLowerCase().replace(/[^a-z0-9._/-]/g, '')}") | [.number, .head.ref, .base.ref, .created_at] | @tsv`;
+      const r = await run(['api', '--hostname', 'github.com', '--paginate', `${base(repo)}/pulls?state=open&per_page=100`, '--jq', jq], undefined);
+      if (!r.spawned || r.status === GH_EXIT_AUTH_REQUIRED) return { ok: false, kind: 'GH_UNAVAILABLE' };
+      if (r.timedOut === true) return { ok: false, kind: 'TIMEOUT' };
+      if (r.status !== 0) return { ok: false, kind: 'REQUEST_FAILED' };
+      const pulls = r.stdout.split('\n').flatMap((line) => {
+        const [n, head, baseRef, createdAt] = line.split('\t');
+        const number = Number(n);
+        return Number.isInteger(number) && head && baseRef && createdAt ? [{ number, head, base: baseRef, createdAt: createdAt.trim() }] : [];
+      });
+      return { ok: true, value: pulls.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.number - a.number)) };
+    },
+
+    async getCommit(repo, sha) {
+      return pick(await request(run, 'GET', `${base(repo)}/commits/${encodeURIComponent(sha)}`), (o) => {
+        const parents = Array.isArray(o.parents) ? o.parents.flatMap((p) => { const v = str(asObject(p)?.sha); return v === undefined ? [] : [v]; }) : undefined;
+        const message = nested(o, 'commit', 'message');
+        const files = Array.isArray(o.files) ? o.files.flatMap((f) => { const v = str(asObject(f)?.filename); return v === undefined ? [] : [v]; }) : undefined;
+        return parents === undefined || message === undefined || files === undefined ? undefined : { parents, message, files };
+      });
+    },
+
+    async getPullMergeable(repo, number) {
+      const r = await request(run, 'GET', `${base(repo)}/pulls/${number}`);
+      if (!r.ok) return r;
+      const mergeable = asObject(r.value)?.mergeable;
+      return { ok: true, value: typeof mergeable === 'boolean' ? mergeable : null };
+    },
+
+    async updateRef(repo, branch, sha) {
+      return pick(await request(run, 'PATCH', `${base(repo)}/git/refs/heads/${segment(branch)}`, { sha, force: true }), (o) => {
+        const moved = nested(o, 'object', 'sha');
+        return moved === undefined ? undefined : { sha: moved };
+      });
+    },
+
+    async updatePullBase(repo, number, baseBranch) {
+      return pick(await request(run, 'PATCH', `${base(repo)}/pulls/${number}`, { base: baseBranch }), (o) => {
+        const moved = nested(o, 'base', 'ref');
+        return moved === undefined ? undefined : { base: moved };
+      });
     },
 
     async listBranches(repo) {

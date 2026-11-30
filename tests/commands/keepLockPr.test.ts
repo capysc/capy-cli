@@ -9,6 +9,10 @@
 import { describe, test, expect, mock, spyOn } from 'bun:test';
 import { PassThrough } from 'node:stream';
 import {
+  stackTopOf,
+  stackedBase,
+  restackCapyPulls,
+  isCapyPullFile,
   buildCommitMessage,
   buildPrBody,
   filterBranches,
@@ -670,5 +674,122 @@ describe('after the edit TUI exits, before the PR prompts', () => {
       Object.defineProperty(process, 'stdin', originalStdin);
       input.destroy();
     }
+  });
+});
+
+// ── CAP-955: Capy pull requests stack ───────────────────────────────────
+
+describe('CAP-955: a Capy pull request opens on top of the newest open one', () => {
+  const pull = (number: number, head: string, base: string, createdAt: string) => ({ number, head, base, createdAt });
+
+  test('the stack top: the newest open capy/ pull request over the base that nothing is based on', () => {
+    const pulls = [
+      pull(9, 'feature/x', 'main', '2026-11-29T05:00:00Z'),
+      pull(8, 'capy/keep-lock-b', 'capy/setup-a', '2026-11-29T04:00:00Z'),
+      pull(7, 'capy/setup-a', 'main', '2026-11-29T03:00:00Z'),
+      pull(6, 'capy/keep-lock-z', 'release/1', '2026-11-29T02:00:00Z'),
+    ];
+    expect(stackTopOf(pulls, 'main')?.head).toBe('capy/keep-lock-b');
+    expect(stackTopOf(pulls, 'release/1')?.head).toBe('capy/keep-lock-z');
+    expect(stackTopOf([pull(1, 'feature/x', 'main', 'x')], 'main')).toBeUndefined();
+    expect(stackTopOf([pull(2, 'capy/a', 'capy/b', 'x'), pull(1, 'capy/b', 'capy/a', 'x')], 'main')).toBeUndefined();
+  });
+
+  test('an open setup pull request: the keep.lock PR is based on its branch and says so', async () => {
+    const f = makeFakes({ api: { listOpenPulls: mock(async () => ok([pull(7, 'capy/setup-a', 'main', '2026-11-29T03:00:00Z')])) } });
+    const out = await runKeepLockPrStep(request({ json: true, flags: { pr: true } }), f.deps);
+    expect(out.keep_lock).toMatchObject({ committed: true, base: 'capy/setup-a' });
+    const created = callsOf(f.api.createPull)[0][1] as { base: string; body: string };
+    expect(created.base).toBe('capy/setup-a');
+    expect(created.body).toContain('Stacked on the Capy pull request from `capy/setup-a`');
+    expect(callsOf(f.api.getFile)[0][2]).toBe('capy/setup-a');
+  });
+
+  test('--pr-base is exactly the base, and a failed read of open pull requests means the default branch', async () => {
+    const stacked = makeFakes({ api: { listOpenPulls: mock(async () => ok([pull(7, 'capy/setup-a', 'main', 'x')])) } });
+    const given = await runKeepLockPrStep(request({ json: true, flags: { pr: true, prBase: 'main' } }), stacked.deps);
+    expect(given.keep_lock).toMatchObject({ committed: true, base: 'main' });
+    const failing = makeFakes({ api: { listOpenPulls: mock(async () => ({ ok: false as const, kind: 'REQUEST_FAILED' as const })) } });
+    const out = await runKeepLockPrStep(request({ json: true, flags: { pr: true } }), failing.deps);
+    expect(out.keep_lock).toMatchObject({ committed: true, base: 'main' });
+    expect((callsOf(failing.api.createPull)[0][1] as { body: string }).body).not.toContain('Stacked on');
+  });
+
+  test('stackedBase: none open is the base itself', async () => {
+    const f = makeFakes({ api: { listOpenPulls: mock(async () => ok([])) } });
+    expect(await stackedBase(f.api, { owner: 'acme', name: 'app' }, 'main')).toBe('main');
+  });
+});
+
+describe('CAP-955: restacking after the pull request below is squash-merged', () => {
+  /** A tiny GitHub: branches point at commits; a commit has a parent, a message and whole files. */
+  function world() {
+    const commits = new Map<string, { parent: string | null; message: string; files: Record<string, string>; changed: string[] }>();
+    const branches = new Map<string, string>();
+    let n = 0;
+    const commit = (parent: string | null, message: string, changes: Record<string, string>) => {
+      const sha = `c${++n}`;
+      const files = { ...(parent === null ? {} : commits.get(parent)!.files), ...changes };
+      commits.set(sha, { parent, message, files, changed: Object.keys(changes) });
+      return sha;
+    };
+    const writes: string[] = [];
+    const pending: Record<string, Record<string, string>> = {};
+    const api = {
+      getBranchHead: async (_r: unknown, b: string) => (branches.has(b) ? ok({ commitSha: branches.get(b)!, treeSha: `t-${branches.get(b)}` }) : { ok: false as const, kind: 'NOT_FOUND' as const }),
+      getCommit: async (_r: unknown, sha: string) => { const c = commits.get(sha)!; return ok({ parents: c.parent === null ? [] : [c.parent], message: c.message, files: c.changed }); },
+      getFile: async (_r: unknown, path: string, ref: string) => ok(commits.get(ref)?.files[path] ?? null),
+      getPullMergeable: async () => ok(false),
+      createBlob: async (_r: unknown, content: string) => ok({ sha: `blob:${content}` }),
+      createTree: async (_r: unknown, p: { baseTree: string; entries: { path: string; blobSha: string }[] }) => { const id = `tree${++n}`; pending[id] = Object.fromEntries(p.entries.map((e) => [e.path, e.blobSha.slice(5)])); pending[`${id}:base`] = { base: p.baseTree.slice(2) }; return ok({ sha: id }); },
+      createCommit: async (_r: unknown, p: { message: string; tree: string; parent: string }) => ok({ sha: commit(p.parent, p.message, pending[p.tree]) }),
+      updateRef: async (_r: unknown, b: string, sha: string) => { writes.push(`ref ${b}`); branches.set(b, sha); return ok({ sha }); },
+      updatePullBase: async (_r: unknown, num: number, b: string) => { writes.push(`base #${num} ${b}`); return ok({ base: b }); },
+    } as unknown as GithubApi;
+    return { api, commits, branches, commit, writes };
+  }
+  const repoRef = { owner: 'acme', name: 'app' };
+
+  test('the setup PR was squash-merged: the keep.lock PR above it is rebuilt on main and retargeted', async () => {
+    const w = world();
+    const root = w.commit(null, 'init', { 'README.md': 'x' });
+    const setup = w.commit(root, 'Set up Capy for this project', { 'keep.lock': 'v1' });
+    const add = w.commit(setup, 'capy add API_KEY', { 'keep.lock': 'v2' });
+    w.branches.set('capy/keep-lock-b', add);
+    w.branches.set('main', w.commit(root, 'Set up Capy for this project (#7)', { 'keep.lock': 'v1' })); // the squash
+    const pulls = [{ number: 8, head: 'capy/keep-lock-b', base: 'capy/setup-a', createdAt: 'x' }];
+    const after = await restackCapyPulls(w.api, repoRef, 'main', pulls);
+    expect(after[0].base).toBe('main');
+    expect(w.writes).toEqual(['ref capy/keep-lock-b', 'base #8 main']);
+    const rebuilt = w.commits.get(w.branches.get('capy/keep-lock-b')!)!;
+    expect(rebuilt.parent).toBe(w.branches.get('main'));
+    expect(rebuilt.files['keep.lock']).toBe('v2');
+    expect(rebuilt.message).toBe('capy add API_KEY');
+  });
+
+  test('main changed keep.lock further: left as it is for a person', async () => {
+    const w = world();
+    const root = w.commit(null, 'init', {});
+    const setup = w.commit(root, 'setup', { 'keep.lock': 'v1' });
+    w.branches.set('capy/keep-lock-b', w.commit(setup, 'add', { 'keep.lock': 'v2' }));
+    w.branches.set('main', w.commit(root, 'someone else', { 'keep.lock': 'other' }));
+    const pulls = [{ number: 8, head: 'capy/keep-lock-b', base: 'main', createdAt: 'x' }];
+    expect(await restackCapyPulls(w.api, repoRef, 'main', pulls)).toEqual(pulls);
+    expect(w.writes).toEqual([]);
+  });
+
+  test('a branch with a commit that touches other files is never rewritten', async () => {
+    const w = world();
+    const root = w.commit(null, 'init', {});
+    const setup = w.commit(root, 'setup', { 'keep.lock': 'v1' });
+    w.branches.set('capy/keep-lock-b', w.commit(setup, 'by hand', { 'keep.lock': 'v2', 'src/app.ts': 'y' }));
+    w.branches.set('main', w.commit(root, 'squash', { 'keep.lock': 'v1' }));
+    await restackCapyPulls(w.api, repoRef, 'main', [{ number: 8, head: 'capy/keep-lock-b', base: 'capy/setup-a', createdAt: 'x' }]);
+    expect(w.writes).toEqual([]);
+  });
+
+  test('isCapyPullFile: keep.lock, .gitignore and .capy/deploy.json only', () => {
+    expect(['keep.lock', 'app/keep.lock', '.gitignore', '.capy/deploy.json', 'web/.capy/deploy.json'].every(isCapyPullFile)).toBe(true);
+    expect(isCapyPullFile('src/keep.lock.ts')).toBe(false);
   });
 });
