@@ -11,7 +11,7 @@ import * as w from '../../src/crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type StoredRecord } from '../../src/conversation/api';
 import { encodeBody } from '../../src/conversation/protocol';
 import { fileRecoveryStore, memoryRecoveryStore, type ConversationState } from '../../src/conversation/recovery';
-import { openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
+import { asTurnElicitation, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
 import type { FolderAnswers, SetupOutcome } from '../../src/commands/setupCommand';
 import type { Refusal } from '../../src/commands/refusal';
 
@@ -726,5 +726,19 @@ describe('a page record after the first answer', () => {
     expect(() => w.sealRecord(key, header, Buffer.from('{"v":1}'))).toThrow();
     expect(() => w.openRecord(key, { ...header, prev: Buffer.alloc(32) }, sealed)).toThrow();
     expect(() => w.sealRecord(key, { ...header, n: 2, prev }, Buffer.from('{"v":1}'))).toThrow();
+  });
+});
+
+describe('CAP-957: a question carries only the keys Keep accepts', () => {
+  test('chat-only field keys (ask, defaultDescription) and the answer are left out', () => {
+    const form = {
+      kind: 'form', question: 'Set up', answer: { flags: {} },
+      fields: [{ name: 'name', type: 'string', pattern: '^.+$', default: 'billing', defaultDescription: 'The folder name', question: 'Name?', ask: { where: 'chat' },
+        options: [{ value: 'a', label: 'A', description: 'Pick A', extra: true }], other: true }],
+    } as never;
+    const sent = asTurnElicitation(form) as { fields: Array<Record<string, unknown>> } & Record<string, unknown>;
+    expect(Object.keys(sent).sort()).toEqual(['fields', 'kind', 'question']);
+    expect(Object.keys(sent.fields[0]!).sort()).toEqual(['default', 'name', 'options', 'other', 'pattern', 'question', 'type']);
+    expect(sent.fields[0]!.options).toEqual([{ value: 'a', label: 'A', description: 'Pick A' }]);
   });
 });
