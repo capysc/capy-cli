@@ -54,6 +54,21 @@ export const SETUP_COPY = {
       yes: 'Capy looks for where this app is deployed and lists the targets it can deploy secrets to.',
       no: 'Set up without looking for deployment targets. You can connect one later.',
     },
+    /** CAP-960: asked only when package.json has local scripts to wrap. Vincent chose wrapping in place (2026-11-30). */
+    runScripts: {
+      label: 'Run your scripts with the encrypted .env',
+      description: (scripts: readonly string[], bin: string): string =>
+        `After setup the .env holds ciphertext, so your app only gets the real values through ${bin} run. Capy changes ${listOf(scripts)} in package.json to start with "${bin} run --". Build, deploy and install scripts are not changed.`,
+      yes: (bin: string): string => `The listed scripts start with "${bin} run --", so npm run dev and the others work as before.`,
+      no: (bin: string): string => `package.json is left as it is. Start the app with ${bin} run -- npm run dev.`,
+    },
+  },
+  /** CAP-960: what every finished setup says about running the app (terminal line, JSON `run`, AGENTS block). */
+  run: {
+    wrapped: (scripts: readonly string[], bin: string): string => `Your app reads the encrypted .env through ${bin} run: ${listOf(scripts)} in package.json now start with it.`,
+    prefix: (bin: string): string => `Your .env is now encrypted. To run your app with decrypted secrets, start it with ${bin} run, e.g. ${bin} run -- npm run dev.`,
+    skipped: (scripts: readonly string[], bin: string): string => `Not changed, because ${scripts.length === 1 ? 'it chains' : 'they chain'} several shell commands: ${listOf(scripts)}. Put ${bin} run -- in front of the command that needs the secrets.`,
+    agentsLine: 'To start the app, its tests or any command that reads the .env, use the package.json script when it already starts with `capy run`; otherwise run it as `capy run -- <command>` (for example `capy run -- npm run dev`, `capy run -- make dev`, `capy run -- python app.py`). Without it the app gets ciphertext. Never decrypt the .env any other way.',
   },
   project: {
     question: 'Which project do you want to use?',
@@ -170,6 +185,15 @@ export const SETUP_COPY = {
     description: 'After this the .env holds ciphertext, so check this is the right project first.',
     no: 'Nothing is created and the .env is not changed',
   },
+  /** `--run-scripts` (CAP-960). */
+  runScriptsFlag: 'whether setup changes the local scripts in package.json (dev, test and the like) to start with capy run, so they get the decrypted .env (asked when there are any; default yes); build and deploy scripts are never changed',
+  runScriptsNoFlag: 'Leave package.json as it is',
   yes: 'Yes',
   no: 'No',
 } as const;
+
+/** "dev", "dev and test", "dev, test and e2e". */
+function listOf(names: readonly string[]): string {
+  const quoted = names.map((n) => `"${n}"`);
+  return quoted.length <= 1 ? quoted.join('') : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
+}

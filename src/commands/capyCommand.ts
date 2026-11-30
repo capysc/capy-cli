@@ -66,6 +66,8 @@ import { installSyncHooks } from '../git/syncHooks';
 import { tracksKeepLock } from '../git/keepTracking';
 import { configureSetupTracking, commitInitialKeep, initialKeepCommitLines, SETUP_COMMIT_FAILED, setupCommitWarning, sharedSetupFiles } from '../git/setupKeep';
 import { agentGitAction } from '../git/setupPullRequest';
+import { binName } from './binName';
+import { folderScriptPlan, runReport, wireScripts, type WiredScripts } from '../core/runScripts';
 import { pickProjectFolder, chooseSetupSharing, offerSetupPullRequest } from '../ui/projectSetup';
 import { isInteractive } from '../ui/interactive';
 import { initProjectQuestion, orgProjectQuestion } from '../ui/projectQuestions';
@@ -638,6 +640,8 @@ export class CapyCommand {
   private async initializeProject(share = false): Promise<void> {
     const completed = await this.runInitialization(share);
     if (!completed) return;
+    // CAP-960: before the setup commit, so a shared setup commits package.json with keep.lock.
+    if (!this.options.dryRun) this.wireScriptsAfterSetup();
     if (share) await this.commitAndOfferPullRequest();
     // The same one-time, TTY-only offer as the local-only init path above —
     // same --dry-run gating.
@@ -793,6 +797,7 @@ export class CapyCommand {
     // The Set up step (CAP-936, spec 3k §2/§3): one screen, asked before any project question. Answering it is the
     // yes to encrypting the `.env`; "Not now" ends setup here, having created nothing.
     const setUp = await this.resolveSetUpStep(existingProjects.length);
+    this.setUpAnswer = setUp;
     if (setUp.choice === 'skip') {
       console.log(`\n${NOT_NOW_MESSAGE}`);
       return false;
@@ -915,9 +920,7 @@ export class CapyCommand {
       // Install git hooks
       this.installGitHooks();
 
-      console.log(`\nYour .env is now encrypted. To run your app with decrypted secrets,`);
-      console.log(`prefix your command with ${B('capy run')} (e.g. ${B('capy run -- npm start')}).`);
-      console.log(`See: https://docs.capy.sc/using/running-your-app`);
+      // How to run the app with the decrypted .env is said once setup is done (CAP-960, `wireScriptsAfterSetup`).
       console.log(`\nRun ${B('capy push')} to share your secrets with teammates.`);
     } else {
       const syncError: any = syncResult.error;
@@ -1019,6 +1022,30 @@ export class CapyCommand {
   /** Set when the Set up step was answered: its answer is the yes to encrypting the `.env`. */
   private encryptConsented = false;
 
+  /** The Set up step's answer, once given: `runScripts` says whether package.json's local scripts start with `capy run`. */
+  private setUpAnswer: SetUpAnswer | undefined;
+
+  /**
+   * CAP-960: the project is set up, so the local scripts in package.json start with `capy run` (unless the person turned
+   * it off in the Set up step), then the terminal says how to run the app. A package.json Capy can't write is never a
+   * failed setup: it is said, and the run line still printed.
+   */
+  private wireScriptsAfterSetup(): void {
+    const bin = binName(this.devMode);
+    let wired: WiredScripts | undefined;
+    try {
+      wired = wireScripts(process.cwd(), bin, this.setUpAnswer?.runScripts === true);
+    } catch (error) {
+      this.debugError('wireScripts failed', error);
+      wired = undefined;
+    }
+    const report = runReport(wired, bin);
+    console.log(`\n${report.message}`);
+    if (report.command !== null) console.log(`  ${B(report.command)}`);
+    if (report.note !== undefined) console.log(report.note);
+    console.log(`See: https://docs.capy.sc/using/running-your-app`);
+  }
+
   /**
    * The Set up step: the typed `--choice` (with `--discover` / `--deployments`) when given, checked against the folder;
    * otherwise the one-screen question. Only the choices that fit are offered; with one, it is shown as fixed.
@@ -1035,10 +1062,16 @@ export class CapyCommand {
     const fitting = fittingChoices(variables, projectCount);
     // A typed `--project` already says which choice it is: linking an existing project, or creating one.
     if (setup?.project !== undefined) {
-      return this.resolveSetUpScreen({ offered: [], fixed: setup.project === NEW_PROJECT ? fitting[0] : 'import', variables });
+      return this.resolveSetUpScreen({ offered: [], fixed: setup.project === NEW_PROJECT ? fitting[0] : 'import', variables, ...this.scriptsRow() });
     }
     const offered = offeredChoices(variables, projectCount);
-    return this.resolveSetUpScreen({ offered, fixed: offered.length === 0 ? fitting[0] : undefined, variables });
+    return this.resolveSetUpScreen({ offered, fixed: offered.length === 0 ? fitting[0] : undefined, variables, ...this.scriptsRow() });
+  }
+
+  /** CAP-960: the Set up step's "Run your scripts with the encrypted .env" row, when package.json has local scripts to wrap. */
+  private scriptsRow(): { readonly scripts?: readonly string[]; readonly bin?: string } {
+    const wrap = folderScriptPlan(process.cwd())?.wrap ?? [];
+    return wrap.length === 0 ? {} : { scripts: wrap, bin: binName(this.devMode) };
   }
 
   /** Shows the one-screen Set up step. */

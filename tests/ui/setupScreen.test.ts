@@ -21,6 +21,23 @@ function press(state: SetUpState, ...keys: SetUpKey[]) {
   return current;
 }
 
+describe('CAP-960: the "Run your scripts with the encrypted .env" row', () => {
+  const withScripts = { offered: [], fixed: 'existing' as const, variables: 2, scripts: ['dev', 'test'], bin: 'capy' };
+
+  test('shown only when package.json has scripts to wrap, ticked, naming them', () => {
+    expect(setUpRows(withScripts).map((r) => r.kind)).toEqual(['discover', 'deployments', 'runScripts', 'confirm', 'notNow']);
+    const text = plain(setUpLines(initialSetUpState(withScripts)));
+    expect(text).toContain(`[x] ${SCOPE_COPY.runScripts.label}`);
+    expect(text).toContain('"dev" and "test"');
+    expect(setUpRows({ offered: [], fixed: 'new', variables: 0 }).some((r) => r.kind === 'runScripts')).toBe(false);
+  });
+
+  test('on by default; space unticks it', () => {
+    expect(press(initialSetUpState(withScripts), ENTER)).toEqual({ choice: 'existing', discover: true, deployments: true, runScripts: true });
+    expect(press(initialSetUpState(withScripts), DOWN, DOWN, SPACE, DOWN, ENTER)).toEqual({ choice: 'existing', discover: true, deployments: true, runScripts: false });
+  });
+});
+
 describe('the terminal Set up step (CAP-936, spec 3k §2/§3)', () => {
   const both = { offered: offeredChoices(3, 1), variables: 3 };
 
@@ -40,7 +57,7 @@ describe('the terminal Set up step (CAP-936, spec 3k §2/§3)', () => {
   test('Enter on the first row picks it and moves on; Enter again sets up with both scope items on', () => {
     const state = press(initialSetUpState(both), ENTER) as SetUpState;
     expect(state.active).toBe(1);
-    expect(press(state, DOWN, DOWN, DOWN, ENTER)).toEqual({ choice: 'existing', discover: true, deployments: true });
+    expect(press(state, DOWN, DOWN, DOWN, ENTER)).toEqual({ choice: 'existing', discover: true, deployments: true, runScripts: false });
   });
 
   test('space picks "Import" and unticks a scope item; the button then says "Link and set up"', () => {
@@ -48,7 +65,7 @@ describe('the terminal Set up step (CAP-936, spec 3k §2/§3)', () => {
     expect(state.choice).toBe('import');
     expect(state.deployments).toBe(false);
     expect(plain(setUpLines(state))).toContain('Link and set up');
-    expect(press(state, DOWN, ENTER)).toEqual({ choice: 'import', discover: true, deployments: false });
+    expect(press(state, DOWN, ENTER)).toEqual({ choice: 'import', discover: true, deployments: false, runScripts: false });
   });
 
   test('"Not now" and Esc answer skip', () => {
@@ -69,6 +86,6 @@ describe('the terminal Set up step (CAP-936, spec 3k §2/§3)', () => {
     const text = plain(setUpLines(state));
     expect(text).toContain(`Setting up: ${CHOICE_COPY.new.label}`);
     expect(text).not.toContain('Encrypt');
-    expect(press(state, ENTER)).toEqual({ choice: 'new', discover: true, deployments: true });
+    expect(press(state, ENTER)).toEqual({ choice: 'new', discover: true, deployments: true, runScripts: false });
   });
 });

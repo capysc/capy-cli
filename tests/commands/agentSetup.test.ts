@@ -296,7 +296,8 @@ describe('every answer given: create, then link, then push', () => {
       pushed: 2,
       env_found: true,
       setup_choice: 'existing',
-      scope: { encrypt: true, discover: true, deployments: true },
+      scope: { encrypt: true, discover: true, deployments: true, run_scripts: true },
+      run: { command: null, message: SETUP_COPY.run.prefix('capy') },
     });
     expect(readJson(folder('keep.lock'))).toMatchObject({ org_id: 'org-1', project_id: 'proj-new', project_name: 'demo' });
     expect(Object.keys(readJson(folder('keep.lock')).variables).toSorted()).toEqual(['API_KEY', 'DB_URL']);
@@ -1054,6 +1055,22 @@ describe('terminal mode (no setup flags)', () => {
     expect(createBranch).toHaveBeenCalledWith('proj-1', 'development', false);
   });
 
+  test('CAP-960: the Set up screen offers the scripts row, and a yes wraps them once setup is done and says how to run the app', async () => {
+    fakeTerminal();
+    writeFileSync(folder('package.json'), `${JSON.stringify({ scripts: { dev: 'next dev', build: 'next build' } }, null, 2)}\n`);
+    const setUp = spyOn(CapyCommand.prototype as any, 'resolveSetUpScreen').mockResolvedValue({ choice: 'new', discover: true, deployments: true, runScripts: true });
+    fakeTerminalWorld();
+    const lines: string[] = [];
+    const log = spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.join(' ')); });
+    const init = (command: CapyCommand) => (command as unknown as { initializeProject: (share: boolean) => Promise<void> }).initializeProject(false);
+    await init(new CapyCommand({}, false)).finally(() => log.mockRestore());
+    expect(setUp).toHaveBeenCalledWith(expect.objectContaining({ scripts: ['dev'], bin: 'capy' }));
+    expect(readJson(folder('package.json')).scripts).toEqual({ dev: 'capy run -- next dev', build: 'next build' });
+    const text = lines.join('\n').replace(/\x1b\[[0-9;]*m/g, '');
+    expect(text).toContain(SETUP_COPY.run.wrapped(['dev'], 'capy'));
+    expect(text).toContain('npm run dev');
+  });
+
   test('each flag answers its prompt and that prompt is skipped', async () => {
     fakeTerminal();
     const name = spyOn(PromptEngine.prototype, 'promptForProjectName').mockResolvedValue('never-asked');
@@ -1203,6 +1220,44 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(out.json).toMatchObject({ ok: true, shared_through_git: true, git: { files: ['keep.lock'] } });
     expect(out.json!.warnings).toContainEqual(expect.objectContaining({ code: 'GITIGNORE_NOT_COMMITTED', next: expect.any(String) }));
     expect(gitCommits()).not.toContain('Set up Capy for this project');
+  });
+
+  test('CAP-960: package.json\'s local scripts start with capy run, and a shared setup hands package.json to the agent with keep.lock', async () => {
+    configureGitUser();
+    writeFileSync(folder('package.json'), `${JSON.stringify({ name: 'web', scripts: { dev: 'next dev', build: 'next build', e2e: 'a && b' } }, null, 2)}\n`);
+    execFileSync('git', ['add', 'package.json'], { cwd: process.cwd() });
+    execFileSync('git', ['commit', '-q', '-m', 'pkg'], { cwd: process.cwd() });
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'yes' });
+    expect(readJson(folder('package.json')).scripts).toEqual({ dev: 'capy run -- next dev', build: 'next build', e2e: 'a && b' });
+    expect(out.json).toMatchObject({
+      ok: true,
+      scope: { run_scripts: true },
+      scripts: { file: 'package.json', wrapped: ['dev'], skipped: [{ name: 'e2e', reason: 'shell_chain' }] },
+      run: { command: 'npm run dev', message: SETUP_COPY.run.wrapped(['dev'], 'capy') },
+      git: { files: ['keep.lock', '.gitignore', 'package.json'] },
+    });
+    expect(gitCommits()).not.toContain('Set up Capy for this project');
+  });
+
+  test('CAP-960: --run-scripts no leaves package.json as it is and says to start the app with capy run', async () => {
+    const text = `${JSON.stringify({ scripts: { dev: 'next dev' } }, null, 2)}\n`;
+    writeFileSync(folder('package.json'), text);
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'no', runScriptsAnswer: 'no' });
+    expect(readFileSync(folder('package.json'), 'utf-8')).toBe(text);
+    expect(out.json).toMatchObject({ ok: true, scripts: { wrapped: [] }, run: { command: 'capy run -- npm run dev' } });
+  });
+
+  test('CAP-960: the Set up step asks run_scripts only when package.json has scripts to wrap, naming them', async () => {
+    writeFileSync(folder('package.json'), JSON.stringify({ scripts: { dev: 'next dev', test: 'vitest', build: 'next build' } }));
+    fakeWorld();
+    const out = await run({ choice: undefined, shareAnswer: 'no' });
+    const field = (out.json!.elicitation.fields as { name: string; description: string; default: string }[]).find((f) => f.name === 'run_scripts');
+    expect(field).toMatchObject({ default: 'yes' });
+    expect(field!.description).toContain('"dev" and "test"');
+    expect(out.json!.elicitation.details.scripts).toEqual(['dev', 'test']);
+    expect(out.json!.elicitation.answer.rerun).toContain('--run-scripts <run_scripts>');
   });
 
   test('--share-setup no: this folder only; keep.lock is ignored by Git and nothing is committed', async () => {

@@ -38,12 +38,17 @@ export interface SetUpScreenInput {
   readonly fixed?: SetupChoice;
   /** The secrets in this folder's `.env`. */
   readonly variables: number;
+  /** CAP-960: package.json's local scripts that can start with `capy run`; the row is shown only when there are some. */
+  readonly scripts?: readonly string[];
+  /** The binary the scripts will start with (`capy`, `capy-staging`). */
+  readonly bin?: string;
 }
 
 export type SetUpRow =
   | { readonly kind: 'choice'; readonly choice: SetupChoice }
   | { readonly kind: 'discover' }
   | { readonly kind: 'deployments' }
+  | { readonly kind: 'runScripts' }
   | { readonly kind: 'confirm' }
   | { readonly kind: 'notNow' };
 
@@ -52,6 +57,7 @@ export interface SetUpState {
   readonly choice: SetupChoice;
   readonly discover: boolean;
   readonly deployments: boolean;
+  readonly runScripts: boolean;
   /** The highlighted row, an index into `setUpRows`. */
   readonly active: number;
 }
@@ -72,6 +78,7 @@ export function setUpRows(input: SetUpScreenInput): readonly SetUpRow[] {
     ...input.offered.filter((c) => c !== 'skip').map((choice) => ({ kind: 'choice' as const, choice })),
     { kind: 'discover' },
     { kind: 'deployments' },
+    ...((input.scripts?.length ?? 0) > 0 ? [{ kind: 'runScripts' as const }] : []),
     { kind: 'confirm' },
     { kind: 'notNow' },
   ];
@@ -79,12 +86,13 @@ export function setUpRows(input: SetUpScreenInput): readonly SetUpRow[] {
 
 export function initialSetUpState(input: SetUpScreenInput): SetUpState {
   const first = input.offered.find((c) => c !== 'skip') ?? input.fixed ?? 'new';
-  return { input, choice: first, discover: true, deployments: true, active: 0 };
+  return { input, choice: first, discover: true, deployments: true, runScripts: true, active: 0 };
 }
 
 const answer = (state: SetUpState, choice: SetupChoice = state.choice): SetUpStep => ({
   kind: 'done',
-  answer: { choice, discover: state.discover, deployments: state.deployments },
+  // No scripts to wrap: nothing is asked and nothing is changed.
+  answer: { choice, discover: state.discover, deployments: state.deployments, runScripts: state.runScripts && (state.input.scripts?.length ?? 0) > 0 },
 });
 
 /** One keypress applied to the screen. Pure. */
@@ -101,6 +109,7 @@ export function stepSetUpKey(state: SetUpState, key: SetUpKey): SetUpStep {
     if (row.kind === 'choice') return same({ ...state, choice: row.choice });
     if (row.kind === 'discover') return same({ ...state, discover: !state.discover });
     if (row.kind === 'deployments') return same({ ...state, deployments: !state.deployments });
+    if (row.kind === 'runScripts') return same({ ...state, runScripts: !state.runScripts });
     return same(state);
   }
   if (isEnterKey(key as never)) {
@@ -122,6 +131,7 @@ export function setUpLines(state: SetUpState): readonly string[] {
       case 'choice': return `${cursor(i)} ${box(state.choice === row.choice)} ${CHOICE_COPY[row.choice].label}  ${DIM(CHOICE_COPY[row.choice].description)}`;
       case 'discover': return `${cursor(i)} ${tick(state.discover)} ${SCOPE_COPY.discover.label}  ${DIM(SCOPE_COPY.discover.description)}`;
       case 'deployments': return `${cursor(i)} ${tick(state.deployments)} ${SCOPE_COPY.deployments.label}  ${DIM(SCOPE_COPY.deployments.description)}`;
+      case 'runScripts': return `${cursor(i)} ${tick(state.runScripts)} ${SCOPE_COPY.runScripts.label}  ${DIM(SCOPE_COPY.runScripts.description(state.input.scripts ?? [], state.input.bin ?? 'capy'))}`;
       case 'confirm': return `${cursor(i)} ${i === state.active ? BOLD(confirmLabel(state.choice, state.input.variables)) : confirmLabel(state.choice, state.input.variables)}`;
       case 'notNow': return `${cursor(i)} ${i === state.active ? BOLD(NOT_NOW) : NOT_NOW}`;
     }
@@ -137,6 +147,7 @@ export function setUpLines(state: SetUpState): readonly string[] {
     encrypt === undefined ? '' : `  ${ACCENT('✓')} ${encrypt}  ${DIM(SCOPE_COPY.encrypt.description)}`,
     line(index('discover'), rows[index('discover')]),
     line(index('deployments'), rows[index('deployments')]),
+    ...(index('runScripts') === -1 ? [] : [line(index('runScripts'), rows[index('runScripts')])]),
     '',
     line(index('confirm'), rows[index('confirm')]),
     line(index('notNow'), rows[index('notNow')]),

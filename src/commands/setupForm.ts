@@ -70,6 +70,8 @@ export interface SetUpQuestion {
    * same form (one round trip after the code). They are used only by that choice.
    */
   readonly newProject?: { readonly gaps: NewProjectGaps; readonly suggestedName?: string };
+  /** CAP-960: package.json's local scripts that setup can wrap with `capy run`; the question is asked only when there are some. */
+  readonly scripts?: readonly string[];
 }
 
 /** The folder question's choices: this folder (its full path) and every project subfolder, with what marks each. */
@@ -132,6 +134,7 @@ function rerunCommand(input: SetupFormInput): string {
     ...flagWords('--choice', answers.choice ?? input.setUp?.fixed, input.setUp !== undefined && input.setUp.offered.length > 0 ? '<choice>' : undefined),
     ...flagWords('--discover', answers.discoverAnswer, input.setUp === undefined ? undefined : '<discover>'),
     ...flagWords('--deployments', answers.deploymentsAnswer, input.setUp === undefined ? undefined : '<deployments>'),
+    ...flagWords('--run-scripts', answers.runScriptsAnswer, (input.setUp?.scripts?.length ?? 0) > 0 ? '<run_scripts>' : undefined),
     ...flagWords('--pr', answers.prAnswer, undefined),
     '--json',
   ].join(' ');
@@ -304,6 +307,23 @@ function scopeField(name: 'discover' | 'deployments'): ElicitationField {
   };
 }
 
+/** CAP-960: "Run your scripts with the encrypted .env", naming the scripts it changes; on by default like the scope boxes. */
+function runScriptsField(scripts: readonly string[], bin: string): ElicitationField {
+  const copy = SCOPE_COPY.runScripts;
+  return {
+    name: 'run_scripts',
+    type: 'string',
+    pattern: `^(${YES}|${NO})$`,
+    question: SETUP_COPY.scope.question(copy.label),
+    default: YES,
+    description: copy.description(scripts, bin),
+    options: [
+      { value: YES, label: SETUP_COPY.yes, description: copy.yes(bin) },
+      { value: NO, label: SETUP_COPY.no, description: copy.no(bin) },
+    ],
+  };
+}
+
 function fieldsOf(input: SetupFormInput): readonly ElicitationField[] {
   const { gaps } = input;
   // The folder decides everything after it (its .env, whether it is in Git), so it is asked alone.
@@ -316,6 +336,7 @@ function fieldsOf(input: SetupFormInput): readonly ElicitationField[] {
       ...(input.setUp.offered.length > 0 ? [choiceField(input.setUp.offered)] : []),
       scopeField('discover'),
       scopeField('deployments'),
+      ...((input.setUp.scripts?.length ?? 0) > 0 ? [runScriptsField(input.setUp.scripts ?? [], binName(input.devMode === true))] : []),
       ...(np?.gaps.name === true ? [nameField(np.suggestedName)] : []),
       ...(np?.gaps.branch === true ? [branchField(input.answers)] : []),
       ...(input.askShare === true ? [shareField()] : []),
@@ -397,6 +418,7 @@ function setUpForm(input: SetupFormInput, setUp: SetUpQuestion): ElicitationForm
       choices: setUp.offered.length > 0 ? setUp.offered : [setUp.fixed],
       always: { encrypt: SCOPE_COPY.encrypt.label, ...(encrypt === undefined ? {} : { encrypt_line: encrypt }) },
       variables: input.variables,
+      ...((setUp.scripts?.length ?? 0) > 0 ? { scripts: setUp.scripts } : {}),
       ...(setUp.newProject === undefined ? {} : { new_project_fields: fieldsOf(input).map((f) => f.name).filter((n) => n === 'name' || n === 'branch') }),
     },
     display: setUpDisplay({

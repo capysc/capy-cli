@@ -6,6 +6,7 @@ import { CapyError, ERROR_CODES } from '../types';
 import { tracksKeepLock } from './keepTracking';
 import { CAPY_GITIGNORE_ENTRIES } from '../files/fileManager';
 import { SETUP_COPY } from '../core/setupCopy';
+import { onlyCapyWrapped } from '../core/runScripts';
 
 /** Set policy before the first lockfile write, including in a folder that may become a Git repository later. */
 export function configureSetupTracking(folder: string, share: boolean): void {
@@ -137,7 +138,7 @@ export interface InitialKeepCommit {
  */
 export function commitInitialKeep(folder: string): InitialKeepCommit {
   const changes = gitignoreChanges(folder);
-  const paths = setupPaths(changes);
+  const paths = setupPaths(changes, folder);
   try {
     syncTrackedKeepFromWorkingCopy(folder);
     execFileSync('git', ['add', '--', ...paths], { cwd: folder, stdio: 'pipe' });
@@ -149,8 +150,21 @@ export function commitInitialKeep(folder: string): InitialKeepCommit {
   return { gitignore: changes === 'changed-by-capy' ? 'committed' : changes === 'none' ? 'none' : 'left' };
 }
 
-function setupPaths(changes: ReturnType<typeof gitignoreChanges>): readonly string[] {
-  return changes === 'changed-by-capy' ? ['keep.lock', '.gitignore'] : ['keep.lock'];
+function setupPaths(changes: ReturnType<typeof gitignoreChanges>, folder: string): readonly string[] {
+  return [...(changes === 'changed-by-capy' ? ['keep.lock', '.gitignore'] : ['keep.lock']), ...(scriptsWrappedByCapy(folder) ? ['package.json'] : [])];
+}
+
+/**
+ * CAP-960: package.json goes into the setup commit when its only uncommitted change is Capy's `capy run` wrapping, and
+ * nothing of it is staged. Any edit of the user's own keeps it out, so Capy never commits work that is not its own.
+ */
+export function scriptsWrappedByCapy(folder: string): boolean {
+  const file = join(folder, 'package.json');
+  if (!existsSync(file)) return false;
+  if (!git(folder, ['rev-parse', '--verify', '--quiet', 'HEAD']).ok) return false;
+  if (git(folder, ['diff', '--cached', '--name-only', 'HEAD', '--', 'package.json']).out.trim() !== '') return false;
+  const head = spawnSync('git', ['show', 'HEAD:./package.json'], { cwd: folder, encoding: 'utf8' });
+  return onlyCapyWrapped(head.status === 0 ? head.stdout : undefined, readFileSync(file, 'utf8'));
 }
 
 /** What the setup commit holds, for whoever makes it: in agent mode the agent does (CAP-954), so Capy commits nothing. */
@@ -162,7 +176,7 @@ export interface SharedSetupFiles extends InitialKeepCommit {
 export function sharedSetupFiles(folder: string): SharedSetupFiles {
   const changes = gitignoreChanges(folder);
   syncTrackedKeepFromWorkingCopy(folder);
-  return { files: setupPaths(changes), gitignore: changes === 'changed-by-capy' ? 'committed' : changes === 'none' ? 'none' : 'left' };
+  return { files: setupPaths(changes, folder), gitignore: changes === 'changed-by-capy' ? 'committed' : changes === 'none' ? 'none' : 'left' };
 }
 
 /** The terminal's line for a .gitignore left out of the setup commit, or nothing. */
