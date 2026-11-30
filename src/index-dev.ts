@@ -559,7 +559,7 @@ program
   .option('--conversation', 'ask the folder questions in a Keep conversation instead of in chat: setup opens one and returns its link') // COPY-FLAG
   .option('--wait', 'wait once on the open Keep conversation, for the length of --wait-seconds, then exit; run it again whenever it exits 3') // COPY-FLAG
   .option('--flow <id>', 'the conversation to wait on (needed only when more than one is open for this folder)') // COPY-FLAG
-  .option('--wait-seconds <n>', 'how long one --wait waits, in seconds (default 55, at most 300)') // COPY-FLAG
+  .option('--wait-seconds <n>', 'how long one --wait waits, in seconds (default 280, at most 300)') // COPY-FLAG
   .option('--note <text>', 'with --wait: a plain-text note for the human, shown in Keep in its own box; "-" reads it from stdin (at most 2,000 characters, no links)') // COPY-FLAG
   .option('--cancel', 'with --wait: end the open Keep conversation') // COPY-FLAG
   .option('--json', 'accepted for symmetry: setup always answers in JSON') // COPY-FLAG

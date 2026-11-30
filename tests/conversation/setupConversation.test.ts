@@ -570,6 +570,21 @@ describe('CAP-957: every refusal reaches Keep, and conversations resume', () => 
     expect(calls.at(-1)).toMatchObject({ folder: '.', project: 'new', name: 'api' });
   });
 
+  test('one wait with time left runs on to the next step: no agent turn per step', async () => {
+    const state = await open();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    const folder = page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn;
+    page.send('answer', { v: 1, turn: folder.id, values: { folder: '.' } });
+    const step = await wait({ waitSeconds: 60 });
+    // The same wait asked the project question in Keep after the folder, then ran out of time: one report for both.
+    expect(page.read().filter((r) => r.body.turn?.kind === 'question').map((r) => r.body.turn.elicitation.question)).toEqual(['Which project?']);
+    expect(codeOf(step)).toBe('CONVERSATION_STEP_DONE');
+    if (step.kind !== 'refusal') throw new Error('expected a step');
+    expect(step.refusal.extra).toMatchObject({ steps: [{ step: 'folder', answers: { folder: '.' } }] });
+  });
+
   test('a restarted agent resumes the open conversation from its answers; one that ended restarts with them as flags, never the encrypt answer', async () => {
     const { state } = await toProject({ project: 'new', name: 'api' });
     // A new agent runs setup again: the same conversation comes back, already past the folder and project.

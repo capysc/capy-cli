@@ -24,7 +24,11 @@ import type { Refusal } from './refusal';
 import type { FolderAnswers, SetupOutcome } from './setupCommand';
 import { refusalFor } from './projectLifecycleCommand';
 
-export const DEFAULT_WAIT_SECONDS = 55;
+/**
+ * CAP-957: one wait runs through every step the human answers in Keep, so the agent spends no turn per step. It stays
+ * under the service's 300-second lease.
+ */
+export const DEFAULT_WAIT_SECONDS = 280;
 export const MAX_WAIT_SECONDS = 300;
 
 export interface ConversationIdentity {
@@ -415,6 +419,18 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     extra: { flow_id: id, goals: goalList(run.state.goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...extra },
   });
   let noteSent: string | undefined;
+  // CAP-957: the steps answered in Keep during this wait. The wait goes on through them while it has time.
+  const answeredHere: Array<{ readonly step: string; readonly answers: Readonly<Record<string, string>> }> = [];
+  const now = deps.now ?? Date.now;
+  const stepsDone = (echo: Readonly<Record<string, unknown>>): ConversationOutcome => {
+    const last = answeredHere.at(-1)!;
+    return refusal({
+      code: ERROR_CODES.CONVERSATION_STEP_DONE,
+      message: 'The human answered a step in Keep. Show it as done, then run `answer.wait` again.', // COPY-FLAG
+      exitCode: 3,
+      extra: { flow_id: id, step: last.step, answered_in: 'keep', answers: last.answers, steps: answeredHere, goals: goalList(run.state.goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...echo },
+    });
+  };
   for (;;) {
     if (!run.helloDone) {
       const event = await run.next(deadline);
@@ -448,7 +464,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       continue;
     }
     const outcome = inChosen;
-    if (outcome.kind === 'done') return finished(run, outcome.result, echo);
+    if (outcome.kind === 'done') return finished(run, outcome.result, { ...echo, ...(answeredHere.length > 0 ? { steps: answeredHere } : {}) });
     const reask = REASK[outcome.refusal.code];
     if (reask !== undefined) {
       // Only answers given in Keep are asked again there; a refused answer the agent typed as a flag goes back to the agent.
@@ -502,7 +518,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form) } }, (s) => ({ ...s, pending, shownStop: undefined }));
     }
     const event = await run.next(deadline);
-    if (event.kind === 'timeout') return waiting({ step: goal, ...echo });
+    if (event.kind === 'timeout') return answeredHere.length > 0 ? stepsDone(echo) : waiting({ step: goal, ...echo });
     if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about, run.state.answers));
     if (event.kind !== 'answer') continue;
     let values: Readonly<Record<string, string>>;
@@ -516,12 +532,10 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     const answeredGoals = new Set(Object.keys(values).map(goalOf));
     const goals = [...answeredGoals].reduce((all, g) => withGoal(all, g, 'succeeded', { answered: Object.keys(values).filter((field) => goalOf(field) === g) }), run.state.goals);
     run.update((s) => ({ ...s, pending: null, answers: { ...s.answers, ...values }, goals }));
-    return refusal({
-      code: ERROR_CODES.CONVERSATION_STEP_DONE,
-      message: 'The human answered a step in Keep. Show it as done, then run `answer.wait` again.', // COPY-FLAG
-      exitCode: 3,
-      extra: { flow_id: id, step: goal, answered_in: 'keep', answers: values, goals: goalList(goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...echo },
-    });
+    answeredHere.push({ step: goal, answers: values });
+    // With time left, go on to the next step in this same wait: no agent turn per step (CAP-957).
+    if (now() + 5_000 < deadline) continue;
+    return stepsDone(echo);
   }
 }
 
