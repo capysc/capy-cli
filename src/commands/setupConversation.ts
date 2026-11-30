@@ -346,10 +346,22 @@ const fingerprintOf = (form: ElicitationForm): string =>
   createHash('sha256').update(JSON.stringify([form.question, form.fields.map((field) => [field.name, field.options?.map((o) => o.value) ?? null])])).digest('hex').slice(0, 32);
 
 /** The question as Keep shows it: the CLI's own elicitation, without the command an agent would run. */
-const asTurnElicitation = (form: ElicitationForm): Omit<ElicitationForm, 'answer'> => {
-  const { answer: _answer, ...rest } = form;
-  return rest;
-};
+/**
+ * The form as the conversation protocol carries it (capy.conv.c.v1): only the keys Keep accepts. Keep refuses a record
+ * with any other key, so fields added for chat (CAP-942 `ask`, CAP-951 `defaultDescription`) are left out here.
+ */
+const FORM_KEYS = ['kind', 'question', 'details', 'display', 'fields'] as const;
+const FIELD_KEYS = ['name', 'type', 'pattern', 'question', 'description', 'default', 'options', 'other'] as const;
+const OPTION_KEYS = ['value', 'label', 'description'] as const;
+const pickKeys = (value: object, keys: readonly string[]): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(value).filter(([key, v]) => keys.includes(key) && v !== undefined));
+export const asTurnElicitation = (form: ElicitationForm): Readonly<Record<string, unknown>> => ({
+  ...pickKeys(form, FORM_KEYS.filter((key) => key !== 'fields')),
+  fields: form.fields.map((field) => ({
+    ...pickKeys(field, FIELD_KEYS.filter((key) => key !== 'options')),
+    ...(field.options ? { options: field.options.map((option) => pickKeys(option, OPTION_KEYS)) } : {}),
+  })),
+});
 
 /**
  * One bounded wait (`capy setup --wait`). Sends the next question, waits for the person, and stops at the first thing
