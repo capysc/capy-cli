@@ -740,6 +740,14 @@ describe('CAP-955: restacking after the pull request below is squash-merged', ()
       getCommit: async (_r: unknown, sha: string) => { const c = commits.get(sha)!; return ok({ parents: c.parent === null ? [] : [c.parent], message: c.message, files: c.changed }); },
       getFile: async (_r: unknown, path: string, ref: string) => ok(commits.get(ref)?.files[path] ?? null),
       getPullMergeable: async () => ok(false),
+      getRepo: async () => ok({ defaultBranch: 'main' }),
+      compareFiles: async (_r: unknown, baseSha: string, headSha: string) => {
+        const ancestors = (sha: string | null): string[] => (sha === null ? [] : [sha, ...ancestors(commits.get(sha)!.parent)]);
+        const mergeBase = ancestors(headSha).find((c) => ancestors(baseSha).includes(c)) ?? null;
+        const from = mergeBase === null ? {} : commits.get(mergeBase)!.files;
+        const to = commits.get(headSha)!.files;
+        return ok([...new Set([...Object.keys(from), ...Object.keys(to)])].filter((k) => from[k] !== to[k]));
+      },
       createBlob: async (_r: unknown, content: string) => ok({ sha: `blob:${content}` }),
       createTree: async (_r: unknown, p: { baseTree: string; entries: { path: string; blobSha: string }[] }) => { const id = `tree${++n}`; pending[id] = Object.fromEntries(p.entries.map((e) => [e.path, e.blobSha.slice(5)])); pending[`${id}:base`] = { base: p.baseTree.slice(2) }; return ok({ sha: id }); },
       createCommit: async (_r: unknown, p: { message: string; tree: string; parent: string }) => ok({ sha: commit(p.parent, p.message, pending[p.tree]) }),
@@ -786,6 +794,49 @@ describe('CAP-955: restacking after the pull request below is squash-merged', ()
     w.branches.set('main', w.commit(root, 'squash', { 'keep.lock': 'v1' }));
     await restackCapyPulls(w.api, repoRef, 'main', [{ number: 8, head: 'capy/keep-lock-b', base: 'capy/setup-a', createdAt: 'x' }]);
     expect(w.writes).toEqual([]);
+  });
+
+  test('a person\'s commit below the head is never dropped: the branch is left as it is', async () => {
+    const w = world();
+    const root = w.commit(null, 'init', {});
+    const setup = w.commit(root, 'setup', { 'keep.lock': 'v1' });
+    const human = w.commit(setup, 'by hand', { 'src/app.ts': 'y' });
+    w.branches.set('capy/keep-lock-b', w.commit(human, 'add', { 'keep.lock': 'v2' }));
+    w.branches.set('main', w.commit(root, 'squash', { 'keep.lock': 'v1' }));
+    await restackCapyPulls(w.api, repoRef, 'main', [{ number: 8, head: 'capy/keep-lock-b', base: 'capy/setup-a', createdAt: 'x' }]);
+    expect(w.writes).toEqual([]);
+  });
+
+  test('a pull request on top of the one rebuilt is rebuilt on it too', async () => {
+    const w = world();
+    const root = w.commit(null, 'init', {});
+    const setup = w.commit(root, 'setup', { 'keep.lock': 'v1' });
+    const b = w.commit(setup, 'add A', { 'keep.lock': 'v2' });
+    w.branches.set('capy/keep-lock-b', b);
+    w.branches.set('capy/keep-lock-c', w.commit(b, 'add B', { 'keep.lock': 'v3' }));
+    w.branches.set('main', w.commit(root, 'squash', { 'keep.lock': 'v1' }));
+    const after = await restackCapyPulls(w.api, repoRef, 'main', [
+      { number: 9, head: 'capy/keep-lock-c', base: 'capy/keep-lock-b', createdAt: 'y' },
+      { number: 8, head: 'capy/keep-lock-b', base: 'capy/setup-a', createdAt: 'x' },
+    ]);
+    expect(w.writes).toEqual(['ref capy/keep-lock-b', 'base #8 main', 'ref capy/keep-lock-c']);
+    expect(after.map((p) => p.base)).toEqual(['capy/keep-lock-b', 'main']);
+    const c = w.commits.get(w.branches.get('capy/keep-lock-c')!)!;
+    expect(c.parent).toBe(w.branches.get('capy/keep-lock-b'));
+    expect(c.files['keep.lock']).toBe('v3');
+  });
+
+  test('a read-only stackedBase (a preview or a plan) never restacks', async () => {
+    const w = world();
+    const root = w.commit(null, 'init', {});
+    const setup = w.commit(root, 'setup', { 'keep.lock': 'v1' });
+    w.branches.set('capy/keep-lock-b', w.commit(setup, 'add', { 'keep.lock': 'v2' }));
+    w.branches.set('main', w.commit(root, 'squash', { 'keep.lock': 'v1' }));
+    const api = { ...w.api, listOpenPulls: async () => ok([{ number: 8, head: 'capy/keep-lock-b', base: 'capy/setup-a', createdAt: 'x' }]) } as GithubApi;
+    expect(await stackedBase(api, repoRef, 'main', { restack: false })).toBe('main');
+    expect(w.writes).toEqual([]);
+    expect(await stackedBase(api, repoRef, 'main')).toBe('capy/keep-lock-b');
+    expect(w.writes).toEqual(['ref capy/keep-lock-b', 'base #8 main']);
   });
 
   test('isCapyPullFile: keep.lock, .gitignore and .capy/deploy.json only', () => {

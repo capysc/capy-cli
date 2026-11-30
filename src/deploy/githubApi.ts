@@ -82,6 +82,8 @@ export interface GithubApi {
   listOpenPulls?(repo: RepoRef): Promise<ApiResult<readonly OpenPull[]>>;
   /** CAP-955 restacking: one commit's parents, message and the paths it changed. */
   getCommit?(repo: RepoRef, sha: string): Promise<ApiResult<CommitInfo>>;
+  /** CAP-955 restacking: the paths changed from where `base` and `head` meet to `head` (a rename names both paths). */
+  compareFiles?(repo: RepoRef, base: string, head: string): Promise<ApiResult<readonly string[]>>;
   /** CAP-955 restacking: whether GitHub can merge the pull request as it is; null while GitHub is still working it out. */
   getPullMergeable?(repo: RepoRef, number: number): Promise<ApiResult<boolean | null>>;
   /** CAP-955 restacking: moves a branch to `sha` (a force update: only ever Capy's own `capy/` branches). */
@@ -400,6 +402,14 @@ function nested(obj: Obj, key: string, field: string): string | undefined {
   return inner ? str(inner[field]) : undefined;
 }
 
+/** The paths a commit or comparison changed; a rename names its old path too, so a restack never leaves it behind. */
+function changedPaths(files: readonly unknown[]): readonly string[] {
+  return files.flatMap((f) => {
+    const o = asObject(f);
+    return [str(o?.filename), str(o?.previous_filename)].filter((v): v is string => v !== undefined);
+  });
+}
+
 const segment = (s: string): string => s.split('/').map(encodeURIComponent).join('/');
 const base = (repo: RepoRef): string => `repos/${repo.owner}/${repo.name}`;
 
@@ -472,9 +482,15 @@ export function createGhApi(rawRun: GhRunner, sleep: Sleep = realSleep): GithubA
       return pick(await request(run, 'GET', `${base(repo)}/commits/${encodeURIComponent(sha)}`), (o) => {
         const parents = Array.isArray(o.parents) ? o.parents.flatMap((p) => { const v = str(asObject(p)?.sha); return v === undefined ? [] : [v]; }) : undefined;
         const message = nested(o, 'commit', 'message');
-        const files = Array.isArray(o.files) ? o.files.flatMap((f) => { const v = str(asObject(f)?.filename); return v === undefined ? [] : [v]; }) : undefined;
+        const files = Array.isArray(o.files) ? changedPaths(o.files) : undefined;
         return parents === undefined || message === undefined || files === undefined ? undefined : { parents, message, files };
       });
+    },
+
+    async compareFiles(repo, baseSha, headSha) {
+      return pick(await request(run, 'GET', `${base(repo)}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`), (o) =>
+        Array.isArray(o.files) ? changedPaths(o.files) : undefined,
+      );
     },
 
     async getPullMergeable(repo, number) {
