@@ -212,7 +212,7 @@ describe('capy setup through the Keep conversation', () => {
     // The next wait finds no such folder: Keep is told, and the same question comes again.
     await wait();
     const after = page.read();
-    expect(after.some((r) => r.body.turn?.kind === 'display' && /nope is not a folder in \/repo/.test(r.body.turn.display))).toBe(true);
+    expect(after.some((r) => r.body.turn?.kind === 'note' && /nope is not a folder in \/repo/.test(r.body.turn.text))).toBe(true);
     const again = after.filter((r) => r.body.turn?.kind === 'question');
     expect(again).toHaveLength(1);
     expect(store.load(USER, state.id)!.answers).not.toHaveProperty('folder');
@@ -513,7 +513,7 @@ describe('CAP-957: every refusal reaches Keep, and conversations resume', () => 
     // The next wait hits PROJECT_NAME_EXISTS: Keep says why, then asks only the name. The agent sees only a wait.
     expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
     const seen = page.read();
-    expect(seen.some((r) => r.body.turn?.kind === 'display' && r.body.turn.display === 'billing is already a project in this organization. Choose another name.')).toBe(true);
+    expect(seen.some((r) => r.body.turn?.kind === 'note' && r.body.turn.text === 'billing is already a project in this organization. Choose another name.')).toBe(true);
     const again = seen.filter((r) => r.body.turn?.kind === 'question');
     expect(again).toHaveLength(1);
     expect(again[0]!.body.turn.elicitation.fields.map((f: { name: string }) => f.name)).toEqual(['name']);
@@ -537,7 +537,7 @@ describe('CAP-957: every refusal reaches Keep, and conversations resume', () => 
     expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
     expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
     const seen = page.read();
-    expect(seen.some((r) => r.body.turn?.kind === 'display' && /staging is not a branch of this project/.test(r.body.turn.display))).toBe(true);
+    expect(seen.some((r) => r.body.turn?.kind === 'note' && /staging is not a branch of this project/.test(r.body.turn.text))).toBe(true);
     const asked = seen.filter((r) => r.body.turn?.kind === 'question');
     expect(asked[0]!.body.turn.elicitation.question).toBe('Which branch?');
     expect(store.list(USER)[0]!.answers).not.toHaveProperty('branch');
@@ -555,13 +555,13 @@ describe('CAP-957: every refusal reaches Keep, and conversations resume', () => 
     if (stopped.kind !== 'refusal') throw new Error('expected a stop');
     expect(stopped.refusal.extra).toMatchObject({ flow_id: state.id, shown_in_keep: true, answer: { wait: `capy setup --wait --folder /repo --flow ${state.id} --json` } });
     const shown = page.read();
-    const displays = shown.filter((r) => r.body.turn?.kind === 'display');
+    const displays = shown.filter((r) => r.body.turn?.kind === 'note');
     // Keep shows the CLI's own words without the command, and says the answers are kept.
-    expect(displays.map((r) => r.body.turn.display)).toEqual(['Service unavailable (503). Your answers are kept: your agent tells you what to do next, and this conversation carries on from here.']);
+    expect(displays.map((r) => r.body.turn.text)).toEqual(['Service unavailable (503). Your answers are kept: your agent tells you what to do next, and this conversation carries on from here.']);
     expect(shown.find((r) => r.body.turn?.kind === 'goal')!.body.turn.goal).toMatchObject({ status: 'failed' });
     // The same stop again is not repeated in Keep.
     expect(codeOf(await wait())).toBe('SERVICE_ERROR');
-    expect(page.read().filter((r) => r.body.turn?.kind === 'display')).toHaveLength(0);
+    expect(page.read().filter((r) => r.body.turn?.kind === 'note')).toHaveLength(0);
     // Then it goes through: setup finishes from the saved answers, with nothing asked again.
     const done = await wait();
     expect(codeOf(done)).toBe('CONVERSATION_DONE');
