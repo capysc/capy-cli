@@ -200,3 +200,42 @@ describe('createGhApi', () => {
     expect(JSON.parse(calls()[0].stdin ?? '')).toEqual({ ref: 'refs/heads/capy/x', sha: 'c1' });
   });
 });
+
+describe('CAP-955: the calls stacking and restacking use', () => {
+  test('listOpenPulls: own-repo heads only, newest first, from tab-separated lines', async () => {
+    const { run, calls } = recordingRunner(() => ({ spawned: true, status: 0, stdout: '7\tcapy/setup-a\tmain\t2026-11-29T03:00:00Z\n8\tcapy/keep-lock-b\tcapy/setup-a\t2026-11-29T04:00:00Z\nbad line\n' }));
+    const result = await createGhApi(run).listOpenPulls!(REPO);
+    expect(result).toEqual({ ok: true, value: [
+      { number: 8, head: 'capy/keep-lock-b', base: 'capy/setup-a', createdAt: '2026-11-29T04:00:00Z' },
+      { number: 7, head: 'capy/setup-a', base: 'main', createdAt: '2026-11-29T03:00:00Z' },
+    ] });
+    const args = calls()[0].args;
+    expect(args).toContain('--paginate');
+    expect(args.join(' ')).toContain('pulls?state=open');
+    expect(args[args.indexOf('--jq') + 1]).toContain('== "acme/app"');
+  });
+
+  test('getCommit and compareFiles name a rename\'s old path too', async () => {
+    const api = createGhApi((args) =>
+      args.some((a) => a.includes('/compare/'))
+        ? http(200, { files: [{ filename: 'keep.lock' }] })
+        : http(200, { parents: [{ sha: 'p1' }], commit: { message: 'm' }, files: [{ filename: 'keep.lock', previous_filename: 'old/keep.lock' }] }),
+    );
+    expect(await api.getCommit!(REPO, 'c1')).toEqual({ ok: true, value: { parents: ['p1'], message: 'm', files: ['keep.lock', 'old/keep.lock'] } });
+    expect(await api.compareFiles!(REPO, 'a', 'b')).toEqual({ ok: true, value: ['keep.lock'] });
+  });
+
+  test('updateRef forces with PATCH; updatePullBase sets the base; mergeable null stays null', async () => {
+    const { run, calls } = recordingRunner((args) =>
+      args.includes('PATCH') && args.some((a) => a.includes('git/refs')) ? http(200, { object: { sha: 'n1' } })
+        : args.includes('PATCH') ? http(200, { base: { ref: 'main' } })
+          : http(200, { mergeable: null }),
+    );
+    const api = createGhApi(run);
+    expect(await api.updateRef!(REPO, 'capy/x', 'n1')).toEqual({ ok: true, value: { sha: 'n1' } });
+    expect(JSON.parse(calls()[0].stdin!)).toEqual({ sha: 'n1', force: true });
+    expect(await api.updatePullBase!(REPO, 8, 'main')).toEqual({ ok: true, value: { base: 'main' } });
+    expect(JSON.parse(calls()[1].stdin!)).toEqual({ base: 'main' });
+    expect(await api.getPullMergeable!(REPO, 8)).toEqual({ ok: true, value: null });
+  });
+});
