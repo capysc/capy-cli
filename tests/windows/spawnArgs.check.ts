@@ -157,10 +157,26 @@ const checksFor = (label: string, go: Runner): ReadonlyArray<{ readonly name: st
       },
     },
     {
-      name: `${label}: an unknown command is an ENOENT, not a shell message`,
+      name: `${label}: cmd.exe built-in \`echo hi there\` still works`,
       problem: (): string | undefined => {
-        const r = go('definitely-not-a-command-xyz', ['a'], root, []);
-        return label === 'direct' ? (r.errorCode === 'ENOENT' ? undefined : `got ${r.errorCode}`) : r.status === 1 ? undefined : `status ${r.status}`;
+        const r = go('echo', ['hi', 'there'], root, []);
+        return r.status === 0 && r.stdout.includes('hi') && r.stdout.includes('there') ? undefined : `status=${r.status} out=${r.stdout.trim()} err=${r.stderr.trim()} ${r.errorCode ?? ''}`;
+      },
+    },
+    {
+      name: `${label}: a built-in with hostile arguments runs nothing`,
+      problem: (): string | undefined => {
+        const r = go('echo', injection(''), root, []);
+        if (existsSync(marker)) return 'an argument was executed by cmd.exe (marker file exists)';
+        return r.status === 0 ? undefined : `status=${r.status} err=${r.stderr.trim()} ${r.errorCode ?? ''}`;
+      },
+    },
+    {
+      name: `${label}: an unknown command fails with a non-zero exit and runs nothing`,
+      problem: (): string | undefined => {
+        const r = go('definitely-not-a-command-xyz', ['a', ...injection('')], root, []);
+        if (existsSync(marker)) return 'an argument was executed by cmd.exe (marker file exists)';
+        return r.status !== null && r.status !== 0 ? undefined : `status=${r.status} ${r.errorCode ?? ''}`;
       },
     },
   ];

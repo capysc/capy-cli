@@ -23,6 +23,14 @@ const win = (over: Partial<SpawnRequest> & Pick<SpawnRequest, 'command'>): Spawn
     ...over,
   });
 
+/** The plan for a command line run through cmd.exe. */
+const viaCmd = (line: string): SpawnPlan => ({
+  kind: 'spawn',
+  file: 'cmd.exe',
+  args: ['/d', '/s', '/c', `"${line}"`],
+  options: { windowsVerbatimArguments: true },
+});
+
 /** The command line inside the quotes `cmd.exe /d /s /c "..."` strips (/s). */
 const cmdLine = (plan: SpawnPlan): string => {
   if (plan.kind !== 'spawn') throw new Error('not a spawn plan');
@@ -99,7 +107,7 @@ describe('planSpawn: lookup', () => {
   });
 
   test('a directory with the command name is not a match', () => {
-    expect(win({ command: 'php', isFile: fakeFiles() })).toEqual({ kind: 'spawn', file: 'php', args: [], options: {} });
+    expect(win({ command: 'php', isFile: fakeFiles() })).toEqual(viaCmd('php'));
   });
 
   test('a command with a separator is a path from the working directory, not looked up on PATH', () => {
@@ -108,7 +116,7 @@ describe('planSpawn: lookup', () => {
     const back = win({ command: '.\\node_modules\\.bin\\cross-env', isFile: files });
     expect(cmdLine(forward)).toBe('C:\\proj\\node_modules\\.bin\\cross-env.CMD');
     expect(back).toEqual(forward);
-    expect(win({ command: 'node_modules/.bin/missing', isFile: files })).toMatchObject({ file: 'node_modules/.bin/missing' });
+    expect(win({ command: 'node_modules/.bin/missing', isFile: files })).toEqual(viaCmd('node_modules\\.bin\\missing'));
   });
 });
 
@@ -219,19 +227,39 @@ describe('planSpawn: a .cmd or .bat goes through cmd.exe with every argument esc
   });
 });
 
-describe('planSpawn: an unresolvable command', () => {
-  test('is handed to spawn as it is: no shell, so Node reports ENOENT', () => {
-    const args = ['hi & echo INJECTED'];
-    expect(win({ command: 'nonexistent-tool', args })).toEqual({ kind: 'spawn', file: 'nonexistent-tool', args, options: {} });
+describe('planSpawn: a command that is not a file on PATH goes through cmd.exe (built-ins, "not recognized")', () => {
+  test('cmd.exe built-ins keep working: echo, dir, set', () => {
+    expect(win({ command: 'echo', args: ['hi', 'there'] })).toEqual(viaCmd('echo ^"hi^" ^"there^"'));
+    expect(win({ command: 'dir' })).toEqual(viaCmd('dir'));
+    expect(win({ command: 'set', args: ['A=b c'] })).toEqual(viaCmd('set ^"A=b^ c^"'));
   });
 
-  test('cmd.exe built-ins (echo, dir) are not on PATH, so they are not run through a shell any more', () => {
-    expect(win({ command: 'echo', args: ['hi'] })).toEqual({ kind: 'spawn', file: 'echo', args: ['hi'], options: {} });
-    expect(win({ command: 'dir' })).toMatchObject({ file: 'dir', options: {} });
+  test('an unknown command is left to cmd.exe to report', () => {
+    expect(win({ command: 'nonexistent-tool', args: ['x'] })).toEqual(viaCmd('nonexistent-tool ^"x^"'));
   });
 
-  test('a file that is not a PATHEXT type is not guessed at', () => {
-    expect(win({ command: 'script.js', isFile: fakeFiles('C:\\bin\\script.js') })).toMatchObject({ file: 'script.js' });
+  test('arguments of a built-in cannot run anything: single escape, every metacharacter behind a caret', () => {
+    const plan = win({ command: 'echo', args: ['& echo INJECTED', '" & echo INJECTED & "', '%PATH%', '| x', '> f'] });
+    expect(unescapedDanger(cmdLine(plan))).toBe('');
+    expect(cmdLine(plan).startsWith('echo ^"^&^ echo^ INJECTED^" ')).toBe(true);
+  });
+
+  test('the command itself is caret-escaped, never quoted, and never double-escaped', () => {
+    expect(win({ command: 'a&b', args: ['c'] })).toEqual(viaCmd('a^&b ^"c^"'));
+    // Looks like a node_modules shim but is not a file we found: single escape only.
+    expect(win({ command: '.\\node_modules\\.bin\\gone.cmd', args: ['a b'] })).toEqual(viaCmd('node_modules\\.bin\\gone.cmd ^"a^ b^"'));
+  });
+
+  test('a line break or NUL in an argument is refused here too', () => {
+    expect(win({ command: 'echo', args: ['a\nb'] })).toEqual({ kind: 'refused', code: 'EINVAL', command: 'echo' });
+    expect(win({ command: 'nonexistent-tool', args: ['a\0b'] })).toEqual({ kind: 'refused', code: 'EINVAL', command: 'nonexistent-tool' });
+  });
+
+  test('an existing file outside PATHEXT (script.ps1, script.js) goes through cmd.exe, found on PATH or by path', () => {
+    const files = fakeFiles('C:\\bin\\script.ps1', 'C:\\proj\\tools\\script.js');
+    expect(win({ command: 'script.ps1', args: ['a b'], isFile: files })).toEqual(viaCmd('C:\\bin\\script.ps1 ^"a^ b^"'));
+    expect(win({ command: '.\\tools\\script.js', isFile: files })).toEqual(viaCmd('C:\\proj\\tools\\script.js'));
+    expect(win({ command: 'tools/script.js', isFile: files })).toEqual(viaCmd('C:\\proj\\tools\\script.js'));
   });
 });
 

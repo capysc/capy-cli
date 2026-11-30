@@ -26,8 +26,13 @@ import { win32 } from 'path';
  *    class of bug); after `""` it stays inside them.
  *  - Arguments cmd.exe cannot carry at all (a line break, NUL) are refused
  *    rather than guessed at.
- *  - A command that cannot be found is handed to `spawn` as it is, with no
- *    shell, so the caller gets Node's own ENOENT.
+ *  - A command that is not a file on PATH (a cmd.exe built-in such as `echo`
+ *    or `dir`, or something cmd.exe cannot find either) goes through the same
+ *    cmd.exe line, arguments escaped the same way (single escape), so built-ins
+ *    keep working and an unknown command gets cmd.exe's own "not recognized"
+ *    result and exit code, as it did with `shell: true`.
+ *  - A file with an extension outside PATHEXT (`script.ps1`) goes through
+ *    cmd.exe too, so file association behaves as before.
  *
  * Elsewhere the plan is the plain `spawn(command, args)`.
  *
@@ -89,8 +94,7 @@ function resolveWindowsCommand(req: SpawnRequest): string | undefined {
   const isPath = /[\\/]/.test(command) || /^[a-zA-Z]:/.test(command);
   const dirs = isPath ? [''] : [cwd, ...pathEntries];
   const ext = win32.extname(command).toLowerCase();
-  const hasKnownExt = pathExt.some((e) => e.toLowerCase() === ext);
-  const names = [...(hasKnownExt ? [command] : []), ...pathExt.map((e) => command + e)];
+  const names = [...(ext !== '' ? [command] : []), ...pathExt.map((e) => command + e)];
   return dirs
     .flatMap((dir) => names.map((name) => win32.resolve(cwd, dir, name)))
     .find((candidate) => isFile(candidate));
@@ -115,12 +119,11 @@ function escapeCommand(command: string): string {
   return command.replace(CMD_META, '^$&');
 }
 
-/** The plan for a resolved script that cmd.exe has to run. */
-function planThroughCmd(script: string, req: SpawnRequest): SpawnPlan {
+/** The plan for a command that cmd.exe has to run: a script, an associated file, or a built-in. */
+function planThroughCmd(script: string, req: SpawnRequest, doubleEscape: boolean): SpawnPlan {
   if (req.args.some((a) => UNCARRIABLE.test(a))) {
     return { kind: 'refused', code: 'EINVAL', command: req.command };
   }
-  const doubleEscape = NODE_MODULES_SHIM.test(script);
   const line = [escapeCommand(script), ...req.args.map((a) => escapeArgument(a, doubleEscape))].join(' ');
   return {
     kind: 'spawn',
@@ -131,13 +134,15 @@ function planThroughCmd(script: string, req: SpawnRequest): SpawnPlan {
 }
 
 export function planSpawn(req: SpawnRequest): SpawnPlan {
-  const plain: SpawnPlan = { kind: 'spawn', file: req.command, args: req.args, options: {} };
-  if (req.platform !== 'win32') return plain;
+  if (req.platform !== 'win32') return { kind: 'spawn', file: req.command, args: req.args, options: {} };
   const resolved = resolveWindowsCommand(req);
-  if (resolved === undefined) return plain;
+  if (resolved === undefined) {
+    // Not a file we can find: let cmd.exe decide (built-in, or "not recognized").
+    return planThroughCmd(req.command === '' ? '' : win32.normalize(req.command), req, false);
+  }
   return NATIVE_EXECUTABLE.test(resolved)
     ? { kind: 'spawn', file: resolved, args: req.args, options: {} }
-    : planThroughCmd(resolved, req);
+    : planThroughCmd(resolved, req, NODE_MODULES_SHIM.test(resolved));
 }
 
 export function isFileOnDisk(path: string): boolean {
