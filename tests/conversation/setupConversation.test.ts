@@ -11,7 +11,7 @@ import * as w from '../../src/crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type StoredRecord } from '../../src/conversation/api';
 import { encodeBody } from '../../src/conversation/protocol';
 import { fileRecoveryStore, memoryRecoveryStore, type ConversationState } from '../../src/conversation/recovery';
-import { asTurnElicitation, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
+import { asTurnElicitation, keepFolderAndDisplay, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
 import type { FolderAnswers, SetupOutcome } from '../../src/commands/setupCommand';
 import type { Refusal } from '../../src/commands/refusal';
 
@@ -740,5 +740,19 @@ describe('CAP-957: a question carries only the keys Keep accepts', () => {
     expect(Object.keys(sent).sort()).toEqual(['fields', 'kind', 'question']);
     expect(Object.keys(sent.fields[0]!).sort()).toEqual(['default', 'name', 'options', 'other', 'pattern', 'question', 'type']);
     expect(sent.fields[0]!.options).toEqual([{ value: 'a', label: 'A', description: 'Pick A' }]);
+  });
+});
+
+describe('CAP-957: the folder goes to Keep as the turn folder, not a "Running in" row', () => {
+  test('a folder-only table becomes the folder and no display', () => {
+    expect(keepFolderAndDisplay('|  |  |\n| --- | --- |\n| Running in | /srv/repo |')).toEqual({ folder: '/srv/repo' });
+  });
+  test('other rows stay in the display', () => {
+    expect(keepFolderAndDisplay('|  |  |\n| --- | --- |\n| Running in | /srv/repo/app |\n| Org | Doan |'))
+      .toEqual({ folder: '/srv/repo/app', display: '|  |  |\n| --- | --- |\n| Org | Doan |' });
+  });
+  test('no display, or none with the row, is unchanged', () => {
+    expect(keepFolderAndDisplay(undefined)).toEqual({});
+    expect(keepFolderAndDisplay('| a | b |\n| --- | --- |\n| Org | Doan |')).toEqual({ display: '| a | b |\n| --- | --- |\n| Org | Doan |' });
   });
 });

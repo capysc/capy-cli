@@ -355,8 +355,24 @@ const FIELD_KEYS = ['name', 'type', 'pattern', 'question', 'description', 'defau
 const OPTION_KEYS = ['value', 'label', 'description'] as const;
 const pickKeys = (value: object, keys: readonly string[]): Record<string, unknown> =>
   Object.fromEntries(Object.entries(value).filter(([key, v]) => keys.includes(key) && v !== undefined));
+const RUNNING_IN = /^\| Running in \| (.*) \|$/; // COPY-FLAG: the row elicitationDisplay writes
+/**
+ * Keep shows the folder a question runs in as its own address bar (turn `folder`), so the display table's "Running in"
+ * row is taken out of it and sent as the turn's folder. A table left with no rows is not sent.
+ */
+export const keepFolderAndDisplay = (display: string | undefined): { readonly folder?: string; readonly display?: string } => {
+  if (display === undefined) return {};
+  const lines = display.split('\n');
+  const row = lines.findIndex((line) => RUNNING_IN.test(line));
+  if (row === -1) return { display };
+  const folder = RUNNING_IN.exec(lines[row]!)![1]!.replace(/\\\|/g, '|');
+  const rest = lines.filter((_, index) => index !== row);
+  const hasRows = rest.length > 2 && rest[1]!.startsWith('| ---');
+  return { folder, ...(hasRows ? { display: rest.join('\n') } : {}) };
+};
 export const asTurnElicitation = (form: ElicitationForm): Readonly<Record<string, unknown>> => ({
-  ...pickKeys(form, FORM_KEYS.filter((key) => key !== 'fields')),
+  ...pickKeys(form, FORM_KEYS.filter((key) => key !== 'fields' && key !== 'display')),
+  ...(keepFolderAndDisplay(form.display).display !== undefined ? { display: keepFolderAndDisplay(form.display).display } : {}),
   fields: form.fields.map((field) => ({
     ...pickKeys(field, FIELD_KEYS.filter((key) => key !== 'options')),
     ...(field.options ? { options: field.options.map((option) => pickKeys(option, OPTION_KEYS)) } : {}),
@@ -528,7 +544,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       const n = run.nextNumber;
       const questionId = `q-${n}`;
       const pending = { id: questionId, n, goal, fingerprint, kind: 'form' as const, fields: form.fields as unknown as Readonly<Record<string, unknown>>[] };
-      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form) } }, (s) => ({ ...s, pending, shownStop: undefined }));
+      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form), ...(keepFolderAndDisplay(form.display).folder ? { folder: keepFolderAndDisplay(form.display).folder } : {}) } }, (s) => ({ ...s, pending, shownStop: undefined }));
     }
     const event = await timedWait('wait.conversation', () => run.next(deadline));
     if (event.kind === 'timeout') return answeredHere.length > 0 ? stepsDone(echo) : waiting({ step: goal, ...echo });
