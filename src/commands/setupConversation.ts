@@ -23,6 +23,7 @@ import { binName } from './binName';
 import type { Refusal } from './refusal';
 import type { FolderAnswers, SetupOutcome } from './setupCommand';
 import { refusalFor } from './projectLifecycleCommand';
+import { timedWait } from '../utils/timingLog';
 
 /**
  * CAP-957: one wait runs through every step the human answers in Keep, so the agent spends no turn per step. It stays
@@ -433,7 +434,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
   };
   for (;;) {
     if (!run.helloDone) {
-      const event = await run.next(deadline);
+      const event = await timedWait('wait.conversation', () => run.next(deadline));
       if (event.kind === 'timeout') return waiting({ opened: false, ...(note !== undefined ? { note_sent: false } : {}) });
       if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about, run.state.answers));
       continue;
@@ -517,7 +518,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       const pending = { id: questionId, n, goal, fingerprint, kind: 'form' as const, fields: form.fields as unknown as Readonly<Record<string, unknown>>[] };
       await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form) } }, (s) => ({ ...s, pending, shownStop: undefined }));
     }
-    const event = await run.next(deadline);
+    const event = await timedWait('wait.conversation', () => run.next(deadline));
     if (event.kind === 'timeout') return answeredHere.length > 0 ? stepsDone(echo) : waiting({ step: goal, ...echo });
     if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about, run.state.answers));
     if (event.kind !== 'answer') continue;
