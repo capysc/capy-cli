@@ -24,6 +24,7 @@ import { ExistingTarget, ParsedDeployJson, ServiceFacts, byText, configuredTarge
 import type { KindOverrides } from './kind';
 import { TargetToWrite, uniqueName } from './evaluate';
 import { sortedCopy } from '../../deploy/dokployApi';
+import { withoutMinimalFor } from '../../deploy/minimalTarget';
 
 // COPY-FLAG: new user-facing strings, minimal and neutral.
 const PR_TITLE = 'chore(capy): add Dokploy deploy targets'; // COPY-FLAG
@@ -65,11 +66,12 @@ export interface ApplyDeps {
 
 const repoLabel = (repo: RepoRef): string => `${repo.owner}/${repo.name}`;
 
-/** The text of a deploy.json holding `existing` plus `added`; every other target and top-level field is carried over as read. */
+/** The text of a deploy.json holding `existing` plus `added`; every other target (except a minimal one of an added platform) and top-level field is carried over as read. */
 export function mergeDeployJson(parsed: Extract<ParsedDeployJson, { ok: true }>, added: readonly TargetConfig[]): string {
   const base = parsed.raw ?? { version: '1', targets: {} };
   const previous = (typeof base.targets === 'object' && base.targets !== null && !Array.isArray(base.targets) ? base.targets : {}) as Record<string, unknown>;
-  const targets = { ...previous, ...Object.fromEntries(added.map((t) => [t.name, t])) };
+  // CAP-979: the targets written here take the place of their platform's minimal (discovered) target.
+  const targets = { ...withoutMinimalFor(previous, added.map((t) => t.kind)), ...Object.fromEntries(added.map((t) => [t.name, t])) };
   return JSON.stringify({ ...base, version: '1', targets }, null, 2) + '\n';
 }
 

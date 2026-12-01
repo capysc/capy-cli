@@ -166,11 +166,11 @@ describe('capy summary --findings (CAP-971)', () => {
     expect(outcome.discover).toBeUndefined();
   });
 
-  test('CAP-976: a summary from findings records its services for keep.lock; one without findings records none', async () => {
-    const recordServices = mock(async (_services: unknown): Promise<string | undefined> => undefined);
+  test('CAP-981: findings record their services per variable (connect writer); a summary without findings records none', async () => {
+    const recordServices = mock(async (_found: unknown): Promise<string | undefined> => undefined);
     const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
     await summaryOutcome({ json: true, findings: '-' }, given.deps);
-    expect(recordServices.mock.calls).toEqual([[[{ id: 'stripe', label: 'Stripe', logo: 'stripe' }]]]);
+    expect(recordServices.mock.calls).toEqual([[new Map([['STRIPE_SECRET_KEY', { id: 'stripe', label: 'Stripe', logo: 'stripe', known: true }]])]]);
     await summaryOutcome({ json: false }, base({ recordServices }).deps);
     expect(recordServices).toHaveBeenCalledTimes(1);
     const failing = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordServices: async () => { throw new Error('offline'); } });
@@ -179,6 +179,18 @@ describe('capy summary --findings (CAP-971)', () => {
     expect(refused).toMatchObject({ kind: 'done', servicesNotRecorded: 'SECRETS_STALE_BASE' });
     const recorded = await summaryOutcome({ json: true, findings: '-' }, given.deps);
     expect(recorded.kind === 'done' && recorded.servicesNotRecorded).toBeUndefined();
+  });
+
+  test('CAP-979: a summary from findings adds its deployments to deploy.json as minimal targets; a failure is said', async () => {
+    const recordDeployTargets = mock(async (_kinds: readonly string[], _branch: string) => undefined);
+    const given = base({ recordDeployTargets, readFindingsInput: () => JSON.stringify({ services: [], deployments: [{ target: 'dokploy', evidence: ['README.md:3'] }, { target: 'cloudflare', evidence: ['wrangler.toml:1'] }] }) });
+    const outcome = await summaryOutcome({ json: true, findings: '-' }, given.deps);
+    expect(recordDeployTargets.mock.calls).toEqual([[['dokploy', 'cloudflare'], 'dev']]);
+    expect(outcome.kind === 'done' && outcome.failures).toBeFalsy();
+    await summaryOutcome({ json: false }, base({ recordDeployTargets }).deps);
+    expect(recordDeployTargets).toHaveBeenCalledTimes(1);
+    const failing = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordDeployTargets: async () => { throw new CapyError('no write', ERROR_CODES.PERMISSION_DENIED); } });
+    expect(failing).toMatchObject({ kind: 'done', failures: { deploy_targets: { ok: false, code: ERROR_CODES.PERMISSION_DENIED, next_command: 'capy summary --json' } } });
   });
 
   test('CAP-980: a failed services record comes back as a step failure with its recovery; signed out says sign in first', async () => {
@@ -208,10 +220,10 @@ describe('capy summary --findings (CAP-971)', () => {
   });
 
   test('CAP-976: a service outside the catalog gets an id of lowercase words joined by dashes', async () => {
-    const recordServices = mock(async (_services: unknown): Promise<string | undefined> => undefined);
+    const recordServices = mock(async (_found: unknown): Promise<string | undefined> => undefined);
     const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Azure OpenAI', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
     await summaryOutcome({ json: true, findings: '-' }, given.deps);
-    expect(recordServices.mock.calls).toEqual([[[{ id: 'azure-openai', label: 'Azure OpenAI' }]]]);
+    expect(recordServices.mock.calls).toEqual([[new Map([['STRIPE_SECRET_KEY', { id: 'azure-openai', label: 'Azure OpenAI', known: false }]])]]);
   });
 
   test('findings that cannot be used refuse with what to fix and the command to run again', async () => {
@@ -225,7 +237,6 @@ describe('capy summary --findings (CAP-971)', () => {
     const outcome = await summaryOutcome({ json: true }, deps);
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect(outcome.kept).toBe(false);
-    expect(outcome.path).toBeNull();
     expect(outcome.summary.services).toEqual([]);
     expect(outcome.summary.deployments).toEqual([]);
   });

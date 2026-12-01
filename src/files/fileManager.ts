@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, existsSync, appendFileSync, chmodSync, mkdirSync, unlinkSync } from 'fs';
 import { rememberSecrets } from '../utils/scrub';
 import { join, dirname } from 'path';
-import { EnvVariable, KeepFile, KeepService, SyncState, CapyError, ERROR_CODES } from '../types/index';
+import { EnvVariable, KeepFile, SyncState, CapyError, ERROR_CODES } from '../types/index';
 import { parse as parseDotenv } from 'dotenv';
 import { Encryptor } from '../crypto/encryptor';
 import { deriveResourceId } from '../crypto/resourceId';
@@ -51,16 +51,10 @@ export function serializeKeep(keep: KeepFile): string {
     ...(typeof (keep as { deploy_revision?: unknown }).deploy_revision === 'number'
       ? { deploy_revision: (keep as { deploy_revision: number }).deploy_revision }
       : {}),
-    // CAP-976: only once setup or summary has written it, so other lockfiles stay byte-identical.
-    ...(Array.isArray(keep.services) ? { services: keep.services.map(serializeService) } : {}),
+    // CAP-981: the top-level `services` list is retired (services live on their variables' connectors) and dropped.
     variables,
   };
   return JSON.stringify(sorted, null, 2) + '\n';
-}
-
-/** A service entry with a fixed key order and nothing else on it. */
-function serializeService(service: KeepService): KeepService {
-  return { id: service.id, label: service.label, ...(typeof service.logo === 'string' ? { logo: service.logo } : {}) };
 }
 
 /** A sorted copy of `items`: the sorted array is built here and the input is never changed (`toSorted` is ES2023; this package supports Node 18). */
