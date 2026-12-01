@@ -339,6 +339,8 @@ export class CapyCommand {
       const state = await this.detectOrRecoverProjectState();
       if (state?.projectId === undefined) return ERROR_CODES.NO_KEEP_FILE;
       if (state.activeBranch === null || state.activeBranch === undefined) return ERROR_CODES.NO_ACTIVE_BRANCH;
+      const signedOut = await this.signInSilently(state.organizationId);
+      if (signedOut !== undefined) return signedOut;
       const same = (keep: KeepFile) => JSON.stringify(keep.services ?? null) === JSON.stringify(services);
       const done = await uploadKeepOnly(this.serviceClient, state.projectId, state.activeBranch, (keep) => (same(keep) ? keep : { ...keep, services: [...services] }));
       if (!done.ok) return done.code;
@@ -348,6 +350,16 @@ export class CapyCommand {
     } catch (err) {
       return err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR;
     }
+  }
+
+  /**
+   * CAP-976: the silent sign-in every command makes before it talks to Capy (cached or refreshed session, never a
+   * browser), for the writes that run outside bare `capy`'s own sign-in. Undefined when signed in, else the code.
+   */
+  private async signInSilently(organizationId: string | undefined): Promise<string | undefined> {
+    const forOrg = await this.authService.authenticateSilent(organizationId);
+    if (forOrg.success) return undefined;
+    return forOrg.error_code ?? ERROR_CODES.AUTH_FAILED;
   }
 
   /** For `capy setup`: the refusal bare `capy` gives when nobody is signed in, or undefined when someone is. Never a browser. */
@@ -1592,6 +1604,7 @@ export class CapyCommand {
       if (isLocalOnly() || state?.projectId === undefined || branch === null || branch === undefined) return;
       const config = deployConfigToSend(this.projectManager.readSyncState(), branch, process.cwd());
       if (config === undefined) return;
+      if (await this.signInSilently(state.organizationId) !== undefined) return;
       const done = await uploadKeepOnly(this.serviceClient, state.projectId, branch, (keep) => keep, config);
       if (!done.ok) return;
       const current = this.projectManager.readSyncState();
