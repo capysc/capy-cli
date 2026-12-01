@@ -756,6 +756,19 @@ async function withOrg(deps: AgentSetupDeps, setup: SetupOptions, env: EnvFacts,
   return withEnvHistoryWarning(withSetUp(committed(deps, outcome, sharing.share, dryRun, setup.prAnswer), gated.choice, gated.setup), env);
 }
 
+/**
+ * CAP-977: when only one choice fits, the Set up form does not ask it, so answering the step is choosing it. Chat
+ * agents get it as `--choice <fixed>` in the rerun, but a Keep conversation only sends the form's fields back: without
+ * this, the step's answers come back with no choice and the same form is asked again, forever. Only a step that was
+ * answered (a scope answer is given) takes the choice; with several choices that fit, none is ever picked.
+ */
+function withAnsweredFixedChoice(setup: SetupOptions, variables: number, projectCount: number): SetupOptions {
+  if (setup.choice !== undefined) return setup;
+  const answered = setup.discoverAnswer !== undefined || setup.deploymentsAnswer !== undefined || setup.runScriptsAnswer !== undefined;
+  if (!answered || offeredChoices(variables, projectCount).length > 0) return setup;
+  return { ...setup, choice: fittingChoices(variables, projectCount)[0] };
+}
+
 type SetUpGate =
   | { readonly kind: 'stop'; readonly outcome: AgentOutcome }
   | { readonly kind: 'go'; readonly choice: SetupChoice; readonly setup: SetupOptions };
@@ -766,8 +779,9 @@ type SetUpGate =
  * Existing and new are a new project, and answering the step is the yes to encrypting the .env (no second confirm).
  * Import links an existing project, so only existing projects are offered after it.
  */
-function setUpStep(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, projects: readonly ProjectRef[]): SetUpGate {
+function setUpStep(deps: AgentSetupDeps, given: SetupOptions, ctx: RunContext, projects: readonly ProjectRef[]): SetUpGate {
   const variables = ctx.env.variables;
+  const setup = withAnsweredFixedChoice(given, variables, projects.length);
   if (setup.choice === undefined) {
     const offered = offeredChoices(variables, projects.length);
     const fixed = offered.length === 0 ? fittingChoices(variables, projects.length)[0] : undefined;
