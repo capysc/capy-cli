@@ -58,10 +58,10 @@ describe('the rules are stated once', () => {
     expect(ASK_RULES_TEXT).toBe(
       'A field with `options` is a choice: offer its `options` (the human picks a `label`, with its `description` under it, and you fill in its `value`), plus "Other" when it has `other: true`. '
       + 'A field without `options` is typed in: with a `default`, offer the `default` and "Other"; with no `default`, leave it out of the question tool and ask its `question` in chat, in the same reply as the other questions. '
-      + 'When a field offers only one answer (one option, or a default), add "Cancel" too; never pick that answer for the human. '
+      + 'A choice with exactly one option and no `other` is already decided (CAP-978): show it as chosen (its label), do not ask it, and fill its `value` into the rerun. A typed field that only offers its `default` gets "Cancel" too; never pick that answer for the human. '
       + 'On "Other", ask the field\'s `question` in chat and fill in what the human types, as typed; if your question tool adds its own free-text "Other", that is the "Other" choice, so never add a second. On "Cancel", stop. '
       + 'A field with more choices than your question tool holds (4, counting "Other" and "Cancel"), or one with a label or description your question tool can\'t show word for word, goes in chat instead: list every choice, its label then its description, and let the human answer there. Never shorten, reword, reorder or drop a choice. '
-      + 'On a `capy setup` form each field also has `ask`, these rules already applied: ask it where `ask.in` says (`question_tool` or `chat`, and in chat when your question tool can\'t show it word for word) with exactly `ask.choices`, in order and word for word; a choice\'s `then` is "type_in_chat" for "Other" and "stop" for "Cancel"; `default: true` marks the default, which you may show as recommended but never pick.',
+      + 'On a `capy setup` form each field also has `ask`, these rules already applied: ask it where `ask.in` says (`question_tool` or `chat`, and in chat when your question tool can\'t show it word for word; `decided` is shown as chosen and never asked) with exactly `ask.choices`, in order and word for word; a choice\'s `then` is "type_in_chat" for "Other" and "stop" for "Cancel"; `default: true` marks the default, which you may show as recommended but never pick.',
     );
   });
 
@@ -86,8 +86,8 @@ describe('askOf', () => {
     ] });
   });
 
-  test('a lone option gets Cancel, after Other when there is one, and is never the default', () => {
-    expect(askOf(choice(1)).choices).toEqual([{ label: 'L0', description: 'D0', value: 'v0' }, CANCEL_CHOICE]);
+  test('CAP-978: a lone option with no Other is decided (shown as chosen, never asked); with Other it gets Cancel and is never the default', () => {
+    expect(askOf(choice(1))).toEqual({ in: 'decided', choices: [{ label: 'L0', description: 'D0', value: 'v0', default: true }] });
     expect(askOf(choice(1, true)).choices).toEqual([{ label: 'L0', description: 'D0', value: 'v0' }, OTHER_CHOICE, CANCEL_CHOICE]);
   });
 
@@ -99,7 +99,7 @@ describe('askOf', () => {
   });
 
   test('without Other and Cancel, every question-tool field still has two choices', () => {
-    for (const f of [choice(1), choice(1, true), choice(2), { name: 'n', type: 'string' as const, pattern: '.', default: 'x' }]) {
+    for (const f of [choice(1, true), choice(2), { name: 'n', type: 'string' as const, pattern: '.', default: 'x' }]) {
       expect(askOf(f).choices.filter((c) => c.then !== 'type_in_chat').length).toBeGreaterThanOrEqual(2);
     }
   });
