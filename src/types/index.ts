@@ -570,6 +570,8 @@ export const ERROR_CODES = {
   SERVICE_ERROR: 'SERVICE_ERROR',
   /** CAP-980: the push went through but Capy could not store `.capy/deploy.json`; the next `capy` sends it again. */
   DEPLOY_CONFIG_NOT_STORED: 'DEPLOY_CONFIG_NOT_STORED',
+  /** CAP-980: another push stored this branch's deploy.json first; the next `capy` sends it again. */
+  DEPLOY_CONFIG_CONFLICT: 'DEPLOY_CONFIG_CONFLICT',
   /** CAP-980: part of the folder (the .env names, the scan, the kept findings) could not be read; the summary may miss services. */
   SCAN_INCOMPLETE: 'SCAN_INCOMPLETE',
   QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',

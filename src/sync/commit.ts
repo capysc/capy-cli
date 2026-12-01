@@ -464,7 +464,10 @@ async function keepOnlyOnce(client: KeepOnlyClient, projectId: string, branch: s
   // The blob goes back exactly as the server holds it: a keep-only change moves no value.
   const response = await client.pushSecrets(projectId, JSON.stringify(next), latest.env_file, branch, undefined, SyncEngine.computeKeepHash(keep, branch), deployConfig);
   // CAP-980: a push the service took without storing its deploy.json is not a sent deploy.json.
-  if (deployConfig !== undefined && !deployConfigStored(response)) return { ok: false, code: ERROR_CODES.DEPLOY_CONFIG_NOT_STORED };
+  if (deployConfig !== undefined && !deployConfigStored(response)) {
+    const code = (response as { deploy_config?: { code?: unknown } }).deploy_config?.code;
+    return { ok: false, code: typeof code === 'string' ? code : ERROR_CODES.DEPLOY_CONFIG_NOT_STORED };
+  }
   const serverKeepFile = (response as { keep_file?: unknown } | null | undefined)?.keep_file;
   return { ok: true, pushed: true, previous: keep, keep: next, ...(typeof serverKeepFile === 'string' ? { serverKeepFile } : {}) };
 }
