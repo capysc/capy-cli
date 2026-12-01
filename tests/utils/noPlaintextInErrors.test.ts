@@ -10,7 +10,7 @@ import { spawnSync } from 'child_process';
 const PLANTED = {
   SESSION_SECRET: 'planted-session-secret-7Qx9',
   DATABASE_URL: 'postgres://app:PlantedDbPass42@db.internal:5432/app',
-  SHORT_PIN: '48213',
+  OPAQUE_ID: 'Xq7pLm2v',
 } as const;
 const ENV = Object.entries(PLANTED).map(([k, v]) => `${k}="${v}"`).join('\n');
 const SRC = join(__dirname, '../../src');
@@ -69,6 +69,18 @@ describe('no plaintext in errors (CAP-980)', () => {
     `);
     expect(out).toContain('"kind":"note"');
     expectNoPlanted(out);
+  });
+
+  test('a Keep question keeps its options even when an option equals an ordinary .env value', () => {
+    const out = run(`
+      const { scrubbedForKeep } = require(${JSON.stringify(join(SRC, 'conversation/engine.ts'))});
+      env.NODE_ENV = 'development';
+      const { rememberSecrets } = require(${JSON.stringify(join(SRC, 'utils/scrub.ts'))});
+      rememberSecrets(['development']);
+      const body = { v: 1, turn: { kind: 'question', id: 'q-1', fields: [{ id: 'branch', options: [{ value: 'development' }] }] } };
+      console.log(JSON.stringify(scrubbedForKeep(body)));
+    `);
+    expect(out).toContain('"value":"development"');
   });
 
   test('a value only ever decrypted (never in the .env) is scrubbed too', () => {

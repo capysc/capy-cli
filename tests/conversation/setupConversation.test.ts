@@ -340,6 +340,28 @@ describe('capy setup through the Keep conversation', () => {
     expect(await endWithSummary(deps, { summary: SUMMARY })).toBeNull();
   });
 
+  test('CAP-980: findings whose end record cannot reach Keep throw, so the summary says Keep was not told', async () => {
+    deps = { ...deps, setup: async (answers) => {
+      const r = await scriptedSetup(calls)(answers);
+      if (r.kind !== 'done') return r;
+      const { summary: _summary, ...rest } = r.result;
+      return { kind: 'done', result: { ...rest, discover: { instructions: 'i', command: 'capy summary --findings - --json', variables: [], suggestions: {} } } };
+    } };
+    const state = await open();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    page.send('answer', { v: 1, turn: page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn.id, values: { folder: '.' } });
+    await wait();
+    await wait();
+    page.send('answer', { v: 1, turn: page.read().filter((r) => r.body.turn?.kind === 'question').at(-1)!.body.turn.id, values: { project: 'new', name: 'billing' } });
+    await wait();
+    await wait();
+    service.failPosts(100);
+    await expect(endWithSummary(deps, { summary: SUMMARY })).rejects.toThrow();
+    expect(page.read().some((r) => r.kind === 'end')).toBe(false);
+  });
+
   test('a hello without K_local (a service or another browser forging it) ends the conversation with one generic failure', async () => {
     const state = await open();
     fakePage(state, kLocal, service).hello(randomBytes(32));

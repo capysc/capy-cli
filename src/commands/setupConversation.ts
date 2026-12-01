@@ -14,7 +14,8 @@
  * agent would have passed. The agent gets the CLI's JSON only, never a key or a decrypted record.
  */
 import { createHash } from 'crypto';
-import { ERROR_CODES } from '../types/index';
+import { CapyError, ERROR_CODES } from '../types/index';
+import { STEP_FAILURE_COPY, stepFailure } from '../core/stepFailure';
 import type { ElicitationField, ElicitationForm } from '../ui/elicitation';
 import { conversationFingerprint, conversationUrl, ConversationRun, ConversationStop, openConversation, type EngineDeps } from '../conversation/engine';
 import { cleanNote, formValues, type Goal, type GoalStatus } from '../conversation/protocol';
@@ -463,7 +464,12 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
       capture.push('stdout', `${outcomeLine(outcome)}\n`);
       try { await run.streamOutput(true); } catch { /* Keep not reachable now: the agent still has the outcome. */ }
     }
-    if (ending.summary !== undefined) await run.end('succeeded', ending.summary);
+    // CAP-980: setup is done here either way; a Keep page that was not told so is said, not dropped.
+    if (ending.summary !== undefined && !(await run.end('succeeded', ending.summary)) && outcome.kind === 'done') {
+      const conversation = (outcome.result as { conversation?: Readonly<Record<string, unknown>> }).conversation;
+      const keepNotTold = stepFailure(ERROR_CODES.CONVERSATION_END_NOT_SENT, STEP_FAILURE_COPY.conversationNotEnded, '', null);
+      outcome = { ...outcome, result: { ...outcome.result, conversation: { ...conversation, keep_not_told: keepNotTold } } };
+    }
   } finally {
     capture?.uninstall();
     await run.release();
@@ -692,7 +698,7 @@ export async function endWithSummary(deps: Pick<ConversationSetupDeps, 'engine' 
     const goals = withGoal(run.state.goals, 'summary', 'succeeded');
     run.update((s) => ({ ...s, goals }));
     await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === 'summary')!, goals } });
-    await run.end('succeeded', endSummary({ ...ended, setup: 'complete' }));
+    if (!(await run.end('succeeded', endSummary({ ...ended, setup: 'complete' })))) throw new CapyError(STEP_FAILURE_COPY.conversationNotEnded, ERROR_CODES.CONVERSATION_END_NOT_SENT);
     return run.state.id;
   } finally {
     await run.release();

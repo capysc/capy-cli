@@ -48,7 +48,9 @@ export function walkFolder(root: string, maxFiles: number = MAX_FILES): Walk {
     let entries: string[];
     try {
       entries = readdirSync(join(root, relativeDir)).sort();
-    } catch {
+    } catch (err) {
+      // CAP-980: an unreadable folder below is skipped, but an unreadable root is no scan at all, and is said.
+      if (relativeDir === '') throw err;
       continue;
     }
     for (const name of entries) {
