@@ -19,6 +19,7 @@ import type { ElicitationField, ElicitationForm } from '../ui/elicitation';
 import { conversationFingerprint, conversationUrl, ConversationRun, ConversationStop, openConversation, type EngineDeps } from '../conversation/engine';
 import { cleanNote, formValues, type Goal, type GoalStatus } from '../conversation/protocol';
 import type { ConversationAbout, ConversationState } from '../conversation/recovery';
+import { DISCOVERY_COPY } from '../core/discovery/findings';
 import { binName } from './binName';
 import type { Refusal } from './refusal';
 import type { FolderAnswers, SetupOutcome } from './setupCommand';
@@ -605,7 +606,9 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
     return { ...goal, status: answered(goal.id) ? 'succeeded' : 'skipped' };
   });
   run.update((s) => ({ ...s, goals }));
-  await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === 'summary')!, goals } });
+  // CAP-969: while the agent runs discovery, Keep shows the CLI's own working line for it (only on this turn's goal).
+  const summaryGoal = goals.find((g) => g.id === 'summary')!;
+  await run.send('turn', { v: 1, turn: { kind: 'goal', goal: discovering ? { ...summaryGoal, working: DISCOVERY_COPY.working } : summaryGoal, goals } });
   if (discovering) return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, state: 'discovery', goals: goalList(goals) }, ...echo } };
   await run.end('succeeded', summary);
   return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, code: ERROR_CODES.CONVERSATION_DONE, state: 'done', goals: goalList(goals) }, ...echo } };
