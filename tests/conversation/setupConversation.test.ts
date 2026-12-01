@@ -2,6 +2,7 @@
  * CAP-921 increment 3: the CLI end of the Keep conversation, against an in-memory service that frames records the
  * way capy's service does, and a page built from the same wire module Keep mirrors.
  */
+import { DISCOVERY_COPY } from '../../src/core/discovery/findings';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -316,8 +317,13 @@ describe('capy setup through the Keep conversation', () => {
     const done = await wait();
     if (done.kind !== 'done') throw new Error('expected done');
     expect(done.result.conversation).toMatchObject({ state: 'discovery' });
-    expect(page.read().some((r) => r.kind === 'end')).toBe(false);
+    const sent = page.read();
+    expect(sent.some((r) => r.kind === 'end')).toBe(false);
     expect(store.load(USER, state.id)!.goals.find((g) => g.id === 'summary')?.status).toBe('started');
+    // CAP-969: Keep shows the CLI's discovery line while the agent works; the saved goals never carry it.
+    const summaryTurn = sent.filter((r) => r.body.turn?.kind === 'goal').at(-1)!.body.turn.goal;
+    expect(summaryTurn).toMatchObject({ id: 'summary', status: 'started', working: DISCOVERY_COPY.working });
+    expect(store.load(USER, state.id)!.goals.find((g) => g.id === 'summary')).not.toHaveProperty('working');
 
     const ended = await endWithSummary(deps, { org: { id: ORG }, project: { id: 'prj_1', name: 'billing' }, branch: { name: 'development' }, summary: SUMMARY });
     expect(ended).toBe(state.id);
