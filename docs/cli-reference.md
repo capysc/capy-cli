@@ -1147,6 +1147,7 @@ Every refusal carries a stable `code` — branch on it, never on message text.
 - `CONFLICT_RESOLUTION`
 - `SERVICE_ERROR`
 - `DEPLOY_CONFIG_NOT_STORED`
+- `DEPLOY_CONFIG_CONFLICT`
 - `SCAN_INCOMPLETE`
 - `QUOTA_EXCEEDED`
 - `PROJECT_NOT_FOUND`
