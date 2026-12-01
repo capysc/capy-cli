@@ -22,7 +22,7 @@ import { DISCOVERY_COPY, discoverStep } from '../core/discovery/findings';
 import { keepServices, setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
 import { writeSummaryFile } from '../core/summaryFile';
 import { FileManager } from '../files/fileManager';
-import { ERROR_CODES, type CliOptions, type KeepService, type SetupOptions } from '../types/index';
+import { CapyError, ERROR_CODES, type CliOptions, type KeepService, type SetupOptions } from '../types/index';
 import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
 import { binName } from './binName';
@@ -163,7 +163,8 @@ export interface SetupDeps {
   /** Writes the full summary file (`.capy/summary.md`) and returns its absolute path, or null when it couldn't. */
   readonly writeSummary?: (summary: SetupSummary) => string | null;
   /** CAP-976: puts the summary's Detected services into keep.lock (service, then folder). Never throws. */
-  readonly recordServices?: (services: readonly KeepService[]) => Promise<void>;
+  /** CAP-976: a code when the services could not be recorded; undefined when recorded or nothing to record. */
+  readonly recordServices?: (services: readonly KeepService[]) => Promise<string | undefined>;
 }
 
 export type SetupOutcome =
@@ -275,12 +276,12 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   return { kind: 'done', result: { ...head, summary, summary_path: summaryPath, summary_display: summaryMarkdown(summary, summaryPath) } };
 }
 
-/** CAP-976: keep.lock's `services` for Keep's home card; like the summary file, it never fails setup. */
-export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, summary: SetupSummary): Promise<void> {
+/** CAP-976: keep.lock's `services` for Keep's home card. Never fails setup: a failure comes back as its code. */
+export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, summary: SetupSummary): Promise<string | undefined> {
   try {
-    await deps.recordServices?.(keepServices(summary));
-  } catch {
-    // Nothing to report: the summary is the answer either way.
+    return await deps.recordServices?.(keepServices(summary));
+  } catch (err) {
+    return err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR;
   }
 }
 
@@ -422,7 +423,7 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     writeSummary: (summary) => writeSummaryFile(process.cwd(), summary, undefined, binName(devMode)),
     recordServices: async (services) => {
       const { CapyCommand } = await import('./capyCommand');
-      await new CapyCommand(cliOptions, devMode).recordKeepServices(services);
+      return new CapyCommand(cliOptions, devMode).recordKeepServices(services);
     },
     discovery: () => {
       const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)));
