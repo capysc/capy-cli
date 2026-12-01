@@ -38,7 +38,7 @@ export interface FindingsDeps {
   readonly endConversation: (ended: Readonly<Record<string, unknown>>) => Promise<string | null>;
 }
 
-export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'recordServices'> & Partial<FindingsDeps>;
+export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'recordServices' | 'recordDeployTargets'> & Partial<FindingsDeps>;
 
 export type SummaryOutcome =
   | {
@@ -92,6 +92,9 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   // CAP-981: only findings record services (through connect's writer), never the summary. Without findings nothing is
   // recorded, so the services the agent's findings recorded stay.
   const notRecorded = findings !== undefined ? await recordServicesOrNone(deps, findings, names) : undefined;
+  // CAP-979: discovery's stage of deploy.json: a minimal target per deployment in the validated findings. CAP-981:
+  // never from the summary, which is presentation only.
+  const deployTargets = findings !== undefined && folder.activeBranch ? await recordDeployTargetsOrNone(deps, findings, folder.activeBranch, bin) : undefined;
   let conversation: string | null = null;
   let conversationFailure: StepFailure | undefined;
   if (options.findings !== undefined && deps.endConversation !== undefined) {
@@ -104,10 +107,20 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   }
   const failures = {
     ...(notRecorded !== undefined ? { services: stepFailure(notRecorded, STEP_FAILURE_COPY.servicesNotRecorded, bin, `${bin} summary --json`) } : {}),
+    ...(deployTargets !== undefined ? { deploy_targets: deployTargets } : {}),
     ...(conversationFailure !== undefined ? { conversation: conversationFailure } : {}),
     ...(unread.length > 0 ? { scan: stepFailure(unread[0]!, STEP_FAILURE_COPY.scanIncomplete, bin, again) } : {}),
   };
   return { kind: 'done', summary, kept: findings !== undefined, ...(notRecorded !== undefined ? { servicesNotRecorded: notRecorded } : {}), ...(Object.keys(failures).length > 0 ? { failures } : {}), ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
+}
+
+/** CAP-979: adds discovery's minimal deploy targets and sends deploy.json; a failure is returned, never thrown. */
+async function recordDeployTargetsOrNone(deps: Pick<SummaryDeps, 'recordDeployTargets'>, findings: Findings, branch: string, bin: string): Promise<StepFailure | undefined> {
+  try {
+    return await deps.recordDeployTargets?.(findings.deployments.map((d) => d.target), branch);
+  } catch (err) {
+    return stepFailure(err instanceof CapyError ? err.code : ERROR_CODES.INVALID_FORMAT, STEP_FAILURE_COPY.deployTargetsNotWritten, bin, `${bin} summary --json`);
+  }
 }
 
 async function linkedOrNone(deps: Pick<SummaryDeps, 'linked'>): Promise<LinkedFolder> {

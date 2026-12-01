@@ -113,11 +113,14 @@ import { CHECKBOX_INSTRUCTIONS, CHECKBOX_THEME, LIST_THEME } from '../ui/promptS
 import { keypressConfirm } from '../ui/keypressConfirm';
 import {
   deployConfigPath,
+  getMinimalTarget,
   getTarget,
+  listMinimalTargets,
   listTargets,
   removeTarget,
   upsertTarget,
 } from '../deploy/config';
+import { fillCommandFor } from '../deploy/minimalTarget';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s: string) => `\x1b[90m${s}\x1b[0m`;
@@ -1681,8 +1684,9 @@ function renderResult(result: DeployResult): void {
 
 export async function deployList(cwd: string = process.cwd()): Promise<number> {
   const targets = listTargets(cwd);
+  const discovered = listMinimalTargets(cwd);
 
-  if (targets.length === 0) {
+  if (targets.length === 0 && discovered.length === 0) {
     console.log(`No targets configured. Run ${B('capy deploy')} to set one up.`);
     return 0;
   }
@@ -1695,6 +1699,11 @@ export async function deployList(cwd: string = process.cwd()): Promise<number> {
       console.log(`    ${DIM(k)}: ${String(v)}`);
     }
     console.log(`    ${DIM('vars')}: ${t.vars.join(', ')}`);
+  }
+  // CAP-979: minimal targets discovery wrote, waiting for their platform to be connected.
+  for (const t of discovered) {
+    console.log(`  ${B(t.name)}  ${DIM(`(${t.kind}, branch=${t.branch}${t.repo ? `, repo=${t.repo}` : ''})`)}`); // COPY-FLAG
+    console.log(`    ${DIM('needs connecting')}: ${fillCommandFor(t)}`); // COPY-FLAG
   }
   console.log('');
   return 0;
@@ -2408,6 +2417,12 @@ async function resolveTarget(
   if (nameArg) {
     const target = getTarget(cwd, nameArg);
     if (!target) {
+      const discovered = getMinimalTarget(cwd, nameArg);
+      if (discovered) {
+        // CAP-979: a minimal target from discovery has no variables or options yet; refuse before anything runs.
+        console.error(`${ERROR_CODES.DEPLOY_TARGET_INCOMPLETE}: "${nameArg}" was found by discovery but is not connected yet. Run ${fillCommandFor(discovered)} to fill it in.`); // COPY-FLAG
+        return stepStop(1);
+      }
       console.error(`No target named "${nameArg}". Run \`capy deploy list\`.`);
       return stepStop(1);
     }
