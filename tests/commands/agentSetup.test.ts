@@ -1452,10 +1452,13 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     expect(existsSync(folder('keep.lock'))).toBe(false);
   });
 
-  test('only one choice fits (no .env, no projects): the choice is not asked, only the scope; the rerun names that choice', async () => {
+  test('only one choice fits (no .env, no projects): the choice is a decided field, shown but never asked (CAP-978); the rerun names that choice', async () => {
     fakeWorld();
     const out = await run({ choice: undefined });
-    expect(fieldNames(out.json)).toEqual(['discover', 'deployments', 'name', 'branch']);
+    expect(fieldNames(out.json)).toEqual(['choice', 'discover', 'deployments', 'name', 'branch']);
+    const choiceField = out.json!.elicitation.fields[0];
+    expect(choiceField).toMatchObject({ default: 'new', options: [{ value: 'new' }] });
+    expect(choiceField.other).toBeUndefined();
     expect(out.json!.elicitation.display).toBe('');
     expect(out.json!.elicitation.answer.rerun).toContain('--choice new --discover <discover> --deployments <deployments>');
   });

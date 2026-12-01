@@ -34,14 +34,19 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
  * can't disagree with the choices the form carries. Fixed sentences only, so every agent reads the same words.
  */
 export function formInstructions(fields: readonly ElicitationField[]): string {
-  const asked = fields.map((f) => ({ field: f, ask: askOf(f) }));
+  const all = fields.map((f) => ({ field: f, ask: askOf(f) }));
+  // CAP-978: a decided field is shown as chosen, never asked, so it is not one of the questions.
+  const decided = all.filter(({ ask }) => ask.in === 'decided');
+  const asked = all.filter(({ ask }) => ask.in !== 'decided');
   const long = asked.filter(({ ask }) => ask.in === 'chat' && ask.choices.length > 0);
   const typed = asked.filter(({ ask }) => ask.in === 'chat' && ask.choices.length === 0);
-  const names = fields.map((f) => `\`${f.name}\``).join(', ');
+  const names = asked.map(({ field }) => `\`${field.name}\``).join(', ');
   return [
     'Write `display` in your reply exactly as given.', // COPY-FLAG
-    fields.length > 1
-      ? `Then ask all ${fields.length} questions (${names}) together, in this one reply: the ones your question tool holds in one call of it, one question per field, and any that the sentences below send to chat in the same reply. Without a question tool, one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
+    ...decided.map(({ field, ask }) => `\`${field.name}\` has one answer, "${ask.choices[0]!.label}": show it as chosen, do not ask it, and fill in \`${ask.choices[0]!.value}\`.`), // COPY-FLAG
+    asked.length === 0 ? 'Nothing is left to ask: run `answer.rerun` at once.' // COPY-FLAG
+      : asked.length > 1
+      ? `Then ask all ${asked.length} questions (${names}) together, in this one reply: the ones your question tool holds in one call of it, one question per field, and any that the sentences below send to chat in the same reply. Without a question tool, one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
       : 'Then ask its question.', // COPY-FLAG
     ...(asked.filter(({ ask }) => ask.in === 'question_tool').length > QUESTION_TOOL_MAX_QUESTIONS
       ? [`A question tool holds ${QUESTION_TOOL_MAX_QUESTIONS} questions per call: ask the first ${QUESTION_TOOL_MAX_QUESTIONS} in one call and the rest in a second call straight after, with nothing in between.`] // COPY-FLAG
