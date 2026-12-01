@@ -22,6 +22,7 @@ export interface StepFailure {
 export const STEP_FAILURE_COPY = {
   servicesNotRecorded: 'The detected services were not recorded in Capy, so Keep does not show them yet.', // COPY-FLAG
   deployConfigNotSent: 'The deploy targets in .capy/deploy.json were not sent to Capy, so Keep does not show them yet.', // COPY-FLAG
+  deployTargetsNotWritten: 'The detected deployments could not be added to .capy/deploy.json, so Keep does not show them yet.', // COPY-FLAG
   conversationNotEnded: 'Setup is complete in this folder, but Keep was not told, so its page may still say it is working until the conversation expires. Nothing needs to be run.', // COPY-FLAG
   scanIncomplete: 'Part of this folder could not be read, so some services may be missing from the summary.', // COPY-FLAG
   scriptsNotWired: 'package.json could not be changed, so its scripts do not run with Capy yet.', // COPY-FLAG

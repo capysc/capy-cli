@@ -181,6 +181,18 @@ describe('capy summary --findings (CAP-971)', () => {
     expect(recorded.kind === 'done' && recorded.servicesNotRecorded).toBeUndefined();
   });
 
+  test('CAP-979: a summary from findings adds its deployments to deploy.json as minimal targets; a failure is said', async () => {
+    const recordDeployTargets = mock(async (_kinds: readonly string[], _branch: string) => undefined);
+    const given = base({ recordDeployTargets, readFindingsInput: () => JSON.stringify({ services: [], deployments: [{ target: 'dokploy', evidence: ['README.md:3'] }, { target: 'cloudflare', evidence: ['wrangler.toml:1'] }] }) });
+    const outcome = await summaryOutcome({ json: true, findings: '-' }, given.deps);
+    expect(recordDeployTargets.mock.calls).toEqual([[['dokploy', 'cloudflare'], 'dev']]);
+    expect(outcome.kind === 'done' && outcome.failures).toBeFalsy();
+    await summaryOutcome({ json: false }, base({ recordDeployTargets }).deps);
+    expect(recordDeployTargets).toHaveBeenCalledTimes(1);
+    const failing = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordDeployTargets: async () => { throw new CapyError('no write', ERROR_CODES.PERMISSION_DENIED); } });
+    expect(failing).toMatchObject({ kind: 'done', failures: { deploy_targets: { ok: false, code: ERROR_CODES.PERMISSION_DENIED, next_command: 'capy summary --json' } } });
+  });
+
   test('CAP-980: a failed services record comes back as a step failure with its recovery; signed out says sign in first', async () => {
     const given = base({ readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
     const signedOut = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordServices: async () => 'session_ended' });

@@ -71,6 +71,7 @@ export const DISCOVERY_COPY = {
     ...(scope.services ? [] : ['Leave `services` empty: the human chose not to look for services.']), // COPY-FLAG
     ...(scope.deployments ? [] : ['Leave `deployments` empty: the human chose not to look for deployments.']), // COPY-FLAG
     'Each variable belongs to one service at most. When a service is one of the suggestions, use its `provider` as the name, so it gets its logo. Give every service and deployment at least one `file:line` you read in `evidence`. A deployment `target` is one of vercel, dokploy, cloudflare or aws-ssm.', // COPY-FLAG
+    ...(scope.deployments ? ['That command also adds each deployment to `.capy/deploy.json` as a minimal target (its platform, repo and branch), never changing a target already there. It is filled in later by connecting the platform (`capy deploy dokploy --discover` or `capy deploy vercel --discover`) or by configuring it with `capy deploy`.'] : []), // COPY-FLAG
     'Then write that command\'s `summary_display` in your reply exactly as given, and tell the human anything it lists under `ignored`.', // COPY-FLAG
   ].join(' '),
   command: (bin: string): string => `${bin} summary --findings - --json`,

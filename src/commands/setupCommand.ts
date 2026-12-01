@@ -14,6 +14,7 @@
  *
  * The steps are injected (`SetupDeps`), so the order and the rewriting are tested without a network.
  */
+import type { StepFailure } from '../core/stepFailure';
 import { readPendingPairGrant } from '../auth/pairing/pendingGrant';
 import { isLocalOnly } from '../config/profileConfig';
 import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
@@ -166,6 +167,11 @@ export interface SetupDeps {
   /** CAP-976: puts the summary's Detected services into keep.lock (service, then folder). Never throws. */
   /** CAP-976: a code when the services could not be recorded; undefined when recorded or nothing to record. */
   readonly recordServices?: (services: readonly KeepService[]) => Promise<string | undefined>;
+  /**
+   * CAP-979: discovery's stage of deploy.json. Adds a minimal target (`{name, kind, repo?, branch}`) for each detected
+   * deployment that has no target yet, then sends the folder's deploy.json to Capy. A failure comes back, never a throw.
+   */
+  readonly recordDeployTargets?: (kinds: readonly string[], branch: string) => Promise<StepFailure | undefined>;
 }
 
 export type SetupOutcome =
@@ -429,6 +435,16 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     recordServices: async (services) => {
       const { CapyCommand } = await import('./capyCommand');
       return new CapyCommand(cliOptions, devMode).recordKeepServices(services);
+    },
+    recordDeployTargets: async (kinds, branch) => {
+      const { addMinimalTargets } = await import('../deploy/config');
+      const { originRemoteUrl } = await import('../deploy/git');
+      const { parseRemote } = await import('../deploy/githubApi');
+      const url = originRemoteUrl(process.cwd());
+      const remote = url === null ? null : parseRemote(url);
+      addMinimalTargets(process.cwd(), kinds, branch, remote === null ? undefined : `${remote.owner}/${remote.name}`);
+      const { CapyCommand } = await import('./capyCommand');
+      return new CapyCommand(cliOptions, devMode).sendDeployConfig();
     },
     discovery: () => {
       // CAP-980: an unreadable .env is reported by `finish` (through `envNames`), and the folder is still scanned. An
