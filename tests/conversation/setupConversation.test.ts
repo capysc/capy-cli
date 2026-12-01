@@ -12,7 +12,7 @@ import * as w from '../../src/crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type StoredRecord } from '../../src/conversation/api';
 import { encodeBody } from '../../src/conversation/protocol';
 import { fileRecoveryStore, memoryRecoveryStore, type ConversationState } from '../../src/conversation/recovery';
-import { asTurnElicitation, endSummary, endWithSummary, keepFolderAndDisplay, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
+import { asTurnElicitation, endSummary, endWithSummary, keepFolder, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
 import type { FolderAnswers, SetupOutcome } from '../../src/commands/setupCommand';
 import { setupSummary } from '../../src/core/summary';
 import type { Refusal } from '../../src/commands/refusal';
@@ -124,7 +124,7 @@ function fakePage(state: ConversationState, kLocal: Buffer, service: ReturnType<
 
 const folderForm: Refusal = {
   code: 'INIT_INPUT_REQUIRED', message: 'questions left', exitCode: 3,
-  extra: { elicitation: { kind: 'form', question: 'Which folder contains your project?', details: {}, display: '| Running in | /repo |',
+  extra: { elicitation: { kind: 'form', question: 'Which folder contains your project?', details: { folder: { here: '/repo', subfolders: ['api'] } }, display: '| Running in | /repo |',
     fields: [{ name: 'folder', type: 'string', pattern: '^.+$', options: [{ value: '.', label: 'This folder' }, { value: 'api', label: 'api/' }], other: true }],
     answer: { rerun: 'capy setup --folder <folder> --json' } } },
 };
@@ -624,8 +624,9 @@ describe('CAP-957: every refusal reaches Keep, and conversations resume', () => 
     expect(stopped.refusal.extra).toMatchObject({ flow_id: state.id, shown_in_keep: true, answer: { wait: `capy setup --wait --folder /repo --flow ${state.id} --json` } });
     const shown = page.read();
     const displays = shown.filter((r) => r.body.turn?.kind === 'note');
-    // Keep shows the CLI's own words without the command, and says the answers are kept.
-    expect(displays.map((r) => r.body.turn.text)).toEqual(['Service unavailable (503). Your answers are kept: your agent tells you what to do next, and this conversation carries on from here.']);
+    // CAP-981: Keep shows fixed copy for the code, never the CLI's message, and says the answers are kept.
+    expect(displays.map((r) => r.body.turn.text)).toEqual(['Capy\'s service could not finish this step. Your answers are kept: your agent tells you what to do next, and this conversation carries on from here.']);
+    expect(displays[0]!.body.turn.text).not.toContain('503');
     expect(shown.find((r) => r.body.turn?.kind === 'goal')!.body.turn.goal).toMatchObject({ status: 'failed' });
     // The same stop again is not repeated in Keep.
     expect(codeOf(await wait())).toBe('SERVICE_ERROR');
@@ -829,17 +830,14 @@ describe('CAP-957: a question carries only the keys Keep accepts', () => {
   });
 });
 
-describe('CAP-957: the folder goes to Keep as the turn folder, not a "Running in" row', () => {
-  test('a folder-only table becomes the folder and no display', () => {
-    expect(keepFolderAndDisplay('|  |  |\n| --- | --- |\n| Running in | /srv/repo |')).toEqual({ folder: '/srv/repo' });
+describe('CAP-981: the Keep folder bar comes from details.folder, never from the display', () => {
+  const form = (details: Record<string, unknown>, display = '|  |  |\n| --- | --- |\n| Running in | /from/display |') => ({ kind: 'form' as const, question: 'q', details, display, fields: [], answer: { rerun: 'r' } });
+  test('the folder is details.folder.here', () => {
+    expect(keepFolder(form({ folder: { here: '/srv/repo', subfolders: [] } }))).toBe('/srv/repo');
   });
-  test('other rows stay in the display', () => {
-    expect(keepFolderAndDisplay('|  |  |\n| --- | --- |\n| Running in | /srv/repo/app |\n| Org | Doan |'))
-      .toEqual({ folder: '/srv/repo/app', display: '|  |  |\n| --- | --- |\n| Org | Doan |' });
-  });
-  test('no display, or none with the row, is unchanged', () => {
-    expect(keepFolderAndDisplay(undefined)).toEqual({});
-    expect(keepFolderAndDisplay('| a | b |\n| --- | --- |\n| Org | Doan |')).toEqual({ display: '| a | b |\n| --- | --- |\n| Org | Doan |' });
+  test('a "Running in" row with no details.folder gives no folder', () => {
+    expect(keepFolder(form({}))).toBeUndefined();
+    expect(keepFolder(form({ folder: 'x' }))).toBeUndefined();
   });
 });
 

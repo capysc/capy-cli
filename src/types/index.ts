@@ -30,6 +30,10 @@ export interface ConnectorMetadata {
   rotated_at?: number;
   /** `abc…xyz`-style snippet of the credential value; never the plaintext. */
   fingerprint: string;
+  /** CAP-981: the service's name, on a connector discovery recorded (`source: "discovery"`), for Keep's home card. */
+  label?: string;
+  /** CAP-981: the service's simple-icons slug, on a connector discovery recorded, when the catalog has one. */
+  logo?: string;
   /**
    * The credential's type prefix — `sk_test_`, `rk_live_` — recorded so the
    * screens can name it without the value in hand.
@@ -213,22 +217,9 @@ export interface KeepFile {
   org_id: string;
   project_id: string;
   project_name: string;
-  /**
-   * CAP-976: the setup summary's Detected services (not Other), written by
-   * `capy setup` and `capy summary`. File-level like `project_name`: outside
-   * the keep hash, and the service indexes it for Keep's home card. Absent
-   * until one of those commands runs.
-   */
-  services?: KeepService[];
   variables: Record<string, KeepVariableEntry[]>;
 }
 
-/** One entry of keep.lock's `services` (CAP-976): the catalog id, its name, and its simple-icons slug when it has one. */
-export interface KeepService {
-  id: string;
-  label: string;
-  logo?: string;
-}
 
 export interface EnvVariable {
   name: string;
@@ -1156,6 +1147,8 @@ export const ERROR_CODES = {
   DEPLOY_PREFLIGHT_FAILED: 'DEPLOY_PREFLIGHT_FAILED',
   /** A batch deploy target's delivery to the platform failed and gave no code of its own. */
   DEPLOY_PUSH_FAILED: 'DEPLOY_PUSH_FAILED',
+  /** CAP-979: `capy deploy <name>` named a minimal target discovery wrote (a kind, no variables or options yet). Nothing ran; the message names the command that fills it. */
+  DEPLOY_TARGET_INCOMPLETE: 'DEPLOY_TARGET_INCOMPLETE',
   // --- capy secrets set: a write is only done once the server holds it ---
   /**
    * `capy secrets set`: the server answered a push for a location but, read back after it (and once more after a second push),

@@ -232,29 +232,31 @@ describe('CapyCommand', () => {
     capyCommand = new CapyCommand();
   });
 
-  describe('CAP-976 recordKeepServices', () => {
-    const services = [{ id: 'redis', label: 'Redis' }];
-    const stored = { version: '3.0', org_id: 'org-1', project_id: 'p1', project_name: 'p', variables: {} };
+  describe('CAP-981 recordDiscoveredServices', () => {
+    const found = new Map([['REDIS_URL', { id: 'redis', label: 'Redis' }]]);
+    const stored = { version: '3.0', org_id: 'org-1', project_id: 'p1', project_name: 'p', variables: { REDIS_URL: [{ resource_id: 'r1', branch: 'main', value_hash: 'h1' }] } };
     beforeEach(() => {
       mockProjectManager.detectProjectState = mock(() => Promise.resolve({ initialized: true, organizationId: 'org-1', projectId: 'p1', activeBranch: 'main' }));
-      mockProjectManager.readKeepFile = mock(() => ({ ...stored }));
+      mockProjectManager.readKeepFile = mock(() => JSON.parse(JSON.stringify(stored)));
       mockServiceClient.getLatestSecrets = mock(() => Promise.resolve({ env_file: 'blob', keep_hash: 'h', keep_file: JSON.stringify(stored) }));
     });
 
     test('signs in silently for the folder\'s organization before the upload, and says why when it cannot', async () => {
-      const code = await new CapyCommand().recordKeepServices(services);
+      const code = await new CapyCommand().recordDiscoveredServices(found);
       expect(code).toBe('AUTH_FAILED');
       expect(mockAuthService.authenticateSilent).toHaveBeenCalledWith('org-1');
       expect(mockServiceClient.pushSecrets).not.toHaveBeenCalled();
     });
 
-    test('signed in: the services go up with the blob as stored, then into the folder\'s keep.lock', async () => {
+    test('signed in: each variable gets a discovery connector through connect\'s writer, with the blob as stored; no top-level services', async () => {
       mockAuthService.authenticateSilent.mockResolvedValue({ success: true, organization_id: 'org-1' });
-      expect(await new CapyCommand().recordKeepServices(services)).toBeUndefined();
+      expect(await new CapyCommand().recordDiscoveredServices(found)).toBeUndefined();
       const pushed = (mockServiceClient.pushSecrets as any).mock.calls[0];
-      expect(JSON.parse(pushed[1]).services).toEqual(services);
+      const keep = JSON.parse(pushed[1]);
+      expect(keep.services).toBeUndefined();
+      expect(keep.variables.REDIS_URL[0].connector).toMatchObject({ provider: 'redis', source: 'discovery', label: 'Redis', fingerprint: '' });
       expect(pushed[2]).toBe('blob');
-      expect(mockFileManager.writeKeepFile).toHaveBeenCalledWith(expect.objectContaining({ services }));
+      expect(mockFileManager.writeKeepFile).toHaveBeenCalled();
     });
   });
 

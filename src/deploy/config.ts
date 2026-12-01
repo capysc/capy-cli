@@ -9,10 +9,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { FileManager } from '../files/fileManager';
 import { TargetConfig } from './adapter';
+import { MinimalTarget, StoredTarget, minimalTargetsToAdd, isCompleteTarget, isMinimalTarget, withoutMinimalFor } from './minimalTarget';
 
 export interface DeployConfigFile {
   version: '1';
-  targets: Record<string, TargetConfig>;
+  /** Complete targets, and (CAP-979) minimal ones written by discovery: see `discoveredTarget.ts`. */
+  targets: Record<string, StoredTarget>;
 }
 
 const FILE_VERSION = '1';
@@ -89,9 +91,10 @@ export function upsertTarget(
 ): DeployConfigFile {
   const previous: DeployConfigFile =
     readDeployConfig(cwd) ?? { version: FILE_VERSION, targets: {} };
+  // CAP-979: a complete target takes the place of its platform's minimal (discovered) target.
   const cfg: DeployConfigFile = {
     ...previous,
-    targets: { ...previous.targets, [target.name]: target },
+    targets: { ...withoutMinimalFor(previous.targets, [target.kind]), [target.name]: target },
   };
   writeDeployConfig(cwd, cfg);
   return cfg;
@@ -107,13 +110,40 @@ export function removeTarget(cwd: string, name: string): boolean {
   return true;
 }
 
+/** A complete target by name; `null` when there is none (or it is still minimal: see `getMinimalTarget`). */
 export function getTarget(cwd: string, name: string): TargetConfig | null {
-  const cfg = readDeployConfig(cwd);
-  return cfg?.targets[name] ?? null;
+  const target = readDeployConfig(cwd)?.targets[name];
+  return isCompleteTarget(target) ? target : null;
 }
 
+/** The complete targets: the ones a deploy can use. */
 export function listTargets(cwd: string): TargetConfig[] {
   const cfg = readDeployConfig(cwd);
   if (!cfg) return [];
-  return Object.values(cfg.targets);
+  return Object.values(cfg.targets).filter(isCompleteTarget);
+}
+
+/** CAP-979: a minimal target discovery wrote, by name; `null` when there is none. */
+export function getMinimalTarget(cwd: string, name: string): MinimalTarget | null {
+  const target = readDeployConfig(cwd)?.targets[name];
+  return isMinimalTarget(target) ? target : null;
+}
+
+/** CAP-979: the minimal targets discovery wrote, waiting to be filled. */
+export function listMinimalTargets(cwd: string): MinimalTarget[] {
+  const cfg = readDeployConfig(cwd);
+  if (!cfg) return [];
+  return Object.values(cfg.targets).filter(isMinimalTarget);
+}
+
+/**
+ * CAP-979: discovery's write. Adds a minimal target for each deployment kind found that has no target yet (complete or
+ * minimal), and never touches one that is there. Returns the names added; writes nothing when there are none.
+ */
+export function addMinimalTargets(cwd: string, kinds: readonly string[], branch: string, repo: string | undefined): string[] {
+  const previous: DeployConfigFile = readDeployConfig(cwd) ?? { version: FILE_VERSION, targets: {} };
+  const added = minimalTargetsToAdd(previous.targets, kinds, branch, repo);
+  if (added.length === 0) return [];
+  writeDeployConfig(cwd, { ...previous, targets: { ...previous.targets, ...Object.fromEntries(added.map((t) => [t.name, t])) } });
+  return added.map((t) => t.name);
 }
