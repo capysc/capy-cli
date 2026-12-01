@@ -6,7 +6,9 @@
  * Names only, never a value. Logos are simple-icons slugs from the catalog: Keep vendors the marks, and a row without
  * a slug shows its initial. Pure: no I/O.
  */
-import { CATALOG, serviceFor, type Catalog, type Discovery, type DiscoveredTarget } from './discovery/scan';
+import type { KeepService } from '../types/index';
+import { CATALOG, serviceFor, type Catalog, type CatalogService, type Discovery, type DiscoveredTarget } from './discovery/scan';
+import type { Findings } from './discovery/findings';
 
 export interface SummaryIntegration {
   readonly id: string;
@@ -47,11 +49,18 @@ export interface SummaryInput {
   readonly discovery: Pick<Discovery, 'infrastructure'>;
   /** "Discover application services" turned off (CAP-936): names are not matched to services, so all are Other. */
   readonly groupServices?: boolean;
+  /**
+   * The agent's discovery (CAP-971): when given, services are the ones it found, not the catalog's guesses. Its
+   * deployments are passed in `discovery.infrastructure`.
+   */
+  readonly findings?: Pick<Findings, 'services'>;
 }
 
 export const SUMMARY_COPY = {
+  /** The title on top of every copy of the summary (Vincent, 2026-12-01). */
+  title: 'Project Summary', // COPY-FLAG
   services: 'Detected services', // COPY-FLAG
-  deployments: 'Deployments', // COPY-FLAG
+  deployments: 'Detected Deployment Targets', // COPY-FLAG
   other: 'Other', // COPY-FLAG
   noServices: 'No variables yet.', // COPY-FLAG
   noDeployments: 'No deployment found.', // COPY-FLAG
@@ -61,22 +70,29 @@ export const SUMMARY_COPY = {
   fullSummary: 'See full summary', // COPY-FLAG
   /** The terminal's last line after `capy summary`'s table. */
   fullSummaryAt: (path: string): string => `See full summary: ${path}`, // COPY-FLAG
-  /** The full summary file's heading when the folder has no project name. */
-  documentTitle: 'Setup summary', // COPY-FLAG
   /** The full summary file's dated line, so a stale copy is plain. `when` is an ISO time. */
   generated: (when: string): string => `Generated ${when}`, // COPY-FLAG
   /** The full summary file's last section: a prompt the person copies to an agent to run discovery again. */
   rediscover: 'Run discovery again', // COPY-FLAG
-  rediscoverHint: 'Copy this prompt into your agent to scan the folder again and refresh this summary.', // COPY-FLAG
-  rediscoverPrompt: (bin: string): string => `Run \`${bin} summary --json\` in this folder to scan it again and refresh .capy/summary.md. Then write its summary_display in your reply as given. If you can see a service or deployment it missed, tell me the file and the variable name.`, // COPY-FLAG
+  rediscoverHint: 'Copy this prompt into your agent to look through the folder again and refresh this summary.', // COPY-FLAG
+  rediscoverPrompt: (bin: string): string => `Run \`${bin} summary --json\` in this folder and follow its \`discover.instructions\`: read the codebase to work out which services it really uses, which of its variables belong to each, and where it deploys, then submit that so .capy/summary.md shows it.`, // COPY-FLAG
   deploymentColumn: 'Deployment', // COPY-FLAG
   stateColumn: 'State', // COPY-FLAG
   serviceColumn: 'Service', // COPY-FLAG
   variablesColumn: 'Variables', // COPY-FLAG
 } as const;
 
+/**
+ * CAP-976: what keep.lock's `services` holds: the Detected services rows (not Other), with no variable names. The
+ * service indexes it for Keep's home card.
+ */
+export function keepServices(summary: SetupSummary): KeepService[] {
+  return summary.services.map(({ id, label, logo }) => (logo === undefined ? { id, label } : { id, label, logo }));
+}
+
 export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): SetupSummary {
   const names = [...new Set(input.names)].sort();
+  if (input.findings !== undefined && input.groupServices !== false) return { ...foundSummary(input, input.findings, names, catalog), deployments: deploymentsOf(input, catalog) };
   const byService = new Map<string, string[]>();
   const other: string[] = [];
   for (const name of names) {
@@ -84,12 +100,46 @@ export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): S
     if (service === undefined) other.push(name);
     else byService.set(service.id, [...(byService.get(service.id) ?? []), name]);
   }
-  const ordered = [...catalog.services.filter((s) => s.connector === true), ...catalog.services.filter((s) => s.connector !== true)];
-  const services = ordered.flatMap((service) => {
+  const services = catalogOrder(catalog).flatMap((service) => {
     const found = byService.get(service.id);
     return found === undefined ? [] : [{ id: service.id, label: service.label, ...(service.logo !== undefined ? { logo: service.logo } : {}), names: found }];
   });
-  const deployments = input.discovery.infrastructure.map((target): SummaryDeployment => {
+  return { project: input.project, org: input.org, branch: input.branch, variable_count: names.length, services, other, deployments: deploymentsOf(input, catalog) };
+}
+
+/** Connectors first, then the rest of the catalog, in catalog order. */
+function catalogOrder(catalog: Catalog): CatalogService[] {
+  return [...catalog.services.filter((s) => s.connector === true), ...catalog.services.filter((s) => s.connector !== true)];
+}
+
+/**
+ * The summary from the agent's findings (CAP-971). A service the catalog knows (by id or label) gets its label and
+ * logo and its place in catalog order; any other keeps the agent's name, shows its initial, and comes after, in the
+ * agent's order. A service with none of the project's names has no row. Names no service claims are Other.
+ */
+function foundSummary(input: SummaryInput, findings: Pick<Findings, 'services'>, names: readonly string[], catalog: Catalog): Omit<SetupSummary, 'deployments'> {
+  const have = new Set(names);
+  const claimed = new Set<string>();
+  const known = new Map<string, SummaryIntegration>();
+  const unknown: SummaryIntegration[] = [];
+  for (const found of findings.services) {
+    const own = found.variables.filter((name) => have.has(name) && !claimed.has(name));
+    own.forEach((name) => claimed.add(name));
+    const key = found.name.toLowerCase();
+    const service = catalog.services.find((s) => s.id === key || s.label.toLowerCase() === key);
+    if (service !== undefined) {
+      const row = known.get(service.id);
+      known.set(service.id, { id: service.id, label: service.label, ...(service.logo !== undefined ? { logo: service.logo } : {}), names: [...(row?.names ?? []), ...own].sort() });
+    } else {
+      unknown.push({ id: key, label: found.name, names: [...own].sort() });
+    }
+  }
+  const services = [...catalogOrder(catalog).flatMap((s) => known.get(s.id) ?? []), ...unknown].filter((row) => row.names.length > 0);
+  return { project: input.project, org: input.org, branch: input.branch, variable_count: names.length, services, other: names.filter((name) => !claimed.has(name)) };
+}
+
+function deploymentsOf(input: SummaryInput, catalog: Catalog): SummaryDeployment[] {
+  return input.discovery.infrastructure.map((target): SummaryDeployment => {
     const logo = catalog.infrastructure[target.target]?.logo;
     return {
       id: target.target,
@@ -99,7 +149,6 @@ export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): S
       needs: target.needs,
     };
   });
-  return { project: input.project, org: input.org, branch: input.branch, variable_count: names.length, services, other, deployments };
 }
 
 /** The muted line under the project name: organization, branch and count, whichever are known. */
@@ -125,7 +174,7 @@ export function summaryLines(summary: SetupSummary): string[] {
   const left = Math.max(0, ...all.map(([label]) => label.length));
   const right = Math.max(0, ...all.map(([, value]) => value.length));
   const line = ([label, value]: readonly [string, string]): string => `  ${label.padEnd(left)}  ${value.padStart(right)}`;
-  const out: string[] = [[title, detail].filter((part) => part !== '').join('  '), '', SUMMARY_COPY.services];
+  const out: string[] = [SUMMARY_COPY.title, '', [title, detail].filter((part) => part !== '').join('  '), '', SUMMARY_COPY.services];
   out.push(...(rows.length === 0 ? [`  ${SUMMARY_COPY.noServices}`] : rows.map(line)));
   out.push('', SUMMARY_COPY.deployments);
   out.push(...(deployments.length === 0 ? [`  ${SUMMARY_COPY.noDeployments}`] : deployments.map(line)));
@@ -156,12 +205,12 @@ export function summaryMarkdown(summary: SetupSummary, fullPath: string | null =
   const rows = serviceRows(summary);
   const services = rows.length === 0
     ? SUMMARY_COPY.noServices
-    : [`| ${SUMMARY_COPY.serviceColumn} | ${SUMMARY_COPY.variablesColumn} |`, '| --- | --- |', ...rows.map((row) => `| ${cell(row.label)} | ${SUMMARY_COPY.count(row.names.length)} |`)].join('\n');
+    : [`| ${SUMMARY_COPY.serviceColumn} | ${SUMMARY_COPY.variablesColumn} |`, '| --- | --- |', ...rows.map((row) => `| ${cell(inline(row.label))} | ${SUMMARY_COPY.count(row.names.length)} |`)].join('\n');
   const deployments = summary.deployments.length === 0
     ? SUMMARY_COPY.noDeployments
-    : [`| ${SUMMARY_COPY.deploymentColumn} | ${SUMMARY_COPY.stateColumn} |`, '| --- | --- |', ...summary.deployments.map((d) => `| ${cell(d.label)} | ${SUMMARY_COPY.state[d.state]} |`)].join('\n');
+    : [`| ${SUMMARY_COPY.deploymentColumn} | ${SUMMARY_COPY.stateColumn} |`, '| --- | --- |', ...summary.deployments.map((d) => `| ${cell(inline(d.label))} | ${SUMMARY_COPY.state[d.state]} |`)].join('\n');
   const link = fullPath === null ? [] : [`[${SUMMARY_COPY.fullSummary}](${target(fullPath)})`];
-  return [head, `**${SUMMARY_COPY.services}**`, services, `**${SUMMARY_COPY.deployments}**`, deployments, ...link].join('\n\n');
+  return [`### ${SUMMARY_COPY.title}`, head, `**${SUMMARY_COPY.services}**`, services, `**${SUMMARY_COPY.deployments}**`, deployments, ...link].join('\n\n');
 }
 
 /** Icons sit next to the file, so the links are relative and work wherever the folder is. */
@@ -187,8 +236,9 @@ const icon = (slug: string | undefined, label: string, marks: Readonly<Record<st
  */
 export function summaryDocument(summary: SetupSummary, marks: Readonly<Record<string, string>>, generatedAt?: string, bin = 'capy'): string {
   const { title, detail } = summaryHeader(summary);
-  const out: string[] = [`# ${title !== '' ? inline(title) : SUMMARY_COPY.documentTitle}`, ''];
-  if (detail !== '') out.push(inline(detail), '');
+  const out: string[] = [`# ${SUMMARY_COPY.title}`, ''];
+  const head = [title !== '' ? `**${inline(title)}**` : '', inline(detail)].filter((part) => part !== '').join(' · ');
+  if (head !== '') out.push(head, '');
   if (generatedAt !== undefined) out.push(`<sub>${html(SUMMARY_COPY.generated(generatedAt))}</sub>`, '');
   out.push(`## ${SUMMARY_COPY.services}`, '');
   const rows: { label: string; logo?: string; names: readonly string[] }[] = [...summary.services.map((row) => ({ label: row.label, logo: row.logo, names: row.names })),

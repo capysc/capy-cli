@@ -2,6 +2,7 @@
  * CAP-921 increment 3: the CLI end of the Keep conversation, against an in-memory service that frames records the
  * way capy's service does, and a page built from the same wire module Keep mirrors.
  */
+import { DISCOVERY_COPY } from '../../src/core/discovery/findings';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -11,7 +12,7 @@ import * as w from '../../src/crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type StoredRecord } from '../../src/conversation/api';
 import { encodeBody } from '../../src/conversation/protocol';
 import { fileRecoveryStore, memoryRecoveryStore, type ConversationState } from '../../src/conversation/recovery';
-import { asTurnElicitation, endSummary, keepFolderAndDisplay, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
+import { asTurnElicitation, endSummary, endWithSummary, keepFolderAndDisplay, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
 import type { FolderAnswers, SetupOutcome } from '../../src/commands/setupCommand';
 import { setupSummary } from '../../src/core/summary';
 import type { Refusal } from '../../src/commands/refusal';
@@ -191,7 +192,7 @@ describe('capy setup through the Keep conversation', () => {
     if (outcome.kind !== 'refusal') throw new Error('expected the link');
     const { goals, preview } = outcome.refusal.extra as { goals: { id: string; status: string }[]; preview: { steps: string[] } };
     expect(goals.map((g) => `${g.id}:${g.status}`)).toEqual(['pair:succeeded', 'folder:succeeded', 'choose:succeeded', 'project:pending', 'apply:pending', 'summary:pending']);
-    expect(preview.steps).toEqual(['Choose the folder', 'Choose what to set up', 'Choose the project, branch and sharing', 'Set up the folder', 'Summary']);
+    expect(preview.steps).toEqual(['Choose the folder', 'Project Configuration', 'Choose the project, branch and sharing', 'Set up the folder', 'Summary']);
   });
 
   test('a typed --encrypt-env never shows the folder as set up before setup runs', async () => {
@@ -295,6 +296,43 @@ describe('capy setup through the Keep conversation', () => {
     // Every goal has its outcome at the end: answered ones succeeded, one never asked (this form had no choice) skipped.
     expect((done.result.conversation as { goals: { id: string; status: string }[] }).goals.map((g) => `${g.id}:${g.status}`))
       .toEqual(['pair:succeeded', 'folder:succeeded', 'choose:skipped', 'project:succeeded', 'apply:succeeded', 'summary:succeeded']);
+  });
+
+  test('CAP-971: with discovery to do, the Summary step waits for the agent\'s findings, which end it with the summary', async () => {
+    deps = { ...deps, setup: async (answers) => {
+      const r = await scriptedSetup(calls)(answers);
+      if (r.kind !== 'done') return r;
+      const { summary: _summary, ...rest } = r.result;
+      return { kind: 'done', result: { ...rest, discover: { instructions: 'i', command: 'capy summary --findings - --json', variables: [], suggestions: {} } } };
+    } };
+    const state = await open();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    page.send('answer', { v: 1, turn: page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn.id, values: { folder: '.' } });
+    await wait();
+    await wait();
+    page.send('answer', { v: 1, turn: page.read().filter((r) => r.body.turn?.kind === 'question').at(-1)!.body.turn.id, values: { project: 'new', name: 'billing' } });
+    await wait();
+    const done = await wait();
+    if (done.kind !== 'done') throw new Error('expected done');
+    expect(done.result.conversation).toMatchObject({ state: 'discovery' });
+    const sent = page.read();
+    expect(sent.some((r) => r.kind === 'end')).toBe(false);
+    expect(store.load(USER, state.id)!.goals.find((g) => g.id === 'summary')?.status).toBe('started');
+    // CAP-969: Keep shows the CLI's discovery line while the agent works; the saved goals never carry it.
+    const summaryTurn = sent.filter((r) => r.body.turn?.kind === 'goal').at(-1)!.body.turn.goal;
+    expect(summaryTurn).toMatchObject({ id: 'summary', status: 'started', working: DISCOVERY_COPY.working });
+    expect(store.load(USER, state.id)!.goals.find((g) => g.id === 'summary')).not.toHaveProperty('working');
+
+    const ended = await endWithSummary(deps, { org: { id: ORG }, project: { id: 'prj_1', name: 'billing' }, branch: { name: 'development' }, summary: SUMMARY });
+    expect(ended).toBe(state.id);
+    const last = page.read().at(-1)!;
+    expect(last.kind).toBe('end');
+    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' }, setup: 'complete', setup_summary: SUMMARY } });
+    expect(store.files.size).toBe(0);
+    // Nothing is waiting any more: a second submit ends nothing.
+    expect(await endWithSummary(deps, { summary: SUMMARY })).toBeNull();
   });
 
   test('a hello without K_local (a service or another browser forging it) ends the conversation with one generic failure', async () => {
@@ -571,6 +609,24 @@ describe('CAP-957: every refusal reaches Keep, and conversations resume', () => 
     if (done.kind !== 'done') throw new Error('expected done');
     expect((done.result.conversation as { goals: { status: string }[] }).goals.every((g) => g.status !== 'failed')).toBe(true);
     expect(calls.at(-1)).toMatchObject({ folder: '.', project: 'new', name: 'api' });
+  });
+
+  test('CAP-977: setup asking the exact form just answered is not posted again: the step fails in Keep once, never a loop', async () => {
+    // The SlideSpeak run: the one-choice Set up form came back unchanged after every answer, and each was posted again.
+    deps = { ...deps, setup: async (answers: FolderAnswers) => { calls.push(answers); return { kind: 'refusal', refusal: answers.folder === undefined ? folderForm : projectForm }; } };
+    const { state, page } = await toProject({ project: 'new', name: 'api' });
+    const stopped = await wait();
+    expect(codeOf(stopped)).toBe('CONVERSATION_STEP_REPEATED');
+    if (stopped.kind !== 'refusal') throw new Error('expected a stop');
+    expect(stopped.refusal.extra).toMatchObject({ flow_id: state.id, shown_in_keep: true, answer: { wait: `capy setup --wait --folder /repo --flow ${state.id} --json` } });
+    const shown = page.read();
+    expect(shown.filter((r) => r.body.turn?.kind === 'question')).toHaveLength(0);
+    expect(shown.filter((r) => r.body.turn?.kind === 'note')).toHaveLength(1);
+    expect(shown.find((r) => r.body.turn?.kind === 'goal')!.body.turn.goal).toMatchObject({ status: 'failed' });
+    // Waiting again neither posts the form nor repeats the note.
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_REPEATED');
+    expect(page.read().filter((r) => r.body.turn?.kind === 'question' || r.body.turn?.kind === 'note')).toHaveLength(0);
+    expect(store.list(USER)[0]!.answers).toMatchObject({ project: 'new', name: 'api' });
   });
 
   test('one wait with time left runs on to the next step: no agent turn per step', async () => {

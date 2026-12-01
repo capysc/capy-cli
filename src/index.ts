@@ -442,6 +442,7 @@ const deploy = program
         json: !!options.json,
         conflictFlags: rawConflictFlagsOf(cmd),
       });
+      if ((options.dryRun ?? merged.dryRun) !== true) await sendDeployConfig();
       process.exit(code);
     }
 
@@ -465,7 +466,16 @@ const deploy = program
       conflictFlags: rawConflictFlagsOf(cmd),
     });
     await c.execute();
+    if ((options.dryRun ?? merged.dryRun) !== true) await sendDeployConfig();
   });
+
+/**
+ * CAP-976: after `capy deploy` adds, edits or removes a target in `.capy/deploy.json`, send the file to Capy at
+ * once (only when it changed since it was last sent), so the Keep home card shows it. Never fails the command.
+ */
+async function sendDeployConfig(): Promise<void> {
+  await new CapyCommand({}).sendDeployConfig();
+}
 
 deploy
   .command('revoke <deployId>')
@@ -510,14 +520,14 @@ deploy
   .action(async (name: string, options: any, command) => {
     assertNotLocalOnly('deploy targets-remove');
     const { deployRemove } = await import('./commands/deployCommand');
-    process.exit(
-      await deployRemove(name, process.cwd(), {
-        // commander negates `--no-deploy` onto the positive `deploy` property.
-        noDeploy: options.deploy === false,
-        nonTty: options.nonTty,
-        conflictFlags: rawConflictFlagsOf(command),
-      }),
-    );
+    const code = await deployRemove(name, process.cwd(), {
+      // commander negates `--no-deploy` onto the positive `deploy` property.
+      noDeploy: options.deploy === false,
+      nonTty: options.nonTty,
+      conflictFlags: rawConflictFlagsOf(command),
+    });
+    await sendDeployConfig();
+    process.exit(code);
   });
 
 program
@@ -786,7 +796,7 @@ program
   .option('--note <text>', 'with --wait: a plain-text note for the human, shown in Keep in its own box; "-" reads it from stdin (at most 2,000 characters, no links)') // COPY-FLAG
   .option('--cancel', 'with --wait: end the open Keep conversation') // COPY-FLAG
   .option('--json', 'accepted for symmetry: setup always answers in JSON') // COPY-FLAG
-  .addHelpText('after', '\nAgents: run `capy setup --title "<what you are setting up and why>" --description "<what you will do once approved>" --json`, in your own words: when setup starts a pairing, Keep shows them to the human on the unlock request (without them it refuses with SETUP_INTENT_REQUIRED). On exit 3, show the human the elicitation and ask its questions, then run the command in its `answer`. Never answer for the human. The result with "setup": "complete" names the organization, project and branch, and ends with `discovery`: the application services found from variable names, code and dependencies (`services`), names that match no provider (`unmapped`), and the deployment targets found (`infrastructure`: Dokploy, Vercel, AWS SSM, Cloudflare) with what each needs and the next command. Names and file paths only, never values. Show it to the human as a table and run nothing in it until they choose. It also carries `summary` (CAP-952: what is hooked up: Detected services, one row per service with its variable names, and Deployments with their state) and `summary_display`, the same as markdown ending with a "See full summary" link to `summary_path` (`.capy/summary.md`, Git-ignored: the full summary with logos and the variable names of each service). Write `summary_display` in your reply as given; if your client can open a markdown file in a viewer or side panel, open `summary_path` there too. The .env now holds ciphertext, so the result also carries `run` (CAP-960): tell the human its `message` and `command`, the way to start the app with the decrypted .env; `scripts` lists the package.json scripts Capy changed to start with `capy run --`. If you can see a service or target it missed, say so, with the file and variable name. Discovery against a provider needs a token that an owner or admin saves with `capy system set`. A run that waits on a pairing can take up to 9 minutes, so give it a tool timeout of at least 10 minutes.\n') // COPY-FLAG
+  .addHelpText('after', '\nAgents: run `capy setup --title "<what you are setting up and why>" --description "<what you will do once approved>" --json`, in your own words: when setup starts a pairing, Keep shows them to the human on the unlock request (without them it refuses with SETUP_INTENT_REQUIRED). On exit 3, show the human the elicitation and ask its questions, then run the command in its `answer`. Never answer for the human. The result with "setup": "complete" names the organization, project and branch. When the Set up step looks for services or deployments it carries `discover` (CAP-971): discovery is yours, so follow `discover.instructions`, and the summary comes from `discover.command`: `summary` (CAP-952: Detected services and Detected Deployment Targets), `summary_display` (markdown ending with a "See full summary" link to `summary_path`, `.capy/summary.md`, Git-ignored) and `ignored`. Without `discover`, setup carries `summary`, `summary_path` and `summary_display` itself. Write `summary_display` in your reply as given; if your client can open a markdown file in a viewer or side panel, open `summary_path` there too. Names and file paths only, never values. The .env now holds ciphertext, so the result also carries `run` (CAP-960): tell the human its `message` and `command`, the way to start the app with the decrypted .env; `scripts` lists the package.json scripts Capy changed to start with `capy run --`. Discovery against a provider needs a token that an owner or admin saves with `capy system set`. A run that waits on a pairing can take up to 9 minutes, so give it a tool timeout of at least 10 minutes.\n') // COPY-FLAG
   .action(async (options, command) => {
     const { setupCommand } = await import('./commands/setupCommand');
     const merged = command.optsWithGlobals();
@@ -806,11 +816,12 @@ program
   .command('summary')
   .description('Show what this folder has hooked up: its detected services and its deployments') // COPY-FLAG
   .option('--json', 'emit machine-readable JSON instead of the table: `summary`, `summary_path` and `summary_display`') // COPY-FLAG
-  .addHelpText('after', '\nAgents: `capy summary --json` returns the same `summary`, `summary_path` and `summary_display` that `capy setup` ends with, and rewrites the full summary file `.capy/summary.md` (Git-ignored). Write `summary_display` in your reply as given; it ends with a "See full summary" link to the file. If your client can open a markdown file in a viewer or side panel, open `summary_path` there too. Names only, never values.\n') // COPY-FLAG
+  .option('--findings <file|->', 'your discovery of this folder as JSON (a file, `-` for stdin, or the JSON itself), kept in `.capy/discovery.json`: see `discover.instructions`') // COPY-FLAG
+  .addHelpText('after', '\nAgents: `capy summary --json` returns `summary`, `summary_path` and `summary_display`, and rewrites the full summary file `.capy/summary.md` (Git-ignored). Without `--findings` it carries `discover`, the same discovery step `capy setup` hands you (CAP-971): follow `discover.instructions`. Until findings are kept (`.capy/discovery.json`, Git-ignored), it carries only `discover`. Write `summary_display` in your reply as given; it ends with a "See full summary" link to the file. If your client can open a markdown file in a viewer or side panel, open `summary_path` there too. Names only, never values.\n') // COPY-FLAG
   .action(async (options, command) => {
     const { summaryCommand } = await import('./commands/summaryCommand');
     const merged = command.optsWithGlobals();
-    await summaryCommand({ json: options.json === true, envPath: merged.envPath, devMode: false });
+    await summaryCommand({ json: options.json === true, envPath: merged.envPath, devMode: false, ...(typeof options.findings === 'string' ? { findings: options.findings } : {}) });
   });
 
 program

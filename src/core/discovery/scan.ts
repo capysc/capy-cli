@@ -340,7 +340,15 @@ function services(input: DiscoveryInput, readByCode: Map<string, string[]>, cata
   return { services: found, unmapped: unmapped.slice(0, MAX_UNMAPPED), capped: unmapped.length > MAX_UNMAPPED };
 }
 
-function token(input: DiscoveryInput, name: string, env: string): IntegrationToken {
+/** What connecting each deployment target needs, in a sentence the agent can show the human. */
+export const TARGET_NEEDS: Readonly<Record<DiscoveredTarget['target'], string>> = {
+  vercel: 'A Vercel access token, saved by an organization owner or admin.', // COPY-FLAG
+  dokploy: 'A Dokploy API key and the dashboard URL, saved by an organization owner or admin.', // COPY-FLAG
+  cloudflare: 'A Cloudflare API token that can edit Workers or Pages. Setup cannot connect it yet; `capy deploy` does.', // COPY-FLAG
+  'aws-ssm': 'AWS credentials on the machine that deploys, and the parameter path to write to. Setup cannot connect it yet; `capy deploy` does.', // COPY-FLAG
+};
+
+function token(input: Pick<DiscoveryInput, 'envIsSet' | 'bin'>, name: string, env: string): IntegrationToken {
   return { name, state: input.envIsSet(env) ? 'present' : 'unknown', env, set: `${input.bin} system set ${name}` };
 }
 
@@ -377,7 +385,7 @@ function vercel(input: DiscoveryInput, readByCode: Map<string, string[]>, catalo
     environments: [],
     adapters: ['vercel'],
     token: token(input, VERCEL_CONNECTOR_SECRET_NAME, DEFAULT_VERCEL_TOKEN_ENV),
-    needs: 'A Vercel access token, saved by an organization owner or admin.',
+    needs: TARGET_NEEDS.vercel,
     next: `${input.bin} connect vercel --discover --dry-run --json`,
   }];
 }
@@ -404,7 +412,7 @@ function dokploy(input: DiscoveryInput, catalog: Catalog): DiscoveredTarget[] {
     token: token(input, DOKPLOY_CONNECTOR_SECRET_NAME, DOKPLOY_TOKEN_ENV),
     // Discovery also needs the dashboard URL, which is a system store entry of its own (or `--base-url`).
     settings: [{ name: DOKPLOY_BASE_URL_VAR_NAME, set: `${input.bin} system set ${DOKPLOY_BASE_URL_VAR_NAME}` }],
-    needs: 'A Dokploy API key and the dashboard URL, saved by an organization owner or admin.',
+    needs: TARGET_NEEDS.dokploy,
     next: `${input.bin} connect dokploy --discover --dry-run --json`,
   }];
 }
@@ -463,7 +471,7 @@ function cloudflare(input: DiscoveryInput, catalog: Catalog): DiscoveredTarget[]
     found: wrangler.map((file) => file.path),
     environments: [...environments].sort(),
     adapters: [...adapters].sort(),
-    needs: 'A Cloudflare API token that can edit Workers or Pages. Setup cannot connect it yet; `capy deploy` does.',
+    needs: TARGET_NEEDS.cloudflare,
   }];
 }
 
@@ -482,7 +490,7 @@ function awsSsm(input: DiscoveryInput, catalog: Catalog): DiscoveredTarget[] {
     found: found.slice(0, 10),
     environments: [],
     adapters: ['aws-ssm'],
-    needs: 'AWS credentials on the machine that deploys, and the parameter path to write to. Setup cannot connect it yet; `capy deploy` does.',
+    needs: TARGET_NEEDS['aws-ssm'],
   }];
 }
 
@@ -497,4 +505,18 @@ export function discover(input: DiscoveryInput, catalog: Catalog = CATALOG): Dis
     infrastructure: [...dokploy(input, catalog), ...vercel(input, read.places, catalog), ...awsSsm(input, catalog), ...cloudflare(input, catalog)],
     scanned: { files: input.files.length, truncated: input.truncated, names_capped: read.capped || found.capped },
   };
+}
+
+/**
+ * A deployment target the agent found that the scan didn't (CAP-971): its label, what it needs and its token state,
+ * with nothing in `found` (the agent's evidence is kept with its findings).
+ */
+export function targetFor(target: DiscoveredTarget['target'], input: Pick<DiscoveryInput, 'envIsSet' | 'bin'>, catalog: Catalog = CATALOG): DiscoveredTarget {
+  const base = { target, label: catalog.infrastructure[target].label, found: [], environments: [], needs: TARGET_NEEDS[target] };
+  switch (target) {
+    case 'vercel': return { ...base, adapters: ['vercel'], token: token(input, VERCEL_CONNECTOR_SECRET_NAME, DEFAULT_VERCEL_TOKEN_ENV) };
+    case 'dokploy': return { ...base, adapters: ['dokploy'], token: token(input, DOKPLOY_CONNECTOR_SECRET_NAME, DOKPLOY_TOKEN_ENV) };
+    case 'cloudflare': return { ...base, adapters: ['cf-worker'] };
+    case 'aws-ssm': return { ...base, adapters: ['aws-ssm'] };
+  }
 }

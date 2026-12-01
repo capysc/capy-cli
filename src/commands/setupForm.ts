@@ -279,12 +279,13 @@ function encryptField(q: EncryptQuestion): ElicitationField {
 }
 
 /** CAP-936: the choice (3k §2), only the choices that fit, with the CLI's own labels and descriptions. */
-function choiceField(offered: readonly SetupChoice[]): ElicitationField {
+function choiceField(offered: readonly SetupChoice[], fixed?: SetupChoice): ElicitationField {
   return {
     name: 'choice',
     type: 'string',
     pattern: oneOf(offered),
     question: CHOICE_QUESTION,
+    ...(fixed === undefined ? {} : { default: fixed }),
     options: offered.map((c) => ({ value: c, label: CHOICE_COPY[c].label, description: CHOICE_COPY[c].description })),
   };
 }
@@ -334,7 +335,8 @@ function fieldsOf(input: SetupFormInput): readonly ElicitationField[] {
   if (input.setUp !== undefined) {
     const np = input.setUp.newProject;
     return [
-      ...(input.setUp.offered.length > 0 ? [choiceField(input.setUp.offered)] : []),
+      // CAP-978: with one choice that fits, it is still a field (one option, prefilled), shown but never asked.
+      ...(input.setUp.offered.length > 0 ? [choiceField(input.setUp.offered)] : input.setUp.fixed !== undefined ? [choiceField([input.setUp.fixed], input.setUp.fixed)] : []),
       scopeField('discover'),
       scopeField('deployments'),
       ...((input.setUp.scripts?.length ?? 0) > 0 ? [runScriptsField(input.setUp.scripts ?? [], binName(input.devMode === true))] : []),

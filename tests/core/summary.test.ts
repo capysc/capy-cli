@@ -27,9 +27,9 @@ describe('setup summary (CAP-952)', () => {
     expect(summary.other).toEqual(['APP_NAME', 'DATABASE_URL']);
   });
 
-  test('logos are slugs from the catalog; an integration without a mark has none', () => {
+  test('logos are slugs from the catalog', () => {
     expect(summary.services.find((v) => v.id === 'stripe')!.logo).toBe('stripe');
-    expect(summary.services.find((v) => v.id === 'workos')!.logo).toBeUndefined();
+    expect(summary.services.find((v) => v.id === 'workos')!.logo).toBe('workos');
     expect(summary.deployments[0]).toEqual({ id: 'vercel', label: 'Vercel', logo: 'vercel', state: 'needs_token', needs: vercel.needs });
   });
 
@@ -46,6 +46,8 @@ describe('setup summary (CAP-952)', () => {
 
   test('the terminal table has the card layout: one row per service with its count, Other last, then deployments with their state', () => {
     expect(summaryLines(summary)).toEqual([
+      'Project Summary',
+      '',
       'northwind  Doan 55512 · development · 6 variables',
       '',
       'Detected services',
@@ -54,14 +56,14 @@ describe('setup summary (CAP-952)', () => {
       '  OpenAI     1 variable',
       '  Other     2 variables',
       '',
-      'Deployments',
+      'Detected Deployment Targets',
       '  Vercel  Needs a token',
     ]);
   });
 
   test('markdown has the same sections and never a value', () => {
     const md = summaryMarkdown(summary);
-    expect(md.startsWith('**northwind** · Doan 55512 · development · 6 variables')).toBe(true);
+    expect(md.startsWith('### Project Summary\n\n**northwind** · Doan 55512 · development · 6 variables')).toBe(true);
     expect(md).toContain('**Detected services**');
     expect(md).toContain('| Stripe | 2 variables |');
     expect(md).toContain('| Other | 2 variables |');
@@ -70,7 +72,7 @@ describe('setup summary (CAP-952)', () => {
 
   test('empty sections say so', () => {
     const empty = setupSummary({ project: 'p', org: null, branch: 'main', names: [], discovery: { infrastructure: [] } });
-    expect(summaryLines(empty)).toEqual(['p  main · 0 variables', '', 'Detected services', '  No variables yet.', '', 'Deployments', '  No deployment found.']);
+    expect(summaryLines(empty)).toEqual(['Project Summary', '', 'p  main · 0 variables', '', 'Detected services', '  No variables yet.', '', 'Detected Deployment Targets', '  No deployment found.']);
   });
 });
 
@@ -89,7 +91,9 @@ describe('capy summary', () => {
     });
     expect(outcome.kind).toBe('done');
     if (outcome.kind === 'done') {
-      expect(outcome.summary.services.map((v) => v.id)).toEqual(['stripe']);
+      // CAP-971: with no agent findings kept, nothing is grouped by the fixed scan.
+      expect(outcome.summary.services).toEqual([]);
+      expect(outcome.summary.other).toEqual(['STRIPE_SECRET_KEY']);
       expect(outcome.summary.deployments).toEqual([]);
     }
   });
@@ -100,17 +104,17 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
 
   test('the same header and sections: collapsed service rows with counts that open to the names, then deployments', () => {
     const doc = summaryDocument(summary, SERVICE_MARKS);
-    expect(doc.startsWith('# northwind\n\nDoan 55512 · development · 6 variables\n\n## Detected services\n')).toBe(true);
+    expect(doc.startsWith('# Project Summary\n\n**northwind** · Doan 55512 · development · 6 variables\n\n## Detected services\n')).toBe(true);
     expect(doc).toContain('<details>\n<summary><img src="icons/stripe.svg" width="16" height="16" alt="">&nbsp;<b>Stripe</b> · 2 variables</summary>\n\n- `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`\n- `STRIPE_SECRET_KEY`\n\n</details>');
     // A service without a mark shows its initial, Other a dot, and Other comes last.
-    expect(doc).toContain('<summary><img src="icons/initial-w.svg" width="16" height="16" alt="">&nbsp;<b>WorkOS</b> · 1 variable</summary>');
+    expect(doc).toContain('<summary><img src="icons/workos.svg" width="16" height="16" alt="">&nbsp;<b>WorkOS</b> · 1 variable</summary>');
     expect(doc).toContain('<img src="icons/initial-dot.svg" width="16" height="16" alt="">&nbsp;<b>Other</b> · 2 variables');
     expect(doc.indexOf('<b>Other</b> · 2 variables')).toBeGreaterThan(doc.indexOf('<b>OpenAI</b>'));
-    expect(doc).toContain('## Deployments\n\n| Deployment | State |\n| --- | --- |\n| <img src="icons/vercel.svg" width="16" height="16" alt="">&nbsp;Vercel | Needs a token |');
+    expect(doc).toContain('## Detected Deployment Targets\n\n| Deployment | State |\n| --- | --- |\n| <img src="icons/vercel.svg" width="16" height="16" alt="">&nbsp;Vercel | Needs a token |');
   });
 
   test('it ends with a prompt to copy to an agent to run discovery again, naming this build\'s command', () => {
-    expect(summaryDocument(summary, SERVICE_MARKS).endsWith('```text\nRun `capy summary --json` in this folder to scan it again and refresh .capy/summary.md. Then write its summary_display in your reply as given. If you can see a service or deployment it missed, tell me the file and the variable name.\n```\n')).toBe(true);
+    expect(summaryDocument(summary, SERVICE_MARKS).endsWith('```text\nRun `capy summary --json` in this folder and follow its `discover.instructions`: read the codebase to work out which services it really uses, which of its variables belong to each, and where it deploys, then submit that so .capy/summary.md shows it.\n```\n')).toBe(true);
     expect(summaryDocument(summary, SERVICE_MARKS, undefined, 'capy-staging')).toContain('Run `capy-staging summary --json`');
   });
 
@@ -120,7 +124,7 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
 
   test('an empty folder says so in each section', () => {
     const doc = summaryDocument(setupSummary({ project: null, org: null, branch: null, names: [], discovery: { infrastructure: [] } }), SERVICE_MARKS);
-    expect(doc.startsWith('# Setup summary\n\n0 variables\n\n## Detected services\n\nNo variables yet.\n\n## Deployments\n\nNo deployment found.\n\n## Run discovery again\n')).toBe(true);
+    expect(doc.startsWith('# Project Summary\n\n0 variables\n\n## Detected services\n\nNo variables yet.\n\n## Detected Deployment Targets\n\nNo deployment found.\n\n## Run discovery again\n')).toBe(true);
   });
 
   test('summary_display links the full file only when there is one', () => {
@@ -140,7 +144,7 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
       expect(readdirSync(join(root, '.capy')).sort()).toEqual(['icons', 'summary.md']);
       expect(readdirSync(join(root, '.capy', 'icons')).sort()).toEqual(summaryIconFiles(summary, SERVICE_MARKS));
       expect(readFileSync(join(root, '.capy', 'icons', 'stripe.svg'), 'utf-8')).toBe(iconSvg(SERVICE_MARKS.stripe!));
-      expect(readFileSync(join(root, '.capy', 'icons', 'initial-w.svg'), 'utf-8')).toBe(initialSvg('w'));
+      expect(readFileSync(join(root, '.capy', 'icons', 'initial-dot.svg'), 'utf-8')).toBe(initialSvg('dot'));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -183,10 +187,10 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
   test('project, org and branch names are escaped: no HTML, emphasis, links or line breaks from a name', () => {
     const hostile = setupSummary({ project: '<img src=x onerror=alert(1)> *proj*', org: 'A_corp & <b>', branch: 'feat/[x](y)\n# h', names: [], discovery: { infrastructure: [] } });
     const doc = summaryDocument(hostile, SERVICE_MARKS);
-    expect(doc.split('\n')[0]).toBe('# &lt;img src=x onerror=alert\\(1\\)&gt; \\*proj\\*');
+    expect(doc.split('\n')[2]).toBe('**&lt;img src=x onerror=alert\\(1\\)&gt; \\*proj\\*** · A\\_corp &amp; &lt;b&gt; · feat/\\[x\\]\\(y\\) \\# h · 0 variables');
     expect(doc).not.toContain('<b>A');
     expect(doc).toContain('A\\_corp &amp; &lt;b&gt; · feat/\\[x\\]\\(y\\) \\# h · 0 variables');
-    expect(summaryMarkdown(hostile).split('\n')[0]).toBe('**&lt;img src=x onerror=alert\\(1\\)&gt; \\*proj\\*** · A\\_corp &amp; &lt;b&gt; · feat/\\[x\\]\\(y\\) \\# h · 0 variables');
+    expect(summaryMarkdown(hostile).split('\n')[2]).toBe('**&lt;img src=x onerror=alert\\(1\\)&gt; \\*proj\\*** · A\\_corp &amp; &lt;b&gt; · feat/\\[x\\]\\(y\\) \\# h · 0 variables');
   });
 
   test('names keep their underscores: a code span, never emphasis', () => {
@@ -204,7 +208,7 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
     const refused = await summaryOutcome({ json: true }, { linked: async () => ({ activeBranch: null }), discovery: () => ({ infrastructure: [] }) as never, writeSummary });
     expect(refused.kind).toBe('refusal');
     expect(writes).toEqual([]);
-    const done = await summaryOutcome({ json: true }, { linked: async () => ({ projectId: 'p1', projectName: 'northwind', activeBranch: 'main' }), envNames: () => ['STRIPE_SECRET_KEY'], discovery: () => ({ infrastructure: [] }) as never, writeSummary });
+    const done = await summaryOutcome({ json: false }, { linked: async () => ({ projectId: 'p1', projectName: 'northwind', activeBranch: 'main' }), envNames: () => ['STRIPE_SECRET_KEY'], discovery: () => ({ infrastructure: [] }) as never, writeSummary });
     expect(done.kind === 'done' && done.path).toBe('/w/.capy/summary.md');
     expect(writes).toHaveLength(1);
   });

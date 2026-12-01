@@ -22,7 +22,7 @@ export const SETUP_STEP = {
   setUp: 'The Set up step: one form asking what Capy sets up, with a new project\'s name, first branch and sharing beside it.',
   linkProject: `Only after "${SETUP_COPY.choice.options.import.label}": the project to link and its branch.`,
   project: `The project questions: a new project's name, its first branch and sharing, or the project to link and its branch. Usually one form, sometimes two; none after "${SETUP_COPY.choice.options.skip.label}".`,
-  done: 'Once no question is left, setup runs and returns "setup": "complete". Then write its `summary_display` in your reply exactly as given, and tell the human each of its `warnings` with its `next` step; when it has `git`, follow its `instructions`. Setup writes the Capy block to AGENTS.md and CLAUDE.md: read it before you run another Capy command, not now.',
+  done: 'Once no question is left, setup runs and returns "setup": "complete". When it has `discover`, do that discovery now: follow `discover.instructions`, run `discover.command` with your findings, and write the `summary_display` it returns in your reply exactly as given; otherwise write setup\'s own `summary_display` that way. Tell the human each of its `warnings` with its `next` step; when it has `git`, follow its `instructions`. Setup writes the Capy block to AGENTS.md and CLAUDE.md: read it before you run another Capy command, not now.',
 } as const;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -34,14 +34,19 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
  * can't disagree with the choices the form carries. Fixed sentences only, so every agent reads the same words.
  */
 export function formInstructions(fields: readonly ElicitationField[]): string {
-  const asked = fields.map((f) => ({ field: f, ask: askOf(f) }));
+  const all = fields.map((f) => ({ field: f, ask: askOf(f) }));
+  // CAP-978: a decided field is shown as chosen, never asked, so it is not one of the questions.
+  const decided = all.filter(({ ask }) => ask.in === 'decided');
+  const asked = all.filter(({ ask }) => ask.in !== 'decided');
   const long = asked.filter(({ ask }) => ask.in === 'chat' && ask.choices.length > 0);
   const typed = asked.filter(({ ask }) => ask.in === 'chat' && ask.choices.length === 0);
-  const names = fields.map((f) => `\`${f.name}\``).join(', ');
+  const names = asked.map(({ field }) => `\`${field.name}\``).join(', ');
   return [
     'Write `display` in your reply exactly as given.', // COPY-FLAG
-    fields.length > 1
-      ? `Then ask all ${fields.length} questions (${names}) together, in this one reply: the ones your question tool holds in one call of it, one question per field, and any that the sentences below send to chat in the same reply. Without a question tool, one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
+    ...decided.map(({ field, ask }) => `\`${field.name}\` has one answer, "${ask.choices[0]!.label}": show it as chosen, do not ask it, and fill in \`${ask.choices[0]!.value}\`.`), // COPY-FLAG
+    asked.length === 0 ? 'Nothing is left to ask: run `answer.rerun` at once.' // COPY-FLAG
+      : asked.length > 1
+      ? `Then ask all ${asked.length} questions (${names}) together, in this one reply: the ones your question tool holds in one call of it, one question per field, and any that the sentences below send to chat in the same reply. Without a question tool, one message with every question. Never ask one, wait for its answer, then ask the next.` // COPY-FLAG
       : 'Then ask its question.', // COPY-FLAG
     ...(asked.filter(({ ask }) => ask.in === 'question_tool').length > QUESTION_TOOL_MAX_QUESTIONS
       ? [`A question tool holds ${QUESTION_TOOL_MAX_QUESTIONS} questions per call: ask the first ${QUESTION_TOOL_MAX_QUESTIONS} in one call and the rest in a second call straight after, with nothing in between.`] // COPY-FLAG

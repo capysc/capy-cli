@@ -213,7 +213,21 @@ export interface KeepFile {
   org_id: string;
   project_id: string;
   project_name: string;
+  /**
+   * CAP-976: the setup summary's Detected services (not Other), written by
+   * `capy setup` and `capy summary`. File-level like `project_name`: outside
+   * the keep hash, and the service indexes it for Keep's home card. Absent
+   * until one of those commands runs.
+   */
+  services?: KeepService[];
   variables: Record<string, KeepVariableEntry[]>;
+}
+
+/** One entry of keep.lock's `services` (CAP-976): the catalog id, its name, and its simple-icons slug when it has one. */
+export interface KeepService {
+  id: string;
+  label: string;
+  logo?: string;
 }
 
 export interface EnvVariable {
@@ -278,6 +292,8 @@ export interface SyncState {
   user_id?: string;
   org_id?: string;
   keep_hash?: string | Record<string, string>;
+  /** CAP-976: per branch, the sha256 of the `.capy/deploy.json` last sent to Capy (`null` hashed as the empty string). */
+  deploy_config_hash?: Record<string, string>;
   /** Present only while an agent-mode setup is unfinished. Absent from every state file written before it existed. */
   pending_setup?: PendingSetup;
 }
@@ -548,6 +564,8 @@ export const ERROR_CODES = {
   // AES-GCM auth-tag failure: wrong decryption key for this ciphertext.
   DECRYPT_KEY_MISMATCH: 'DECRYPT_KEY_MISMATCH',
   INVALID_FORMAT: 'INVALID_FORMAT',
+  /** CAP-971: `capy summary --findings` got findings it can't use; the message says what to fix. */
+  DISCOVERY_FINDINGS_INVALID: 'DISCOVERY_FINDINGS_INVALID',
   CONFLICT_RESOLUTION: 'CONFLICT_RESOLUTION',
   SERVICE_ERROR: 'SERVICE_ERROR',
   QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
@@ -1063,6 +1081,8 @@ export const ERROR_CODES = {
   CONVERSATION_OPEN: 'CONVERSATION_OPEN',
   CONVERSATION_WAITING: 'CONVERSATION_WAITING',
   CONVERSATION_STEP_DONE: 'CONVERSATION_STEP_DONE',
+  /** CAP-977: setup asked again the exact form the human just answered in Keep. The CLI does not post it a second time; the step is failed in Keep with one note. Exit 1. */
+  CONVERSATION_STEP_REPEATED: 'CONVERSATION_STEP_REPEATED',
   CONVERSATION_AGENT_NEEDED: 'CONVERSATION_AGENT_NEEDED',
   CONVERSATION_DONE: 'CONVERSATION_DONE',
   CONVERSATION_CANCELLED: 'CONVERSATION_CANCELLED',

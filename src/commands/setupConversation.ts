@@ -19,6 +19,7 @@ import type { ElicitationField, ElicitationForm } from '../ui/elicitation';
 import { conversationFingerprint, conversationUrl, ConversationRun, ConversationStop, openConversation, type EngineDeps } from '../conversation/engine';
 import { cleanNote, formValues, type Goal, type GoalStatus } from '../conversation/protocol';
 import type { ConversationAbout, ConversationState } from '../conversation/recovery';
+import { DISCOVERY_COPY } from '../core/discovery/findings';
 import { binName } from './binName';
 import type { Refusal } from './refusal';
 import type { FolderAnswers, SetupOutcome } from './setupCommand';
@@ -106,7 +107,7 @@ const ANSWER_KEYS: Readonly<Record<string, keyof FolderAnswers>> = {
 const GOALS: ReadonlyArray<{ readonly id: string; readonly name: string; readonly fields: readonly string[] }> = [
   { id: 'pair', name: 'Unlock this device', fields: [] },
   { id: 'folder', name: 'Choose the folder', fields: ['folder'] },
-  { id: 'choose', name: 'Choose what to set up', fields: ['choice', 'discover', 'deployments', 'run_scripts'] },
+  { id: 'choose', name: 'Project Configuration', fields: ['choice', 'discover', 'deployments', 'run_scripts'] },
   // Sharing is asked in the same form as the project, so it is one step with it (run 19). Encrypting the .env is
   // folded into the Set up step (Vincent, 2026-11-28).
   { id: 'project', name: 'Choose the project, branch and sharing', fields: ['project', 'name', 'branch', 'protected', 'share'] }, // COPY-FLAG
@@ -442,7 +443,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
   const id = run.state.id;
   const waiting = (extra: Readonly<Record<string, unknown>> = {}): ConversationOutcome => refusal({
     code: ERROR_CODES.CONVERSATION_WAITING,
-    message: 'Nothing new from Keep yet. Run `answer.wait` again.', // COPY-FLAG
+    message: 'Nothing new from Keep yet. Run `answer.wait` again now: answers given in Keep while no wait runs are kept for the next one.', // COPY-FLAG
     exitCode: 3,
     extra: { flow_id: id, goals: goalList(run.state.goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...extra },
   });
@@ -454,7 +455,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     const last = answeredHere.at(-1)!;
     return refusal({
       code: ERROR_CODES.CONVERSATION_STEP_DONE,
-      message: 'The human answered a step in Keep. Show it as done, then run `answer.wait` again.', // COPY-FLAG
+      message: 'The human answered a step in Keep. Show it as done, then run `answer.wait` again at once: the next step is waiting in Keep.', // COPY-FLAG
       exitCode: 3,
       extra: { flow_id: id, step: last.step, answered_in: 'keep', answers: last.answers, steps: answeredHere, goals: goalList(run.state.goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...echo },
     });
@@ -488,7 +489,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     if (inChosen === null) {
       // The folder typed in Keep is not one here: say so in Keep, then ask it again.
       await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: `${chosen} is not a folder in ${run.state.folder}. Choose the folder again.` } }, // COPY-FLAG
-        (s) => ({ ...s, pending: null, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => field !== 'folder')), goals: withGoal(s.goals, 'folder', 'pending') }));
+        (s) => ({ ...s, pending: null, answered: undefined, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => field !== 'folder')), goals: withGoal(s.goals, 'folder', 'pending') }));
       continue;
     }
     const outcome = inChosen;
@@ -503,13 +504,13 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
         // one kept), and setup asks it again with its own question.
         const says = reask.says(run.state.answers);
         await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: says } },
-          (s) => ({ ...s, pending: null, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => !reask.fields.includes(field))) }));
+          (s) => ({ ...s, pending: null, answered: undefined, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => !reask.fields.includes(field))) }));
         continue;
       }
       if (fromKeep.length > 0 && own !== null && run.state.pending?.fingerprint !== fingerprintOf(own)) {
         // One that carries its own question (a taken name): Keep says why once, then asks it. The refused answer stays
         // until the new one replaces it, so the reruns in between ask the same question, never a different one.
-        await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: reask.says(run.state.answers) } }, (s) => ({ ...s, pending: null }));
+        await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: reask.says(run.state.answers) } }, (s) => ({ ...s, pending: null, answered: undefined }));
       }
     }
     const asked = conversationQuestion(outcome.refusal);
@@ -536,6 +537,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     }
     const goal = goalOf(form.fields[0]!.name);
     const fingerprint = fingerprintOf(form);
+    if (run.state.pending === null && run.state.answered === fingerprint) return repeated(run, goal, bin, echo);
     if (run.state.pending?.fingerprint !== fingerprint) {
       const goals = withGoal(run.state.goals, goal, 'started');
       await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } }, (s) => ({ ...s, goals }));
@@ -543,7 +545,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       const n = run.nextNumber;
       const questionId = `q-${n}`;
       const pending = { id: questionId, n, goal, fingerprint, kind: 'form' as const, fields: form.fields as unknown as Readonly<Record<string, unknown>>[] };
-      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form), ...(keepFolderAndDisplay(form.display).folder ? { folder: keepFolderAndDisplay(form.display).folder } : {}) } }, (s) => ({ ...s, pending, shownStop: undefined }));
+      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form), ...(keepFolderAndDisplay(form.display).folder ? { folder: keepFolderAndDisplay(form.display).folder } : {}) } }, (s) => ({ ...s, pending, shownStop: undefined, answered: undefined }));
     }
     const event = await timedWait('wait.conversation', () => run.next(deadline));
     if (event.kind === 'timeout') return answeredHere.length > 0 ? stepsDone(echo) : waiting({ step: goal, ...echo });
@@ -554,17 +556,37 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       values = formValues(event.question.fields as unknown as ElicitationField[], event.answer);
     } catch {
       // The page sent an answer that doesn't fit the question: say so in Keep, then ask it again.
-      await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: 'That answer did not fit the question, so it is asked again.' } }, (s) => ({ ...s, pending: null })); // COPY-FLAG
+      await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: 'That answer did not fit the question, so it is asked again.' } }, (s) => ({ ...s, pending: null, answered: undefined })); // COPY-FLAG
       continue;
     }
     const answeredGoals = new Set(Object.keys(values).map(goalOf));
     const goals = [...answeredGoals].reduce((all, g) => withGoal(all, g, 'succeeded', { answered: Object.keys(values).filter((field) => goalOf(field) === g) }), run.state.goals);
-    run.update((s) => ({ ...s, pending: null, answers: { ...s.answers, ...values }, goals }));
+    run.update((s) => ({ ...s, pending: null, answered: s.pending?.fingerprint, answers: { ...s.answers, ...values }, goals }));
     answeredHere.push({ step: goal, answers: values });
     // With time left, go on to the next step in this same wait: no agent turn per step (CAP-957).
     if (now() + 5_000 < deadline) continue;
     return stepsDone(echo);
   }
+}
+
+/**
+ * CAP-977: setup asked again the exact form the human just answered. Posting it again would loop (each answer brings the
+ * same form back), so it is not posted: its step is failed in Keep with one note, and the agent gets the stop with the
+ * same wait. The answers are kept, so the next wait carries on once the cause is fixed.
+ */
+async function repeated(run: ConversationRun, goal: string, bin: string, echo: Readonly<Record<string, unknown>>): Promise<ConversationOutcome> {
+  const refused: Refusal = {
+    code: ERROR_CODES.CONVERSATION_STEP_REPEATED,
+    message: 'Setup asked the same question again after it was answered, so it was not asked a second time. Your answers are kept. Run `answer.wait` again after updating Capy.', // COPY-FLAG
+    exitCode: 1,
+  };
+  const key = stopKey(refused);
+  if (run.state.shownStop !== key) {
+    const goals = withGoal(run.state.goals, goal, 'failed');
+    await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } }, (s) => ({ ...s, goals }));
+    await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: keepStopText(refused) } }, (s) => ({ ...s, shownStop: key }));
+  }
+  return refusal({ ...refused, extra: { flow_id: run.state.id, step: goal, goals: goalList(run.state.goals), shown_in_keep: true, answer: { wait: waitCommand(bin, run.state.id, run.state.folder) }, ...echo } });
 }
 
 /** What one sealed record can hold of the end body, in UTF-8 bytes: 64K of base64url is about 48K of padded plaintext. */
@@ -586,12 +608,18 @@ export function endSummary(result: Readonly<Record<string, unknown>>): Readonly<
   return bytes <= END_BODY_BUDGET ? full : base;
 }
 
-/** The setup finished: every goal gets its outcome, the summary goes to Keep, and the conversation ends. */
+/**
+ * The setup finished: every goal gets its outcome, the summary goes to Keep, and the conversation ends. CAP-971: when
+ * the result hands the agent its discovery (`discover`), the Summary step stays under way and the conversation stays
+ * open until the agent's findings come in (`capy summary --findings`, which ends it with the summary).
+ */
 async function finished(run: ConversationRun, result: Readonly<Record<string, unknown>>, echo: Readonly<Record<string, unknown>>): Promise<ConversationOutcome> {
   const summary = endSummary(result);
+  const discovering = isRecord(result.discover);
   const answered = (id: string): boolean => (GOALS.find((g) => g.id === id)?.fields ?? []).some((field) => Object.hasOwn(run.state.answers, field));
   const goals = run.state.goals.map((goal): Goal => {
-    if (goal.id === 'apply' || goal.id === 'summary') return { ...goal, status: 'succeeded' };
+    if (goal.id === 'summary') return { ...goal, status: discovering ? 'started' : 'succeeded' };
+    if (goal.id === 'apply') return { ...goal, status: 'succeeded' };
     // A step that stopped and then went through on a later wait is done (CAP-957).
     if (goal.status === 'failed') return { ...goal, status: 'succeeded' };
     if (goal.status !== 'pending' && goal.status !== 'started') return goal;
@@ -599,9 +627,34 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
     return { ...goal, status: answered(goal.id) ? 'succeeded' : 'skipped' };
   });
   run.update((s) => ({ ...s, goals }));
-  await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === 'summary')!, goals } });
+  // CAP-969: while the agent runs discovery, Keep shows the CLI's own working line for it (only on this turn's goal).
+  const summaryGoal = goals.find((g) => g.id === 'summary')!;
+  await run.send('turn', { v: 1, turn: { kind: 'goal', goal: discovering ? { ...summaryGoal, working: DISCOVERY_COPY.working } : summaryGoal, goals } });
+  if (discovering) return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, state: 'discovery', goals: goalList(goals) }, ...echo } };
   await run.end('succeeded', summary);
   return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, code: ERROR_CODES.CONVERSATION_DONE, state: 'done', goals: goalList(goals) }, ...echo } };
+}
+
+/**
+ * CAP-971: the agent's findings are in. The open conversation for this folder whose Summary step is under way gets the
+ * summary (CAP-968) and ends. Returns its id, or null when there is none (setup ran in chat, or it already ended).
+ */
+export async function endWithSummary(deps: Pick<ConversationSetupDeps, 'engine' | 'identity' | 'folder' | 'now'>, ended: Readonly<Record<string, unknown>>): Promise<string | null> {
+  const identity = await deps.identity();
+  if (identity === null) return null;
+  const open = deps.engine.store.list(identity.userId).filter((state) => state.folder === deps.folder && state.goals.some((goal) => goal.id === 'summary' && goal.status === 'started'));
+  if (open.length !== 1) return null;
+  const now = deps.now ?? Date.now;
+  const run = await startRun({ ...deps, setup: async () => { throw new Error('no setup here'); }, keepOrigin: '' } as ConversationSetupDeps, open[0]!, 5, now() + 10_000);
+  try {
+    const goals = withGoal(run.state.goals, 'summary', 'succeeded');
+    run.update((s) => ({ ...s, goals }));
+    await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === 'summary')!, goals } });
+    await run.end('succeeded', endSummary({ ...ended, setup: 'complete' }));
+    return run.state.id;
+  } finally {
+    await run.release();
+  }
 }
 
 /** The real conversation steps: the signed-in session, this machine's K_local and key file, and the service. */

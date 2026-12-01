@@ -18,10 +18,11 @@ import { readPendingPairGrant } from '../auth/pairing/pendingGrant';
 import { isLocalOnly } from '../config/profileConfig';
 import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
-import { setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
+import { DISCOVERY_COPY, discoverStep } from '../core/discovery/findings';
+import { keepServices, setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
 import { writeSummaryFile } from '../core/summaryFile';
 import { FileManager } from '../files/fileManager';
-import { ERROR_CODES, type CliOptions, type SetupOptions } from '../types/index';
+import { ERROR_CODES, type CliOptions, type KeepService, type SetupOptions } from '../types/index';
 import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
 import { binName } from './binName';
@@ -161,6 +162,8 @@ export interface SetupDeps {
   readonly envNames?: () => readonly string[];
   /** Writes the full summary file (`.capy/summary.md`) and returns its absolute path, or null when it couldn't. */
   readonly writeSummary?: (summary: SetupSummary) => string | null;
+  /** CAP-976: puts the summary's Detected services into keep.lock (service, then folder). Never throws. */
+  readonly recordServices?: (services: readonly KeepService[]) => Promise<void>;
 }
 
 export type SetupOutcome =
@@ -184,7 +187,7 @@ export function asSetupCommand(command: string, bin: string, folder?: string): s
  */
 export function withFolder(command: string, bin: string, folder: string | undefined): string {
   if (folder === undefined || / --folder /.test(command)) return command;
-  for (const prefix of [`${bin} setup`, bin]) {
+  for (const prefix of [`${bin} setup`, `${bin} summary`, bin]) {
     if (command === prefix || command.startsWith(`${prefix} -`)) return `${prefix} --folder ${shellWord(folder)}${command.slice(prefix.length)}`;
   }
   return command;
@@ -256,28 +259,29 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
   const discovery = inScope(discoveryOrNone(deps), options.answers);
-  const summary = setupSummary({
-    project: nameOf(rest.project),
-    org: nameOf(rest.org),
-    branch: nameOf(rest.branch),
-    names: deps.envNames === undefined ? [] : namesOrNone(deps.envNames),
-    discovery,
-    groupServices: options.answers.discoverAnswer !== 'no',
-  });
-  const summaryPath = dryRun ? null : summaryFileOrNone(deps, summary);
-  return {
-    kind: 'done',
-    result: {
-      ok: true,
-      setup: dryRun ? 'dry_run' : 'complete',
-      ...rest,
-      agents_files: files.value,
-      discovery,
-      summary,
-      summary_path: summaryPath,
-      summary_display: summaryMarkdown(summary, summaryPath),
-    },
-  };
+  const names = deps.envNames === undefined ? [] : namesOrNone(deps.envNames);
+  const head = { ok: true, setup: dryRun ? 'dry_run' : 'complete', ...rest, agents_files: files.value };
+  // CAP-971: discovery is the agent's. When the Set up step looks for services or deployments, the scan is only its
+  // suggestions and the summary comes from the agent's findings (`capy summary --findings`), not from here.
+  // A dry run changes nothing, so it hands back no discovery to do.
+  const scope = { services: options.answers.discoverAnswer !== 'no', deployments: options.answers.deploymentsAnswer !== 'no' };
+  if (dryRun) return { kind: 'done', result: head };
+  if (scope.services || scope.deployments) {
+    const bin = binName(options.devMode === true);
+    return { kind: 'done', result: { ...head, discover: discoverStep(discovery, names, withFolder(DISCOVERY_COPY.command(bin), bin, options.answers.folder), scope) } };
+  }
+  const summary = setupSummary({ project: nameOf(rest.project), org: nameOf(rest.org), branch: nameOf(rest.branch), names, discovery, groupServices: false });
+  const summaryPath = summaryFileOrNone(deps, summary);
+  return { kind: 'done', result: { ...head, summary, summary_path: summaryPath, summary_display: summaryMarkdown(summary, summaryPath) } };
+}
+
+/** CAP-976: keep.lock's `services` for Keep's home card; like the summary file, it never fails setup. */
+export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, summary: SetupSummary): Promise<void> {
+  try {
+    await deps.recordServices?.(keepServices(summary));
+  } catch {
+    // Nothing to report: the summary is the answer either way.
+  }
 }
 
 /** The full summary file is a convenience and never fails setup: anything it throws means no file. */
@@ -416,6 +420,10 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
     envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
     writeSummary: (summary) => writeSummaryFile(process.cwd(), summary, undefined, binName(devMode)),
+    recordServices: async (services) => {
+      const { CapyCommand } = await import('./capyCommand');
+      await new CapyCommand(cliOptions, devMode).recordKeepServices(services);
+    },
     discovery: () => {
       const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)));
       const walk = walkOrNone(() => walkFolder(process.cwd()));
