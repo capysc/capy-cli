@@ -12,6 +12,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { join } from 'path';
 import { getGlobalCapyDir } from '../config/globalConfig';
 import { b64u, lp, unb64u } from '../crypto/conversationWire';
+import type { PendingOutput } from './outputStream';
 import type { Goal, Protection, Unlock } from './protocol';
 
 const RECOVERY_INFO = 'capy.conv.c.v1/recovery';
@@ -88,6 +89,11 @@ export interface ConversationState {
   readonly shownStop?: string;
   /** CAP-977: the fingerprint of the question the human last answered, until a different question is asked or it is asked again on purpose. */
   readonly answered?: string;
+  /** CAP-930: how many runs this conversation has had, and the last `output` record's sequence number. */
+  readonly runs?: number;
+  readonly outputSeq?: number;
+  /** CAP-930: scrubbed output written before the page's hello, sent once it has said hello. Never a value. */
+  readonly pendingOutput?: readonly PendingOutput[];
 }
 
 export interface RecoveryStore {

@@ -15,6 +15,14 @@ export interface Refusal {
   readonly lines?: readonly string[];
 }
 
+/**
+ * The one line a refusal prints under `--json`. CAP-930 streams this same line to Keep, so Keep shows exactly what the
+ * agent got.
+ */
+export function refusalJson(r: Refusal): string {
+  return JSON.stringify({ ok: false, code: r.code, error: scrub(r.message), ...scrubValue(r.extra ?? {}, [], { shapes: false }) });
+}
+
 /** The refusal on the right stream: JSON on stdout under `--json`, prose on stderr otherwise. Never returns. */
 export function refuse(json: boolean, r: Refusal): never {
   if (json) {
@@ -23,7 +31,7 @@ export function refuse(json: boolean, r: Refusal): never {
     // just to read the part it lost.
     // CAP-980: the message is scrubbed of values and secret shapes; the extra fields only of known values, because
     // they carry long random-looking strings on purpose (a QR's data URI, a fingerprint).
-    console.log(JSON.stringify({ ok: false, code: r.code, error: scrub(r.message), ...scrubValue(r.extra ?? {}, [], { shapes: false }) }));
+    console.log(refusalJson(r));
   } else {
     console.error(scrub(r.message));
     (r.lines ?? []).forEach((l) => console.error(scrub(l)));

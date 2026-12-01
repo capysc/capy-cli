@@ -7,6 +7,8 @@
  *   - c2p 1 `cli-hello`, ack 1: `{ v, tag, about? }` (cliTag; `about` is the agent's `{ title?, description? }`, plain text). The page checks it before showing anything the CLI sent.
  *   - c2p `turn`: `{ v, turn }`, one turn: a question, a goal, a note or a display.
  *   - p2c `answer`: `{ v, turn, values }` or `{ v, turn, yes }`, naming the question it answers.
+ *   - c2p `output` (CAP-930): `{ v, run, seq, stream, text }`, what one `capy` run wrote to stdout or stderr, scrubbed
+ *     (see outputStream.ts). Keep shows it read-only and never answers it. `run` numbers the run; `seq` counts records.
  *   - `end`, either side: `{ v, outcome, code?, summary? }`.
  *
  * Records carry no `name` (it would be visible to the service): it is always empty.
