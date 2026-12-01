@@ -1,6 +1,6 @@
 import { jest, describe, test, expect, beforeEach } from 'bun:test';
 import { ServiceClient, rateInfoOf } from '../../src/service/serviceClient';
-import { TransportStatus } from '../../src/service/transportStatus';
+import { TransportStatus, TransportWireState } from '../../src/service/transportStatus';
 import { ServiceToken, CapyError, ERROR_CODES } from '../../src/types/index';
 
 // Mock global fetch
@@ -321,23 +321,26 @@ describe('ServiceClient', () => {
     });
   });
 
-  // CAP-692 follow-up: `capy transport`'s redemption poll. Decided only on
-  // status + the response body's `code` field (never message text) —
-  // every case here asserts the resulting typed `TransportStatusResult`,
-  // never a raw status/code pair leaking through.
+  // The poll understands the explicit durable state and the legacy pickup contract.
   describe('getTransportStatus', () => {
     test('200 {state: "pending", expires_at} -> pending', async () => {
       const serviceClient = makeClient();
-      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportStatus.Pending, expires_at: '2026-10-01T00:15:00.000Z' }));
+      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportWireState.Pending, expires_at: '2026-10-01T00:15:00.000Z' }));
       const result = await serviceClient.getTransportStatus('transport-1');
       expect(result).toEqual({ kind: TransportStatus.Pending, expiresAt: '2026-10-01T00:15:00.000Z' });
     });
 
-    test('404 with code TRANSPORT_NOT_FOUND -> redeemed', async () => {
+    test('an activated state confirms redemption', async () => {
       const serviceClient = makeClient();
-      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'not found', code: 'TRANSPORT_NOT_FOUND' }, false, 404));
+      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportWireState.Activated }));
       const result = await serviceClient.getTransportStatus('transport-1');
       expect(result).toEqual({ kind: TransportStatus.Redeemed });
+    });
+
+    test('a coded 404 still closes the poll after legacy one-time pickup', async () => {
+      const serviceClient = makeClient();
+      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'The wording can change.', code: ERROR_CODES.TRANSPORT_NOT_FOUND }, false, 404));
+      expect(await serviceClient.getTransportStatus('transport-1')).toEqual({ kind: TransportStatus.Redeemed });
     });
 
     test('404 WITHOUT the TRANSPORT_NOT_FOUND code -> unknown, never redeemed', async () => {
@@ -351,14 +354,14 @@ describe('ServiceClient', () => {
 
     test('410 with code TRANSPORT_EXPIRED -> expired', async () => {
       const serviceClient = makeClient();
-      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'expired', code: 'TRANSPORT_EXPIRED' }, false, 410));
+      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'expired', code: ERROR_CODES.TRANSPORT_EXPIRED }, false, 410));
       const result = await serviceClient.getTransportStatus('transport-1');
       expect(result).toEqual({ kind: TransportStatus.Expired });
     });
 
     test('400 INVALID_FORMAT (bad id) -> unknown', async () => {
       const serviceClient = makeClient();
-      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'bad id', code: 'INVALID_FORMAT' }, false, 400));
+      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'bad id', code: ERROR_CODES.INVALID_FORMAT }, false, 400));
       const result = await serviceClient.getTransportStatus('not-an-id');
       expect(result).toEqual({ kind: TransportStatus.Unknown });
     });
@@ -394,7 +397,7 @@ describe('ServiceClient', () => {
 
     test('a pending response without an expiration timestamp is unknown', async () => {
       const serviceClient = makeClient();
-      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportStatus.Pending }));
+      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportWireState.Pending }));
       expect(await serviceClient.getTransportStatus('transport-1')).toEqual({ kind: TransportStatus.Unknown });
     });
 
@@ -408,7 +411,7 @@ describe('ServiceClient', () => {
 
     test('requests GET /transports/:id with the id URL-encoded', async () => {
       const serviceClient = makeClient();
-      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportStatus.Pending, expires_at: 'x' }));
+      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportWireState.Pending, expires_at: 'x' }));
       await serviceClient.getTransportStatus('abc/def');
       expect(mockFetch).toHaveBeenCalledWith(
         `${defaultServiceUrl}/transports/${encodeURIComponent('abc/def')}`,

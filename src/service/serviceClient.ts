@@ -17,7 +17,7 @@ import { deriveResourceId } from '../crypto/resourceId';
 import { debug } from '../ui/debug';
 import { snippetWithEncryption } from '../files/valuePreview';
 import type { RateInfo } from '../utils/pool';
-import { TransportStatus, type TransportStatusResult } from './transportStatus';
+import { TransportStatus, TransportWireState, type TransportStatusResult } from './transportStatus';
 
 export type { TransportStatusResult } from './transportStatus';
 
@@ -46,9 +46,7 @@ const SERVER_CODES = [
   ERROR_CODES.PAIRING_WRONG_USER,
   ERROR_CODES.PAIRING_NOT_READY,
   ERROR_CODES.INVALID_FORMAT,
-  // CAP-692 follow-up — `GET /transports/:id` (poll for redemption): 404
-  // once activated (the row is deleted on pickup, same lifecycle `/transports`
-  // POST already has) and 410 once expired.
+  // `GET /transports/:id` reports a stable refusal code on missing rows.
   ERROR_CODES.TRANSPORT_NOT_FOUND,
   ERROR_CODES.TRANSPORT_EXPIRED,
   // CAP-712 — `POST /secrets/:projectId` with a `base_keep_hash` that is no
@@ -878,18 +876,10 @@ export class ServiceClient {
   }
 
   /**
-   * `capy transport`'s redemption poll (CAP-692 follow-up): is this
-   * transport row still waiting to be activated? `GET /transports/:id`
-   * returns `{state: 'pending', expires_at}` while unused, 404
-   * `TRANSPORT_NOT_FOUND` once activated (the row is deleted on pickup —
-   * same lifecycle `POST /transports` already documents), and 410
-   * `TRANSPORT_EXPIRED` once expired. Decided only on status + the
-   * server's `code` field (never message text, per cardinal Rule 5) —
-   * `classifyResponse`/`SERVER_CODES` already do that translation for
-   * every other call on this client; this reads the verdict rather than
-   * re-deriving it. Anything else — a network error, a 5xx, a 401, or a
-   * 404 WITHOUT that code (e.g. an older service with no route yet) —
-   * is `'unknown'`: never mistaken for `'redeemed'`.
+   * The service reports durable transport activation explicitly. The CLI
+   * currently issues legacy transports whose authenticated pickup deletes
+   * the row. Preserve the legacy coded-404 behavior until that pickup can
+   * leave an authoritative completion receipt. Other 404s remain unknown.
    */
   async getTransportStatus(id: string): Promise<TransportStatusResult> {
     try {
@@ -897,7 +887,8 @@ export class ServiceClient {
         'GET',
         `/transports/${encodeURIComponent(id)}`,
       );
-      if (data?.state === TransportStatus.Pending && typeof data.expires_at === 'string') {
+      if (data?.state === TransportWireState.Activated) return { kind: TransportStatus.Redeemed };
+      if (data?.state === TransportWireState.Pending && typeof data.expires_at === 'string') {
         return { kind: TransportStatus.Pending, expiresAt: data.expires_at };
       }
     } catch (error: unknown) {
@@ -916,7 +907,7 @@ export class ServiceClient {
   /**
    * `capy pair`'s last step: exchanges the now-authenticated device code for
    * whatever Keep sealed to the CLI's public key. The server returns this
-   * only once — the row is deleted on pickup, same lifecycle as `/transports`.
+   * only once. The device-pairing row is deleted on pickup.
    *
    * `sealed` is a JSON STRING (the `JSON.stringify` of the pair envelope
    * `{v:1, epk, iv, ct}`) — the caller must `JSON.parse` and validate it

@@ -1,3 +1,9 @@
+/** Lifecycle values in the service's GET /transports/:id response. */
+export enum TransportWireState {
+  Pending = 'pending',
+  Activated = 'activated',
+}
+
 export enum TransportStatus {
   Pending = 'pending',
   Redeemed = 'redeemed',

@@ -20,8 +20,8 @@
  *      never sees S, so it can't open what it stores (zero trust).
  *   4. Print a QR code + `.../transport#4.<id>.<S>` (`transportFragmentV4`).
  *      The link carries only the id and S (~100 chars, so the QR stays
- *      small); Keep activates the row as the signed-in user (which deletes
- *      it and returns the blob) and decrypts it with S in the browser.
+ *      small); Keep claims the legacy row as the signed-in user (which
+ *      deletes it) and decrypts the blob with S in the browser.
  */
 import { resolveOrgContext } from '../core/orgContext';
 import { readLocalRoot, readOrgKeyFileRaw } from '../config/globalConfig';
