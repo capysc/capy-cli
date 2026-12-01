@@ -26,6 +26,7 @@ import { CapyError, ERROR_CODES, type CliOptions, type KeepService, type SetupOp
 import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
 import { binName } from './binName';
+import { STEP_FAILURE_COPY, stepFailure } from '../core/stepFailure';
 import { shellWord } from './setupForm';
 import { withFormAsk, withSetupGuidance } from './setupGuidance';
 import type { PairAgentOutcome } from './pairAgentCommand';
@@ -259,9 +260,13 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   if (folder.skipped === true) return { kind: 'done', result: { ok: true, setup: 'skipped', ...rest } };
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
-  const discovery = inScope(discoveryOrNone(deps), options.answers);
-  const names = deps.envNames === undefined ? [] : namesOrNone(deps.envNames);
-  const head = { ok: true, setup: dryRun ? 'dry_run' : 'complete', ...rest, agents_files: files.value };
+  const unread: string[] = [];
+  const discovery = inScope(discoveryOrNone(deps, unread), options.answers);
+  const names = deps.envNames === undefined ? [] : namesOrNone(deps.envNames, unread);
+  // CAP-980: a scan that could not read part of the folder is said, with the command that scans again.
+  const bin0 = binName(options.devMode === true);
+  const scanIncomplete = unread.length > 0 ? { scan_incomplete: stepFailure(unread[0]!, STEP_FAILURE_COPY.scanIncomplete, bin0, DISCOVERY_COPY.command(bin0)) } : {};
+  const head = { ok: true, setup: dryRun ? 'dry_run' : 'complete', ...rest, agents_files: files.value, ...scanIncomplete };
   // CAP-971: discovery is the agent's. When the Set up step looks for services or deployments, the scan is only its
   // suggestions and the summary comes from the agent's findings (`capy summary --findings`), not from here.
   // A dry run changes nothing, so it hands back no discovery to do.
@@ -426,8 +431,9 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
       return new CapyCommand(cliOptions, devMode).recordKeepServices(services);
     },
     discovery: () => {
-      const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)));
-      const walk = walkOrNone(() => walkFolder(process.cwd()));
+      // CAP-980: a read that fails throws, so `discoveryOrNone` reports it instead of an empty scan passing as none.
+      const envNames = Object.keys(new FileManager().readEnvFile(options.envPath));
+      const walk = walkFolder(process.cwd());
       return discover({
         files: walk.files,
         truncated: walk.truncated,
@@ -439,29 +445,22 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
   };
 }
 
-/** Discovery is a hint and never fails setup: anything it throws gives an empty result. */
-function discoveryOrNone(deps: SetupDeps): Discovery {
+/** Discovery is a hint and never fails setup: anything it throws gives an empty result, and its code goes to `unread`. */
+function discoveryOrNone(deps: SetupDeps, unread: string[]): Discovery {
   try {
     return deps.discovery();
-  } catch {
+  } catch (err) {
+    unread.push(err instanceof CapyError ? err.code : ERROR_CODES.SCAN_INCOMPLETE);
     return { catalog_version: CATALOG.version, services: [], unmapped: [], infrastructure: [], scanned: { files: 0, truncated: false, names_capped: false } };
   }
 }
 
-/** The folder's files, or none when it cannot be walked: discovery is a hint and never fails setup. */
-function walkOrNone(walk: () => ReturnType<typeof walkFolder>): ReturnType<typeof walkFolder> {
-  try {
-    return walk();
-  } catch {
-    return { files: [], truncated: false };
-  }
-}
-
-/** The names, or none when the `.env` cannot be read: discovery is a hint and never fails setup. */
-function namesOrNone(names: () => readonly string[]): readonly string[] {
+/** The names, or none when the `.env` cannot be read (its code goes to `unread`): discovery never fails setup. */
+function namesOrNone(names: () => readonly string[], unread: string[]): readonly string[] {
   try {
     return names();
-  } catch {
+  } catch (err) {
+    unread.push(err instanceof CapyError ? err.code : ERROR_CODES.SCAN_INCOMPLETE);
     return [];
   }
 }

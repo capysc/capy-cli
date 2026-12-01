@@ -12,6 +12,7 @@
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { scrubError } from '../utils/scrub';
+import { printStepFailure, STEP_FAILURE_COPY, stepCode, stepFailure } from '../core/stepFailure';
 import { join, basename, dirname } from 'path';
 import inquirer from 'inquirer';
 import { formatKeyHelp } from '../deploy/keyHelp';
@@ -60,7 +61,8 @@ import {
   TargetDeliveryDescriptor,
   VarDelivery,
 } from '../deploy/targetsGate';
-import { KeepFile, ERROR_CODES, AuthResult, ErrorCode } from '../types/index';
+import { KeepFile, ERROR_CODES, AuthResult, ErrorCode, CapyError } from '../types/index';
+import { binName } from './binName';
 import { uploadKeepOnly } from '../sync/commit';
 import { gateFirst } from '../sync/gate';
 import { SyncEngine } from '../sync/syncEngine';
@@ -775,6 +777,26 @@ async function recordCiDeliveryOnServer(
  * deploy already succeeded, so a failure here is reported but never flips
  * the exit code.
  */
+/** CAP-980: revokes each token and says which ones went and which did not, with each failure's code. */
+async function revokeEach(client: { revokeDeployToken(id: string): Promise<unknown> }, ids: readonly string[]): Promise<{ done: string[]; failed: { id: string; code: string }[] }> {
+  const results = await Promise.all(ids.map((id) => client.revokeDeployToken(id).then(
+    () => ({ id, code: undefined as string | undefined }),
+    (err: unknown) => ({ id, code: err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR }),
+  )));
+  return {
+    done: results.filter((r) => r.code === undefined).map((r) => r.id),
+    failed: results.filter((r): r is { id: string; code: string } => r.code !== undefined),
+  };
+}
+
+/** The tokens still live, each with the command that revokes it. */
+function reportUnrevoked(ids: readonly string[], code: string, devMode: boolean | undefined): void {
+  const bin = binName(devMode === true);
+  const failure = stepFailure(code, STEP_FAILURE_COPY.tokensNotRevoked(ids.length), bin, ids.map((id) => `${bin} deploy revoke ${id}`).join(' && '));
+  printStepFailure(failure);
+  console.error(`  ${failure.next_command}`);
+}
+
 async function revokeSupersededDeployTokens(
   cwd: string,
   target: TargetConfig,
@@ -796,15 +818,21 @@ async function revokeSupersededDeployTokens(
     const serviceClient = new ServiceClient(undefined, devMode);
     serviceClient.setTokenProvider((rejected, refusal) => authService.getValidToken(rejected, refusal));
     const authResult = await authenticateSilentWithFallback(authService, projectState.organizationId);
-    if (!authResult.success) return;
+    // CAP-980: a revoke that did not happen is said, and its ids stay recorded so the next deploy tries again.
+    if (!authResult.success) {
+      reportUnrevoked(supersededIds, stepCode(authResult.error_code ?? ERROR_CODES.AUTH_FAILED), devMode);
+      return;
+    }
 
-    await Promise.all(supersededIds.map((id) => serviceClient.revokeDeployToken(id).catch(() => {})));
-    console.log(`  ${GREEN('✓')} revoked ${supersededIds.length} superseded deploy token(s) for "${target.name}".`);
+    const revoked = await revokeEach(serviceClient, supersededIds);
+    if (revoked.done.length > 0) console.log(`  ${GREEN('✓')} revoked ${revoked.done.length} superseded deploy token(s) for "${target.name}".`);
+    if (revoked.failed.length > 0) reportUnrevoked(revoked.failed.map((f) => f.id), revoked.failed[0]!.code, devMode);
+    if (revoked.done.length === 0) return;
 
     await pushKeepTransform(
       cwd,
       target.branch,
-      (k) => clearSupersededDeployIds(k, adapter.id, target.name, new Set(supersededIds)),
+      (k) => clearSupersededDeployIds(k, adapter.id, target.name, new Set(revoked.done)),
       devMode,
       'clear superseded deploy tokens',
     );
@@ -1811,9 +1839,13 @@ export async function deployRemove(
               const serviceClient = new ServiceClient(undefined, opts.devMode);
               serviceClient.setTokenProvider((rejected, refusal) => authService.getValidToken(rejected, refusal));
               const authResult = await authenticateSilentWithFallback(authService, projectState.organizationId);
-              if (authResult.success) {
-                await Promise.all(deployIds.map((id) => serviceClient.revokeDeployToken(id).catch(() => {})));
-                console.log(`  ${GREEN('✓')} revoked ${deployIds.length} deploy token(s) for "${name}".`);
+              // CAP-980: every token not revoked is said, with the command that revokes it; never a blanket "revoked".
+              if (!authResult.success) {
+                reportUnrevoked(deployIds, stepCode(authResult.error_code ?? ERROR_CODES.AUTH_FAILED), opts.devMode);
+              } else {
+                const revoked = await revokeEach(serviceClient, deployIds);
+                if (revoked.done.length > 0) console.log(`  ${GREEN('✓')} revoked ${revoked.done.length} deploy token(s) for "${name}".`);
+                if (revoked.failed.length > 0) reportUnrevoked(revoked.failed.map((f) => f.id), revoked.failed[0]!.code, opts.devMode);
               }
             } catch (err: any) {
               console.error(`  ${YELLOW('!')} could not revoke deploy token(s) for "${name}": ${scrubError(err)}`);
