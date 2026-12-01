@@ -232,6 +232,32 @@ describe('CapyCommand', () => {
     capyCommand = new CapyCommand();
   });
 
+  describe('CAP-976 recordKeepServices', () => {
+    const services = [{ id: 'redis', label: 'Redis' }];
+    const stored = { version: '3.0', org_id: 'org-1', project_id: 'p1', project_name: 'p', variables: {} };
+    beforeEach(() => {
+      mockProjectManager.detectProjectState = mock(() => Promise.resolve({ initialized: true, organizationId: 'org-1', projectId: 'p1', activeBranch: 'main' }));
+      mockProjectManager.readKeepFile = mock(() => ({ ...stored }));
+      mockServiceClient.getLatestSecrets = mock(() => Promise.resolve({ env_file: 'blob', keep_hash: 'h', keep_file: JSON.stringify(stored) }));
+    });
+
+    test('signs in silently for the folder\'s organization before the upload, and says why when it cannot', async () => {
+      const code = await new CapyCommand().recordKeepServices(services);
+      expect(code).toBe('AUTH_FAILED');
+      expect(mockAuthService.authenticateSilent).toHaveBeenCalledWith('org-1');
+      expect(mockServiceClient.pushSecrets).not.toHaveBeenCalled();
+    });
+
+    test('signed in: the services go up with the blob as stored, then into the folder\'s keep.lock', async () => {
+      mockAuthService.authenticateSilent.mockResolvedValue({ success: true, organization_id: 'org-1' });
+      expect(await new CapyCommand().recordKeepServices(services)).toBeUndefined();
+      const pushed = (mockServiceClient.pushSecrets as any).mock.calls[0];
+      expect(JSON.parse(pushed[1]).services).toEqual(services);
+      expect(pushed[2]).toBe('blob');
+      expect(mockFileManager.writeKeepFile).toHaveBeenCalledWith(expect.objectContaining({ services }));
+    });
+  });
+
   describe('constructor', () => {
     test('should initialize all dependencies', () => {
       // Reset call counts since we already have one capyCommand instance from beforeEach
