@@ -30,6 +30,10 @@ export interface ConnectorMetadata {
   rotated_at?: number;
   /** `abc…xyz`-style snippet of the credential value; never the plaintext. */
   fingerprint: string;
+  /** CAP-981: the service's name, on a connector discovery recorded (`source: "discovery"`), for Keep's home card. */
+  label?: string;
+  /** CAP-981: the service's simple-icons slug, on a connector discovery recorded, when the catalog has one. */
+  logo?: string;
   /**
    * The credential's type prefix — `sk_test_`, `rk_live_` — recorded so the
    * screens can name it without the value in hand.
@@ -213,22 +217,9 @@ export interface KeepFile {
   org_id: string;
   project_id: string;
   project_name: string;
-  /**
-   * CAP-976: the setup summary's Detected services (not Other), written by
-   * `capy setup` and `capy summary`. File-level like `project_name`: outside
-   * the keep hash, and the service indexes it for Keep's home card. Absent
-   * until one of those commands runs.
-   */
-  services?: KeepService[];
   variables: Record<string, KeepVariableEntry[]>;
 }
 
-/** One entry of keep.lock's `services` (CAP-976): the catalog id, its name, and its simple-icons slug when it has one. */
-export interface KeepService {
-  id: string;
-  label: string;
-  logo?: string;
-}
 
 export interface EnvVariable {
   name: string;

@@ -26,7 +26,6 @@ import {
   ERROR_CODES,
   getSyncKeepHash,
   setSyncKeepHash,
-  type KeepService,
 } from '../types/index';
 import { validateSeedPhrase } from '../crypto/keyManager';
 import { offerAgentsSetupAfterInit } from './agentsCommand';
@@ -70,6 +69,7 @@ import { configureSetupTracking, commitInitialKeep, initialKeepCommitLines, SETU
 import { agentGitAction } from '../git/setupPullRequest';
 import { binName } from './binName';
 import { printStepFailure, STEP_FAILURE_COPY, stepFailure, type StepFailure } from '../core/stepFailure';
+import { applyDiscoveredServices, type DiscoveredService } from './connectors/shared';
 import { folderScriptPlan, runReport, wireScripts, type WiredScripts } from '../core/runScripts';
 import { pickProjectFolder, chooseSetupSharing, offerSetupPullRequest } from '../ui/projectSetup';
 import { isInteractive } from '../ui/interactive';
@@ -329,24 +329,30 @@ export class CapyCommand {
   }
 
   /**
-   * CAP-976: puts setup's Detected services into keep.lock, on the service first (a keep-only upload: no value moves,
-   * and its reindex updates Keep's home card) and then in the folder. Nothing happens when they are already there, in
-   * local-only mode. Never fails the command that asked: the summary is the answer either way, so a services list
-   * that could not be recorded comes back as a code (undefined when recorded or nothing to record).
+   * CAP-981: records the services discovery found on their variables through connect's writer
+   * (`applyDiscoveredServices`: `source: "discovery"` connectors), on the service first (a keep-only upload: no value
+   * moves, and its reindex updates Keep's home card) and then in the folder. Nothing happens when they are already
+   * there, or in local-only mode. Never fails the command that asked: a failure comes back as a code (undefined when
+   * recorded or nothing to record).
    */
-  async recordKeepServices(services: readonly KeepService[]): Promise<string | undefined> {
+  async recordDiscoveredServices(found: ReadonlyMap<string, DiscoveredService>): Promise<string | undefined> {
     try {
       if (isLocalOnly()) return undefined;
       const state = await this.detectOrRecoverProjectState();
       if (state?.projectId === undefined) return ERROR_CODES.NO_KEEP_FILE;
-      if (state.activeBranch === null || state.activeBranch === undefined) return ERROR_CODES.NO_ACTIVE_BRANCH;
+      const branch = state.activeBranch;
+      if (branch === null || branch === undefined) return ERROR_CODES.NO_ACTIVE_BRANCH;
       const signedOut = await this.signInSilently(state.organizationId);
       if (signedOut !== undefined) return signedOut;
-      const same = (keep: KeepFile) => JSON.stringify(keep.services ?? null) === JSON.stringify(services);
-      const done = await uploadKeepOnly(this.serviceClient, state.projectId, state.activeBranch, (keep) => (same(keep) ? keep : { ...keep, services: [...services] }));
+      const now = Math.floor(Date.now() / 1000);
+      const apply = (keep: KeepFile): KeepFile => applyDiscoveredServices(keep, branch, found, now);
+      const done = await uploadKeepOnly(this.serviceClient, state.projectId, branch, apply);
       if (!done.ok) return done.code;
       const local = this.projectManager.readKeepFile();
-      if (local !== null && !same(local)) this.fileManager.writeKeepFile({ ...local, services: [...services] });
+      if (local !== null) {
+        const next = apply(local);
+        if (next !== local) this.fileManager.writeKeepFile(next);
+      }
       return undefined;
     } catch (err) {
       return err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR;
