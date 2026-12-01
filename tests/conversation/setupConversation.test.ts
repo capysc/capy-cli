@@ -744,6 +744,15 @@ describe('CAP-957: a question carries only the keys Keep accepts', () => {
     expect(Object.keys(sent.fields[0]!).sort()).toEqual(['default', 'name', 'options', 'other', 'pattern', 'question', 'type']);
     expect(sent.fields[0]!.options).toEqual([{ value: 'a', label: 'A', description: 'Pick A' }]);
   });
+
+  test('a folder field keeps its format, so Keep draws its choices as folders', () => {
+    const form = {
+      kind: 'form', question: 'Which folder?', answer: { flags: {} },
+      fields: [{ name: 'folder', type: 'string', format: 'folder', pattern: '^.+$', options: [{ value: '.', label: 'Use this folder' }], other: true }],
+    } as never;
+    const sent = asTurnElicitation(form) as { fields: Array<Record<string, unknown>> };
+    expect(sent.fields[0]!.format).toBe('folder');
+  });
 });
 
 describe('CAP-957: the folder goes to Keep as the turn folder, not a "Running in" row', () => {

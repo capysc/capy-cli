@@ -16,6 +16,11 @@ import { SETUP_COPY } from '../core/setupCopy';
 export interface ElicitationField {
   readonly name: string;
   readonly type: 'string';
+  /**
+   * What the string is, beside its JSON-schema `type` (as JSON Schema's `format`): `folder` when each value names a
+   * folder, so Keep draws its choices as folders.
+   */
+  readonly format?: 'folder';
   /** A regular expression (as a string) the value must match. */
   readonly pattern: string;
   /** A value the human can accept as is. Absent when there is no sensible one. */
