@@ -255,7 +255,6 @@ function shareField(): ElicitationField {
     type: 'string',
     pattern: `^(${SHARE_YES}|${SHARE_NO})$`,
     question: SETUP_SHARING_QUESTION,
-    description: SETUP_COPY.share.description,
     options: [
       { value: SHARE_NO, label: SHARE_CHOICE.folderOnly.label, description: SHARE_CHOICE.folderOnly.description },
       { value: SHARE_YES, label: SHARE_CHOICE.shared.label, description: SHARE_CHOICE.shared.description },

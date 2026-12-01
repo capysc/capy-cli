@@ -113,14 +113,13 @@ export const SETUP_COPY = {
     description: 'A protected branch is invite-only: only people added to the branch can read or change its secrets.',
   },
   share: {
-    question: 'How would you like to set up Capy for this project?',
-    description: 'Whether keep.lock, which names this folder\'s Capy project, is committed to Git.',
+    question: 'Decide how Capy keeps track of your secrets',
     folderOnly: {
-      label: 'Set up this folder only',
+      label: 'Save Capy configuration locally',
       description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.',
     },
     shared: {
-      label: 'Share the setup with your team',
+      label: 'Save Capy configuration in your repository',
       description: 'keep.lock is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
     },
   },
