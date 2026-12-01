@@ -14,6 +14,7 @@
  * pre-existing parameters that fit neither convention.
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'fs';
+import { scrub } from '../../utils/scrub';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { randomBytes } from 'crypto';
@@ -133,7 +134,8 @@ async function awsWithSecretInput(
 }
 
 function lastLines(s: string, n = 3): string {
-  return s.trim().split('\n').slice(-n).join(' | ');
+  // CAP-980: the AWS CLI's own words, scrubbed: its validation errors can quote the input.
+  return scrub(s.trim().split('\n').slice(-n).join(' | '));
 }
 
 // ── detect() — sniff Terraform for existing aws_ssm_parameter refs ─────────
