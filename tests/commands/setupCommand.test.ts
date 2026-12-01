@@ -215,7 +215,7 @@ describe('setupOutcome', () => {
         discovery: DISCOVERY,
         summary: { project: 'web', org: 'Acme', branch: 'development', variable_count: 0, services: [], other: [], deployments: [] },
         summary_path: null,
-        summary_display: '**web** · Acme · development · 0 variables\n\n**Detected services**\n\nNo variables yet.\n\n**Deployments**\n\nNo deployment found.',
+        summary_display: '### Project Summary\n\n**web** · Acme · development · 0 variables\n\n**Detected services**\n\nNo variables yet.\n\n**Detected Deployment Targets**\n\nNo deployment found.',
       },
     });
   });
