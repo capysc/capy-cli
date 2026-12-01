@@ -393,17 +393,19 @@ export function findManagedConnector(
 ): ConnectorMetadata | undefined {
   const entries = keep.variables[varName];
   if (!entries) return undefined;
-  return entries.find((e) => e.branch === branch)?.connector;
+  const connector = entries.find((e) => e.branch === branch)?.connector;
+  // CAP-981: a service discovery recorded is not a managed credential.
+  return connector === undefined || isDiscoveryConnector(connector) ? undefined : connector;
 }
 
-/** All variables on `branch` that have a connector field set. */
+/** All variables on `branch` that a connector manages (CAP-981: not the services discovery recorded). */
 export function listManagedKeys(
   keep: KeepFile,
   branch: string,
 ): Array<{ varName: string; connector: ConnectorMetadata }> {
   return Object.entries(keep.variables).flatMap(([varName, entries]) => {
     const connector = entries.find((e) => e.branch === branch)?.connector;
-    return connector ? [{ varName, connector }] : [];
+    return connector && !isDiscoveryConnector(connector) ? [{ varName, connector }] : [];
   });
 }
 
@@ -497,4 +499,59 @@ export function printExpiryWarnings(): void {
       `\x1b[33m⚠\x1b[0m ${B(k.varName)} ${when}. Run ${B(`capy rotate ${k.varName}`)} to refresh.`,
     );
   }
+}
+
+/** CAP-981: the `source` of a connector that discovery recorded: the variable's service, with no credential behind it. */
+export const DISCOVERY_SOURCE = 'discovery';
+
+export function isDiscoveryConnector(connector: Pick<ConnectorMetadata, 'source'>): boolean {
+  return connector.source === DISCOVERY_SOURCE;
+}
+
+/** The service discovery found for one variable: its id (the connector's provider), name and logo. */
+export interface DiscoveredService {
+  readonly id: string;
+  readonly label: string;
+  readonly logo?: string;
+}
+
+/**
+ * CAP-981: discovery's write, through connect's writer (`attachConnector`). Each variable in `found` gets a
+ * `source: "discovery"` connector for its service on `branch`. A connector from a real `capy connect` (any other
+ * source) is never touched, and a discovery connector on a variable `found` no longer lists is removed. Returns `keep`
+ * itself when nothing changes.
+ */
+export function applyDiscoveredServices(keep: KeepFile, branch: string, found: ReadonlyMap<string, DiscoveredService>, now: number): KeepFile {
+  let next = keep;
+  for (const [varName, entries] of Object.entries(keep.variables)) {
+    const entry = entries.find((e) => e.branch === branch);
+    const current = entry?.connector;
+    if (entry === undefined || (current !== undefined && !isDiscoveryConnector(current))) continue;
+    const service = found.get(varName);
+    if (service === undefined) {
+      if (current !== undefined) next = detachConnector(next, varName, branch);
+      continue;
+    }
+    const same = current !== undefined && current.provider === service.id && current.label === service.label && current.logo === service.logo;
+    if (same) continue;
+    next = attachConnector(next, varName, branch, {
+      provider: service.id,
+      source: DISCOVERY_SOURCE,
+      created_at: current?.provider === service.id ? current.created_at : now,
+      fingerprint: '',
+      label: service.label,
+      ...(service.logo !== undefined ? { logo: service.logo } : {}),
+    });
+  }
+  return next;
+}
+
+/** A copy of `keep` without the connector on the (varName, branch) entry. */
+function detachConnector(keep: KeepFile, varName: string, branch: string): KeepFile {
+  const updated = (keep.variables[varName] ?? []).map((e) => {
+    if (e.branch !== branch) return e;
+    const { connector: _dropped, ...rest } = e;
+    return rest;
+  });
+  return { ...keep, variables: { ...keep.variables, [varName]: updated } };
 }

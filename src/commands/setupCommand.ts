@@ -19,11 +19,12 @@ import { readPendingPairGrant } from '../auth/pairing/pendingGrant';
 import { isLocalOnly } from '../config/profileConfig';
 import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
-import { DISCOVERY_COPY, discoverStep } from '../core/discovery/findings';
-import { keepServices, setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
-import { writeSummaryFile } from '../core/summaryFile';
+import { DISCOVERY_COPY, discoverStep, type Findings } from '../core/discovery/findings';
+import { foundServicesByVariable } from '../core/discovery/foundServices';
+import type { DiscoveredService } from './connectors/shared';
+import { setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
 import { FileManager } from '../files/fileManager';
-import { CapyError, ERROR_CODES, type CliOptions, type KeepService, type SetupOptions } from '../types/index';
+import { CapyError, ERROR_CODES, type CliOptions, type SetupOptions } from '../types/index';
 import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
 import { binName } from './binName';
@@ -162,11 +163,11 @@ export interface SetupDeps {
   readonly discovery: () => Discovery;
   /** The folder's variable names for the summary (CAP-952); never a value. Missing or failing means none. */
   readonly envNames?: () => readonly string[];
-  /** Writes the full summary file (`.capy/summary.md`) and returns its absolute path, or null when it couldn't. */
-  readonly writeSummary?: (summary: SetupSummary) => string | null;
-  /** CAP-976: puts the summary's Detected services into keep.lock (service, then folder). Never throws. */
-  /** CAP-976: a code when the services could not be recorded; undefined when recorded or nothing to record. */
-  readonly recordServices?: (services: readonly KeepService[]) => Promise<string | undefined>;
+  /**
+   * CAP-981: records each variable's found service in keep.lock through connect's writer (`source: "discovery"`).
+   * The input is the validated findings, never the summary. A code when it could not be recorded; undefined otherwise.
+   */
+  readonly recordServices?: (found: ReadonlyMap<string, DiscoveredService>) => Promise<string | undefined>;
   /**
    * CAP-979: discovery's stage of deploy.json. Adds a minimal target (`{name, kind, repo?, branch}`) for each detected
    * deployment that has no target yet, then sends the folder's deploy.json to Capy. A failure comes back, never a throw.
@@ -283,27 +284,21 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
     return { kind: 'done', result: { ...head, discover: discoverStep(discovery, names, withFolder(DISCOVERY_COPY.command(bin), bin, options.answers.folder), scope) } };
   }
   const summary = setupSummary({ project: nameOf(rest.project), org: nameOf(rest.org), branch: nameOf(rest.branch), names, discovery, groupServices: false });
-  const summaryPath = summaryFileOrNone(deps, summary);
-  return { kind: 'done', result: { ...head, summary, summary_path: summaryPath, summary_display: summaryMarkdown(summary, summaryPath) } };
+  return { kind: 'done', result: { ...head, summary, summary_display: summaryMarkdown(summary) } };
 }
 
-/** CAP-976: keep.lock's `services` for Keep's home card. Never fails setup: a failure comes back as its code. */
-export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, summary: SetupSummary): Promise<string | undefined> {
+/**
+ * CAP-981: the found services recorded on their variables through connect's writer. From the validated findings and
+ * the project's names, never from the summary. Never fails setup: a failure comes back as its code.
+ */
+export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, findings: Pick<Findings, 'services'>, names: readonly string[]): Promise<string | undefined> {
   try {
-    return await deps.recordServices?.(keepServices(summary));
+    return await deps.recordServices?.(foundServicesByVariable(findings, names));
   } catch (err) {
     return err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR;
   }
 }
 
-/** The full summary file is a convenience and never fails setup: anything it throws means no file. */
-export function summaryFileOrNone(deps: Pick<SetupDeps, 'writeSummary'>, summary: SetupSummary): string | null {
-  try {
-    return deps.writeSummary?.(summary) ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /** `{name}` of a result's org, project or branch, when it has one. */
 function nameOf(value: unknown): string | null {
@@ -431,18 +426,13 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     },
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
     envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
-    writeSummary: (summary) => writeSummaryFile(process.cwd(), summary, undefined, binName(devMode)),
-    recordServices: async (services) => {
+    recordServices: async (found) => {
       const { CapyCommand } = await import('./capyCommand');
-      return new CapyCommand(cliOptions, devMode).recordKeepServices(services);
+      return new CapyCommand(cliOptions, devMode).recordDiscoveredServices(found);
     },
     recordDeployTargets: async (kinds, branch) => {
-      const { addMinimalTargets } = await import('../deploy/config');
-      const { originRemoteUrl } = await import('../deploy/git');
-      const { parseRemote } = await import('../deploy/githubApi');
-      const url = originRemoteUrl(process.cwd());
-      const remote = url === null ? null : parseRemote(url);
-      addMinimalTargets(process.cwd(), kinds, branch, remote === null ? undefined : `${remote.owner}/${remote.name}`);
+      const { recordMinimalTargets } = await import('../deploy/recordMinimalTargets');
+      recordMinimalTargets(process.cwd(), kinds, branch);
       const { CapyCommand } = await import('./capyCommand');
       return new CapyCommand(cliOptions, devMode).sendDeployConfig();
     },

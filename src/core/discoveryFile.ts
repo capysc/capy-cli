@@ -1,19 +1,42 @@
 /**
- * The agent's discovery (CAP-971), kept in `.capy/discovery.json` beside the full summary, so a later `capy summary`
+ * The agent's discovery (CAP-971), kept in `.capy/discovery.json` (validated JSON, never a display file), so a later `capy summary`
  * shows what the agent found until discovery runs again. Git-ignored by `/.capy/*`. Names and file paths only, never
  * a value, and nothing leaves the machine. Kept findings that exist but can't be read throw SCAN_INCOMPLETE (CAP-980).
  */
-import { readFileSync } from 'fs';
+import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { CapyError, ERROR_CODES } from '../types/index';
 import { STEP_FAILURE_COPY } from './stepFailure';
 import { join, resolve } from 'path';
 import { parseFindings, type Findings } from './discovery/findings';
-import { fsSummaryDeps, type SummaryFileDeps } from './summaryFile';
 
 export const DISCOVERY_FILE = 'discovery.json';
 const VERSION = 1;
 
-export function writeFindingsFile(root: string, findings: Findings, deps: SummaryFileDeps = fsSummaryDeps): string | null {
+export interface FindingsFileDeps {
+  readonly mkdir: (path: string) => void;
+  /** Replaces the file whole: written beside it, then renamed over it. A failed write leaves no temp file. */
+  readonly write: (path: string, content: string) => void;
+  /** Whether the path exists as a symbolic link (never followed: the file stays inside the folder). */
+  readonly isLink: (path: string) => boolean;
+  readonly now: () => Date;
+}
+export const fsFindingsDeps: FindingsFileDeps = {
+  mkdir: (path) => { mkdirSync(path, { recursive: true }); },
+  write: (path, content) => {
+    const temp = `${path}.${process.pid}.tmp`;
+    try {
+      writeFileSync(temp, content, 'utf-8');
+      renameSync(temp, path);
+    } catch (error) {
+      try { unlinkSync(temp); } catch { /* never written */ }
+      throw error;
+    }
+  },
+  isLink: (path) => { try { return lstatSync(path).isSymbolicLink(); } catch { return false; } },
+  now: () => new Date(),
+};
+
+export function writeFindingsFile(root: string, findings: Findings, deps: FindingsFileDeps = fsFindingsDeps): string | null {
   try {
     const dir = resolve(root, '.capy');
     const file = join(dir, DISCOVERY_FILE);
@@ -27,7 +50,7 @@ export function writeFindingsFile(root: string, findings: Findings, deps: Summar
 }
 
 /** The findings last kept, checked again against the project's current names; undefined when there are none. */
-export function readFindingsFile(root: string, projectNames: readonly string[], read: (path: string) => string = (path) => readFileSync(path, 'utf-8'), isLink: (path: string) => boolean = fsSummaryDeps.isLink): Findings | undefined {
+export function readFindingsFile(root: string, projectNames: readonly string[], read: (path: string) => string = (path) => readFileSync(path, 'utf-8'), isLink: (path: string) => boolean = fsFindingsDeps.isLink): Findings | undefined {
   try {
     const file = join(resolve(root, '.capy'), DISCOVERY_FILE);
     if (isLink(resolve(root, '.capy')) || isLink(file)) return undefined;
