@@ -11,6 +11,7 @@
  * runs the deploy itself.
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { scrubError } from '../utils/scrub';
 import { join, basename, dirname } from 'path';
 import inquirer from 'inquirer';
 import { formatKeyHelp } from '../deploy/keyHelp';
@@ -540,7 +541,7 @@ async function pushKeepTransform(
     }
     return { ok: true };
   } catch (err: any) {
-    console.error(`  ${YELLOW('!')} could not ${label} in keep.lock: ${codePrefix}${err?.message ?? err}`);
+    console.error(`  ${YELLOW('!')} could not ${label} in keep.lock: ${codePrefix}${scrubError(err)}`);
     return { ok: false };
   }
 }
@@ -620,7 +621,7 @@ async function resolveFreshSnapshot(
     }
     return { keep, latest, projectId: projectState.projectId, serviceClient };
   } catch (err: any) {
-    console.error(`  ${YELLOW('!')} could not ${label}: ${codePrefix}${err?.message ?? err}`);
+    console.error(`  ${YELLOW('!')} could not ${label}: ${codePrefix}${scrubError(err)}`);
     return null;
   }
 }
@@ -754,7 +755,7 @@ async function recordCiDeliveryOnServer(
     const recorded = await recordDeliveriesOnServer(serviceClient, projectState.projectId, branch, deliveries);
     return recorded.ok ? { ok: true } : { ok: false, detail: recorded.code };
   } catch (err: any) {
-    return { ok: false, detail: String(err?.message ?? err) };
+    return { ok: false, detail: scrubError(err) };
   }
 }
 
@@ -808,7 +809,7 @@ async function revokeSupersededDeployTokens(
       'clear superseded deploy tokens',
     );
   } catch (err: any) {
-    console.error(`  ${YELLOW('!')} could not revoke superseded deploy token(s) for "${target.name}": ${err?.message ?? err}`);
+    console.error(`  ${YELLOW('!')} could not revoke superseded deploy token(s) for "${target.name}": ${scrubError(err)}`);
   }
 }
 
@@ -1815,7 +1816,7 @@ export async function deployRemove(
                 console.log(`  ${GREEN('✓')} revoked ${deployIds.length} deploy token(s) for "${name}".`);
               }
             } catch (err: any) {
-              console.error(`  ${YELLOW('!')} could not revoke deploy token(s) for "${name}": ${err?.message ?? err}`);
+              console.error(`  ${YELLOW('!')} could not revoke deploy token(s) for "${name}": ${scrubError(err)}`);
             }
           }
         }
@@ -2741,7 +2742,7 @@ export async function deployCommand(
       }
       // A preview that could not compare says nothing; a real deploy that could not compare does not deliver.
       if (options.dryRun) return { ok: true, skipped: [] };
-      console.error(`${RED('✗')} could not compare with Capy: ${err?.message ?? err}`); // COPY-FLAG
+      console.error(`${RED('✗')} could not compare with Capy: ${scrubError(err)}`); // COPY-FLAG
       return { ok: false, code: 1 };
     }
   })();

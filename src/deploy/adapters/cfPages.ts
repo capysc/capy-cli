@@ -12,6 +12,7 @@
  * needs to ship the keep.lock pin via the PR.
  */
 import { existsSync, readFileSync } from 'fs';
+import { scrub } from '../../utils/scrub';
 import { join } from 'path';
 import { spawn, spawnSync } from 'child_process';
 import {
@@ -276,7 +277,7 @@ export const cfPagesAdapter: DeployAdapter = {
       steps.push({
         label: opts.buildCmd,
         status: 'fail',
-        detail: buildR.stderr.trim().split('\n').slice(-3).join(' | '),
+        detail: scrub(buildR.stderr.trim().split('\n').slice(-3).join(' | ')),
       });
       return { ok: false, steps };
     }
@@ -304,7 +305,7 @@ export const cfPagesAdapter: DeployAdapter = {
       ctx.cwd,
     );
     if (deployR.code !== 0) {
-      const tail = deployR.stderr.trim().split('\n').slice(-3).join(' | ');
+      const tail = scrub(deployR.stderr.trim().split('\n').slice(-3).join(' | '));
       const projectMissing =
         /Project not found|does not match any of your existing projects/i.test(deployR.stderr);
       steps.push({

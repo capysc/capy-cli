@@ -11,6 +11,7 @@
  *   - MUST 9: the deadlines (15 minutes to the hello, 1 hour in all, 15 minutes after a secret turn) are enforced here.
  *   - MUST 10: the recovery file, which holds the private key, is erased at the end.
  */
+import { scrub, scrubValue } from '../utils/scrub';
 import {
   acceptAck, acceptNumber, ackedHash, authKey, b64u, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
   sessionKeys, tagsEqual, unb64u, type ConversationContext, type ConversationKeyPair, type SessionKeys,
@@ -223,7 +224,7 @@ export class ConversationRun {
    * record can't be split by a crash), then posts it. A resend after a lost reply is harmless.
    */
   async send(kind: 'cli-hello' | 'turn' | 'end', body: unknown, change: (state: ConversationState) => ConversationState = (s) => s): Promise<number> {
-    const next = this.sealInto(change(this.current), kind, body);
+    const next = this.sealInto(change(this.current), kind, scrubbedForKeep(body));
     this.save(next);
     await this.flush();
     return next.sent;
@@ -370,4 +371,16 @@ export class ConversationRun {
     this.deps.store.erase(this.current.userId, this.current.id);
     throw new ConversationStop('CONVERSATION_REFUSED', true);
   }
+}
+
+/**
+ * CAP-980: what goes to Keep holds no plaintext. A note's text is scrubbed of values and secret shapes (it can carry a
+ * refusal's message); every other string only of known values, since questions and summaries are names Capy wrote.
+ */
+export function scrubbedForKeep(body: unknown): unknown {
+  const turn = (body as { turn?: { kind?: unknown; text?: unknown } } | null)?.turn;
+  const known = scrubValue(body, [], { shapes: false });
+  if (turn?.kind !== 'note' || typeof turn.text !== 'string') return known;
+  const b = known as { turn: Record<string, unknown> };
+  return { ...b, turn: { ...b.turn, text: scrub(turn.text) } };
 }

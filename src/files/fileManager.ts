@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, existsSync, appendFileSync, chmodSync, mkdirSync, unlinkSync } from 'fs';
+import { rememberSecrets } from '../utils/scrub';
 import { join, dirname } from 'path';
 import { EnvVariable, KeepFile, KeepService, SyncState, CapyError, ERROR_CODES } from '../types/index';
 import { parse as parseDotenv } from 'dotenv';
@@ -306,7 +307,10 @@ export class FileManager {
   }
 
   parseEnvContent(content: string): Record<string, string> {
-    return parseDotenv(content);
+    const parsed = parseDotenv(content);
+    // CAP-980: every value this process reads is scrubbed from its errors and Keep notes.
+    rememberSecrets(Object.values(parsed));
+    return parsed;
   }
 
   /**
@@ -712,6 +716,13 @@ export class FileManager {
    * Decrypts a single value. Handles capy:{id}:{payload}, snippet-wrapped, and plaintext.
    */
   decryptValue(value: string, decryptionKey: string): string {
+    const plain = this.decryptValueRaw(value, decryptionKey);
+    // CAP-980: every value and key this process decrypts with is scrubbed from its errors and Keep notes.
+    rememberSecrets([plain, decryptionKey]);
+    return plain;
+  }
+
+  private decryptValueRaw(value: string, decryptionKey: string): string {
     // Strip capy:{resource_id}: prefix if present
     let payload = value;
     if (value.startsWith('capy:')) {
