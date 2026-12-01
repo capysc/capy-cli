@@ -499,6 +499,16 @@ describe('pushSecrets base_keep_hash and SECRETS_STALE_BASE', () => {
     expect(sentBody()).toEqual({ keep_file: '{}', env_blob: 'blob', branch: 'main' });
   });
 
+  test('CAP-976: deploy_config rides verbatim when given (null included), and is absent otherwise', async () => {
+    mockFetch.mockResolvedValueOnce(mockFetchResponse({ keep_hash: 'h' }));
+    await client().pushSecrets('p1', '{}', 'blob', 'main', undefined, undefined, '{"version":"1","targets":{}}\n');
+    expect(sentBody()).toEqual({ keep_file: '{}', env_blob: 'blob', branch: 'main', deploy_config: '{"version":"1","targets":{}}\n' });
+    jest.clearAllMocks();
+    mockFetch.mockResolvedValueOnce(mockFetchResponse({ keep_hash: 'h' }));
+    await client().pushSecrets('p1', '{}', 'blob', 'main', undefined, undefined, null);
+    expect(sentBody()).toEqual({ keep_file: '{}', env_blob: 'blob', branch: 'main', deploy_config: null });
+  });
+
   test('a 409 with code SECRETS_STALE_BASE is thrown with that code, decided by the code and not the sentence', async () => {
     mockFetch.mockResolvedValueOnce(mockFetchResponse({ code: 'SECRETS_STALE_BASE', latest_keep_hash: 'b'.repeat(64), error: 'any wording at all' }, false, 409));
     const err = (await client().pushSecrets('p1', '{}', 'blob', 'main', undefined, 'a'.repeat(64)).catch((e: unknown) => e)) as CapyError;
