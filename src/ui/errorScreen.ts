@@ -1,4 +1,5 @@
 import { CapyError, ERROR_CODES } from '../types/index';
+import { scrub } from '../utils/scrub';
 import { isMembershipRevokedError } from '../errors/membershipRevoked';
 import { keepLockProject } from '../errors/projectDeleted';
 import { isDevBuild } from '../config/prodPins';
@@ -95,8 +96,9 @@ export async function displayErrorAndExit(
     process.exit(0);
   }
 
+  // CAP-980: no plaintext in an error. The message may be one Capy did not write (an API, a platform CLI, JSON.parse).
   const output = renderError(error, context);
-  if (output) console.log(output);
+  if (output) console.log(scrub(output));
 
   process.exit(1);
 }

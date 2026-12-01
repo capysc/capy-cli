@@ -3,6 +3,8 @@
  * both end through it, so an elicitation rides in the same `{ok:false, code, error, ...extra}` object everywhere.
  */
 
+import { scrub, scrubValue } from '../utils/scrub';
+
 export interface Refusal {
   readonly code: string;
   readonly message: string;
@@ -19,10 +21,12 @@ export function refuse(json: boolean, r: Refusal): never {
     // One line, no indentation (CAP-959): an agent's shell tool cuts the middle out of a long output (a common one at
     // about 10,000 characters), and a setup form printed with indentation passed that, so the agent ran setup again
     // just to read the part it lost.
-    console.log(JSON.stringify({ ok: false, code: r.code, error: r.message, ...(r.extra ?? {}) }));
+    // CAP-980: the message is scrubbed of values and secret shapes; the extra fields only of known values, because
+    // they carry long random-looking strings on purpose (a QR's data URI, a fingerprint).
+    console.log(JSON.stringify({ ok: false, code: r.code, error: scrub(r.message), ...scrubValue(r.extra ?? {}, [], { shapes: false }) }));
   } else {
-    console.error(r.message);
-    (r.lines ?? []).forEach((l) => console.error(l));
+    console.error(scrub(r.message));
+    (r.lines ?? []).forEach((l) => console.error(scrub(l)));
   }
   return process.exit(r.exitCode);
 }

@@ -7,6 +7,7 @@
  * as a defense-in-depth, but the picker is the primary boundary.
  */
 import { existsSync, readFileSync } from 'fs';
+import { scrub } from '../../utils/scrub';
 import { join } from 'path';
 import { spawn, spawnSync } from 'child_process';
 import {
@@ -239,7 +240,7 @@ export const cfWorkerAdapter: DeployAdapter = {
       steps.push({
         label: 'wrangler secret bulk',
         status: 'fail',
-        detail: bulkR.stderr.trim().split('\n').slice(-3).join(' | '),
+        detail: scrub(bulkR.stderr.trim().split('\n').slice(-3).join(' | ')),
       });
       return { ok: false, steps };
     }
@@ -269,7 +270,7 @@ export const cfWorkerAdapter: DeployAdapter = {
       steps.push({
         label: 'wrangler deploy',
         status: 'fail',
-        detail: deployR.stderr.trim().split('\n').slice(-3).join(' | '),
+        detail: scrub(deployR.stderr.trim().split('\n').slice(-3).join(' | ')),
       });
       return { ok: false, steps };
     }
