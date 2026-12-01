@@ -217,7 +217,7 @@ describe('setupOutcome', () => {
         agents_files: [{ path: 'AGENTS.md', action: 'created' }, { path: 'CLAUDE.md', action: 'unchanged' }],
         // CAP-971: discovery is the agent's: the scan is only its suggestions, and the summary comes from its findings.
         discover: {
-          instructions: DISCOVERY_COPY.instructions('capy'),
+          instructions: DISCOVERY_COPY.instructions('capy summary --findings - --json', { services: true, deployments: true }),
           command: 'capy summary --findings - --json',
           variables: [],
           suggestions: DISCOVERY,
@@ -549,5 +549,24 @@ describe('the Set up step in capy setup (CAP-936)', () => {
     if (outcome.kind !== 'refusal') throw new Error('expected a refusal');
     // The folder step's own rerun is rewritten to capy setup; the typed answers ride on intent-carrying reruns.
     expect(JSON.stringify(outcome.refusal)).toContain('capy setup');
+  });
+});
+
+describe('the discovery step (CAP-971)', () => {
+  test('its command runs in the folder the human chose, and a dry run hands back none', async () => {
+    const { made } = deps({});
+    const chosen = await setupOutcome({ ...OPTIONS, answers: { folder: 'apps/web' } }, made);
+    if (chosen.kind !== 'done') throw new Error('expected done');
+    expect((chosen.result.discover as { command: string }).command).toBe('capy summary --folder apps/web --findings - --json');
+    const dry = await setupOutcome({ ...OPTIONS, dryRun: true }, made);
+    if (dry.kind !== 'done') throw new Error('expected done');
+    expect(dry.result.discover).toBeUndefined();
+  });
+
+  test('with services off, the agent is asked for deployments only', async () => {
+    const { made } = deps({});
+    const outcome = await setupOutcome({ ...OPTIONS, answers: { discoverAnswer: 'no' } }, made);
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect((outcome.result.discover as { instructions: string }).instructions).toContain('Leave `services` empty');
   });
 });

@@ -89,7 +89,9 @@ describe('capy summary', () => {
     });
     expect(outcome.kind).toBe('done');
     if (outcome.kind === 'done') {
-      expect(outcome.summary.services.map((v) => v.id)).toEqual(['stripe']);
+      // CAP-971: with no agent findings kept, nothing is grouped by the fixed scan.
+      expect(outcome.summary.services).toEqual([]);
+      expect(outcome.summary.other).toEqual(['STRIPE_SECRET_KEY']);
       expect(outcome.summary.deployments).toEqual([]);
     }
   });
@@ -204,7 +206,7 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
     const refused = await summaryOutcome({ json: true }, { linked: async () => ({ activeBranch: null }), discovery: () => ({ infrastructure: [] }) as never, writeSummary });
     expect(refused.kind).toBe('refusal');
     expect(writes).toEqual([]);
-    const done = await summaryOutcome({ json: true }, { linked: async () => ({ projectId: 'p1', projectName: 'northwind', activeBranch: 'main' }), envNames: () => ['STRIPE_SECRET_KEY'], discovery: () => ({ infrastructure: [] }) as never, writeSummary });
+    const done = await summaryOutcome({ json: false }, { linked: async () => ({ projectId: 'p1', projectName: 'northwind', activeBranch: 'main' }), envNames: () => ['STRIPE_SECRET_KEY'], discovery: () => ({ infrastructure: [] }) as never, writeSummary });
     expect(done.kind === 'done' && done.path).toBe('/w/.capy/summary.md');
     expect(writes).toHaveLength(1);
   });
