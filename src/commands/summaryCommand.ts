@@ -5,7 +5,10 @@
  */
 import { ERROR_CODES } from '../types/index';
 import { setupSummary, summaryLines, summaryMarkdown, SUMMARY_COPY, type SetupSummary } from '../core/summary';
-import type { Discovery } from '../core/discovery/scan';
+import { readFileSync, statSync } from 'fs';
+import { targetFor, type Discovery, type DiscoveredTarget } from '../core/discovery/scan';
+import { DISCOVERY_COPY, discoverStep, foundInfrastructure, parseFindings, type DeploymentTarget, type Findings, type FindingsIgnored } from '../core/discovery/findings';
+import { readFindingsFile, writeFindingsFile } from '../core/discoveryFile';
 import { realDeps, recordServicesOrNone, summaryFileOrNone, type LinkedFolder, type SetupDeps } from './setupCommand';
 import { binName } from './binName';
 
@@ -13,44 +16,177 @@ export interface SummaryOptions {
   readonly json: boolean;
   readonly envPath?: string;
   readonly devMode?: boolean;
+  /**
+   * CAP-971: the agent's discovery, as a file path, `-` for stdin, or the JSON itself. Kept in `.capy/discovery.json`;
+   * without it, the findings kept last are used.
+   */
+  readonly findings?: string;
 }
 
-export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'writeSummary' | 'recordServices'>;
+export interface FindingsDeps {
+  /** The text `--findings` names: the file, stdin for `-`, or the value itself when it is JSON. */
+  readonly readFindingsInput: (source: string) => string;
+  readonly readFindings: (names: readonly string[]) => Findings | undefined;
+  readonly writeFindings: (findings: Findings) => string | null;
+  /** A deployment target the agent found that the scan didn't. */
+  readonly target: (target: DeploymentTarget) => DiscoveredTarget;
+}
+
+export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'writeSummary' | 'recordServices'> & Partial<FindingsDeps>;
 
 export type SummaryOutcome =
-  | { readonly kind: 'done'; readonly summary: SetupSummary; readonly path: string | null }
+  | {
+    readonly kind: 'done';
+    readonly summary: SetupSummary;
+    readonly path: string | null;
+    /** CAP-971: no findings are kept yet, so the summary has every name under Other and the agent gets `discover`. */
+    readonly discover?: Readonly<Record<string, unknown>>;
+    /** False when no findings are kept yet: the summary is every name under Other. */
+    readonly kept?: boolean;
+    /** After `--findings`: what was left out, and where the findings were kept (null when they couldn't be). */
+    readonly ignored?: FindingsIgnored;
+    readonly findingsPath?: string | null;
+  }
   | { readonly kind: 'refusal'; readonly code: string; readonly message: string; readonly next_command: string };
 
+type SummaryRefusal = Extract<SummaryOutcome, { kind: 'refusal' }>;
+
+/** The findings this run uses: the `--findings` given (refused when unusable), else the ones kept last. */
+type FindingsRead =
+  | { readonly ok: true; readonly findings: Findings | undefined; readonly ignored?: FindingsIgnored; readonly findingsPath?: string | null }
+  | { readonly ok: false; readonly refusal: SummaryRefusal };
+
 export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps): Promise<SummaryOutcome> {
-  let folder: LinkedFolder;
-  try {
-    folder = await deps.linked();
-  } catch {
-    folder = { activeBranch: null };
-  }
+  const folder = await linkedOrNone(deps);
   if (folder.projectId === undefined) {
     const next = `${binName(options.devMode === true)} setup --json`;
     return { kind: 'refusal', code: ERROR_CODES.NO_KEEP_FILE, message: `This folder is not set up with Capy yet. Run \`${next}\` to set it up.`, next_command: next }; // COPY-FLAG
   }
-  let names: readonly string[] = [];
-  try {
-    names = deps.envNames?.() ?? [];
-  } catch {
-    names = [];
-  }
-  let infrastructure: Discovery['infrastructure'] = [];
-  try {
-    infrastructure = deps.discovery().infrastructure;
-  } catch {
-    infrastructure = [];
-  }
-  const summary = setupSummary({ project: folder.projectName ?? null, org: null, branch: folder.activeBranch, names, discovery: { infrastructure } });
+  const names = envNamesOrNone(deps);
+  const bin = binName(options.devMode === true);
+  const again = DISCOVERY_COPY.command(bin);
+  const read = options.findings !== undefined ? givenFindings(options.findings, names, again, deps) : keptFindings(names, deps);
+  if (read.ok === false) return read.refusal;
+  const { findings, ignored, findingsPath } = read;
+  const scan = scanOrNone(deps);
+  // CAP-971: the summary is the agent's findings, never the fixed scan. With none kept yet, every name is under Other
+  // and no deployment is shown, and the agent is handed the discovery step with the scan as its suggestions.
+  const infrastructure = findings !== undefined && deps.target !== undefined ? foundInfrastructure(findings, scan?.infrastructure ?? [], deps.target) : [];
+  const summary = setupSummary({ project: folder.projectName ?? null, org: null, branch: folder.activeBranch, names, discovery: { infrastructure }, ...(findings !== undefined ? { findings } : { groupServices: false }) });
+  // Without `--findings`, the discovery step is handed back so the agent can run discovery (again). With no findings
+  // kept yet, an agent gets only that step: a summary of every name under Other is no answer.
+  const discover = options.findings === undefined && scan !== undefined ? discoverStep(scan, names, again) : undefined;
+  if (findings === undefined && discover !== undefined && options.json) return { kind: 'done', summary, path: null, discover, kept: false };
   const path = summaryFileOrNone(deps, summary);
-  await recordServicesOrNone(deps, summary);
-  return { kind: 'done', summary, path };
+  // CAP-976: only a summary built from findings records keep.lock's services. Without findings every name is under
+  // Other, and recording that empty list would replace the services the agent's findings recorded.
+  if (findings !== undefined) await recordServicesOrNone(deps, summary);
+  return { kind: 'done', summary, path, kept: findings !== undefined, ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
 }
 
-export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps = realDeps({ answers: {}, envPath: options.envPath, devMode: options.devMode })): Promise<void> {
+async function linkedOrNone(deps: Pick<SummaryDeps, 'linked'>): Promise<LinkedFolder> {
+  try {
+    return await deps.linked();
+  } catch {
+    return { activeBranch: null };
+  }
+}
+
+function envNamesOrNone(deps: Pick<SummaryDeps, 'envNames'>): readonly string[] {
+  try {
+    return deps.envNames?.() ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function scanOrNone(deps: Pick<SummaryDeps, 'discovery'>): Discovery | undefined {
+  try {
+    return deps.discovery();
+  } catch {
+    return undefined;
+  }
+}
+
+function findingsRefusal(message: string, again: string): FindingsRead {
+  return { ok: false, refusal: { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message, next_command: again } };
+}
+
+/** The `--findings` text, or the message that says why it can't be read. */
+function findingsText(source: string, deps: Pick<SummaryDeps, 'readFindingsInput'>): { readonly ok: true; readonly text: string } | { readonly ok: false; readonly message: string } {
+  try {
+    return { ok: true, text: deps.readFindingsInput?.(source) ?? '' };
+  } catch (error) {
+    return { ok: false, message: error instanceof FindingsInputError ? error.message : DISCOVERY_COPY.unreadable };
+  }
+}
+
+function parsedJson(text: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function keptFindingsPath(findings: Findings, deps: Pick<SummaryDeps, 'writeFindings'>): string | null {
+  try {
+    return deps.writeFindings?.(findings) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function givenFindings(source: string, names: readonly string[], again: string, deps: SummaryDeps): FindingsRead {
+  const input = findingsText(source, deps);
+  if (input.ok === false) return findingsRefusal(input.message, again);
+  const raw = parsedJson(input.text);
+  if (raw.ok === false) return findingsRefusal(DISCOVERY_COPY.unreadable, again);
+  const parsed = parseFindings(raw.value, names);
+  if (!parsed.ok) return findingsRefusal(parsed.message, again);
+  return { ok: true, findings: parsed.findings, ignored: parsed.ignored, findingsPath: keptFindingsPath(parsed.findings, deps) };
+}
+
+function keptFindings(names: readonly string[], deps: Pick<SummaryDeps, 'readFindings'>): FindingsRead {
+  try {
+    return { ok: true, findings: deps.readFindings?.(names) };
+  } catch {
+    return { ok: true, findings: undefined };
+  }
+}
+
+/** A `--findings` source that can't be read, with what to do instead. */
+export class FindingsInputError extends Error {}
+
+/** The most `--findings` reads. */
+const MAX_FINDINGS_BYTES = 1024 * 1024;
+
+/** Reads `--findings`: stdin for `-`, the value itself when it starts with `{`, else the regular file it names. */
+export function readFindingsInput(source: string): string {
+  if (source === '-') {
+    if (process.stdin.isTTY === true) throw new FindingsInputError(DISCOVERY_COPY.noStdin);
+    const text = readFileSync(0, 'utf-8');
+    if (Buffer.byteLength(text, 'utf8') > MAX_FINDINGS_BYTES) throw new FindingsInputError(DISCOVERY_COPY.tooBig);
+    return text;
+  }
+  if (source.trimStart().startsWith('{')) return source;
+  const stat = statSync(source);
+  if (!stat.isFile() || stat.size > MAX_FINDINGS_BYTES) throw new FindingsInputError(DISCOVERY_COPY.tooBig);
+  return readFileSync(source, 'utf-8');
+}
+
+function realSummaryDeps(options: SummaryOptions): SummaryDeps {
+  const bin = binName(options.devMode === true);
+  return {
+    ...realDeps({ answers: {}, envPath: options.envPath, devMode: options.devMode }),
+    readFindingsInput,
+    readFindings: (names) => readFindingsFile(process.cwd(), names),
+    writeFindings: (findings) => writeFindingsFile(process.cwd(), findings),
+    target: (target) => targetFor(target, { envIsSet: (name) => (process.env[name] ?? '') !== '', bin }),
+  };
+}
+
+export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps = realSummaryDeps(options)): Promise<void> {
   const outcome = await summaryOutcome(options, deps);
   if (outcome.kind === 'refusal') {
     if (options.json) console.log(JSON.stringify({ ok: false, code: outcome.code, message: outcome.message, next_command: outcome.next_command }, null, 2));
@@ -59,9 +195,18 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
     return;
   }
   if (options.json) {
-    console.log(JSON.stringify({ ok: true, summary: outcome.summary, summary_path: outcome.path, summary_display: summaryMarkdown(outcome.summary, outcome.path) }, null, 2));
+    const body = outcome.kept === false
+      ? { ok: true, discover: outcome.discover }
+      : {
+        ok: true, summary: outcome.summary, summary_path: outcome.path, summary_display: summaryMarkdown(outcome.summary, outcome.path),
+        ...(outcome.ignored !== undefined ? { ignored: outcome.ignored, findings_path: outcome.findingsPath ?? null, ...(outcome.findingsPath === null ? { warning: DISCOVERY_COPY.notKept } : {}) } : {}),
+        ...(outcome.discover !== undefined ? { discover: outcome.discover } : {}),
+      };
+    console.log(JSON.stringify(body, null, 2));
     return;
   }
   console.log(summaryLines(outcome.summary).join('\n'));
   if (outcome.path !== null) console.log(`\n${SUMMARY_COPY.fullSummaryAt(outcome.path)}`);
+  if (outcome.kept === false) console.log(`\n${DISCOVERY_COPY.none}\n\n${SUMMARY_COPY.rediscoverPrompt(binName(options.devMode === true))}`);
+  if (outcome.findingsPath === null) console.log(`\n${DISCOVERY_COPY.notKept}`);
 }

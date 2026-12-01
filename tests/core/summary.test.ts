@@ -91,7 +91,9 @@ describe('capy summary', () => {
     });
     expect(outcome.kind).toBe('done');
     if (outcome.kind === 'done') {
-      expect(outcome.summary.services.map((v) => v.id)).toEqual(['stripe']);
+      // CAP-971: with no agent findings kept, nothing is grouped by the fixed scan.
+      expect(outcome.summary.services).toEqual([]);
+      expect(outcome.summary.other).toEqual(['STRIPE_SECRET_KEY']);
       expect(outcome.summary.deployments).toEqual([]);
     }
   });
@@ -112,7 +114,7 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
   });
 
   test('it ends with a prompt to copy to an agent to run discovery again, naming this build\'s command', () => {
-    expect(summaryDocument(summary, SERVICE_MARKS).endsWith('```text\nRun `capy summary --json` in this folder to scan it again and refresh .capy/summary.md. Then write its summary_display in your reply as given. If you can see a service or deployment it missed, tell me the file and the variable name.\n```\n')).toBe(true);
+    expect(summaryDocument(summary, SERVICE_MARKS).endsWith('```text\nRun `capy summary --json` in this folder and follow its `discover.instructions`: read the codebase to work out which services it really uses, which of its variables belong to each, and where it deploys, then submit that so .capy/summary.md shows it.\n```\n')).toBe(true);
     expect(summaryDocument(summary, SERVICE_MARKS, undefined, 'capy-staging')).toContain('Run `capy-staging summary --json`');
   });
 
@@ -206,7 +208,7 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
     const refused = await summaryOutcome({ json: true }, { linked: async () => ({ activeBranch: null }), discovery: () => ({ infrastructure: [] }) as never, writeSummary });
     expect(refused.kind).toBe('refusal');
     expect(writes).toEqual([]);
-    const done = await summaryOutcome({ json: true }, { linked: async () => ({ projectId: 'p1', projectName: 'northwind', activeBranch: 'main' }), envNames: () => ['STRIPE_SECRET_KEY'], discovery: () => ({ infrastructure: [] }) as never, writeSummary });
+    const done = await summaryOutcome({ json: false }, { linked: async () => ({ projectId: 'p1', projectName: 'northwind', activeBranch: 'main' }), envNames: () => ['STRIPE_SECRET_KEY'], discovery: () => ({ infrastructure: [] }) as never, writeSummary });
     expect(done.kind === 'done' && done.path).toBe('/w/.capy/summary.md');
     expect(writes).toHaveLength(1);
   });
