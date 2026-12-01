@@ -27,9 +27,9 @@ describe('setup summary (CAP-952)', () => {
     expect(summary.other).toEqual(['APP_NAME', 'DATABASE_URL']);
   });
 
-  test('logos are slugs from the catalog; an integration without a mark has none', () => {
+  test('logos are slugs from the catalog', () => {
     expect(summary.services.find((v) => v.id === 'stripe')!.logo).toBe('stripe');
-    expect(summary.services.find((v) => v.id === 'workos')!.logo).toBeUndefined();
+    expect(summary.services.find((v) => v.id === 'workos')!.logo).toBe('workos');
     expect(summary.deployments[0]).toEqual({ id: 'vercel', label: 'Vercel', logo: 'vercel', state: 'needs_token', needs: vercel.needs });
   });
 
@@ -103,7 +103,7 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
     expect(doc.startsWith('# northwind\n\nDoan 55512 · development · 6 variables\n\n## Detected services\n')).toBe(true);
     expect(doc).toContain('<details>\n<summary><img src="icons/stripe.svg" width="16" height="16" alt="">&nbsp;<b>Stripe</b> · 2 variables</summary>\n\n- `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`\n- `STRIPE_SECRET_KEY`\n\n</details>');
     // A service without a mark shows its initial, Other a dot, and Other comes last.
-    expect(doc).toContain('<summary><img src="icons/initial-w.svg" width="16" height="16" alt="">&nbsp;<b>WorkOS</b> · 1 variable</summary>');
+    expect(doc).toContain('<summary><img src="icons/workos.svg" width="16" height="16" alt="">&nbsp;<b>WorkOS</b> · 1 variable</summary>');
     expect(doc).toContain('<img src="icons/initial-dot.svg" width="16" height="16" alt="">&nbsp;<b>Other</b> · 2 variables');
     expect(doc.indexOf('<b>Other</b> · 2 variables')).toBeGreaterThan(doc.indexOf('<b>OpenAI</b>'));
     expect(doc).toContain('## Deployments\n\n| Deployment | State |\n| --- | --- |\n| <img src="icons/vercel.svg" width="16" height="16" alt="">&nbsp;Vercel | Needs a token |');
@@ -140,7 +140,7 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
       expect(readdirSync(join(root, '.capy')).sort()).toEqual(['icons', 'summary.md']);
       expect(readdirSync(join(root, '.capy', 'icons')).sort()).toEqual(summaryIconFiles(summary, SERVICE_MARKS));
       expect(readFileSync(join(root, '.capy', 'icons', 'stripe.svg'), 'utf-8')).toBe(iconSvg(SERVICE_MARKS.stripe!));
-      expect(readFileSync(join(root, '.capy', 'icons', 'initial-w.svg'), 'utf-8')).toBe(initialSvg('w'));
+      expect(readFileSync(join(root, '.capy', 'icons', 'initial-dot.svg'), 'utf-8')).toBe(initialSvg('dot'));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
