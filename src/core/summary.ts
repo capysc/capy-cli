@@ -9,9 +9,9 @@
  * Names only, never a value. Logos are simple-icons slugs from the catalog: Keep vendors the marks, and a row without
  * a slug shows its initial. Pure: no I/O.
  */
-import type { KeepService } from '../types/index';
 import { CATALOG, serviceFor, type Catalog, type CatalogService, type Discovery, type DiscoveredTarget } from './discovery/scan';
 import type { Findings } from './discovery/findings';
+import { foundServicesByVariable } from './discovery/foundServices';
 
 export interface SummaryIntegration {
   readonly id: string;
@@ -77,14 +77,6 @@ export const SUMMARY_COPY = {
   variablesColumn: 'Variables', // COPY-FLAG
 } as const;
 
-/**
- * CAP-976: what keep.lock's `services` holds: the Detected services rows (not Other), with no variable names. The
- * service indexes it for Keep's home card.
- */
-export function keepServices(summary: SetupSummary): KeepService[] {
-  return summary.services.map(({ id, label, logo }) => (logo === undefined ? { id, label } : { id, label, logo }));
-}
-
 export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): SetupSummary {
   const names = [...new Set(input.names)].sort();
   if (input.findings !== undefined && input.groupServices !== false) return { ...foundSummary(input, input.findings, names, catalog), deployments: deploymentsOf(input, catalog) };
@@ -113,25 +105,16 @@ function catalogOrder(catalog: Catalog): CatalogService[] {
  * agent's order. A service with none of the project's names has no row. Names no service claims are Other.
  */
 function foundSummary(input: SummaryInput, findings: Pick<Findings, 'services'>, names: readonly string[], catalog: Catalog): Omit<SetupSummary, 'deployments'> {
-  const have = new Set(names);
-  const claimed = new Set<string>();
-  const known = new Map<string, SummaryIntegration>();
-  const unknown: SummaryIntegration[] = [];
-  for (const found of findings.services) {
-    const own = found.variables.filter((name) => have.has(name) && !claimed.has(name));
-    own.forEach((name) => claimed.add(name));
-    const key = found.name.toLowerCase();
-    const service = catalog.services.find((s) => s.id === key || s.label.toLowerCase() === key);
-    if (service !== undefined) {
-      const row = known.get(service.id);
-      known.set(service.id, { id: service.id, label: service.label, ...(service.logo !== undefined ? { logo: service.logo } : {}), names: [...(row?.names ?? []), ...own].sort() });
-    } else {
-      // CAP-976: an id is lowercase words joined by dashes (keep.lock's `services`, Keep's home card), e.g. "Azure OpenAI" -> azure-openai.
-      unknown.push({ id: key.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'service', label: found.name, names: [...own].sort() });
-    }
+  // CAP-981: the same variable-to-service mapping discovery records through connect's writer.
+  const byVariable = foundServicesByVariable(findings, names, catalog);
+  const rows = new Map<string, SummaryIntegration>();
+  for (const [name, service] of byVariable) {
+    const row = rows.get(service.id);
+    rows.set(service.id, { id: service.id, label: service.label, ...(service.logo !== undefined ? { logo: service.logo } : {}), names: [...(row?.names ?? []), name].sort() });
   }
-  const services = [...catalogOrder(catalog).flatMap((s) => known.get(s.id) ?? []), ...unknown].filter((row) => row.names.length > 0);
-  return { project: input.project, org: input.org, branch: input.branch, variable_count: names.length, services, other: names.filter((name) => !claimed.has(name)) };
+  const known = new Set([...byVariable.values()].filter((s) => s.known).map((s) => s.id));
+  const services = [...catalogOrder(catalog).flatMap((s) => (known.has(s.id) ? [rows.get(s.id)!] : [])), ...[...rows.values()].filter((row) => !known.has(row.id))];
+  return { project: input.project, org: input.org, branch: input.branch, variable_count: names.length, services, other: names.filter((name) => !byVariable.has(name)) };
 }
 
 function deploymentsOf(input: SummaryInput, catalog: Catalog): SummaryDeployment[] {

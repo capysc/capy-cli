@@ -18,10 +18,12 @@ import { readPendingPairGrant } from '../auth/pairing/pendingGrant';
 import { isLocalOnly } from '../config/profileConfig';
 import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
-import { DISCOVERY_COPY, discoverStep } from '../core/discovery/findings';
-import { keepServices, setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
+import { DISCOVERY_COPY, discoverStep, type Findings } from '../core/discovery/findings';
+import { foundServicesByVariable } from '../core/discovery/foundServices';
+import type { DiscoveredService } from './connectors/shared';
+import { setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
 import { FileManager } from '../files/fileManager';
-import { CapyError, ERROR_CODES, type CliOptions, type KeepService, type SetupOptions } from '../types/index';
+import { CapyError, ERROR_CODES, type CliOptions, type SetupOptions } from '../types/index';
 import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
 import { binName } from './binName';
@@ -160,9 +162,11 @@ export interface SetupDeps {
   readonly discovery: () => Discovery;
   /** The folder's variable names for the summary (CAP-952); never a value. Missing or failing means none. */
   readonly envNames?: () => readonly string[];
-  /** CAP-976: puts the summary's Detected services into keep.lock (service, then folder). Never throws. */
-  /** CAP-976: a code when the services could not be recorded; undefined when recorded or nothing to record. */
-  readonly recordServices?: (services: readonly KeepService[]) => Promise<string | undefined>;
+  /**
+   * CAP-981: records each variable's found service in keep.lock through connect's writer (`source: "discovery"`).
+   * The input is the validated findings, never the summary. A code when it could not be recorded; undefined otherwise.
+   */
+  readonly recordServices?: (found: ReadonlyMap<string, DiscoveredService>) => Promise<string | undefined>;
 }
 
 export type SetupOutcome =
@@ -277,10 +281,13 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   return { kind: 'done', result: { ...head, summary, summary_display: summaryMarkdown(summary) } };
 }
 
-/** CAP-976: keep.lock's `services` for Keep's home card. Never fails setup: a failure comes back as its code. */
-export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, summary: SetupSummary): Promise<string | undefined> {
+/**
+ * CAP-981: the found services recorded on their variables through connect's writer. From the validated findings and
+ * the project's names, never from the summary. Never fails setup: a failure comes back as its code.
+ */
+export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, findings: Pick<Findings, 'services'>, names: readonly string[]): Promise<string | undefined> {
   try {
-    return await deps.recordServices?.(keepServices(summary));
+    return await deps.recordServices?.(foundServicesByVariable(findings, names));
   } catch (err) {
     return err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR;
   }
@@ -413,9 +420,9 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     },
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
     envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
-    recordServices: async (services) => {
+    recordServices: async (found) => {
       const { CapyCommand } = await import('./capyCommand');
-      return new CapyCommand(cliOptions, devMode).recordKeepServices(services);
+      return new CapyCommand(cliOptions, devMode).recordDiscoveredServices(found);
     },
     discovery: () => {
       // CAP-980: an unreadable .env is reported by `finish` (through `envNames`), and the folder is still scanned. An

@@ -391,13 +391,9 @@ describe('keep.lock merge: top-level fields', () => {
   /** The same file as JSON text without going through the CLI's writer (which would drop fields it does not know). */
   const rawWithTop = (top: Record<string, unknown>): string => JSON.stringify(withTop(top));
 
-  test('CAP-976: services changed on one side is that side\'s; changed on both is their union by id, never a conflict', () => {
+  test('CAP-981: the retired top-level services list is dropped by the merge, never merged', () => {
     const stripe = { id: 'stripe', label: 'Stripe', logo: 'stripe' };
-    const sentry = { id: 'sentry', label: 'Sentry', logo: 'sentry' };
-    const workos = { id: 'workos', label: 'WorkOS' };
-    expect(mergedText(merge(base, withTop({ services: [stripe] }), base))).toBe(text(withTop({ services: [stripe] })));
-    expect(mergedText(merge(withTop({ services: [stripe] }), withTop({ services: [stripe, sentry] }), withTop({ services: [workos] }))))
-      .toBe(text(withTop({ services: [stripe, sentry, workos] })));
+    expect(mergedText(merge(base, withTop({ services: [stripe] }), base))).toBe(text(withTop({})));
   });
 
   test('deploy_revision is a count of forced redeploys: both sides redeployed, so both increases count', () => {

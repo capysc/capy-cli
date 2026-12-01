@@ -89,9 +89,9 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   // kept yet, an agent gets only that step: a summary of every name under Other is no answer.
   const discover = options.findings === undefined && scan !== undefined ? discoverStep(scan, names, again) : undefined;
   if (findings === undefined && discover !== undefined && options.json) return { kind: 'done', summary, discover, kept: false };
-  // CAP-976: only a summary built from findings records keep.lock's services. Without findings every name is under
-  // Other, and recording that empty list would replace the services the agent's findings recorded.
-  const notRecorded = findings !== undefined ? await recordServicesOrNone(deps, summary) : undefined;
+  // CAP-981: only findings record services (through connect's writer), never the summary. Without findings nothing is
+  // recorded, so the services the agent's findings recorded stay.
+  const notRecorded = findings !== undefined ? await recordServicesOrNone(deps, findings, names) : undefined;
   let conversation: string | null = null;
   let conversationFailure: StepFailure | undefined;
   if (options.findings !== undefined && deps.endConversation !== undefined) {
