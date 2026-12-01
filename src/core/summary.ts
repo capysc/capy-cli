@@ -50,8 +50,10 @@ export interface SummaryInput {
 }
 
 export const SUMMARY_COPY = {
+  /** The title on top of every copy of the summary (Vincent, 2026-12-01). */
+  title: 'Project Summary', // COPY-FLAG
   services: 'Detected services', // COPY-FLAG
-  deployments: 'Deployments', // COPY-FLAG
+  deployments: 'Detected Deployment Targets', // COPY-FLAG
   other: 'Other', // COPY-FLAG
   noServices: 'No variables yet.', // COPY-FLAG
   noDeployments: 'No deployment found.', // COPY-FLAG
@@ -61,8 +63,6 @@ export const SUMMARY_COPY = {
   fullSummary: 'See full summary', // COPY-FLAG
   /** The terminal's last line after `capy summary`'s table. */
   fullSummaryAt: (path: string): string => `See full summary: ${path}`, // COPY-FLAG
-  /** The full summary file's heading when the folder has no project name. */
-  documentTitle: 'Setup summary', // COPY-FLAG
   /** The full summary file's dated line, so a stale copy is plain. `when` is an ISO time. */
   generated: (when: string): string => `Generated ${when}`, // COPY-FLAG
   /** The full summary file's last section: a prompt the person copies to an agent to run discovery again. */
@@ -125,7 +125,7 @@ export function summaryLines(summary: SetupSummary): string[] {
   const left = Math.max(0, ...all.map(([label]) => label.length));
   const right = Math.max(0, ...all.map(([, value]) => value.length));
   const line = ([label, value]: readonly [string, string]): string => `  ${label.padEnd(left)}  ${value.padStart(right)}`;
-  const out: string[] = [[title, detail].filter((part) => part !== '').join('  '), '', SUMMARY_COPY.services];
+  const out: string[] = [SUMMARY_COPY.title, '', [title, detail].filter((part) => part !== '').join('  '), '', SUMMARY_COPY.services];
   out.push(...(rows.length === 0 ? [`  ${SUMMARY_COPY.noServices}`] : rows.map(line)));
   out.push('', SUMMARY_COPY.deployments);
   out.push(...(deployments.length === 0 ? [`  ${SUMMARY_COPY.noDeployments}`] : deployments.map(line)));
@@ -161,7 +161,7 @@ export function summaryMarkdown(summary: SetupSummary, fullPath: string | null =
     ? SUMMARY_COPY.noDeployments
     : [`| ${SUMMARY_COPY.deploymentColumn} | ${SUMMARY_COPY.stateColumn} |`, '| --- | --- |', ...summary.deployments.map((d) => `| ${cell(d.label)} | ${SUMMARY_COPY.state[d.state]} |`)].join('\n');
   const link = fullPath === null ? [] : [`[${SUMMARY_COPY.fullSummary}](${target(fullPath)})`];
-  return [head, `**${SUMMARY_COPY.services}**`, services, `**${SUMMARY_COPY.deployments}**`, deployments, ...link].join('\n\n');
+  return [`### ${SUMMARY_COPY.title}`, head, `**${SUMMARY_COPY.services}**`, services, `**${SUMMARY_COPY.deployments}**`, deployments, ...link].join('\n\n');
 }
 
 /** Icons sit next to the file, so the links are relative and work wherever the folder is. */
@@ -187,8 +187,9 @@ const icon = (slug: string | undefined, label: string, marks: Readonly<Record<st
  */
 export function summaryDocument(summary: SetupSummary, marks: Readonly<Record<string, string>>, generatedAt?: string, bin = 'capy'): string {
   const { title, detail } = summaryHeader(summary);
-  const out: string[] = [`# ${title !== '' ? inline(title) : SUMMARY_COPY.documentTitle}`, ''];
-  if (detail !== '') out.push(inline(detail), '');
+  const out: string[] = [`# ${SUMMARY_COPY.title}`, ''];
+  const head = [title !== '' ? `**${inline(title)}**` : '', inline(detail)].filter((part) => part !== '').join(' · ');
+  if (head !== '') out.push(head, '');
   if (generatedAt !== undefined) out.push(`<sub>${html(SUMMARY_COPY.generated(generatedAt))}</sub>`, '');
   out.push(`## ${SUMMARY_COPY.services}`, '');
   const rows: { label: string; logo?: string; names: readonly string[] }[] = [...summary.services.map((row) => ({ label: row.label, logo: row.logo, names: row.names })),
