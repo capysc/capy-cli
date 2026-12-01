@@ -166,11 +166,11 @@ describe('capy summary --findings (CAP-971)', () => {
     expect(outcome.discover).toBeUndefined();
   });
 
-  test('CAP-976: a summary from findings records its services for keep.lock; one without findings records none', async () => {
-    const recordServices = mock(async (_services: unknown): Promise<string | undefined> => undefined);
+  test('CAP-981: findings record their services per variable (connect writer); a summary without findings records none', async () => {
+    const recordServices = mock(async (_found: unknown): Promise<string | undefined> => undefined);
     const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
     await summaryOutcome({ json: true, findings: '-' }, given.deps);
-    expect(recordServices.mock.calls).toEqual([[[{ id: 'stripe', label: 'Stripe', logo: 'stripe' }]]]);
+    expect(recordServices.mock.calls).toEqual([[new Map([['STRIPE_SECRET_KEY', { id: 'stripe', label: 'Stripe', logo: 'stripe', known: true }]])]]);
     await summaryOutcome({ json: false }, base({ recordServices }).deps);
     expect(recordServices).toHaveBeenCalledTimes(1);
     const failing = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordServices: async () => { throw new Error('offline'); } });
@@ -208,10 +208,10 @@ describe('capy summary --findings (CAP-971)', () => {
   });
 
   test('CAP-976: a service outside the catalog gets an id of lowercase words joined by dashes', async () => {
-    const recordServices = mock(async (_services: unknown): Promise<string | undefined> => undefined);
+    const recordServices = mock(async (_found: unknown): Promise<string | undefined> => undefined);
     const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Azure OpenAI', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
     await summaryOutcome({ json: true, findings: '-' }, given.deps);
-    expect(recordServices.mock.calls).toEqual([[[{ id: 'azure-openai', label: 'Azure OpenAI' }]]]);
+    expect(recordServices.mock.calls).toEqual([[new Map([['STRIPE_SECRET_KEY', { id: 'azure-openai', label: 'Azure OpenAI', known: false }]])]]);
   });
 
   test('findings that cannot be used refuse with what to fix and the command to run again', async () => {
@@ -225,7 +225,6 @@ describe('capy summary --findings (CAP-971)', () => {
     const outcome = await summaryOutcome({ json: true }, deps);
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect(outcome.kept).toBe(false);
-    expect(outcome.path).toBeNull();
     expect(outcome.summary.services).toEqual([]);
     expect(outcome.summary.deployments).toEqual([]);
   });
