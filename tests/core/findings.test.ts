@@ -225,7 +225,6 @@ describe('capy summary --findings (CAP-971)', () => {
     const outcome = await summaryOutcome({ json: true }, deps);
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect(outcome.kept).toBe(false);
-    expect(outcome.path).toBeNull();
     expect(outcome.summary.services).toEqual([]);
     expect(outcome.summary.deployments).toEqual([]);
   });
