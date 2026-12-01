@@ -11,15 +11,18 @@ export interface StepFailure {
   readonly ok: false;
   readonly code: string;
   readonly message: string;
-  /** What to run to recover. A fresh agent with no memory of this run can follow it from the output alone. */
-  readonly next_command: string;
+  /**
+   * What to run to recover. A fresh agent with no memory of this run can follow it from the output alone. Null only
+   * when nothing can or needs to be run, and the message says so.
+   */
+  readonly next_command: string | null;
 }
 
 /** The steps that can fail without failing their command, and what each one's failure means. */
 export const STEP_FAILURE_COPY = {
   servicesNotRecorded: 'The detected services were not recorded in Capy, so Keep does not show them yet.', // COPY-FLAG
   deployConfigNotSent: 'The deploy targets in .capy/deploy.json were not sent to Capy, so Keep does not show them yet.', // COPY-FLAG
-  conversationNotEnded: 'Keep was not told that setup finished, so its page may still say it is working.', // COPY-FLAG
+  conversationNotEnded: 'Setup is complete in this folder, but Keep was not told, so its page may still say it is working until the conversation expires. Nothing needs to be run.', // COPY-FLAG
   scanIncomplete: 'Part of this folder could not be read, so some services may be missing from the summary.', // COPY-FLAG
   scriptsNotWired: 'package.json could not be changed, so its scripts do not run with Capy yet.', // COPY-FLAG
   tokensNotRevoked: (n: number): string => `${n} replaced deploy ${n === 1 ? 'token was' : 'tokens were'} not revoked and still work.`, // COPY-FLAG
@@ -50,8 +53,9 @@ export function stepCode(code: string): string {
 const SIGNED_OUT: ReadonlySet<string> = new Set([ERROR_CODES.AUTH_FAILED, ERROR_CODES.MEMBERSHIP_REVOKED]);
 
 /** The failure of one step, with its recovery: sign in first when the code says signed out, else run `retry` again. */
-export function stepFailure(rawCode: string, message: string, bin: string, retry: string): StepFailure {
+export function stepFailure(rawCode: string, message: string, bin: string, retry: string | null): StepFailure {
   const code = stepCode(rawCode);
+  if (retry === null) return { ok: false, code, message: scrub(message), next_command: null };
   const next = SIGNED_OUT.has(code) ? `${bin} pair --json && ${retry}` : retry;
   const hint = SIGNED_OUT.has(code) ? STEP_FAILURE_COPY.signInFirst(bin, retry) : STEP_FAILURE_COPY.tryAgain(retry);
   return { ok: false, code, message: scrub(`${message} ${hint}`), next_command: next };
@@ -60,4 +64,5 @@ export function stepFailure(rawCode: string, message: string, bin: string, retry
 /** The terminal's line for a step failure: on stderr, so a command's JSON on stdout stays one object. */
 export function printStepFailure(failure: StepFailure): void {
   console.error(`! ${failure.message} (${failure.code})`);
+  if (failure.next_command !== null) console.error(`  next: ${failure.next_command}`);
 }

@@ -25,12 +25,26 @@ const WHOLE_WORD_BELOW = 8;
 
 const remembered = new Set<string>();
 
-/** Remembers values for this process: every later `scrub` removes them. Empty and very short values are ignored. */
+/**
+ * Whether a value read from an env file could be a secret worth removing everywhere. A `.env` also holds ordinary
+ * config (`development`, `localhost`, `redis`, `3000`, `true`) that is spelled the same as branch names, hosts and
+ * service ids Capy writes itself; removing those would corrupt output. So a remembered value is one of 6+ characters
+ * that mixes at least two of lowercase, uppercase, digits and symbols, or any value of 20+ characters. A value passed
+ * to `scrub` directly as `known` is always removed.
+ */
+export function secretLike(value: string): boolean {
+  if (value.length >= 20) return true;
+  if (value.length < 6) return false;
+  const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((r) => r.test(value)).length;
+  return classes >= 2;
+}
+
+/** Remembers values for this process: every later `scrub` removes them. Values that are not `secretLike` are ignored. */
 export function rememberSecrets(values: Iterable<string | null | undefined>): void {
   for (const value of values) {
     if (typeof value !== 'string') continue;
     const trimmed = value.trim();
-    if (trimmed.length >= MIN_KNOWN_LENGTH) remembered.add(trimmed);
+    if (secretLike(trimmed)) remembered.add(trimmed);
   }
 }
 
@@ -96,13 +110,18 @@ const SHAPES: ReadonlyArray<{ readonly pattern: RegExp; readonly keep?: (match: 
   { pattern: /\bnpm_[A-Za-z0-9]{30,}/g },
   { pattern: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g },
   // Credentials in headers and URLs: the scheme and host stay.
-  { pattern: /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, keep: (_m, scheme) => `${scheme} ${REDACTED}` },
+  { pattern: /\b([Bb]earer)\s+[A-Za-z0-9._~+/=-]{8,}/g, keep: (_m, scheme) => `${scheme} ${REDACTED}` },
   { pattern: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, keep: (_m, scheme) => `${scheme}${REDACTED}@` },
   // The conversation pin in a Keep link's fragment.
   { pattern: /#k=[A-Za-z0-9_-]{20,}/g, keep: () => `#k=${REDACTED}` },
   // `NAME=value` and `"NAME": "value"` for names that say they hold a secret.
   {
-    pattern: /\b([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PRIVATE|API_?KEY|ACCESS_?KEY|CREDENTIAL|DSN|DATABASE_URL|CONNECTION_STRING)[A-Za-z0-9_]*)(\s*=\s*["']?|"\s*:\s*")(?!\[redacted\])([^\s"',}]{4,})/gi,
+    pattern: /\b([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PRIVATE|API_?KEY|ACCESS_?KEY|CREDENTIAL|DSN|DATABASE_URL|CONNECTION_STRING)[A-Za-z0-9_]*)(\s*=\s*["']?|"\s*:\s*")(?!\[redacted\])([^\s"'`,}]{4,})/gi,
+    keep: (_m, name, sep) => `${name}${sep}${REDACTED}`,
+  },
+  // `password: value` in YAML or prose, for lowercase secret names (uppercase `CODE: message` is an error code).
+  {
+    pattern: /\b([a-z_]*(?:password|passwd|passphrase|secret|token|api_?key|access_?key)[a-z_]*)(\s*:\s+)(?!\[redacted\])([^\s"'`,}]{4,})/g,
     keep: (_m, name, sep) => `${name}${sep}${REDACTED}`,
   },
   // `.env` lines, whatever the name: the name stays, the value goes.
@@ -113,7 +132,8 @@ const SHAPES: ReadonlyArray<{ readonly pattern: RegExp; readonly keep?: (match: 
 const HIGH_ENTROPY = /[A-Za-z0-9+/_=]{32,}/g;
 
 function looksRandom(run: string): boolean {
-  if (/^[0-9a-f]{40,}$/i.test(run)) return true; // hex keys and hashes of 40+.
+  // Pure hex is left alone: commit SHAs and deploy ids are hex and must stay readable in a next step.
+  if (/^[0-9a-f]+$/i.test(run)) return false;
   // Upper, lower and digits together, and at most two slashes (a path has more, base64 rarely does).
   const classes = [/[a-z]/, /[A-Z]/, /[0-9]/].filter((r) => r.test(run)).length;
   return classes === 3 && run.replace(/[^/]/g, '').length <= 2;

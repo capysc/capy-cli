@@ -634,7 +634,7 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
   if (discovering) return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, state: 'discovery', goals: goalList(goals) }, ...echo } };
   const told = await run.end('succeeded', summary);
   // CAP-980: setup is done here either way; a Keep page that was not told so is said, not dropped.
-  const keep = told ? {} : { keep_not_told: stepFailure(ERROR_CODES.CONVERSATION_END_NOT_SENT, STEP_FAILURE_COPY.conversationNotEnded, binName(false), `${binName(false)} info --json`) };
+  const keep = told ? {} : { keep_not_told: stepFailure(ERROR_CODES.CONVERSATION_END_NOT_SENT, STEP_FAILURE_COPY.conversationNotEnded, '', null) };
   return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, code: ERROR_CODES.CONVERSATION_DONE, state: 'done', goals: goalList(goals), ...keep }, ...echo } };
 }
 

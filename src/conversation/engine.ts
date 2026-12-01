@@ -11,7 +11,7 @@
  *   - MUST 9: the deadlines (15 minutes to the hello, 1 hour in all, 15 minutes after a secret turn) are enforced here.
  *   - MUST 10: the recovery file, which holds the private key, is erased at the end.
  */
-import { scrub, scrubValue } from '../utils/scrub';
+import { scrub } from '../utils/scrub';
 import {
   acceptAck, acceptNumber, ackedHash, authKey, b64u, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
   sessionKeys, tagsEqual, unb64u, type ConversationContext, type ConversationKeyPair, type SessionKeys,
@@ -380,13 +380,14 @@ export class ConversationRun {
 }
 
 /**
- * CAP-980: what goes to Keep holds no plaintext. A note's text is scrubbed of values and secret shapes (it can carry a
- * refusal's message); every other string only of known values, since questions and summaries are names Capy wrote.
+ * CAP-980: what goes to Keep holds no plaintext. A note's text is the only free text the CLI sends there (it can
+ * carry a refusal's message), so it is scrubbed of values and secret shapes. Questions, options, goals and the end
+ * summary are names and choices Capy writes itself and go as they are: scrubbing them could turn an option's value
+ * into `[redacted]` and send that back as the answer.
  */
 export function scrubbedForKeep(body: unknown): unknown {
   const turn = (body as { turn?: { kind?: unknown; text?: unknown } } | null)?.turn;
-  const known = scrubValue(body, [], { shapes: false });
-  if (turn?.kind !== 'note' || typeof turn.text !== 'string') return known;
-  const b = known as { turn: Record<string, unknown> };
+  if (turn?.kind !== 'note' || typeof turn.text !== 'string') return body;
+  const b = body as { turn: Record<string, unknown> };
   return { ...b, turn: { ...b.turn, text: scrub(turn.text) } };
 }
