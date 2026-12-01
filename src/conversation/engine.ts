@@ -18,6 +18,7 @@ import {
 } from '../crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
 import { decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
+import { capPending, type OutputChunk, type PendingOutput } from './outputStream';
 import { stateExpired, type ConversationAbout, type ConversationState, type Outgoing, type PendingQuestion, type RecoveryStore } from './recovery';
 
 export const SECRET_TURN_SECONDS = 15 * 60;
@@ -115,9 +116,15 @@ export type Event =
   | { readonly kind: 'ended'; readonly outcome: Outcome | 'expired'; readonly code?: string }
   | { readonly kind: 'timeout' };
 
+/** Where a run's captured output comes from (CAP-930): scrubbed, record-sized pieces, whole lines until `final`. */
+export interface OutputSource { readonly take: (final: boolean) => readonly OutputChunk[] }
+
+type CliKind = 'cli-hello' | 'turn' | 'end' | 'output';
+
 /** One rerun's hold on a conversation: it has the lease until `release`. */
 export class ConversationRun {
   private keys: SessionKeys | null = null;
+  private output: { readonly source: OutputSource; readonly run: number } | null = null;
 
   private constructor(private readonly deps: EngineDeps, private current: ConversationState, private readonly lease: Lease, private readonly releaseLock: () => void) {}
 
@@ -208,7 +215,7 @@ export class ConversationRun {
   get nextNumber(): number { return this.current.sent + 1; }
 
   /** Seals one c2p record into `state`'s outbox, numbered after it. Nothing is saved or sent. */
-  private sealInto(state: ConversationState, kind: 'cli-hello' | 'turn' | 'end', body: unknown, ackOverride?: number): ConversationState {
+  private sealInto(state: ConversationState, kind: CliKind, body: unknown, ackOverride?: number): ConversationState {
     const key = this.sessionKeys().c2p;
     const n = state.sent + 1;
     const ack = ackOverride ?? state.received;
@@ -223,11 +230,44 @@ export class ConversationRun {
    * Seals one c2p record, persists it as unsent in the same save as `change` (so the state it describes and the
    * record can't be split by a crash), then posts it. A resend after a lost reply is harmless.
    */
-  async send(kind: 'cli-hello' | 'turn' | 'end', body: unknown, change: (state: ConversationState) => ConversationState = (s) => s): Promise<number> {
+  async send(kind: CliKind, body: unknown, change: (state: ConversationState) => ConversationState = (s) => s): Promise<number> {
+    // CAP-930: what the run wrote so far goes first, so Keep reads it in the order it happened.
+    if (kind !== 'output') await this.streamOutput(false);
     const next = this.sealInto(change(this.current), kind, scrubbedForKeep(body));
     this.save(next);
     await this.flush();
     return next.sent;
+  }
+
+  /**
+   * CAP-930: this run's stdout and stderr go to Keep as sealed `output` records. `run` numbers the run in this
+   * conversation, so Keep can tell one rerun's output from the next.
+   */
+  attachOutput(source: OutputSource): number {
+    const run = (this.current.runs ?? 0) + 1;
+    this.save({ ...this.current, runs: run });
+    this.output = { source, run };
+    return run;
+  }
+
+  /**
+   * Sends the output captured so far (all of it when `final`). Before the page's hello there is no key to seal with,
+   * so it waits in the recovery file (scrubbed, the newest MAX_PENDING_CHARS kept) and goes out after the hello.
+   */
+  async streamOutput(final: boolean): Promise<void> {
+    if (this.output === null) return;
+    const run = this.output.run;
+    const fresh: PendingOutput[] = this.output.source.take(final).map((chunk) => ({ ...chunk, run }));
+    if (!this.helloDone) {
+      if (fresh.length > 0) this.save({ ...this.current, pendingOutput: capPending([...(this.current.pendingOutput ?? []), ...fresh]) });
+      return;
+    }
+    const all = [...(this.current.pendingOutput ?? []), ...fresh];
+    for (const item of all) {
+      const seq = (this.current.outputSeq ?? 0) + 1;
+      await this.send('output', { v: 1, run: item.run, seq, stream: item.stream, text: item.text },
+        (s) => ({ ...s, outputSeq: seq, pendingOutput: (s.pendingOutput ?? []).filter((p) => p !== item) }));
+    }
   }
 
   /** Posts every record not yet confirmed, in order. */
@@ -255,6 +295,7 @@ export class ConversationRun {
 
   /** Waits until `deadline` for the page, and returns the first thing that needs the caller. */
   async next(deadline: number): Promise<Event> {
+    await this.streamOutput(false);
     await this.flush();
     for (;;) {
       const late = ConversationRun.expiredCode(this.current, this.now());

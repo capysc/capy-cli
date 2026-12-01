@@ -21,7 +21,8 @@ import { cleanNote, formValues, type Goal, type GoalStatus } from '../conversati
 import type { ConversationAbout, ConversationState } from '../conversation/recovery';
 import { DISCOVERY_COPY } from '../core/discovery/findings';
 import { binName } from './binName';
-import type { Refusal } from './refusal';
+import { refusalJson, type Refusal } from './refusal';
+import { OutputCapture, scrubbedOutput, pieces } from '../conversation/outputStream';
 import type { FolderAnswers, SetupOutcome } from './setupCommand';
 import { refusalFor } from './projectLifecycleCommand';
 import { timedWait } from '../utils/timingLog';
@@ -81,6 +82,15 @@ export interface ConversationSetupDeps {
   readonly inFolder?: <T>(path: string, step: () => Promise<T>) => Promise<T | null>;
   readonly devMode?: boolean;
   readonly now?: () => number;
+  /** CAP-930: the command this run was started with (`capy setup --wait …`), shown in Keep before its output. */
+  readonly command?: string;
+  /** CAP-930: captures this run's stdout and stderr for Keep. Without it, nothing is streamed. */
+  readonly capture?: () => OutputCapture;
+}
+
+/** CAP-930: the one line `capy setup --json` prints for this outcome, exactly as the agent gets it. */
+export function outcomeLine(outcome: ConversationOutcome): string {
+  return outcome.kind === 'refusal' ? refusalJson(outcome.refusal) : JSON.stringify(outcome.result);
 }
 
 export interface WaitOptions {
@@ -236,8 +246,12 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
     throw error;
   }
   const goals = initialGoals(typed, goalOf(conversationQuestion(question)!.fields[0]!.name));
-  deps.engine.store.save({ ...state, goals });
-  return linkRefusal(state, goals, deps, bin, false);
+  const opened = linkRefusal(state, goals, deps, bin, false);
+  // CAP-930: the run that opened the conversation is run 1. Its output waits, scrubbed, until the page says hello.
+  const printed = `${deps.command !== undefined ? `$ ${deps.command}\n` : ''}${outcomeLine(opened)}\n`;
+  const pendingOutput = deps.capture === undefined ? [] : pieces({ stream: 'stdout', text: scrubbedOutput(printed) }).map((chunk) => ({ ...chunk, run: 1 }));
+  deps.engine.store.save({ ...state, goals, ...(pendingOutput.length > 0 ? { runs: 1, pendingOutput } : {}) });
+  return opened;
 }
 
 /** The conversation's link, as the agent shows it (CONVERSATION_OPEN, exit 3). */
@@ -425,20 +439,47 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
   } catch (error) {
     return stopped(error);
   }
+  // CAP-930: everything this run writes goes to Keep too, sealed and scrubbed, ending with the line the agent gets.
+  const capture = deps.capture?.().install();
+  const ending: Ending = {};
+  let outcome: ConversationOutcome;
+  let rethrow: { readonly error: unknown } | null = null;
   try {
-    return await steps(run, options, deps, deadline, note ?? undefined);
-  } catch (error) {
-    return stopped(error);
+    if (capture !== undefined) run.attachOutput(capture);
+    if (deps.command !== undefined) capture?.push('stdout', `$ ${deps.command}\n`);
+    try {
+      outcome = await steps(run, options, deps, deadline, note ?? undefined, ending);
+    } catch (error) {
+      try {
+        outcome = stopped(error);
+      } catch (thrown) {
+        // setupCommand prints it as refusalFor's refusal: Keep is shown that same line, then it is thrown on as before.
+        outcome = refusal(refusalFor(thrown));
+        rethrow = { error: thrown };
+      }
+    }
+    // A conversation that is over (ended, expired, refused) has no recovery file left and takes no more records.
+    if (capture !== undefined && deps.engine.store.load(run.state.userId, id) !== null) {
+      capture.push('stdout', `${outcomeLine(outcome)}\n`);
+      try { await run.streamOutput(true); } catch { /* Keep not reachable now: the agent still has the outcome. */ }
+    }
+    if (ending.summary !== undefined) await run.end('succeeded', ending.summary);
   } finally {
+    capture?.uninstall();
     await run.release();
   }
+  if (rethrow !== null) throw rethrow.error;
+  return outcome;
 }
+
+/** CAP-930: the end record waits until the run's last output has gone to Keep, since nothing can follow an end. */
+interface Ending { summary?: Readonly<Record<string, unknown>> }
 
 /** The goal a stop belongs to: the one under way, else the first not yet done (the Set up step when all are). */
 const stoppedGoal = (goals: readonly Goal[]): string =>
   goals.find((goal) => goal.status === 'started')?.id ?? goals.find((goal) => goal.status === 'pending' || goal.status === 'failed')?.id ?? 'apply';
 
-async function steps(run: ConversationRun, options: WaitOptions, deps: ConversationSetupDeps, deadline: number, note: string | undefined): Promise<ConversationOutcome> {
+async function steps(run: ConversationRun, options: WaitOptions, deps: ConversationSetupDeps, deadline: number, note: string | undefined, ending: Ending): Promise<ConversationOutcome> {
   const bin = binName(deps.devMode === true);
   const id = run.state.id;
   const waiting = (extra: Readonly<Record<string, unknown>> = {}): ConversationOutcome => refusal({
@@ -493,7 +534,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       continue;
     }
     const outcome = inChosen;
-    if (outcome.kind === 'done') return finished(run, outcome.result, { ...echo, ...(answeredHere.length > 0 ? { steps: answeredHere } : {}) });
+    if (outcome.kind === 'done') return finished(run, outcome.result, { ...echo, ...(answeredHere.length > 0 ? { steps: answeredHere } : {}) }, ending);
     const reask = REASK[outcome.refusal.code];
     if (reask !== undefined) {
       // Only answers given in Keep are asked again there; a refused answer the agent typed as a flag goes back to the agent.
@@ -613,7 +654,7 @@ export function endSummary(result: Readonly<Record<string, unknown>>): Readonly<
  * the result hands the agent its discovery (`discover`), the Summary step stays under way and the conversation stays
  * open until the agent's findings come in (`capy summary --findings`, which ends it with the summary).
  */
-async function finished(run: ConversationRun, result: Readonly<Record<string, unknown>>, echo: Readonly<Record<string, unknown>>): Promise<ConversationOutcome> {
+async function finished(run: ConversationRun, result: Readonly<Record<string, unknown>>, echo: Readonly<Record<string, unknown>>, ending: Ending): Promise<ConversationOutcome> {
   const summary = endSummary(result);
   const discovering = isRecord(result.discover);
   const answered = (id: string): boolean => (GOALS.find((g) => g.id === id)?.fields ?? []).some((field) => Object.hasOwn(run.state.answers, field));
@@ -631,7 +672,8 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
   const summaryGoal = goals.find((g) => g.id === 'summary')!;
   await run.send('turn', { v: 1, turn: { kind: 'goal', goal: discovering ? { ...summaryGoal, working: DISCOVERY_COPY.working } : summaryGoal, goals } });
   if (discovering) return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, state: 'discovery', goals: goalList(goals) }, ...echo } };
-  await run.end('succeeded', summary);
+  // The end goes after this run's last output (waitSetupConversation), so Keep shows the result line before it closes.
+  ending.summary = summary;
   return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, code: ERROR_CODES.CONVERSATION_DONE, state: 'done', goals: goalList(goals) }, ...echo } };
 }
 
@@ -713,5 +755,7 @@ export async function realConversationDeps(input: {
       try { return await step(); } finally { process.chdir(here); }
     },
     devMode: input.devMode,
+    command: [binName(input.devMode), ...process.argv.slice(2)].join(' '),
+    capture: () => new OutputCapture(),
   };
 }

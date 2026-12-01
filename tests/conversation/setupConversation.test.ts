@@ -16,6 +16,9 @@ import { asTurnElicitation, endSummary, endWithSummary, keepFolderAndDisplay, op
 import type { FolderAnswers, SetupOutcome } from '../../src/commands/setupCommand';
 import { setupSummary } from '../../src/core/summary';
 import type { Refusal } from '../../src/commands/refusal';
+import { OutputCapture, CUT, MAX_RUN_OUTPUT_CHARS, WITHHELD } from '../../src/conversation/outputStream';
+import { forgetSecretsForTest, rememberSecrets } from '../../src/utils/scrub';
+import { outcomeLine } from '../../src/commands/setupConversation';
 
 const USER = 'user_conv_test';
 /** CAP-952: the setup summary the CLI builds, which Keep draws at the end. */
@@ -833,5 +836,108 @@ describe('the end record summary (CAP-968)', () => {
       expect(sealedChars(endSummary(result))).toBeLessThanOrEqual(64 * 1024);
     }
     expect(endSummary({ project: { name: 'billing' }, summary: built(5_000) }).setup_summary).toBeUndefined();
+  });
+});
+
+/** A capture that never wraps the test runner's own stdout: the run's writes are pushed by the scripted setup. */
+class TestCapture extends OutputCapture {
+  override install(): this { return this; }
+}
+
+describe('CAP-930: each run\'s output goes to Keep, sealed, scrubbed, and before the end', () => {
+  const FAKE_SECRET = 'fake-env-value-Zq81xT3vLm92QaPw';
+  let capture: TestCapture;
+  beforeEach(() => {
+    forgetSecretsForTest();
+    rememberSecrets([FAKE_SECRET]);
+    capture = new TestCapture();
+    deps = { ...deps, command: 'capy setup --wait --json', capture: () => capture };
+  });
+  const outputs = (records: ReturnType<ReturnType<typeof fakePage>['read']>) => records.filter((r) => r.kind === 'output').map((r) => r.body);
+
+  test('the opening run\'s line waits for the hello, then every run arrives in order, each ending with the line the agent got', async () => {
+    const state = await open();
+    expect(store.load(USER, state.id)!.pendingOutput?.map((p) => p.run)).toEqual([1]);
+    // Before the hello there is no key: this run's output waits in the recovery file too.
+    const before = await wait();
+    expect([...new Set(store.load(USER, state.id)!.pendingOutput?.map((p) => p.run))]).toEqual([1, 2]);
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    const first = await wait();
+    const seen = page.read();
+    const out = outputs(seen);
+    expect([...new Set(out.map((o) => o.run))]).toEqual([1, 2, 3]);
+    expect(out.map((o) => o.seq)).toEqual(out.map((_, i) => i + 1));
+    expect(out[0]!.text).toContain('$ capy setup --wait --json');
+    expect(out[0]!.text).toContain('"code":"CONVERSATION_OPEN"');
+    // The pin in the link's fragment never leaves the machine, sealed or not.
+    expect(out[0]!.text).not.toContain(state.k);
+    expect(out.filter((o) => o.run === 2).map((o) => o.text).join("")).toBe(`$ capy setup --wait --json\n${outcomeLine(before)}\n`);
+    expect(out.at(-1)!.text).toBe(`${outcomeLine(first)}\n`);
+    // The run's own output goes before its first turn, the result line last.
+    const kinds = seen.map((r) => r.kind);
+    expect(kinds.indexOf('output')).toBeLessThan(kinds.indexOf('turn'));
+    expect(kinds.at(-1)).toBe('output');
+    expect(store.load(USER, state.id)!.pendingOutput ?? []).toEqual([]);
+  });
+
+  test('the finished run\'s result line reaches Keep before the end record closes the conversation', async () => {
+    const state = await open();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    const answers: Record<string, Record<string, string>> = { 'Which folder contains your project?': { folder: '.' }, 'Which project?': { project: 'new', name: 'api' } };
+    let done = await wait();
+    let last = page.read();
+    for (let i = 0; i < 6 && codeOf(done) !== 'CONVERSATION_DONE'; i += 1) {
+      const question = last.findLast((r) => r.body.turn?.kind === 'question')?.body.turn;
+      if (question) page.send('answer', { v: 1, turn: question.id, values: answers[question.elicitation.question]! });
+      done = await wait();
+      last = page.read();
+    }
+    expect(codeOf(done)).toBe('CONVERSATION_DONE');
+    expect(last.at(-1)!.kind).toBe('end');
+    expect(last.at(-2)).toMatchObject({ kind: 'output', body: { text: `${outcomeLine(done)}\n` } });
+  });
+
+  test('no plaintext secret reaches Keep: a value the run printed is redacted in every sealed record', async () => {
+    deps = { ...deps, setup: async (answers) => {
+      capture.push('stderr', `vercel: token ${FAKE_SECRET} rejected\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n`);
+      return scriptedSetup(calls)(answers);
+    } };
+    const state = await open();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    const all = JSON.stringify(page.read());
+    expect(all).not.toContain(FAKE_SECRET);
+    expect(all).not.toContain('MIIEvQIBADANBgkqhkiG9w0BAQEFAASC');
+    expect(all).toContain('[redacted]');
+    // The service only ever held ciphertext.
+    expect(JSON.stringify(service.flows.get(state.id)!.records)).not.toContain('vercel: token');
+  });
+
+  test('when the scrubber fails, the text is withheld, never sent as it was', () => {
+    const failing = new OutputCapture(() => { throw new Error('scrubber broke'); });
+    failing.push('stdout', `value ${FAKE_SECRET}\n`);
+    expect(failing.take(true)).toEqual([{ stream: 'stdout', text: WITHHELD }]);
+  });
+
+  test('an unfinished line stays behind until the run ends, so a value written in two pieces is still seen whole', () => {
+    const cap = new OutputCapture();
+    cap.push('stdout', `token ${FAKE_SECRET.slice(0, 10)}`);
+    expect(cap.take(false)).toEqual([]);
+    cap.push('stdout', `${FAKE_SECRET.slice(10)}\nnext`);
+    const sent = cap.take(false);
+    expect(sent.map((c) => c.text).join('')).toBe('token [redacted]\n');
+    expect(cap.take(true)).toEqual([{ stream: 'stdout', text: 'next' }]);
+  });
+
+  test('a run that writes too much is cut with a line saying so', () => {
+    const cap = new OutputCapture((t) => t);
+    cap.push('stdout', 'x'.repeat(MAX_RUN_OUTPUT_CHARS + 10));
+    cap.push('stdout', 'more');
+    const text = cap.take(true).map((c) => c.text).join('');
+    expect(text.endsWith(CUT)).toBe(true);
+    expect(text.length).toBe(MAX_RUN_OUTPUT_CHARS + CUT.length);
   });
 });
