@@ -167,14 +167,25 @@ describe('capy summary --findings (CAP-971)', () => {
   });
 
   test('CAP-976: a summary from findings records its services for keep.lock; one without findings records none', async () => {
-    const recordServices = mock(async (_services: unknown): Promise<void> => undefined);
+    const recordServices = mock(async (_services: unknown): Promise<string | undefined> => undefined);
     const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
     await summaryOutcome({ json: true, findings: '-' }, given.deps);
     expect(recordServices.mock.calls).toEqual([[[{ id: 'stripe', label: 'Stripe', logo: 'stripe' }]]]);
     await summaryOutcome({ json: false }, base({ recordServices }).deps);
     expect(recordServices).toHaveBeenCalledTimes(1);
     const failing = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordServices: async () => { throw new Error('offline'); } });
-    expect(failing.kind).toBe('done');
+    expect(failing).toMatchObject({ kind: 'done', servicesNotRecorded: 'SERVICE_ERROR' });
+    const refused = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordServices: async () => 'SECRETS_STALE_BASE' });
+    expect(refused).toMatchObject({ kind: 'done', servicesNotRecorded: 'SECRETS_STALE_BASE' });
+    const recorded = await summaryOutcome({ json: true, findings: '-' }, given.deps);
+    expect(recorded.kind === 'done' && recorded.servicesNotRecorded).toBeUndefined();
+  });
+
+  test('CAP-976: a service outside the catalog gets an id of lowercase words joined by dashes', async () => {
+    const recordServices = mock(async (_services: unknown): Promise<string | undefined> => undefined);
+    const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Azure OpenAI', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
+    await summaryOutcome({ json: true, findings: '-' }, given.deps);
+    expect(recordServices.mock.calls).toEqual([[[{ id: 'azure-openai', label: 'Azure OpenAI' }]]]);
   });
 
   test('findings that cannot be used refuse with what to fix and the command to run again', async () => {

@@ -48,6 +48,8 @@ export type SummaryOutcome =
     readonly discover?: Readonly<Record<string, unknown>>;
     /** False when no findings are kept yet: the summary is every name under Other. */
     readonly kept?: boolean;
+    /** CAP-976: the code when the summary's services could not be recorded in keep.lock for Keep's home card. */
+    readonly servicesNotRecorded?: string;
     /** After `--findings`: what was left out, and where the findings were kept (null when they couldn't be). */
     readonly ignored?: FindingsIgnored;
     readonly findingsPath?: string | null;
@@ -87,7 +89,7 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   const path = summaryFileOrNone(deps, summary);
   // CAP-976: only a summary built from findings records keep.lock's services. Without findings every name is under
   // Other, and recording that empty list would replace the services the agent's findings recorded.
-  if (findings !== undefined) await recordServicesOrNone(deps, summary);
+  const notRecorded = findings !== undefined ? await recordServicesOrNone(deps, summary) : undefined;
   let conversation: string | null = null;
   if (options.findings !== undefined && deps.endConversation !== undefined) {
     try {
@@ -96,7 +98,7 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
       conversation = null;
     }
   }
-  return { kind: 'done', summary, path, kept: findings !== undefined, ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
+  return { kind: 'done', summary, path, kept: findings !== undefined, ...(notRecorded !== undefined ? { servicesNotRecorded: notRecorded } : {}), ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
 }
 
 async function linkedOrNone(deps: Pick<SummaryDeps, 'linked'>): Promise<LinkedFolder> {
@@ -222,6 +224,7 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
         ...(outcome.ignored !== undefined ? { ignored: outcome.ignored, findings_path: outcome.findingsPath ?? null, ...(outcome.findingsPath === null ? { warning: DISCOVERY_COPY.notKept } : {}) } : {}),
         ...(outcome.discover !== undefined ? { discover: outcome.discover } : {}),
         ...(outcome.conversation !== undefined ? { conversation: { flow_id: outcome.conversation, state: 'done' } } : {}),
+        ...(outcome.servicesNotRecorded !== undefined ? { services_recorded: { ok: false, code: outcome.servicesNotRecorded } } : {}),
       };
     console.log(JSON.stringify(body, null, 2));
     return;
