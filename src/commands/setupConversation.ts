@@ -443,7 +443,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
   const id = run.state.id;
   const waiting = (extra: Readonly<Record<string, unknown>> = {}): ConversationOutcome => refusal({
     code: ERROR_CODES.CONVERSATION_WAITING,
-    message: 'Nothing new from Keep yet. Run `answer.wait` again.', // COPY-FLAG
+    message: 'Nothing new from Keep yet. Run `answer.wait` again now: answers given in Keep while no wait runs are kept for the next one.', // COPY-FLAG
     exitCode: 3,
     extra: { flow_id: id, goals: goalList(run.state.goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...extra },
   });
@@ -455,7 +455,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     const last = answeredHere.at(-1)!;
     return refusal({
       code: ERROR_CODES.CONVERSATION_STEP_DONE,
-      message: 'The human answered a step in Keep. Show it as done, then run `answer.wait` again.', // COPY-FLAG
+      message: 'The human answered a step in Keep. Show it as done, then run `answer.wait` again at once: the next step is waiting in Keep.', // COPY-FLAG
       exitCode: 3,
       extra: { flow_id: id, step: last.step, answered_in: 'keep', answers: last.answers, steps: answeredHere, goals: goalList(run.state.goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...echo },
     });
@@ -489,7 +489,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     if (inChosen === null) {
       // The folder typed in Keep is not one here: say so in Keep, then ask it again.
       await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: `${chosen} is not a folder in ${run.state.folder}. Choose the folder again.` } }, // COPY-FLAG
-        (s) => ({ ...s, pending: null, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => field !== 'folder')), goals: withGoal(s.goals, 'folder', 'pending') }));
+        (s) => ({ ...s, pending: null, answered: undefined, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => field !== 'folder')), goals: withGoal(s.goals, 'folder', 'pending') }));
       continue;
     }
     const outcome = inChosen;
@@ -504,13 +504,13 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
         // one kept), and setup asks it again with its own question.
         const says = reask.says(run.state.answers);
         await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: says } },
-          (s) => ({ ...s, pending: null, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => !reask.fields.includes(field))) }));
+          (s) => ({ ...s, pending: null, answered: undefined, answers: Object.fromEntries(Object.entries(s.answers).filter(([field]) => !reask.fields.includes(field))) }));
         continue;
       }
       if (fromKeep.length > 0 && own !== null && run.state.pending?.fingerprint !== fingerprintOf(own)) {
         // One that carries its own question (a taken name): Keep says why once, then asks it. The refused answer stays
         // until the new one replaces it, so the reruns in between ask the same question, never a different one.
-        await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: reask.says(run.state.answers) } }, (s) => ({ ...s, pending: null }));
+        await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: reask.says(run.state.answers) } }, (s) => ({ ...s, pending: null, answered: undefined }));
       }
     }
     const asked = conversationQuestion(outcome.refusal);
@@ -537,6 +537,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     }
     const goal = goalOf(form.fields[0]!.name);
     const fingerprint = fingerprintOf(form);
+    if (run.state.pending === null && run.state.answered === fingerprint) return repeated(run, goal, bin, echo);
     if (run.state.pending?.fingerprint !== fingerprint) {
       const goals = withGoal(run.state.goals, goal, 'started');
       await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } }, (s) => ({ ...s, goals }));
@@ -544,7 +545,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       const n = run.nextNumber;
       const questionId = `q-${n}`;
       const pending = { id: questionId, n, goal, fingerprint, kind: 'form' as const, fields: form.fields as unknown as Readonly<Record<string, unknown>>[] };
-      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form), ...(keepFolderAndDisplay(form.display).folder ? { folder: keepFolderAndDisplay(form.display).folder } : {}) } }, (s) => ({ ...s, pending, shownStop: undefined }));
+      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form), ...(keepFolderAndDisplay(form.display).folder ? { folder: keepFolderAndDisplay(form.display).folder } : {}) } }, (s) => ({ ...s, pending, shownStop: undefined, answered: undefined }));
     }
     const event = await timedWait('wait.conversation', () => run.next(deadline));
     if (event.kind === 'timeout') return answeredHere.length > 0 ? stepsDone(echo) : waiting({ step: goal, ...echo });
@@ -555,17 +556,37 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       values = formValues(event.question.fields as unknown as ElicitationField[], event.answer);
     } catch {
       // The page sent an answer that doesn't fit the question: say so in Keep, then ask it again.
-      await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: 'That answer did not fit the question, so it is asked again.' } }, (s) => ({ ...s, pending: null })); // COPY-FLAG
+      await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: 'That answer did not fit the question, so it is asked again.' } }, (s) => ({ ...s, pending: null, answered: undefined })); // COPY-FLAG
       continue;
     }
     const answeredGoals = new Set(Object.keys(values).map(goalOf));
     const goals = [...answeredGoals].reduce((all, g) => withGoal(all, g, 'succeeded', { answered: Object.keys(values).filter((field) => goalOf(field) === g) }), run.state.goals);
-    run.update((s) => ({ ...s, pending: null, answers: { ...s.answers, ...values }, goals }));
+    run.update((s) => ({ ...s, pending: null, answered: s.pending?.fingerprint, answers: { ...s.answers, ...values }, goals }));
     answeredHere.push({ step: goal, answers: values });
     // With time left, go on to the next step in this same wait: no agent turn per step (CAP-957).
     if (now() + 5_000 < deadline) continue;
     return stepsDone(echo);
   }
+}
+
+/**
+ * CAP-977: setup asked again the exact form the human just answered. Posting it again would loop (each answer brings the
+ * same form back), so it is not posted: its step is failed in Keep with one note, and the agent gets the stop with the
+ * same wait. The answers are kept, so the next wait carries on once the cause is fixed.
+ */
+async function repeated(run: ConversationRun, goal: string, bin: string, echo: Readonly<Record<string, unknown>>): Promise<ConversationOutcome> {
+  const refused: Refusal = {
+    code: ERROR_CODES.CONVERSATION_STEP_REPEATED,
+    message: 'Setup asked the same question again after it was answered, so it was not asked a second time. Your answers are kept. Run `answer.wait` again after updating Capy.', // COPY-FLAG
+    exitCode: 1,
+  };
+  const key = stopKey(refused);
+  if (run.state.shownStop !== key) {
+    const goals = withGoal(run.state.goals, goal, 'failed');
+    await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } }, (s) => ({ ...s, goals }));
+    await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: keepStopText(refused) } }, (s) => ({ ...s, shownStop: key }));
+  }
+  return refusal({ ...refused, extra: { flow_id: run.state.id, step: goal, goals: goalList(run.state.goals), shown_in_keep: true, answer: { wait: waitCommand(bin, run.state.id, run.state.folder) }, ...echo } });
 }
 
 /** What one sealed record can hold of the end body, in UTF-8 bytes: 64K of base64url is about 48K of padded plaintext. */

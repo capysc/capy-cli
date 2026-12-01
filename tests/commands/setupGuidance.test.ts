@@ -30,6 +30,15 @@ const projectForm = setupForm({
 });
 
 describe('formInstructions', () => {
+  test('CAP-978: a one-option field with no Other is decided: shown as chosen, filled in, and not counted as a question', () => {
+    const text = formInstructions([
+      { name: 'choice', type: 'string', pattern: '^(existing)$', default: 'existing', options: [{ value: 'existing', label: 'Create a new Capy project from the existing .env file' }] },
+      { name: 'discover', type: 'string', pattern: '^(yes|no)$', default: 'yes', options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }] },
+      { name: 'deployments', type: 'string', pattern: '^(yes|no)$', default: 'yes', options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }] },
+    ]);
+    expect(text).toContain('`choice` has one answer, "Create a new Capy project from the existing .env file": show it as chosen, do not ask it, and fill in `existing`.');
+    expect(text).toContain('Then ask all 2 questions (`discover`, `deployments`) together');
+  });
   test('a form of several fields is asked all together, then rerun at once', () => {
     const text = formInstructions(projectForm.fields);
     expect(projectForm.fields.length).toBeGreaterThan(1);
