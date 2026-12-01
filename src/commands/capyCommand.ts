@@ -5,6 +5,7 @@ import { AuthService, silentAuthFailureMessage } from '../auth/authService';
 import { ServiceClient } from '../service/serviceClient';
 import { syncFolderValues } from '../sync/folderValues';
 import { SyncEngine } from '../sync/syncEngine';
+import { folderDeployConfig } from '../deploy/config';
 import { PromptEngine } from '../ui/promptEngine';
 import { debugLine } from '../ui/debug';
 import { existsSync, unlinkSync, rmSync } from 'fs';
@@ -25,6 +26,7 @@ import {
   ERROR_CODES,
   getSyncKeepHash,
   setSyncKeepHash,
+  type KeepService,
 } from '../types/index';
 import { validateSeedPhrase } from '../crypto/keyManager';
 import { offerAgentsSetupAfterInit } from './agentsCommand';
@@ -49,7 +51,7 @@ import { isProjectDeletedError } from '../errors/projectDeleted';
 import { cleanupOrgData } from '../cleanup/orgCleanup';
 import { formatSnippet } from './statusCommand';
 import { compareSecrets, hashValue, type DiffResult } from '../sync/compareSecrets';
-import { baseHashOf, changesToMatch, commitFolder, envBlobOf, isStaleBase, keepForEnv, pinnedHashes, remoteHashesFrom, snapshotFrom, type Snapshot } from '../sync/commit';
+import { baseHashOf, changesToMatch, commitFolder, deployConfigToSend, envBlobOf, isStaleBase, keepForEnv, pinnedHashes, remoteHashesFrom, snapshotFrom, uploadKeepOnly, withDeployConfigSent, type Snapshot } from '../sync/commit';
 import {
   conflictFlagsOrExit,
   conflictRefusalFor,
@@ -323,6 +325,26 @@ export class CapyCommand {
       activeBranch: state?.activeBranch ?? null,
       ...(marked ? { pendingSetup: { branch: pending.branch, protected: pending.protected } } : {}),
     };
+  }
+
+  /**
+   * CAP-976: puts setup's Detected services into keep.lock, on the service first (a keep-only upload: no value moves,
+   * and its reindex updates Keep's home card) and then in the folder. Nothing happens when they are already there, in
+   * local-only mode, or for a folder that is not a project yet. Never fails the command that asked: the summary is the
+   * answer either way.
+   */
+  async recordKeepServices(services: readonly KeepService[]): Promise<void> {
+    try {
+      const state = await this.detectOrRecoverProjectState();
+      if (isLocalOnly() || state?.projectId === undefined || state.activeBranch === null || state.activeBranch === undefined) return;
+      const same = (keep: KeepFile) => JSON.stringify(keep.services ?? null) === JSON.stringify(services);
+      const done = await uploadKeepOnly(this.serviceClient, state.projectId, state.activeBranch, (keep) => (same(keep) ? keep : { ...keep, services: [...services] }));
+      if (!done.ok) return;
+      const local = this.projectManager.readKeepFile();
+      if (local !== null && !same(local)) this.fileManager.writeKeepFile({ ...local, services: [...services] });
+    } catch {
+      // The summary was still shown; the next setup or summary tries again.
+    }
   }
 
   /** For `capy setup`: the refusal bare `capy` gives when nobody is signed in, or undefined when someone is. Never a browser. */
@@ -1263,6 +1285,7 @@ export class CapyCommand {
         initBranch,
         undefined,
         SyncEngine.computeKeepHash(keep, initBranch),
+        folderDeployConfig(process.cwd()),
       );
       // pushedToKeep is true for every outcome from here down.
 
@@ -1547,7 +1570,35 @@ export class CapyCommand {
     return !existsSync(this.projectManager.getEnvPath());
   }
 
+  /**
+   * Bare `capy`'s sync, then (CAP-976) the folder's `.capy/deploy.json` to Capy when it differs from the one last
+   * sent for this branch, even when no secret changed: Capy's copy is what the Keep home card's deploy targets are
+   * indexed from. Never fails the sync.
+   */
   private async syncProject(projectState: ProjectState, retried: boolean = false): Promise<SyncOutcome> {
+    const outcome = await this.syncProjectValues(projectState, retried);
+    if (outcome !== 'stopped') await this.sendDeployConfig(projectState);
+    return outcome;
+  }
+
+  /** The folder's deploy.json, when it has changed since it was last sent for this branch (see `syncProject`). */
+  async sendDeployConfig(projectState?: ProjectState): Promise<void> {
+    try {
+      const state = projectState ?? await this.detectOrRecoverProjectState();
+      const branch = state?.activeBranch;
+      if (isLocalOnly() || state?.projectId === undefined || branch === null || branch === undefined) return;
+      const config = deployConfigToSend(this.projectManager.readSyncState(), branch, process.cwd());
+      if (config === undefined) return;
+      const done = await uploadKeepOnly(this.serviceClient, state.projectId, branch, (keep) => keep, config);
+      if (!done.ok) return;
+      const current = this.projectManager.readSyncState();
+      if (current !== null) this.fileManager.writeSyncState({ ...current, ...withDeployConfigSent(current, branch, config) });
+    } catch {
+      // The next run sends it again.
+    }
+  }
+
+  private async syncProjectValues(projectState: ProjectState, retried: boolean = false): Promise<SyncOutcome> {
     this.debug('syncProject start', {
       initialized: projectState.initialized,
       organizationId: projectState.organizationId,
@@ -1912,7 +1963,7 @@ export class CapyCommand {
         if (outcome !== 'stopped' && this.options.quiet !== true) this.say(outcome === 'changed' ? 'This folder and Capy are in sync.' : 'Everything is up to date!');
         return outcome;
       } catch (err) {
-        if (isStaleBase(err) && !retried) return this.syncProject(projectState, true);
+        if (isStaleBase(err) && !retried) return this.syncProjectValues(projectState, true);
         throw err;
       }
     }
@@ -2277,7 +2328,7 @@ export class CapyCommand {
           throw err;
         }
       })();
-      if (pushedCount === 'stale') return this.syncProject(projectState, true);
+      if (pushedCount === 'stale') return this.syncProjectValues(projectState, true);
       this.say(`\n> keep.lock updated (${diffs.length} changes)`);
       this.say(
         localMode
