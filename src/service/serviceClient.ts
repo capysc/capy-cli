@@ -283,6 +283,7 @@ export interface SecretIndexResponse {
 
 /** What the CLI reports for a project's keep.lock: the `origin` remote's identity and the folder, never a URL. */
 export interface ProjectRepoReport {
+  readonly keep_lock_commit?: string;
   host: string;
   owner: string;
   name: string;

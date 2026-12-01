@@ -65,6 +65,7 @@ export const DISCOVERY_COPY = {
       ...(scope.services ? ['which services the project really uses and which of its variables (`variables`) belong to each'] : []),
       ...(scope.deployments ? ['where it is deployed'] : []),
     ].join(', and ')}.`, // COPY-FLAG
+    ...(scope.deployments ? ['A deployment target often has no config file of its own: look for it in code comments, .gitignore entries (such as `.vercel`), dependencies, variable names, CI workflows and READMEs too.'] : []), // COPY-FLAG
     'Never open a .env file and never read or print a value: names and file paths only.', // COPY-FLAG
     `Then run \`${command}\` with your findings as JSON on stdin, in this shape: ${FINDINGS_SHAPE}.`, // COPY-FLAG
     ...(scope.services ? [] : ['Leave `services` empty: the human chose not to look for services.']), // COPY-FLAG

@@ -1,5 +1,5 @@
 /**
- * `capy summary` (CAP-952, spec 3k §6.1): what this folder has hooked up, in two sections, Detected services and Deployments.
+ * `capy summary` (CAP-952, spec 3k §6.1): what this folder has hooked up, in two sections, Detected services and Detected Deployment Targets.
  * The terminal gets the table; `--json` gets `summary`, `summary_path` and `summary_display`, the same as `capy setup` ends with.
  * Both write the full summary file, `.capy/summary.md`. Names only, never a value; nothing is sent anywhere.
  */
