@@ -30,6 +30,11 @@ export interface FindingsDeps {
   readonly writeFindings: (findings: Findings) => string | null;
   /** A deployment target the agent found that the scan didn't. */
   readonly target: (target: DeploymentTarget) => DiscoveredTarget;
+  /**
+   * CAP-971 (conversation setup, CAP-957): ends the open Keep conversation waiting on this discovery with the summary.
+   * Its id, or null when none is waiting.
+   */
+  readonly endConversation: (ended: Readonly<Record<string, unknown>>) => Promise<string | null>;
 }
 
 export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'writeSummary' | 'recordServices'> & Partial<FindingsDeps>;
@@ -46,6 +51,8 @@ export type SummaryOutcome =
     /** After `--findings`: what was left out, and where the findings were kept (null when they couldn't be). */
     readonly ignored?: FindingsIgnored;
     readonly findingsPath?: string | null;
+    /** The Keep conversation the summary ended, when one was waiting on this discovery. */
+    readonly conversation?: string;
   }
   | { readonly kind: 'refusal'; readonly code: string; readonly message: string; readonly next_command: string };
 
@@ -81,7 +88,15 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   // CAP-976: only a summary built from findings records keep.lock's services. Without findings every name is under
   // Other, and recording that empty list would replace the services the agent's findings recorded.
   if (findings !== undefined) await recordServicesOrNone(deps, summary);
-  return { kind: 'done', summary, path, kept: findings !== undefined, ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
+  let conversation: string | null = null;
+  if (options.findings !== undefined && deps.endConversation !== undefined) {
+    try {
+      conversation = await deps.endConversation({ org: { id: folder.organizationId ?? null }, project: { id: folder.projectId, name: folder.projectName ?? null }, branch: { name: folder.activeBranch }, summary });
+    } catch {
+      conversation = null;
+    }
+  }
+  return { kind: 'done', summary, path, kept: findings !== undefined, ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
 }
 
 async function linkedOrNone(deps: Pick<SummaryDeps, 'linked'>): Promise<LinkedFolder> {
@@ -183,6 +198,11 @@ function realSummaryDeps(options: SummaryOptions): SummaryDeps {
     readFindings: (names) => readFindingsFile(process.cwd(), names),
     writeFindings: (findings) => writeFindingsFile(process.cwd(), findings),
     target: (target) => targetFor(target, { envIsSet: (name) => (process.env[name] ?? '') !== '', bin }),
+    endConversation: async (ended) => {
+      const { endWithSummary, realConversationDeps } = await import('./setupConversation');
+      const conversation = await realConversationDeps({ devMode: options.devMode === true, setup: async () => { throw new Error('no setup here'); } });
+      return endWithSummary(conversation, ended);
+    },
   };
 }
 
@@ -201,6 +221,7 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
         ok: true, summary: outcome.summary, summary_path: outcome.path, summary_display: summaryMarkdown(outcome.summary, outcome.path),
         ...(outcome.ignored !== undefined ? { ignored: outcome.ignored, findings_path: outcome.findingsPath ?? null, ...(outcome.findingsPath === null ? { warning: DISCOVERY_COPY.notKept } : {}) } : {}),
         ...(outcome.discover !== undefined ? { discover: outcome.discover } : {}),
+        ...(outcome.conversation !== undefined ? { conversation: { flow_id: outcome.conversation, state: 'done' } } : {}),
       };
     console.log(JSON.stringify(body, null, 2));
     return;

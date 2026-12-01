@@ -1077,10 +1077,12 @@ export const ERROR_CODES = {
   SETUP_CHOICE_UNAVAILABLE: 'SETUP_CHOICE_UNAVAILABLE',
   /** `capy setup` is about to start a pairing and the agent gave no `--title` / `--description` for Keep's unlock request. Nothing is started. Exit 1. */
   SETUP_INTENT_REQUIRED: 'SETUP_INTENT_REQUIRED',
-  // CAP-921: the Keep conversation.
+  // CAP-921: the Keep conversation (capy setup --conversation, --wait --flow).
   CONVERSATION_OPEN: 'CONVERSATION_OPEN',
   CONVERSATION_WAITING: 'CONVERSATION_WAITING',
   CONVERSATION_STEP_DONE: 'CONVERSATION_STEP_DONE',
+  /** CAP-977: setup asked again the exact form the human just answered in Keep. The CLI does not post it a second time; the step is failed in Keep with one note. Exit 1. */
+  CONVERSATION_STEP_REPEATED: 'CONVERSATION_STEP_REPEATED',
   CONVERSATION_AGENT_NEEDED: 'CONVERSATION_AGENT_NEEDED',
   CONVERSATION_DONE: 'CONVERSATION_DONE',
   CONVERSATION_CANCELLED: 'CONVERSATION_CANCELLED',
@@ -1095,6 +1097,7 @@ export const ERROR_CODES = {
   CONVERSATION_NOTE_INVALID: 'CONVERSATION_NOTE_INVALID',
   CONVERSATION_LOCAL_KEY_MISSING: 'CONVERSATION_LOCAL_KEY_MISSING',
   CONVERSATION_UNAVAILABLE: 'CONVERSATION_UNAVAILABLE',
+  CONVERSATION_ASK_IN_CHAT: 'CONVERSATION_ASK_IN_CHAT',
   /** `capy projects rename`: the service renamed the project but this folder's keep.lock could not be rewritten. The refusal carries the renamed project. Exit 1. */
   KEEP_LOCK_UPDATE_FAILED: 'KEEP_LOCK_UPDATE_FAILED',
   /** A command that acts on "the active organization" has none (no keep.lock here) and the person belongs to several, with nobody to ask. Exit 3. */

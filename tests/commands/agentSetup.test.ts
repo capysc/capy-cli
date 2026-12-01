@@ -1452,12 +1452,34 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     expect(existsSync(folder('keep.lock'))).toBe(false);
   });
 
-  test('only one choice fits (no .env, no projects): the choice is not asked, only the scope; the rerun names that choice', async () => {
+  test('only one choice fits (no .env, no projects): the choice is a decided field, shown but never asked (CAP-978); the rerun names that choice', async () => {
     fakeWorld();
     const out = await run({ choice: undefined });
-    expect(fieldNames(out.json)).toEqual(['discover', 'deployments', 'name', 'branch']);
+    expect(fieldNames(out.json)).toEqual(['choice', 'discover', 'deployments', 'name', 'branch']);
+    const choiceField = out.json!.elicitation.fields[0];
+    expect(choiceField).toMatchObject({ default: 'new', options: [{ value: 'new' }] });
+    expect(choiceField.other).toBeUndefined();
     expect(out.json!.elicitation.display).toBe('');
     expect(out.json!.elicitation.answer.rerun).toContain('--choice new --discover <discover> --deployments <deployments>');
+  });
+
+  test('CAP-977: only one choice fits and the step is answered without it (a Keep conversation): that choice is taken, never the same form again', async () => {
+    const calls = fakeWorld();
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    // What Keep sends back for the one-choice form: its fields only, so no `choice`.
+    const out = await run({ choice: undefined, name: 'demo', branch: 'development', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });
+    expect(out.json?.code).not.toBe('INIT_INPUT_REQUIRED');
+    expect(out.json).toMatchObject({ ok: true, created: true, setup_choice: 'existing', scope: { discover: true, deployments: true } });
+    expect(calls.initializeProject).toHaveBeenCalled();
+  });
+
+  test('CAP-977: with several choices that fit, a step answered without the choice is still asked: the choice is never picked', async () => {
+    const calls = fakeWorld({ projects: [WEB] });
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    const out = await run({ choice: undefined, name: 'demo', branch: 'development', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });
+    expect(out.json).toMatchObject({ code: 'INIT_INPUT_REQUIRED' });
+    expect(fieldNames(out.json)).toContain('choice');
+    expect(calls.initializeProject).not.toHaveBeenCalled();
   });
 
   test('CAP-941: the one form\'s answers create the project on the next run, with no further question', async () => {

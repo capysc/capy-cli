@@ -74,6 +74,8 @@ export const DISCOVERY_COPY = {
     'Then write that command\'s `summary_display` in your reply exactly as given, and tell the human anything it lists under `ignored`.', // COPY-FLAG
   ].join(' '),
   command: (bin: string): string => `${bin} summary --findings - --json`,
+  /** CAP-969: Keep's working line while the agent runs discovery (the conversation's Summary step under way). */
+  working: 'Agent is helping Capy better understand your project', // COPY-FLAG
   invalid: (problem: string): string => `The findings were not used: ${problem} Fix that and run the command again, with JSON in this shape: ${FINDINGS_SHAPE}`, // COPY-FLAG
   unreadable: 'The findings could not be read as JSON. Pipe them in on stdin with `-`, or pass a file path or the JSON itself.', // COPY-FLAG
   noStdin: 'Nothing was piped in for `--findings -`. Pipe the findings in on stdin, or pass a file path or the JSON itself.', // COPY-FLAG

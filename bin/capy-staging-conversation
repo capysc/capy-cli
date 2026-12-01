@@ -1,0 +1,13 @@
+#!/usr/bin/env node
+
+// capy-staging-conversation — CAP-957 experiment: capy-staging with setup asked
+// in a Keep conversation by default (`capy setup` behaves as
+// `capy setup --conversation`). Same staging backend, staging Keep and isolated
+// ~/.capy-staging home as capy-staging, which this does not change.
+if (!process.env.CAPY_SETUP_CONVERSATION) {
+  process.env.CAPY_SETUP_CONVERSATION = '1';
+}
+if (!process.env.CAPY_BIN_NAME) {
+  process.env.CAPY_BIN_NAME = 'capy-staging-conversation';
+}
+require('./capy-staging');
