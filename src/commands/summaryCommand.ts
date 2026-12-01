@@ -94,8 +94,9 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   // CAP-976: only a summary built from findings records keep.lock's services. Without findings every name is under
   // Other, and recording that empty list would replace the services the agent's findings recorded.
   const notRecorded = findings !== undefined ? await recordServicesOrNone(deps, summary) : undefined;
-  // CAP-979: discovery's stage of deploy.json, from the same findings: a minimal target per detected deployment.
-  const deployTargets = findings !== undefined && folder.activeBranch ? await recordDeployTargetsOrNone(deps, summary, folder.activeBranch, bin) : undefined;
+  // CAP-979: discovery's stage of deploy.json: a minimal target per deployment in the validated findings. CAP-981:
+  // never from the summary, which is presentation only.
+  const deployTargets = findings !== undefined && folder.activeBranch ? await recordDeployTargetsOrNone(deps, findings, folder.activeBranch, bin) : undefined;
   let conversation: string | null = null;
   let conversationFailure: StepFailure | undefined;
   if (options.findings !== undefined && deps.endConversation !== undefined) {
@@ -116,9 +117,9 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
 }
 
 /** CAP-979: adds discovery's minimal deploy targets and sends deploy.json; a failure is returned, never thrown. */
-async function recordDeployTargetsOrNone(deps: Pick<SummaryDeps, 'recordDeployTargets'>, summary: SetupSummary, branch: string, bin: string): Promise<StepFailure | undefined> {
+async function recordDeployTargetsOrNone(deps: Pick<SummaryDeps, 'recordDeployTargets'>, findings: Findings, branch: string, bin: string): Promise<StepFailure | undefined> {
   try {
-    return await deps.recordDeployTargets?.(summary.deployments.map((d) => d.id), branch);
+    return await deps.recordDeployTargets?.(findings.deployments.map((d) => d.target), branch);
   } catch (err) {
     return stepFailure(err instanceof CapyError ? err.code : ERROR_CODES.INVALID_FORMAT, STEP_FAILURE_COPY.deployTargetsNotWritten, bin, `${bin} summary --json`);
   }
