@@ -27,7 +27,8 @@
  *     cancelled.
  *   - End: the page's `outcome` is `cancelled` when the person stops, `failed` on an error. The CLI chooses what the
  *     agent is told from the outcome alone, never from the page's `code`. The CLI's end carries `summary`
- *     (org, project, branch, setup, discovery), names and ids only.
+ *     (org, project, branch, setup, discovery, and `setup_summary` when the record has room; CAP-968), names and ids
+ *     only.
  *   - A p2c kind the CLI does not know is counted and ignored. `confirm` answers (`yes`) are defined for later turns;
  *     setup sends no confirm question yet.
  */
@@ -50,6 +51,8 @@ export interface Goal {
   /** Names, counts and ids only. Never a value. */
   readonly result?: Readonly<Record<string, unknown>>;
   readonly code?: string;
+  /** CAP-969: the line Keep shows while this goal is under way (discovery), in the CLI's words. Never a value. */
+  readonly working?: string;
 }
 
 /** A question as Keep shows it: the CLI's own elicitation, without the command an agent would run. */

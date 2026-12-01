@@ -1,6 +1,6 @@
 /**
  * The recovery file of a Keep conversation (CAP-921, spec 3m "Goals and checkpoints"): everything a later
- * wait on the conversation needs to carry on, sealed under this machine's K_local, owner-only. It is the conversation's
+ * `capy setup --wait` needs to carry on, sealed under this machine's K_local, owner-only. It is the conversation's
  * only checkpoint. The service holds none.
  *
  * It holds the conversation key pair, the context, the record counters and the goal ledger. It never holds an answer
@@ -84,6 +84,10 @@ export interface ConversationState {
   /** When the first secret turn was asked: the conversation ends 15 minutes later (Security doc F8). */
   readonly secretSince: string | null;
   readonly about?: ConversationAbout;
+  /** CAP-957: the last stop shown in Keep (code and message), so a rerun that hits the same stop doesn't repeat it. */
+  readonly shownStop?: string;
+  /** CAP-977: the fingerprint of the question the human last answered, until a different question is asked or it is asked again on purpose. */
+  readonly answered?: string;
 }
 
 export interface RecoveryStore {
