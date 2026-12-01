@@ -161,13 +161,24 @@ const REASK: Readonly<Record<string, { readonly fields: readonly string[]; reado
   [ERROR_CODES.SETUP_SCOPE_INVALID]: { fields: ['discover', 'deployments'], says: () => 'Answer yes or no. Choose again.' }, // COPY-FLAG
 };
 
-/** What Keep shows for a stop it can't ask: the CLI's own words, without any command (Keep copy names no CLI command). */
-export function keepStopText(r: Refusal): string {
-  const sentences = r.message.split(/(?<=[.!?])\s+/).filter((sentence) => sentence.trim() !== '' && !sentence.includes('`'));
-  const said = sentences.join(' ').trim() || 'Setup stopped before this step finished.'; // COPY-FLAG
+/**
+ * CAP-981: what Keep shows for a stop it can't ask is fixed copy for the refusal's `code`, never sentences taken out of
+ * its message. Keep copy names no CLI command.
+ */
+const KEEP_STOP_COPY: Readonly<Record<string, string>> = {
+  [ERROR_CODES.SERVICE_ERROR]: 'Capy\'s service could not finish this step.', // COPY-FLAG
+  [ERROR_CODES.NETWORK_ERROR]: 'Capy could not reach its service.', // COPY-FLAG
+  [ERROR_CODES.RATE_LIMITED]: 'Capy\'s service is busy right now.', // COPY-FLAG
+  [ERROR_CODES.PERMISSION_DENIED]: 'Your account does not have access to do this.', // COPY-FLAG
+  [ERROR_CODES.QUOTA_EXCEEDED]: 'This organization has reached its plan limit.', // COPY-FLAG
+  [ERROR_CODES.CONVERSATION_STEP_REPEATED]: 'Setup asked the same question again after you answered it, so it was not asked a second time.', // COPY-FLAG
+};
+export function keepStopText(r: Pick<Refusal, 'code'>): string {
+  const said = Object.hasOwn(KEEP_STOP_COPY, r.code) ? KEEP_STOP_COPY[r.code]! : 'Setup stopped before this step finished.'; // COPY-FLAG
   return `${said} Your answers are kept: your agent tells you what to do next, and this conversation carries on from here.`; // COPY-FLAG
 }
-const stopKey = (r: Refusal): string => `${r.code}:${createHash('sha256').update(r.message).digest('hex').slice(0, 16)}`;
+/** CAP-981: a stop is "already shown" by its `code` and step, never by its message. */
+const stopKey = (r: Pick<Refusal, 'code'>, step: string): string => `${r.code}:${step}`;
 
 const refusal = (r: Refusal): ConversationOutcome => ({ kind: 'refusal', refusal: r });
 const shellQuote = (value: string): string => (/^[\w./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
@@ -357,20 +368,15 @@ const FIELD_KEYS = ['name', 'type', 'pattern', 'question', 'description', 'defau
 const OPTION_KEYS = ['value', 'label', 'description'] as const;
 const pickKeys = (value: object, keys: readonly string[]): Record<string, unknown> =>
   Object.fromEntries(Object.entries(value).filter(([key, v]) => keys.includes(key) && v !== undefined));
-const RUNNING_IN = /^\| Running in \| (.*) \|$/; // COPY-FLAG: the row elicitationDisplay writes
 /**
- * Keep shows the folder a question runs in as its own address bar (turn `folder`), taken from the display table's
- * "Running in" row. The display itself never goes to Keep: anything said to the person there is a note (CAP-964).
+ * Keep shows the folder a question runs in as its own address bar (turn `folder`). CAP-981: it comes from the form's
+ * structured `details.folder.here`, never from the display table. The display itself never goes to Keep: anything said
+ * to the person there is a note (CAP-964).
  */
-export const keepFolderAndDisplay = (display: string | undefined): { readonly folder?: string; readonly display?: string } => {
-  if (display === undefined) return {};
-  const lines = display.split('\n');
-  const row = lines.findIndex((line) => RUNNING_IN.test(line));
-  if (row === -1) return { display };
-  const folder = RUNNING_IN.exec(lines[row]!)![1]!.replace(/\\\|/g, '|');
-  const rest = lines.filter((_, index) => index !== row);
-  const hasRows = rest.length > 2 && rest[1]!.startsWith('| ---');
-  return { folder, ...(hasRows ? { display: rest.join('\n') } : {}) };
+export const keepFolder = (form: ElicitationForm): string | undefined => {
+  const folder: unknown = (form.details as Readonly<Record<string, unknown>> | undefined)?.folder;
+  const here = typeof folder === 'object' && folder !== null ? (folder as Readonly<Record<string, unknown>>).here : undefined;
+  return typeof here === 'string' && here !== '' ? here : undefined;
 };
 export const asTurnElicitation = (form: ElicitationForm): Readonly<Record<string, unknown>> => ({
   ...pickKeys(form, FORM_KEYS.filter((key) => key !== 'fields' && key !== 'display')),
@@ -524,12 +530,12 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
     if (form === null) {
       // CAP-957: a stop Keep can't ask is shown in Keep once, with the CLI's own words, and its step is marked failed. The
       // agent gets it as it is, with the same wait: the conversation stays open, and the next wait carries on from here.
-      const key = stopKey(outcome.refusal);
       const goal = stoppedGoal(run.state.goals);
+      const key = stopKey(outcome.refusal, goal);
       if (run.state.shownStop !== key) {
         const goals = withGoal(run.state.goals, goal, 'failed');
         await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } }, (s) => ({ ...s, goals }));
-        await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: [...keepStopText(outcome.refusal)].slice(0, 2000).join('') } }, (s) => ({ ...s, shownStop: key }));
+        await run.send('turn', { v: 1, turn: { kind: 'note', id: `d-${run.nextNumber}`, text: keepStopText(outcome.refusal) } }, (s) => ({ ...s, shownStop: key }));
       }
       return refusal({
         ...outcome.refusal,
@@ -546,7 +552,7 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       const n = run.nextNumber;
       const questionId = `q-${n}`;
       const pending = { id: questionId, n, goal, fingerprint, kind: 'form' as const, fields: form.fields as unknown as Readonly<Record<string, unknown>>[] };
-      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form), ...(keepFolderAndDisplay(form.display).folder ? { folder: keepFolderAndDisplay(form.display).folder } : {}) } }, (s) => ({ ...s, pending, shownStop: undefined, answered: undefined }));
+      await run.send('turn', { v: 1, turn: { kind: 'question', id: questionId, goal, secret: false, elicitation: asTurnElicitation(form), ...(keepFolder(form) !== undefined ? { folder: keepFolder(form) } : {}) } }, (s) => ({ ...s, pending, shownStop: undefined, answered: undefined }));
     }
     const event = await timedWait('wait.conversation', () => run.next(deadline));
     if (event.kind === 'timeout') return answeredHere.length > 0 ? stepsDone(echo) : waiting({ step: goal, ...echo });
@@ -581,7 +587,7 @@ async function repeated(run: ConversationRun, goal: string, bin: string, echo: R
     message: 'Setup asked the same question again after it was answered, so it was not asked a second time. Your answers are kept. Run `answer.wait` again after updating Capy.', // COPY-FLAG
     exitCode: 1,
   };
-  const key = stopKey(refused);
+  const key = stopKey(refused, goal);
   if (run.state.shownStop !== key) {
     const goals = withGoal(run.state.goals, goal, 'failed');
     await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === goal)!, goals } }, (s) => ({ ...s, goals }));

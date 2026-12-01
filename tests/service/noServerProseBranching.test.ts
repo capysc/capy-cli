@@ -9,9 +9,8 @@
  * first run reported as a deleted project, a person told to run the command
  * that had just failed.
  *
- * `classifyResponse` is the one place a message may still be read, and only
- * for 404s from a service too old to send a code. It is quarantined there so
- * there is one bridge to delete rather than three to find.
+ * CAP-981: no file is exempt. `classifyResponse` reads only the service's
+ * `code`; its 404 prose bridge is gone.
  *
  * This is a source-level assertion because the property is about the source:
  * "nowhere reads the sentence" cannot be observed from inside a process that
@@ -23,7 +22,7 @@ import { join, relative, resolve } from 'node:path';
 
 const SRC = resolve(import.meta.dir, '../../src');
 
-/** The quarantine. See the module comment. */
+/** Where a code the CLI needs is minted from the service's response. */
 const BRIDGE = 'service/serviceClient.ts';
 
 /**
@@ -62,11 +61,10 @@ const isGenerated = (src: string): boolean => src.startsWith('// AUTO-GENERATED'
 const isComment = (line: string): boolean => /^\s*(\/\/|\*|\/\*)/.test(line);
 
 describe('nothing branches on what the service said', () => {
-  test('only the quarantined classifier reads an error message', () => {
+  test('no file reads an error message to decide', () => {
     const offenders: string[] = [];
     for (const file of tsFiles(SRC)) {
       const rel = relative(SRC, file);
-      if (rel === BRIDGE) continue;
       const src = readFileSync(file, 'utf8');
       if (isGenerated(src)) continue;
       src.split('\n').forEach((line, i) => {
