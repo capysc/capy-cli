@@ -26,7 +26,7 @@ import { FileManager } from '../files/fileManager';
 import { writeKeepCache } from '../config/globalConfig';
 import type { ProjectManager } from '../core/projectManager';
 import type { ServiceClient } from '../service/serviceClient';
-import { CapyError, ERROR_CODES, KeepFile, setSyncKeepHash } from '../types/index';
+import { CapyError, ERROR_CODES, KeepFile, setSyncKeepHash, type SyncState } from '../types/index';
 import { hashValue } from './compareSecrets';
 import { placeholderOf } from '../core/placeholder';
 import { withoutPendingSetup } from '../core/pendingSetup';
@@ -430,6 +430,8 @@ export interface KeepOnlyClient {
     onRateLimit?: undefined,
     /** The branch hash of the keep this push was built from. */
     baseKeepHash?: string,
+    /** CAP-976: the folder's deploy.json (see `pushSecrets`). */
+    deployConfig?: string | null,
   ): Promise<unknown>;
 }
 
@@ -447,7 +449,7 @@ export type KeepOnlyResult =
 
 const codeOf = (err: unknown): string => (err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR);
 
-async function keepOnlyOnce(client: KeepOnlyClient, projectId: string, branch: string, transform: (keep: KeepFile) => KeepFile): Promise<KeepOnlyResult> {
+async function keepOnlyOnce(client: KeepOnlyClient, projectId: string, branch: string, transform: (keep: KeepFile) => KeepFile, deployConfig?: string | null): Promise<KeepOnlyResult> {
   const read = await client.getLatestSecrets(projectId, branch).then(
     (latest) => ({ ok: true as const, latest }),
     (err: unknown) => ({ ok: false as const, code: codeOf(err) }),
@@ -457,9 +459,10 @@ async function keepOnlyOnce(client: KeepOnlyClient, projectId: string, branch: s
   const keep = latest === null ? undefined : parseKeep(latest.keep_file);
   if (latest === null || keep === undefined) return { ok: false, code: ERROR_CODES.NO_KEEP_FILE };
   const next = transform(keep);
-  if (next === keep) return { ok: true, pushed: false, previous: keep, keep };
+  // A deploy.json to send is a change of its own (CAP-976), even when the keep stays as it is.
+  if (next === keep && deployConfig === undefined) return { ok: true, pushed: false, previous: keep, keep };
   // The blob goes back exactly as the server holds it: a keep-only change moves no value.
-  const response = await client.pushSecrets(projectId, JSON.stringify(next), latest.env_file, branch, undefined, SyncEngine.computeKeepHash(keep, branch));
+  const response = await client.pushSecrets(projectId, JSON.stringify(next), latest.env_file, branch, undefined, SyncEngine.computeKeepHash(keep, branch), deployConfig);
   const serverKeepFile = (response as { keep_file?: unknown } | null | undefined)?.keep_file;
   return { ok: true, pushed: true, previous: keep, keep: next, ...(typeof serverKeepFile === 'string' ? { serverKeepFile } : {}) };
 }
@@ -475,9 +478,11 @@ export async function uploadKeepOnly(
   projectId: string,
   branch: string,
   transform: (keep: KeepFile) => KeepFile,
+  /** CAP-976: also send this deploy.json; the push then happens even when `transform` changes nothing. */
+  deployConfig?: string | null,
 ): Promise<KeepOnlyResult> {
   try {
-    const done = await retryOnceOnStale(() => keepOnlyOnce(client, projectId, branch, transform), async () => true);
+    const done = await retryOnceOnStale(() => keepOnlyOnce(client, projectId, branch, transform, deployConfig), async () => true);
     return done ?? { ok: false, code: ERROR_CODES.SECRETS_STALE_BASE };
   } catch (err) {
     return { ok: false, code: codeOf(err) };
@@ -549,6 +554,7 @@ function commitLocalCopy(ctx: FolderContext, changes: Changes, transformKeep: Fo
 }
 
 async function uploadForFolder(ctx: FolderContext, changes: Changes, opts: FolderCommitOptions) {
+  const deployConfig = folderDeployConfig(process.cwd());
   const uploaded = await uploadChanges({
     client: ctx.serviceClient!,
     projectId: ctx.projectId,
@@ -558,7 +564,7 @@ async function uploadForFolder(ctx: FolderContext, changes: Changes, opts: Folde
     changes,
     transformKeep: opts.transformKeep,
     seen: opts.seen,
-    deployConfig: folderDeployConfig(process.cwd()),
+    deployConfig,
   });
   return {
     env: uploaded.env,
@@ -566,6 +572,7 @@ async function uploadForFolder(ctx: FolderContext, changes: Changes, opts: Folde
     adopted: adoptedKeepFor(ctx.keep, uploaded, ctx.branch),
     cacheHash: uploaded.result?.keep_hash ?? SyncEngine.computeKeepHash(uploaded.keep, ctx.branch),
     uploaded: uploaded.result !== undefined,
+    sentDeployConfig: uploaded.result !== undefined ? deployConfig : undefined,
     written: uploaded.written,
     removed: uploaded.removed,
   };
@@ -591,7 +598,38 @@ export async function commitFolder(ctx: FolderContext, changes: Changes, opts: F
     synced_variables: Object.keys(done.env),
     user_id: ctx.userId,
     keep_hash: setSyncKeepHash(existingSyncState, ctx.branch, SyncEngine.computeKeepHash(done.adopted, ctx.branch)),
+    ...withDeployConfigSent(existingSyncState, ctx.branch, 'sentDeployConfig' in done ? done.sentDeployConfig : undefined),
   });
 
   return { uploaded: done.uploaded, written: done.written, removed: done.removed, keep: done.adopted, env: done.env };
+}
+
+// ── The folder's deploy.json (CAP-976) ──────────────────────────────────────
+
+/** What the sync state remembers of a sent deploy.json: its sha256 (`null`, the folder has none, hashes ''). */
+export function deployConfigHash(config: string | null): string {
+  return createHash('sha256').update(config ?? '').digest('hex');
+}
+
+/** The sync state's `deploy_config_hash` field after sending `sent` for `branch`; nothing when nothing was sent. */
+export function withDeployConfigSent(
+  state: Pick<SyncState, 'deploy_config_hash'> | null | undefined,
+  branch: string,
+  sent: string | null | undefined,
+): Pick<SyncState, 'deploy_config_hash'> {
+  if (sent === undefined) return state?.deploy_config_hash === undefined ? {} : { deploy_config_hash: state.deploy_config_hash };
+  return { deploy_config_hash: { ...(state?.deploy_config_hash ?? {}), [branch]: deployConfigHash(sent) } };
+}
+
+/**
+ * Whether the folder's deploy.json still has to reach Capy for `branch`: it differs from the one last sent
+ * (or was never sent). `undefined` when the file could not be read: nothing is sent then.
+ */
+export function deployConfigToSend(state: Pick<SyncState, 'deploy_config_hash'> | null | undefined, branch: string, cwd: string): string | null | undefined {
+  const config = folderDeployConfig(cwd);
+  if (config === undefined) return undefined;
+  const sent = state?.deploy_config_hash?.[branch];
+  // Never sent and none in the folder: Capy holds none for this branch either.
+  if (sent === undefined && config === null) return undefined;
+  return sent === deployConfigHash(config) ? undefined : config;
 }

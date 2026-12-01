@@ -292,6 +292,8 @@ export interface SyncState {
   user_id?: string;
   org_id?: string;
   keep_hash?: string | Record<string, string>;
+  /** CAP-976: per branch, the sha256 of the `.capy/deploy.json` last sent to Capy (`null` hashed as the empty string). */
+  deploy_config_hash?: Record<string, string>;
   /** Present only while an agent-mode setup is unfinished. Absent from every state file written before it existed. */
   pending_setup?: PendingSetup;
 }
