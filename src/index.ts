@@ -442,6 +442,7 @@ const deploy = program
         json: !!options.json,
         conflictFlags: rawConflictFlagsOf(cmd),
       });
+      if ((options.dryRun ?? merged.dryRun) !== true) await sendDeployConfig();
       process.exit(code);
     }
 
@@ -465,7 +466,16 @@ const deploy = program
       conflictFlags: rawConflictFlagsOf(cmd),
     });
     await c.execute();
+    if ((options.dryRun ?? merged.dryRun) !== true) await sendDeployConfig();
   });
+
+/**
+ * CAP-976: after `capy deploy` adds, edits or removes a target in `.capy/deploy.json`, send the file to Capy at
+ * once (only when it changed since it was last sent), so the Keep home card shows it. Never fails the command.
+ */
+async function sendDeployConfig(): Promise<void> {
+  await new CapyCommand({}).sendDeployConfig();
+}
 
 deploy
   .command('revoke <deployId>')
@@ -510,14 +520,14 @@ deploy
   .action(async (name: string, options: any, command) => {
     assertNotLocalOnly('deploy targets-remove');
     const { deployRemove } = await import('./commands/deployCommand');
-    process.exit(
-      await deployRemove(name, process.cwd(), {
-        // commander negates `--no-deploy` onto the positive `deploy` property.
-        noDeploy: options.deploy === false,
-        nonTty: options.nonTty,
-        conflictFlags: rawConflictFlagsOf(command),
-      }),
-    );
+    const code = await deployRemove(name, process.cwd(), {
+      // commander negates `--no-deploy` onto the positive `deploy` property.
+      noDeploy: options.deploy === false,
+      nonTty: options.nonTty,
+      conflictFlags: rawConflictFlagsOf(command),
+    });
+    await sendDeployConfig();
+    process.exit(code);
   });
 
 program

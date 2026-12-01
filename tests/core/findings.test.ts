@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -164,6 +164,17 @@ describe('capy summary --findings (CAP-971)', () => {
     expect(outcome.summary.deployments).toMatchObject([{ id: 'dokploy', state: 'needs_token' }]);
     expect(outcome.ignored).toEqual({ variables: [], targets: [] });
     expect(outcome.discover).toBeUndefined();
+  });
+
+  test('CAP-976: a summary from findings records its services for keep.lock; one without findings records none', async () => {
+    const recordServices = mock(async (_services: unknown): Promise<void> => undefined);
+    const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
+    await summaryOutcome({ json: true, findings: '-' }, given.deps);
+    expect(recordServices.mock.calls).toEqual([[[{ id: 'stripe', label: 'Stripe', logo: 'stripe' }]]]);
+    await summaryOutcome({ json: false }, base({ recordServices }).deps);
+    expect(recordServices).toHaveBeenCalledTimes(1);
+    const failing = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordServices: async () => { throw new Error('offline'); } });
+    expect(failing.kind).toBe('done');
   });
 
   test('findings that cannot be used refuse with what to fix and the command to run again', async () => {

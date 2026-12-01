@@ -10,7 +10,9 @@
  *   - a folder commit leaves keep.lock's branch slice and `.env` equal to the server's.
  */
 import { describe, test, expect, beforeAll, afterAll, afterEach, mock } from 'bun:test';
-import { rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { Encryptor } from '../../src/crypto/encryptor';
 import { getGlobalCapyDir } from '../../src/config/globalConfig';
 import {
@@ -23,6 +25,9 @@ import {
   uploadChangesRereading,
   uploadKeepOnly,
   readSnapshot,
+  deployConfigHash,
+  deployConfigToSend,
+  withDeployConfigSent,
 } from '../../src/sync/commit';
 import { hashValue } from '../../src/sync/compareSecrets';
 import { SyncEngine } from '../../src/sync/syncEngine';
@@ -226,6 +231,15 @@ describe('uploadKeepOnly (a deploy record, a connector entry: no value moves)', 
     expect(w.server.state().keep?.variables.X.find((e) => e.branch === DEV)).toMatchObject({ targets: [{ provider: 'dokploy', target: 't1' }] });
   });
 
+  test('CAP-976: a deploy.json to send is pushed even when the keep stays as it is, with the blob as stored', async () => {
+    const w = world();
+    const deployJson = '{"version":"1","targets":{}}';
+    expect(await uploadKeepOnly(clientOf(w.server), 'proj', DEV, (k) => k, deployJson)).toMatchObject({ ok: true, pushed: true });
+    const call = w.server.pushSecrets.mock.calls[0];
+    expect(call[6]).toBe(deployJson);
+    expect(serverLine(w.server.state(), DEV, 'X')).toBe(serverLine(w.before, DEV, 'X'));
+  });
+
   test('a failure is a code, never a throw', async () => {
     const down = { getLatestSecrets: async () => Promise.reject(new CapyError('down', ERROR_CODES.NETWORK_ERROR)), pushSecrets: async () => ({}) };
     expect(await uploadKeepOnly(down, 'proj', DEV, addNote)).toEqual({ ok: false, code: ERROR_CODES.NETWORK_ERROR });
@@ -268,5 +282,28 @@ describe('commitFolder: the folder after a commit is the server\'s latest plus t
     const state = folder.pm.readSyncState();
     expect(state?.pending_setup).toBeUndefined();
     expect(state).toMatchObject({ user_id: 'user-b', synced_variables: expect.arrayContaining(['Z']) });
+  });
+});
+
+describe('CAP-976: the folder\'s deploy.json is sent when it changed since it was last sent', () => {
+  test('never sent, changed, unchanged, removed', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'capy-deploy-send-'));
+    try {
+      expect(deployConfigToSend(null, DEV, dir)).toBeUndefined();
+      const sentNone = withDeployConfigSent(null, DEV, null);
+      expect(deployConfigToSend(sentNone, DEV, dir)).toBeUndefined();
+      mkdirSync(join(dir, '.capy'));
+      writeFileSync(join(dir, '.capy', 'deploy.json'), '{"targets":{}}');
+      expect(deployConfigToSend(sentNone, DEV, dir)).toBe('{"targets":{}}');
+      const sent = withDeployConfigSent(sentNone, DEV, '{"targets":{}}');
+      expect(sent.deploy_config_hash).toEqual({ [DEV]: deployConfigHash('{"targets":{}}') });
+      expect(deployConfigToSend(sent, DEV, dir)).toBeUndefined();
+      expect(deployConfigToSend(sent, STG, dir)).toBe('{"targets":{}}');
+      expect(withDeployConfigSent(sent, STG, undefined)).toEqual(sent);
+      rmSync(join(dir, '.capy', 'deploy.json'));
+      expect(deployConfigToSend(sent, DEV, dir)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

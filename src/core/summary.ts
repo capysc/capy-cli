@@ -6,6 +6,7 @@
  * Names only, never a value. Logos are simple-icons slugs from the catalog: Keep vendors the marks, and a row without
  * a slug shows its initial. Pure: no I/O.
  */
+import type { KeepService } from '../types/index';
 import { CATALOG, serviceFor, type Catalog, type CatalogService, type Discovery, type DiscoveredTarget } from './discovery/scan';
 import type { Findings } from './discovery/findings';
 
@@ -80,6 +81,14 @@ export const SUMMARY_COPY = {
   serviceColumn: 'Service', // COPY-FLAG
   variablesColumn: 'Variables', // COPY-FLAG
 } as const;
+
+/**
+ * CAP-976: what keep.lock's `services` holds: the Detected services rows (not Other), with no variable names. The
+ * service indexes it for Keep's home card.
+ */
+export function keepServices(summary: SetupSummary): KeepService[] {
+  return summary.services.map(({ id, label, logo }) => (logo === undefined ? { id, label } : { id, label, logo }));
+}
 
 export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): SetupSummary {
   const names = [...new Set(input.names)].sort();
