@@ -175,8 +175,10 @@ describe('CAP-951: setup copy has one source, and everything has a description',
         // So do share's: its question is the whole title, with no description under it (Vincent, 2026-11-30).
         if (!f.description && f.name !== 'choice' && f.name !== 'share') problems.push(`${shape}.${f.name}: no description`);
         for (const c of f.ask!.choices) {
-          if (!c.description) problems.push(`${shape}.${f.name}.${c.label}: no description`);
-          else if (c.label.toLowerCase().includes(c.description.replace(/\.$/, '').toLowerCase())) problems.push(`${shape}.${f.name}.${c.label}: description repeats its label`);
+          // Discover's two choices say it all in their labels, with nothing under them (Vincent, 2026-12-01).
+          if (!c.description) {
+            if (f.name !== 'discover') problems.push(`${shape}.${f.name}.${c.label}: no description`);
+          } else if (c.label.toLowerCase().includes(c.description.replace(/\.$/, '').toLowerCase())) problems.push(`${shape}.${f.name}.${c.label}: description repeats its label`);
           if (c.description === 'The suggested answer.') problems.push(`${shape}.${f.name}.${c.label}: generic default description`);
         }
       }

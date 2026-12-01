@@ -44,8 +44,8 @@ export const SETUP_COPY = {
     discover: {
       label: 'Discover application services',
       description: 'Capy reads this folder\'s variable names, code and dependencies to find the services your app uses and where each secret is used. Nothing is connected until you choose to.',
-      yes: 'Capy looks for them during setup and lists what it finds.',
-      no: 'Set up without looking for services. You can look for them later.',
+      /** The choices' own words, with nothing under them (Vincent, 2026-12-01). */
+      choices: { yes: 'Let Capy Detect', no: 'Skip for now' },
     },
     deployments: {
       label: 'Manage secrets deployments',
