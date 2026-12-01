@@ -191,7 +191,7 @@ describe('capy setup through the Keep conversation', () => {
     if (outcome.kind !== 'refusal') throw new Error('expected the link');
     const { goals, preview } = outcome.refusal.extra as { goals: { id: string; status: string }[]; preview: { steps: string[] } };
     expect(goals.map((g) => `${g.id}:${g.status}`)).toEqual(['pair:succeeded', 'folder:succeeded', 'choose:succeeded', 'project:pending', 'apply:pending', 'summary:pending']);
-    expect(preview.steps).toEqual(['Choose the folder', 'Choose what to set up', 'Choose the project, branch and sharing', 'Set up the folder', 'Summary']);
+    expect(preview.steps).toEqual(['Choose the folder', 'Project Configuration', 'Choose the project, branch and sharing', 'Set up the folder', 'Summary']);
   });
 
   test('a typed --encrypt-env never shows the folder as set up before setup runs', async () => {
