@@ -235,6 +235,7 @@ function folderField(choices: FolderChoices): ElicitationField {
   return {
     name: 'folder',
     type: 'string',
+    format: 'folder',
     pattern: FOLDER_PATTERN_SOURCE,
     question: FOLDER_QUESTION,
     options: [
