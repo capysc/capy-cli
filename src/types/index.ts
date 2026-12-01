@@ -1147,6 +1147,8 @@ export const ERROR_CODES = {
   DEPLOY_PREFLIGHT_FAILED: 'DEPLOY_PREFLIGHT_FAILED',
   /** A batch deploy target's delivery to the platform failed and gave no code of its own. */
   DEPLOY_PUSH_FAILED: 'DEPLOY_PUSH_FAILED',
+  /** CAP-979: `capy deploy <name>` named a minimal target discovery wrote (a kind, no variables or options yet). Nothing ran; the message names the command that fills it. */
+  DEPLOY_TARGET_INCOMPLETE: 'DEPLOY_TARGET_INCOMPLETE',
   // --- capy secrets set: a write is only done once the server holds it ---
   /**
    * `capy secrets set`: the server answered a push for a location but, read back after it (and once more after a second push),
