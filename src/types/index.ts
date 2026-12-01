@@ -213,7 +213,21 @@ export interface KeepFile {
   org_id: string;
   project_id: string;
   project_name: string;
+  /**
+   * CAP-976: the setup summary's Detected services (not Other), written by
+   * `capy setup` and `capy summary`. File-level like `project_name`: outside
+   * the keep hash, and the service indexes it for Keep's home card. Absent
+   * until one of those commands runs.
+   */
+  services?: KeepService[];
   variables: Record<string, KeepVariableEntry[]>;
+}
+
+/** One entry of keep.lock's `services` (CAP-976): the catalog id, its name, and its simple-icons slug when it has one. */
+export interface KeepService {
+  id: string;
+  label: string;
+  logo?: string;
 }
 
 export interface EnvVariable {

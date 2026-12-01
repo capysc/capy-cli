@@ -6,7 +6,7 @@
 import { ERROR_CODES } from '../types/index';
 import { setupSummary, summaryLines, summaryMarkdown, SUMMARY_COPY, type SetupSummary } from '../core/summary';
 import type { Discovery } from '../core/discovery/scan';
-import { realDeps, summaryFileOrNone, type LinkedFolder, type SetupDeps } from './setupCommand';
+import { realDeps, recordServicesOrNone, summaryFileOrNone, type LinkedFolder, type SetupDeps } from './setupCommand';
 import { binName } from './binName';
 
 export interface SummaryOptions {
@@ -15,7 +15,7 @@ export interface SummaryOptions {
   readonly devMode?: boolean;
 }
 
-export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'writeSummary'>;
+export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'writeSummary' | 'recordServices'>;
 
 export type SummaryOutcome =
   | { readonly kind: 'done'; readonly summary: SetupSummary; readonly path: string | null }
@@ -45,7 +45,9 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
     infrastructure = [];
   }
   const summary = setupSummary({ project: folder.projectName ?? null, org: null, branch: folder.activeBranch, names, discovery: { infrastructure } });
-  return { kind: 'done', summary, path: summaryFileOrNone(deps, summary) };
+  const path = summaryFileOrNone(deps, summary);
+  await recordServicesOrNone(deps, summary);
+  return { kind: 'done', summary, path };
 }
 
 export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps = realDeps({ answers: {}, envPath: options.envPath, devMode: options.devMode })): Promise<void> {

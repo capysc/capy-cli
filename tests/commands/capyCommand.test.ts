@@ -548,6 +548,7 @@ describe('CapyCommand', () => {
         expect.any(String), // branch
         undefined,
         expect.any(String), // expected empty branch
+        undefined, // CAP-976: the folder's deploy.json (this test's fs has none to read)
       );
       expect(mockSyncEngine.mergeWithKeep).toHaveBeenCalled();
 
