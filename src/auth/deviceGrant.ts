@@ -28,7 +28,7 @@
  * RFC 8628's own wire vocabulary, a fixed versioned protocol enum, the same
  * way an HTTP status code is.
  */
-import type { Organization } from '../types/index';
+import type { ErrorCode, Organization } from '../types/index';
 import { CapyError, ERROR_CODES } from '../types/index';
 import { pairingDeviceInfo } from './pairing/deviceInfo';
 
@@ -64,10 +64,13 @@ async function postJson<T>(url: string, body: Record<string, unknown>, signal?: 
  * or unrecognized, and falls back to `AUTH_FAILED` rather than trusting an
  * arbitrary server-supplied string as one of ours.
  */
-const KNOWN_DEVICE_GRANT_CODES = new Set<string>([ERROR_CODES.INVALID_FORMAT, ERROR_CODES.AUTH_FAILED]);
+const KNOWN_DEVICE_GRANT_CODES: ReadonlyMap<unknown, ErrorCode> = new Map([
+  [ERROR_CODES.INVALID_FORMAT, ERROR_CODES.INVALID_FORMAT],
+  [ERROR_CODES.AUTH_FAILED, ERROR_CODES.AUTH_FAILED],
+]);
 
-function codeOrFallback(data: { code?: unknown }, fallback: string): string {
-  return typeof data.code === 'string' && KNOWN_DEVICE_GRANT_CODES.has(data.code) ? data.code : fallback;
+function deviceGrantErrorCode(code: unknown): ErrorCode {
+  return KNOWN_DEVICE_GRANT_CODES.get(code) ?? ERROR_CODES.AUTH_FAILED;
 }
 
 /** What the pairing asks for (`auth/pairing/pairScope.ts`). `orgId`/`projectId` are hints: the approver's Keep session org decides. */
@@ -102,7 +105,7 @@ export async function authorizeDevice(apiUrl: string, publicKey: string, scope: 
   if (!ok) {
     throw new CapyError(
       typeof data.error === 'string' ? data.error : 'Failed to start device pairing',
-      codeOrFallback(data, ERROR_CODES.AUTH_FAILED),
+      deviceGrantErrorCode(data.code),
       { status, code: data.code },
     );
   }
@@ -117,37 +120,50 @@ export interface DeviceTokenExchange {
   pairedOrgId: string | null;
 }
 
-export type DeviceTokenPoll =
-  | { status: 'pending' }
-  | { status: 'slow_down' }
-  | { status: 'expired' }
-  | { status: 'denied' }
+export enum DeviceTokenPollStatus {
+  Pending = 'pending',
+  SlowDown = 'slow_down',
+  Expired = 'expired',
+  Denied = 'denied',
   /** The account WorkOS approved is not the Keep approver, or not a member of the bound org: no session was handed over. */
-  | { status: 'forbidden' }
+  Forbidden = 'forbidden',
+  /** Approved in Keep: the service wants the one-time code Keep showed the approver (CAP-877). */
+  Confirm = 'confirm',
+  /** Too many wrong codes: the service dropped the pairing. Nothing was handed over. */
+  ConfirmationFailed = 'confirmation_failed',
+  Success = 'success',
+}
+
+export type DeviceTokenPoll =
+  | { readonly status: DeviceTokenPollStatus.Pending | DeviceTokenPollStatus.SlowDown | DeviceTokenPollStatus.Expired | DeviceTokenPollStatus.Denied | DeviceTokenPollStatus.Forbidden | DeviceTokenPollStatus.ConfirmationFailed }
   /**
    * Approved in Keep: the service wants the one-time code Keep showed the approver (CAP-877) before it hands anything
    * over. `mismatch` when a code was sent and was wrong. `attemptsLeft` is null from a service that did not say.
    */
-  | { status: 'confirm'; mismatch: boolean; attemptsLeft: number | null }
-  /** Too many wrong codes: the service dropped the pairing. Nothing was handed over. */
-  | { status: 'confirmation_failed' }
-  | ({ status: 'success' } & DeviceTokenExchange);
+  | { readonly status: DeviceTokenPollStatus.Confirm; readonly mismatch: boolean; readonly attemptsLeft: number | null }
+  | ({ readonly status: DeviceTokenPollStatus.Success } & DeviceTokenExchange);
+
+export enum DeviceGrantWireStatus {
+  Pending = 'pending',
+  Denied = 'denied',
+  Confirm = 'confirm',
+}
 
 /** The RFC 8628 wire codes this module branches on — see file header. */
-const RFC8628_ERROR = {
-  PENDING: 'authorization_pending',
-  SLOW_DOWN: 'slow_down',
-  EXPIRED: 'expired_token',
-  DENIED: 'access_denied',
+export enum Rfc8628Error {
+  Pending = 'authorization_pending',
+  SlowDown = 'slow_down',
+  Expired = 'expired_token',
+  Denied = 'access_denied',
   /** Capy's own, not RFC 8628's: the service refused the approving account for this pairing. */
-  FORBIDDEN: 'pairing_access_denied',
+  Forbidden = 'pairing_access_denied',
   /** Capy's own (CAP-877): approved in Keep, the code Keep showed the approver is needed. */
-  CONFIRM_REQUIRED: 'confirmation_required',
+  ConfirmRequired = 'confirmation_required',
   /** Capy's own (CAP-877): the code sent was not the one Keep showed. */
-  CONFIRM_MISMATCH: 'confirmation_mismatch',
+  ConfirmMismatch = 'confirmation_mismatch',
   /** Capy's own (CAP-877): too many wrong codes, the pairing is gone. */
-  CONFIRM_FAILED: 'confirmation_failed',
-} as const;
+  ConfirmFailed = 'confirmation_failed',
+}
 
 /**
  * The shapes `/auth/device/token` actually answers with — see file header.
@@ -156,7 +172,7 @@ const RFC8628_ERROR = {
  * Loosely typed on purpose: this is raw, unvalidated JSON off the wire.
  */
 interface DeviceTokenResponseBody {
-  status?: 'pending' | 'denied' | 'confirm';
+  status?: DeviceGrantWireStatus;
   code?: string;
   attempts_left?: unknown;
   error?: string;
@@ -178,23 +194,23 @@ export async function pollDeviceTokenOnce(apiUrl: string, deviceCode: string, op
   // Success is a STRUCTURAL fact, never inferred from the HTTP status alone
   // (pending is ALSO 200): no `status` field, and a token actually arrived.
   if (data.status === undefined && data.token && data.user) {
-    return { status: 'success', token: data.token, user: data.user, organizations: data.organizations ?? [], pairedOrgId: typeof data.paired_org_id === 'string' && data.paired_org_id !== '' ? data.paired_org_id : null };
+    return { status: DeviceTokenPollStatus.Success, token: data.token, user: data.user, organizations: data.organizations ?? [], pairedOrgId: typeof data.paired_org_id === 'string' && data.paired_org_id !== '' ? data.paired_org_id : null };
   }
 
-  if (data.status === 'pending' && data.code === RFC8628_ERROR.PENDING) return { status: 'pending' };
-  if (data.status === 'pending' && data.code === RFC8628_ERROR.SLOW_DOWN) return { status: 'slow_down' };
-  if (data.status === 'denied' && data.code === RFC8628_ERROR.EXPIRED) return { status: 'expired' };
-  if (data.status === 'denied' && data.code === RFC8628_ERROR.DENIED) return { status: 'denied' };
-  if (data.status === 'denied' && data.code === RFC8628_ERROR.FORBIDDEN) return { status: 'forbidden' };
-  if (data.status === 'confirm' && (data.code === RFC8628_ERROR.CONFIRM_REQUIRED || data.code === RFC8628_ERROR.CONFIRM_MISMATCH)) {
+  if (data.status === DeviceGrantWireStatus.Pending && data.code === Rfc8628Error.Pending) return { status: DeviceTokenPollStatus.Pending };
+  if (data.status === DeviceGrantWireStatus.Pending && data.code === Rfc8628Error.SlowDown) return { status: DeviceTokenPollStatus.SlowDown };
+  if (data.status === DeviceGrantWireStatus.Denied && data.code === Rfc8628Error.Expired) return { status: DeviceTokenPollStatus.Expired };
+  if (data.status === DeviceGrantWireStatus.Denied && data.code === Rfc8628Error.Denied) return { status: DeviceTokenPollStatus.Denied };
+  if (data.status === DeviceGrantWireStatus.Denied && data.code === Rfc8628Error.Forbidden) return { status: DeviceTokenPollStatus.Forbidden };
+  if (data.status === DeviceGrantWireStatus.Confirm && (data.code === Rfc8628Error.ConfirmRequired || data.code === Rfc8628Error.ConfirmMismatch)) {
     const attemptsLeft = typeof data.attempts_left === 'number' && Number.isInteger(data.attempts_left) && data.attempts_left >= 0 ? data.attempts_left : null;
-    return { status: 'confirm', mismatch: data.code === RFC8628_ERROR.CONFIRM_MISMATCH, attemptsLeft };
+    return { status: DeviceTokenPollStatus.Confirm, mismatch: data.code === Rfc8628Error.ConfirmMismatch, attemptsLeft };
   }
-  if (data.status === 'denied' && data.code === RFC8628_ERROR.CONFIRM_FAILED) return { status: 'confirmation_failed' };
+  if (data.status === DeviceGrantWireStatus.Denied && data.code === Rfc8628Error.ConfirmFailed) return { status: DeviceTokenPollStatus.ConfirmationFailed };
 
   throw new CapyError(
     typeof data.error === 'string' ? data.error : 'Device token exchange failed',
-    codeOrFallback(data, ERROR_CODES.AUTH_FAILED),
+    deviceGrantErrorCode(data.code),
     { status: httpStatus, code: data.code },
   );
 }
@@ -252,31 +268,31 @@ export async function pollDeviceToken(apiUrl: string, deviceCode: string, opts: 
   // The code the human typed, once they have; sent with every poll after that.
   const tick = async (intervalMs: number, confirmationCode?: string): Promise<DeviceTokenExchange> => {
     if (now() >= deadline) {
-      throw new CapyError('Device pairing expired before it was approved', ERROR_CODES.AUTH_FAILED, { reason: RFC8628_ERROR.EXPIRED });
+      throw new CapyError('Device pairing expired before it was approved', ERROR_CODES.AUTH_FAILED, { reason: Rfc8628Error.Expired });
     }
     await sleep(intervalMs);
     const result = await pollDeviceTokenOnce(apiUrl, deviceCode, { confirmationCode });
     switch (result.status) {
-      case 'success':
+      case DeviceTokenPollStatus.Success:
         return result;
-      case 'pending':
+      case DeviceTokenPollStatus.Pending:
         return tick(intervalMs, confirmationCode);
-      case 'slow_down':
+      case DeviceTokenPollStatus.SlowDown:
         return tick(intervalMs + 5000, confirmationCode);
-      case 'confirm': {
+      case DeviceTokenPollStatus.Confirm: {
         if (!opts.askConfirmationCode) throw pairCodeRequired();
         const typed = (await opts.askConfirmationCode({ mismatch: result.mismatch, attemptsLeft: result.attemptsLeft })).trim();
         if (!typed) throw pairCodeRequired();
         // The human just typed it: check it at once rather than a full interval later.
         return tick(0, typed);
       }
-      case 'confirmation_failed':
+      case DeviceTokenPollStatus.ConfirmationFailed:
         throw pairCodeFailed();
-      case 'expired':
-        throw new CapyError('Device pairing expired before it was approved', ERROR_CODES.AUTH_FAILED, { reason: RFC8628_ERROR.EXPIRED });
-      case 'denied':
-        throw new CapyError('Device pairing was denied', ERROR_CODES.AUTH_FAILED, { reason: RFC8628_ERROR.DENIED });
-      case 'forbidden':
+      case DeviceTokenPollStatus.Expired:
+        throw new CapyError('Device pairing expired before it was approved', ERROR_CODES.AUTH_FAILED, { reason: Rfc8628Error.Expired });
+      case DeviceTokenPollStatus.Denied:
+        throw new CapyError('Device pairing was denied', ERROR_CODES.AUTH_FAILED, { reason: Rfc8628Error.Denied });
+      case DeviceTokenPollStatus.Forbidden:
         throw pairAccessDenied();
     }
   };

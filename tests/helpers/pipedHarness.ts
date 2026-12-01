@@ -41,7 +41,7 @@ import { deriveProjectKey, encryptMasterKey, masterKeyAAD } from '../../src/cryp
 import { deriveLocalInnerKey } from '../../src/crypto/localKeyRoot';
 import { FileManager } from '../../src/files/fileManager';
 import { SyncEngine } from '../../src/sync/syncEngine';
-import type { KeepFile } from '../../src/types/index';
+import { ERROR_CODES, type KeepFile } from '../../src/types/index';
 
 export const PROD_CLI = join(__dirname, '../../dist/index.js');
 export const DEV_CLI = join(__dirname, '../../dist/index-dev.js');
@@ -201,7 +201,7 @@ async function startMockService(requestLog: string, failFlag: string, root: stri
     // CAP-729: a deleted project answers 410 on every route that takes its id (the org-level lifecycle routes stay reachable).
     const lifecycleRoute = /^\/orgs\/[^/]+\/projects\/[^/]+(\/restore)?$/.test(path.split('?')[0]) && req.method !== 'PUT';
     if (existsSync(join(root, 'project-deleted')) && path.includes(PROJECT_ID) && !lifecycleRoute) {
-      return send(410, { error: 'This project was deleted', code: 'PROJECT_DELETED' });
+      return send(410, { error: 'This project was deleted', code: ERROR_CODES.PROJECT_DELETED });
     }
     if (req.method === 'GET' && /^\/projects(\?.*)?$/.test(path)) {
       return send(200, { projects: [{ id: PROJECT_ID, name: 'piped-test', organization_id: ORG_ID }] });
@@ -243,7 +243,7 @@ async function startMockService(requestLog: string, failFlag: string, root: stri
       if (data !== undefined) return send(200, data);
       // No fixture: answer like the real server does, from what was pushed (nothing pushed yet: 404).
       const stored = readStore(root);
-      if (stored.keep === undefined) return send(404, { code: 'NO_SECRETS', error: 'No secrets have been pushed to this project yet.' });
+      if (stored.keep === undefined) return send(404, { error: 'No secret snapshot has been written.', code: ERROR_CODES.NO_SECRETS });
       const hash = SyncEngine.computeKeepHash(stored.keep, branch);
       return send(200, { env_file: stored.blobs[hash] ?? '', permissions: ['*'], keep_hash: hash, keep_file: JSON.stringify(stored.keep) });
     }

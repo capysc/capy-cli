@@ -2,7 +2,7 @@
 
 # capy CLI reference
 
-Version `0.9.18`. Generated from `capy help --json`.
+Version `0.9.20`. Generated from `capy help --json`.
 
 ## Bare `capy`
 
@@ -1376,6 +1376,7 @@ Every refusal carries a stable `code` — branch on it, never on message text.
 - `DEPLOY_REMOVES_ALL_VARS`
 - `DEPLOY_PREFLIGHT_FAILED`
 - `DEPLOY_PUSH_FAILED`
+- `DEPLOY_TARGET_INCOMPLETE`
 - `SECRET_NOT_PERSISTED`
 - `KEEP_WRITE_CONFLICT`
 - `REPO_ORG_MISMATCH`
