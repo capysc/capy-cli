@@ -31,6 +31,7 @@ import { hashValue } from './compareSecrets';
 import { placeholderOf } from '../core/placeholder';
 import { withoutPendingSetup } from '../core/pendingSetup';
 import { SyncEngine } from './syncEngine';
+import { folderDeployConfig } from '../deploy/config';
 import type { RateInfo } from '../utils/pool';
 
 // ── Vocabulary ──────────────────────────────────────────────────────────────
@@ -318,6 +319,8 @@ export interface UploadInput {
   readonly transformKeep?: (keep: KeepFile) => KeepFile;
   /** A read the caller already made (bare `capy`'s): used for this attempt instead of reading again. */
   readonly seen?: Snapshot;
+  /** CAP-976: the folder's deploy.json for the push (see `pushSecrets`). Absent sends nothing. */
+  readonly deployConfig?: string | null;
 }
 
 export interface Uploaded {
@@ -336,11 +339,11 @@ export interface Uploaded {
 }
 
 /** The plain client, as an `UploadIo`. */
-function clientIo(input: Pick<UploadInput, 'client' | 'projectId' | 'branch' | 'projectKey'>): UploadIo {
-  const { client, projectId, branch, projectKey } = input;
+function clientIo(input: Pick<UploadInput, 'client' | 'projectId' | 'branch' | 'projectKey' | 'deployConfig'>): UploadIo {
+  const { client, projectId, branch, projectKey, deployConfig } = input;
   return {
     read: async () => ({ snapshot: await readSnapshot(client, projectId, branch, projectKey) }),
-    push: async (keepFile, envBlob, baseKeepHash) => ({ result: await client.pushSecrets(projectId, keepFile, envBlob, branch, undefined, baseKeepHash) }),
+    push: async (keepFile, envBlob, baseKeepHash) => ({ result: await client.pushSecrets(projectId, keepFile, envBlob, branch, undefined, baseKeepHash, deployConfig) }),
   };
 }
 
@@ -555,6 +558,7 @@ async function uploadForFolder(ctx: FolderContext, changes: Changes, opts: Folde
     changes,
     transformKeep: opts.transformKeep,
     seen: opts.seen,
+    deployConfig: folderDeployConfig(process.cwd()),
   });
   return {
     env: uploaded.env,

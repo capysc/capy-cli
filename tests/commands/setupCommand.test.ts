@@ -249,6 +249,17 @@ describe('setupOutcome', () => {
     expect(calls).toBe(0);
   });
 
+  test('CAP-976: setup records the Detected services (no names, no Other) for keep.lock; a dry run records none', async () => {
+    const { made } = deps({});
+    const recorded: unknown[] = [];
+    await setupOutcome(OPTIONS, { ...made, envNames: () => ['STRIPE_SECRET_KEY', 'APP_NAME'], recordServices: async (s) => { recorded.push(s); } });
+    expect(recorded).toEqual([[{ id: 'stripe', label: 'Stripe', logo: 'stripe' }]]);
+    await setupOutcome({ ...OPTIONS, dryRun: true }, { ...made, recordServices: async (s) => { recorded.push(s); } });
+    expect(recorded).toHaveLength(1);
+    const failing = await setupOutcome(OPTIONS, { ...made, recordServices: async () => { throw new Error('offline'); } });
+    expect(failing.kind).toBe('done');
+  });
+
   test('CAP-952: with "Discover application services" off, names are not matched to services: all are Other', async () => {
     const { made } = deps({});
     const outcome = await setupOutcome({ ...OPTIONS, answers: { discoverAnswer: 'no' } }, { ...made, envNames: () => ['STRIPE_SECRET_KEY'] });
