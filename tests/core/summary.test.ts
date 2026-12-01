@@ -110,7 +110,7 @@ describe('full summary file (CAP-952, .capy/summary.md)', () => {
   });
 
   test('it ends with a prompt to copy to an agent to run discovery again, naming this build\'s command', () => {
-    expect(summaryDocument(summary, SERVICE_MARKS).endsWith('```text\nRun `capy summary --json` in this folder to scan it again and refresh .capy/summary.md. Then write its summary_display in your reply as given. If you can see a service or deployment it missed, tell me the file and the variable name.\n```\n')).toBe(true);
+    expect(summaryDocument(summary, SERVICE_MARKS).endsWith('```text\nRun `capy summary --json` in this folder and follow its `discover.instructions`: read the codebase to work out which services it really uses, which of its variables belong to each, and where it deploys, then submit that so .capy/summary.md shows it.\n```\n')).toBe(true);
     expect(summaryDocument(summary, SERVICE_MARKS, undefined, 'capy-staging')).toContain('Run `capy-staging summary --json`');
   });
 

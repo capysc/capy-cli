@@ -18,6 +18,7 @@ import { readPendingPairGrant } from '../auth/pairing/pendingGrant';
 import { isLocalOnly } from '../config/profileConfig';
 import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
+import { discoverStep } from '../core/discovery/findings';
 import { setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
 import { writeSummaryFile } from '../core/summaryFile';
 import { FileManager } from '../files/fileManager';
@@ -252,28 +253,16 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
   const discovery = inScope(discoveryOrNone(deps), options.answers);
-  const summary = setupSummary({
-    project: nameOf(rest.project),
-    org: nameOf(rest.org),
-    branch: nameOf(rest.branch),
-    names: deps.envNames === undefined ? [] : namesOrNone(deps.envNames),
-    discovery,
-    groupServices: options.answers.discoverAnswer !== 'no',
-  });
+  const names = deps.envNames === undefined ? [] : namesOrNone(deps.envNames);
+  const head = { ok: true, setup: dryRun ? 'dry_run' : 'complete', ...rest, agents_files: files.value };
+  // CAP-971: discovery is the agent's. When the Set up step looks for services or deployments, the scan is only its
+  // suggestions and the summary comes from the agent's findings (`capy summary --findings`), not from here.
+  if (options.answers.discoverAnswer !== 'no' || options.answers.deploymentsAnswer !== 'no') {
+    return { kind: 'done', result: { ...head, discover: discoverStep(discovery, names, binName(options.devMode === true)) } };
+  }
+  const summary = setupSummary({ project: nameOf(rest.project), org: nameOf(rest.org), branch: nameOf(rest.branch), names, discovery, groupServices: false });
   const summaryPath = dryRun ? null : summaryFileOrNone(deps, summary);
-  return {
-    kind: 'done',
-    result: {
-      ok: true,
-      setup: dryRun ? 'dry_run' : 'complete',
-      ...rest,
-      agents_files: files.value,
-      discovery,
-      summary,
-      summary_path: summaryPath,
-      summary_display: summaryMarkdown(summary, summaryPath),
-    },
-  };
+  return { kind: 'done', result: { ...head, summary, summary_path: summaryPath, summary_display: summaryMarkdown(summary, summaryPath) } };
 }
 
 /** The full summary file is a convenience and never fails setup: anything it throws means no file. */
