@@ -86,6 +86,8 @@ export interface ConversationState {
   readonly about?: ConversationAbout;
   /** CAP-957: the last stop shown in Keep (code and message), so a rerun that hits the same stop doesn't repeat it. */
   readonly shownStop?: string;
+  /** CAP-977: the fingerprint of the question the human last answered, until a different question is asked or it is asked again on purpose. */
+  readonly answered?: string;
 }
 
 export interface RecoveryStore {

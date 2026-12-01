@@ -611,6 +611,24 @@ describe('CAP-957: every refusal reaches Keep, and conversations resume', () => 
     expect(calls.at(-1)).toMatchObject({ folder: '.', project: 'new', name: 'api' });
   });
 
+  test('CAP-977: setup asking the exact form just answered is not posted again: the step fails in Keep once, never a loop', async () => {
+    // The SlideSpeak run: the one-choice Set up form came back unchanged after every answer, and each was posted again.
+    deps = { ...deps, setup: async (answers: FolderAnswers) => { calls.push(answers); return { kind: 'refusal', refusal: answers.folder === undefined ? folderForm : projectForm }; } };
+    const { state, page } = await toProject({ project: 'new', name: 'api' });
+    const stopped = await wait();
+    expect(codeOf(stopped)).toBe('CONVERSATION_STEP_REPEATED');
+    if (stopped.kind !== 'refusal') throw new Error('expected a stop');
+    expect(stopped.refusal.extra).toMatchObject({ flow_id: state.id, shown_in_keep: true, answer: { wait: `capy setup --wait --folder /repo --flow ${state.id} --json` } });
+    const shown = page.read();
+    expect(shown.filter((r) => r.body.turn?.kind === 'question')).toHaveLength(0);
+    expect(shown.filter((r) => r.body.turn?.kind === 'note')).toHaveLength(1);
+    expect(shown.find((r) => r.body.turn?.kind === 'goal')!.body.turn.goal).toMatchObject({ status: 'failed' });
+    // Waiting again neither posts the form nor repeats the note.
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_REPEATED');
+    expect(page.read().filter((r) => r.body.turn?.kind === 'question' || r.body.turn?.kind === 'note')).toHaveLength(0);
+    expect(store.list(USER)[0]!.answers).toMatchObject({ project: 'new', name: 'api' });
+  });
+
   test('one wait with time left runs on to the next step: no agent turn per step', async () => {
     const state = await open();
     const page = fakePage(state, kLocal, service);
