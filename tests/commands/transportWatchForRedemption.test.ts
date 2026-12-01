@@ -13,9 +13,9 @@
  * timer could fire.
  */
 import { describe, test, expect, mock } from 'bun:test';
-import { watchForRedemption } from '../../src/commands/transportCommand';
+import { TransportWatchOutcome, watchForRedemption } from '../../src/commands/transportCommand';
 import { CapyError, ERROR_CODES } from '../../src/types/index';
-import type { TransportStatusResult } from '../../src/service/serviceClient';
+import { TransportStatus, type TransportStatusResult } from '../../src/service/transportStatus';
 
 /**
  * A `{done, stop}` handle whose `done` resolves only when `close()` is
@@ -34,7 +34,7 @@ function fakeHandle(): { done: Promise<void>; stop: ReturnType<typeof mock>; clo
 describe('watchForRedemption', () => {
   test('redeemed: calls stop(), prints the done message, returns normally (no quit-by-user)', async () => {
     const handle = fakeHandle();
-    const getTransportStatus = mock(async (): Promise<TransportStatusResult> => ({ kind: 'redeemed' }));
+    const getTransportStatus = mock(async (): Promise<TransportStatusResult> => ({ kind: TransportStatus.Redeemed }));
     const logSpy = mock(() => {});
     const originalLog = console.log;
     console.log = logSpy as any;
@@ -56,7 +56,7 @@ describe('watchForRedemption', () => {
 
   test('expired: calls stop() and throws a coded TRANSPORT_EXPIRED CapyError', async () => {
     const handle = fakeHandle();
-    const getTransportStatus = mock(async (): Promise<TransportStatusResult> => ({ kind: 'expired' }));
+    const getTransportStatus = mock(async (): Promise<TransportStatusResult> => ({ kind: TransportStatus.Expired }));
 
     try {
       await watchForRedemption({
@@ -76,7 +76,7 @@ describe('watchForRedemption', () => {
 
   test('unknown, then the handle closes on its own (user pressed q): returns quit-by-user, never calls stop() itself', async () => {
     const handle = fakeHandle();
-    const getTransportStatus = mock(async (): Promise<TransportStatusResult> => ({ kind: 'unknown' }));
+    const getTransportStatus = mock(async (): Promise<TransportStatusResult> => ({ kind: TransportStatus.Unknown }));
 
     const pending = watchForRedemption({
       serviceClient: { getTransportStatus },
@@ -94,13 +94,13 @@ describe('watchForRedemption', () => {
     handle.close();
 
     const result = await pending;
-    expect(result).toBe('quit-by-user');
+    expect(result).toBe(TransportWatchOutcome.QuitByUser);
     expect(handle.stop).not.toHaveBeenCalled();
   });
 
   test('awaitStop true (full-screen) and false (plain prompt) both call stop() exactly once on redemption', async () => {
     const handleTrue = fakeHandle();
-    const getTransportStatusTrue = mock(async (): Promise<TransportStatusResult> => ({ kind: 'redeemed' }));
+    const getTransportStatusTrue = mock(async (): Promise<TransportStatusResult> => ({ kind: TransportStatus.Redeemed }));
     await watchForRedemption({
       serviceClient: { getTransportStatus: getTransportStatusTrue },
       id: 't',
@@ -111,7 +111,7 @@ describe('watchForRedemption', () => {
     expect(handleTrue.stop).toHaveBeenCalledTimes(1);
 
     const handleFalse = fakeHandle();
-    const getTransportStatusFalse = mock(async (): Promise<TransportStatusResult> => ({ kind: 'redeemed' }));
+    const getTransportStatusFalse = mock(async (): Promise<TransportStatusResult> => ({ kind: TransportStatus.Redeemed }));
     await watchForRedemption({
       serviceClient: { getTransportStatus: getTransportStatusFalse },
       id: 't',
@@ -124,7 +124,7 @@ describe('watchForRedemption', () => {
 
   test('local expiry still checks the server one more time first (same property as the pure poll loop)', async () => {
     const handle = fakeHandle();
-    const getTransportStatus = mock(async (): Promise<TransportStatusResult> => ({ kind: 'redeemed' }));
+    const getTransportStatus = mock(async (): Promise<TransportStatusResult> => ({ kind: TransportStatus.Redeemed }));
 
     const result = await watchForRedemption({
       serviceClient: { getTransportStatus },

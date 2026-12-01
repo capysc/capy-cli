@@ -4889,7 +4889,7 @@ export interface StatusDiff {
  * that knows it rather than matching a string it assigned itself four lines
  * earlier. Nothing on either side parses prose.
  */
-export type RemoteFailure = 'access_denied' | 'network_error' | 'no_data';
+export type RemoteFailure = 'access_denied' | 'network_error' | 'not_signed_in' | 'no_data';
 
 /**
  * What the remote had to say.

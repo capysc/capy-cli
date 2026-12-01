@@ -83,6 +83,7 @@ ISOLATED_FILES=(
   tests/commands/initialSetupLocalTrackedKeep.test.ts
   tests/commands/agentSetup.test.ts
   tests/sync/missingEnvFile.test.ts
+  tests/commands/dryRunNoWrites.test.ts
   tests/commands/deployGate.test.ts
   tests/system/systemStore.test.ts
   tests/system/systemStoreFreshStore.test.ts

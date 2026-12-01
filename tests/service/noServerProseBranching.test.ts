@@ -9,21 +9,15 @@
  * first run reported as a deleted project, a person told to run the command
  * that had just failed.
  *
- * CAP-981: no file is exempt. `classifyResponse` reads only the service's
- * `code`; its 404 prose bridge is gone.
- *
  * This is a source-level assertion because the property is about the source:
  * "nowhere reads the sentence" cannot be observed from inside a process that
  * is not currently failing.
  */
 import { describe, test, expect } from 'bun:test';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
 const SRC = resolve(import.meta.dir, '../../src');
-
-/** Where a code the CLI needs is minted from the service's response. */
-const BRIDGE = 'service/serviceClient.ts';
 
 /**
  * A branch taken on the TEXT of an error, message, reason or response body.
@@ -35,14 +29,12 @@ const BRIDGE = 'service/serviceClient.ts';
 const PROSE_BRANCH =
   /\b(?:err|error|e|msg|message|serverMsg|serverMessage|reason|detail|stderr|body|data)(?:(?:\?\.|\.)(?:message|error|reason|detail))?(?:\?\.|\.)(?:includes|startsWith|endsWith|match|search)\s*\(\s*['"`]/;
 
-function tsFiles(dir: string): string[] {
-  const out: string[] = [];
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) out.push(...tsFiles(p));
-    else if (name.endsWith('.ts')) out.push(p);
-  }
-  return out;
+function tsFiles(dir: string): readonly string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return tsFiles(path);
+    return entry.name.endsWith('.ts') ? [path] : [];
+  });
 }
 
 /**
@@ -61,18 +53,14 @@ const isGenerated = (src: string): boolean => src.startsWith('// AUTO-GENERATED'
 const isComment = (line: string): boolean => /^\s*(\/\/|\*|\/\*)/.test(line);
 
 describe('nothing branches on what the service said', () => {
-  test('no file reads an error message to decide', () => {
-    const offenders: string[] = [];
-    for (const file of tsFiles(SRC)) {
-      const rel = relative(SRC, file);
+  test('every source file, including the service client, avoids prose-based branches', () => {
+    const offenders = tsFiles(SRC).flatMap((file) => {
       const src = readFileSync(file, 'utf8');
-      if (isGenerated(src)) continue;
-      src.split('\n').forEach((line, i) => {
-        if (!isComment(line) && PROSE_BRANCH.test(line)) {
-          offenders.push(`${rel}:${i + 1}  ${line.trim()}`);
-        }
-      });
-    }
+      if (isGenerated(src)) return [];
+      return src.split('\n').flatMap((line, i) =>
+        !isComment(line) && PROSE_BRANCH.test(line) ? [`${relative(SRC, file)}:${i + 1}  ${line.trim()}`] : [],
+      );
+    });
 
     expect(
       offenders,
@@ -81,7 +69,7 @@ describe('nothing branches on what the service said', () => {
         `wrong path with nothing failing. Branch on a typed code instead: read ` +
         `\`err.code\`, \`instanceof\`, or \`details.status\`. If the code you need does ` +
         `not exist, mint it where the condition is first known (see ` +
-        `\`classifyResponse\` in ${BRIDGE}) rather than sniffing the sentence here.\n\n` +
+        `\`classifyResponse\` in the service client).\n\n` +
         offenders.join('\n'),
     ).toEqual([]);
   });
