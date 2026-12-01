@@ -3833,11 +3833,11 @@ export interface IntakeVar {
    */
   helpUrl?: string;
   /**
-   * Bundled inline vendor SVG, resolved by the CLI from the helpUrl's domain
-   * or the variable name. Trusted, audited markup — no scripts, no handlers,
-   * no external references. Absent when the vendor is ambiguous or unknown.
+   * The service this variable is for, as the discovery catalog's service id
+   * (`stripe`, `openai`). Keep draws its own mark for it: no artwork is ever
+   * sent. Absent when the service is unknown.
    */
-  logo?: string;
+  service?: string;
 }
 
 export interface SecretIntakeData {
