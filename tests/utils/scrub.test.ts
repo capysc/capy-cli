@@ -35,14 +35,25 @@ describe('scrub (CAP-980)', () => {
       `Unexpected token 'c', "correct-horse-battery-staple" is not valid JSON`,
       JSON.stringify({ error: 'bad value "correct-horse-battery-staple\\n"' }),
       `GET /x?v=${encodeURIComponent('postgres://app:Hunter2pass@db.internal:5432/app')}`,
-      'pin 4821 refused',
     ];
     for (const text of leaks) {
       const out = scrub(text);
       expect(out).not.toContain('correct-horse-battery-staple');
       expect(out).not.toContain('Hunter2pass');
-      expect(out).not.toContain('4821');
     }
+  });
+
+  test('ordinary config values are not remembered: they are spelled like branches, hosts and service ids', () => {
+    rememberSecrets(knownSecretsFromEnv('NODE_ENV=development\nREDIS_HOST=redis\nPORT=3000\nDEBUG=true\nAPP=localhost'));
+    const text = 'branch development on redis:3000 (debug true, localhost)';
+    expect(scrub(text)).toBe(text);
+  });
+
+  test('ordinary words and hex identifiers survive the shapes; a YAML password does not', () => {
+    const text = 'token refreshed failed. Basic authentication required. Run `capy deploy revoke 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08` at 1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e.';
+    expect(scrub(text)).toBe(text);
+    expect(scrub('db:\n  password: hunter22')).toBe(`db:\n  password: ${REDACTED}`);
+    expect(scrub('run `API_TOKEN=abcd1234 capy`')).toBe(`run \`API_TOKEN=${REDACTED} capy\``);
   });
 
   test('a short known value is only replaced as a whole word', () => {

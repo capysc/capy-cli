@@ -170,7 +170,8 @@ export class FileManager {
 
     try {
       const content = readFileSync(envPath, 'utf-8');
-      return parseDotenv(content);
+      // CAP-980: a local value (not pushed yet) is scrubbed from errors like every other one.
+      return this.parseEnvContent(content);
     } catch (error) {
       throw new CapyError(
         `Failed to read .env file at ${envPath}`,
@@ -208,7 +209,7 @@ export class FileManager {
 
     try {
       const content = readFileSync(envPath, 'utf-8');
-      const parsed = parseDotenv(content);
+      const parsed = this.parseEnvContent(content);
 
       const decryptOne = (key: string, value: string): string => {
         try {

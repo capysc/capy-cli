@@ -568,6 +568,12 @@ export const ERROR_CODES = {
   DISCOVERY_FINDINGS_INVALID: 'DISCOVERY_FINDINGS_INVALID',
   CONFLICT_RESOLUTION: 'CONFLICT_RESOLUTION',
   SERVICE_ERROR: 'SERVICE_ERROR',
+  /** CAP-980: the push went through but Capy could not store `.capy/deploy.json`; the next `capy` sends it again. */
+  DEPLOY_CONFIG_NOT_STORED: 'DEPLOY_CONFIG_NOT_STORED',
+  /** CAP-980: another push stored this branch's deploy.json first; the next `capy` sends it again. */
+  DEPLOY_CONFIG_CONFLICT: 'DEPLOY_CONFIG_CONFLICT',
+  /** CAP-980: part of the folder (the .env names, the scan, the kept findings) could not be read; the summary may miss services. */
+  SCAN_INCOMPLETE: 'SCAN_INCOMPLETE',
   QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
   // not-found family — replaces server-prose string matching in serviceClient
   PROJECT_NOT_FOUND: 'PROJECT_NOT_FOUND',
@@ -1086,6 +1092,8 @@ export const ERROR_CODES = {
   CONVERSATION_AGENT_NEEDED: 'CONVERSATION_AGENT_NEEDED',
   CONVERSATION_DONE: 'CONVERSATION_DONE',
   CONVERSATION_CANCELLED: 'CONVERSATION_CANCELLED',
+  /** CAP-980: setup finished here, but the end record did not reach Keep's page (it expires on its own). */
+  CONVERSATION_END_NOT_SENT: 'CONVERSATION_END_NOT_SENT',
   CONVERSATION_ENDED: 'CONVERSATION_ENDED',
   CONVERSATION_EXPIRED: 'CONVERSATION_EXPIRED',
   CONVERSATION_NOT_OPENED: 'CONVERSATION_NOT_OPENED',

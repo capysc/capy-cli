@@ -28,6 +28,7 @@ import { tracksKeepLock } from '../git/keepTracking';
 import { projectSubfolders } from '../ui/projectSetup';
 import type { AuthResult, CliOptions, KeepFile, PendingSetup, ProjectInitResult, ProjectState, SetupOptions } from '../types/index';
 import { CapyError, ERROR_CODES, setSyncKeepHash } from '../types/index';
+import { STEP_FAILURE_COPY, stepFailure, type StepFailure } from '../core/stepFailure';
 import type { AuthService } from '../auth/authService';
 import { silentAuthFailureMessage } from '../auth/authService';
 import type { ServiceClient } from '../service/serviceClient';
@@ -846,13 +847,18 @@ function scriptsQuestion(): { readonly scripts?: readonly string[] } {
 function withScripts(outcome: AgentOutcome, setup: SetupOptions, bin: string): AgentOutcome {
   if (outcome.kind !== 'done' || outcome.result.created === false && outcome.result.skipped === true) return outcome;
   let scripts: WiredScripts | undefined;
+  let notWired: StepFailure | undefined;
   try {
     scripts = wireScripts(process.cwd(), bin, setup.runScriptsAnswer === YES);
-  } catch {
+  } catch (err) {
     // An unreadable or unwritable package.json is not a failed setup: the result still says how to run the app.
     scripts = undefined;
+    // CAP-980: but when the person said yes to wrapping the scripts, the result says it did not happen.
+    if (setup.runScriptsAnswer === YES) {
+      notWired = stepFailure(err instanceof CapyError ? err.code : ERROR_CODES.PERMISSION_DENIED, STEP_FAILURE_COPY.scriptsNotWired, bin, `${bin} setup --run-scripts yes --json`);
+    }
   }
-  return { kind: 'done', result: { ...outcome.result, ...(scripts === undefined ? {} : { scripts }), run: runReport(scripts, bin) } };
+  return { kind: 'done', result: { ...outcome.result, ...(scripts === undefined ? {} : { scripts }), ...(notWired === undefined ? {} : { scripts_not_wired: notWired }), run: runReport(scripts, bin) } };
 }
 
 /** Every result of a run that answered the Set up step says what was chosen and what is in scope. */
