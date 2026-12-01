@@ -794,7 +794,6 @@ function reportUnrevoked(ids: readonly string[], code: string, devMode: boolean 
   const bin = binName(devMode === true);
   const failure = stepFailure(code, STEP_FAILURE_COPY.tokensNotRevoked(ids.length), bin, ids.map((id) => `${bin} deploy revoke ${id}`).join(' && '));
   printStepFailure(failure);
-  console.error(`  ${failure.next_command}`);
 }
 
 async function revokeSupersededDeployTokens(
