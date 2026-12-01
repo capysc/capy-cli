@@ -35,6 +35,12 @@ interface CfPagesOptions {
   distDir: string;
 }
 
+enum DeployStatus {
+  Ok = 'ok',
+  Skip = 'skip',
+  Fail = 'fail',
+}
+
 function which(bin: string): string | null {
   const r = spawnSync('which', [bin], { encoding: 'utf-8' });
   return r.status === 0 ? r.stdout.trim() || null : null;
@@ -200,56 +206,43 @@ export const cfPagesAdapter: DeployAdapter = {
   async deploy(config: TargetConfig, ctx: DeployContext): Promise<DeployResult> {
     const opts = config.options as unknown as CfPagesOptions;
     const buildCwd = join(ctx.cwd, opts.buildCwd);
-    const steps: DeployStep[] = [];
 
     if (ctx.dryRun) {
-      steps.push({
-        label: 'inject build env',
-        status: 'ok',
-        detail: `${config.vars.length} build-time var(s) would inline into ${opts.projectName}`,
-      });
-      steps.push({
-        label: opts.buildCmd,
-        status: 'skip',
-        detail: 'dry-run',
-      });
-      steps.push({
-        label: 'wrangler pages deploy',
-        status: 'skip',
-        detail: 'dry-run',
-      });
-      return { ok: true, steps };
+      return { ok: true, steps: [
+        {
+          label: 'inject build env',
+          status: DeployStatus.Ok,
+          detail: `${config.vars.length} build-time var(s) would inline into ${opts.projectName}`,
+        },
+        { label: opts.buildCmd, status: DeployStatus.Skip, detail: 'dry-run' },
+        { label: 'wrangler pages deploy', status: DeployStatus.Skip, detail: 'dry-run' },
+      ] };
     }
 
     // CI mode: no vendor-side step. Pages build runs in CI on PR merge.
     if (ctx.secretsOnly) {
-      steps.push({
+      return { ok: true, steps: [{
         label: 'pages build + deploy',
-        status: 'skip',
+        status: DeployStatus.Skip,
         detail: 'CI mode — both run in CI when the deploy PR merges',
-      });
-      return { ok: true, steps };
+      }] };
     }
 
     // Filter env to declared vars. Missing values are a fatal config drift.
-    const filtered: Record<string, string> = {};
-    for (const name of config.vars) {
-      if (name in ctx.env) filtered[name] = ctx.env[name];
-    }
     const missing = config.vars.filter((v) => !(v in ctx.env));
     if (missing.length > 0) {
-      steps.push({
+      return { ok: false, steps: [{
         label: `filter vars (${config.vars.length} declared)`,
-        status: 'fail',
+        status: DeployStatus.Fail,
         detail: `missing in branch ${config.branch}: ${missing.join(', ')}`,
-      });
-      return { ok: false, steps };
+      }] };
     }
-    steps.push({
+    const filtered = Object.fromEntries(config.vars.map((name) => [name, ctx.env[name]]));
+    const filterStep: DeployStep = {
       label: 'filter vars',
-      status: 'ok',
+      status: DeployStatus.Ok,
       detail: `${Object.keys(filtered).length} build-time var(s) for ${opts.projectName}`,
-    });
+    };
 
     // Run the build with capy-injected env. Two fix-ups so a bare
     // `vite` / `next` / `astro` resolves the way `bun run` / `npm run`
@@ -265,35 +258,30 @@ export const cfPagesAdapter: DeployAdapter = {
       ...filtered,
       PATH: `${localBin}:${process.env.PATH ?? ''}`,
     };
-    const buildArgs = opts.buildCmd.trim().split(/\s+/);
-    let cmd = buildArgs[0];
-    if (!cmd.includes('/')) {
-      const localCmd = join(localBin, cmd);
-      if (existsSync(localCmd)) cmd = localCmd;
-    }
-    const buildR = await spawnAsync(cmd, buildArgs.slice(1), buildCwd, buildEnv);
+    const [executable, ...buildArgs] = opts.buildCmd.trim().split(/\s+/);
+    const localExecutable = join(localBin, executable);
+    const cmd = executable.split('/').length === 1 && existsSync(localExecutable) ? localExecutable : executable;
+    const buildR = await spawnAsync(cmd, buildArgs, buildCwd, buildEnv);
     if (buildR.code !== 0) {
-      steps.push({
+      return { ok: false, steps: [filterStep, {
         label: opts.buildCmd,
-        status: 'fail',
+        status: DeployStatus.Fail,
         detail: buildR.stderr.trim().split('\n').slice(-3).join(' | '),
-      });
-      return { ok: false, steps };
+      }] };
     }
-    steps.push({
+    const buildStep: DeployStep = {
       label: opts.buildCmd,
-      status: 'ok',
+      status: DeployStatus.Ok,
       detail: `built to ${opts.distDir}`,
-    });
+    };
 
     const distAbs = join(buildCwd, opts.distDir);
     if (!existsSync(distAbs)) {
-      steps.push({
+      return { ok: false, steps: [filterStep, buildStep, {
         label: 'wrangler pages deploy',
-        status: 'fail',
+        status: DeployStatus.Fail,
         detail: `expected dist at ${distAbs} after build, not found`,
-      });
-      return { ok: false, steps };
+      }] };
     }
 
     // Upload via wrangler pages deploy. Run from project root so Pages
@@ -304,27 +292,17 @@ export const cfPagesAdapter: DeployAdapter = {
       ctx.cwd,
     );
     if (deployR.code !== 0) {
-      const tail = deployR.stderr.trim().split('\n').slice(-3).join(' | ');
-      const projectMissing =
-        /Project not found|does not match any of your existing projects/i.test(deployR.stderr);
-      steps.push({
+      return { ok: false, steps: [filterStep, buildStep, {
         label: 'wrangler pages deploy',
-        status: 'fail',
-        detail: projectMissing
-          ? `Pages project "${opts.projectName}" doesn't exist. Create it once:\n` +
-            `      wrangler pages project create ${opts.projectName} --production-branch=main\n` +
-            `      then re-run capy deploy.`
-          : tail,
-      });
-      return { ok: false, steps };
+        status: DeployStatus.Fail,
+        detail: deployR.stderr.trim().split('\n').slice(-3).join(' | '),
+      }] };
     }
     const urlMatch = deployR.stdout.match(/https:\/\/[a-z0-9-]+\.pages\.dev/i);
-    steps.push({
+    return { ok: true, steps: [filterStep, buildStep, {
       label: 'wrangler pages deploy',
-      status: 'ok',
+      status: DeployStatus.Ok,
       url: urlMatch?.[0],
-    });
-
-    return { ok: true, steps };
+    }] };
   },
 };

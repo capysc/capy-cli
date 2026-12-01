@@ -9,6 +9,7 @@ import {
   Branch,
   CapyError,
   ERROR_CODES,
+  type ErrorCode,
 } from '../types/index';
 import { createHash } from 'crypto';
 import { Encryptor } from '../crypto/encryptor';
@@ -16,6 +17,9 @@ import { deriveResourceId } from '../crypto/resourceId';
 import { debug } from '../ui/debug';
 import { snippetWithEncryption } from '../files/valuePreview';
 import type { RateInfo } from '../utils/pool';
+import { TransportStatus, TransportWireState, type TransportStatusResult } from './transportStatus';
+
+export type { TransportStatusResult } from './transportStatus';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -27,7 +31,7 @@ const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
  * `MEMBERSHIP_REVOKED` in particular gates a destructive local wipe. Anything
  * unrecognised falls through to SERVICE_ERROR, which is the safe default.
  */
-const SERVER_CODES = new Set<string>([
+const SERVER_CODES = [
   ERROR_CODES.PROJECT_NOT_FOUND,
   ERROR_CODES.BRANCH_NOT_FOUND,
   ERROR_CODES.SNAPSHOT_NOT_FOUND,
@@ -42,9 +46,7 @@ const SERVER_CODES = new Set<string>([
   ERROR_CODES.PAIRING_WRONG_USER,
   ERROR_CODES.PAIRING_NOT_READY,
   ERROR_CODES.INVALID_FORMAT,
-  // CAP-692 follow-up — `GET /transports/:id` (poll for redemption): 404
-  // once activated (the row is deleted on pickup, same lifecycle `/transports`
-  // POST already has) and 410 once expired.
+  // `GET /transports/:id` reports a stable refusal code on missing rows.
   ERROR_CODES.TRANSPORT_NOT_FOUND,
   ERROR_CODES.TRANSPORT_EXPIRED,
   // CAP-712 — `POST /secrets/:projectId` with a `base_keep_hash` that is no
@@ -60,70 +62,16 @@ const SERVER_CODES = new Set<string>([
   ERROR_CODES.PROJECT_NOT_DELETED,
   // A save that kept conflicting with other writes to the same project's keep: HTTP 409. Nothing was saved.
   ERROR_CODES.KEEP_WRITE_CONFLICT,
-]);
+] as const;
 
-/**
- * WHICH ERROR THIS IS — decided ONCE, here, where the status and the body are
- * both in hand, and never again downstream.
- *
- * The alternative is what this replaces, and it was live in three files: the
- * error screen picked its layout with `serverMsg.includes('Project not
- * found')`, `getDecryptData` decided whether to swallow a 404 with
- * `msg.includes('not found') && !msg.includes('No secrets')`, and
- * `statusCommand` turned `err.message` into an `access_denied` badge with
- * `reason.includes('do not have access')`. Three copies of one decision, each
- * keyed on prose that no contract obliges the service to keep. Reword "Project
- * not found" to "No such project" and the error screen silently drops to the
- * generic layout — taking the recovery instructions with it — with nothing
- * failing anywhere.
- *
- * PRECEDENCE.
- *   1. The server's own `code` field, when it is one we recognise. This is the
- *      contract, and it is what new code should rely on.
- *   2. Otherwise, for 404s only, the historical message shapes — because a CLI
- *      talks to whatever version of the service is deployed, and the older one
- *      sends prose and nothing else. This is the ONLY place that match is
- *      allowed to live, and it is here rather than downstream so it is one
- *      bridge to delete rather than three to find. Delete it once every
- *      supported service emits `code`.
- *   3. SERVICE_ERROR.
- *
- * `MEMBERSHIP_REVOKED` is deliberately not minted here: it stays a
- * `details.code` on a PERMISSION_DENIED, because `isMembershipRevokedError`
- * is the single gate for a destructive wipe and its contract is pinned by
- * tests. One vocabulary, two shapes, both machine-readable.
- */
-export function classifyResponse(
-  status: number,
-  data: Record<string, any>,
-  message: string,
-): string {
-  if (typeof data.code === 'string' && SERVER_CODES.has(data.code)) return data.code;
+const SERVICE_CODE_BY_WIRE_VALUE: ReadonlyMap<unknown, ErrorCode> = new Map(
+  SERVER_CODES.map((code) => [code, code] as const),
+);
 
-  if (status === 404) {
-    // Legacy bridge — prose, quarantined. Each predicate is the one that used
-    // to live at the call site named above, moved verbatim so behaviour is
-    // identical and only its LOCATION has changed.
-    if (message.includes('Snapshot not found')) return ERROR_CODES.SNAPSHOT_NOT_FOUND;
-    if (message.includes('No secrets')) return ERROR_CODES.NO_SECRETS;
-    if (message.includes('Project not found')) return ERROR_CODES.PROJECT_NOT_FOUND;
-    if (message.includes('Branch')) return ERROR_CODES.BRANCH_NOT_FOUND;
-  }
-
-  return ERROR_CODES.SERVICE_ERROR;
+/** Decode the service's code. Missing and unknown codes remain generic errors. */
+export function classifyResponse(code: unknown): ErrorCode {
+  return SERVICE_CODE_BY_WIRE_VALUE.get(code) ?? ERROR_CODES.SERVICE_ERROR;
 }
-
-/**
- * `getTransportStatus`'s typed result (CAP-692 follow-up) — a closed set
- * of outcomes rather than a raw status code, so every caller is forced to
- * handle `'unknown'` explicitly instead of assuming a 404 always means
- * redeemed.
- */
-export type TransportStatusResult =
-  | { readonly kind: 'pending'; readonly expiresAt: string }
-  | { readonly kind: 'redeemed' }
-  | { readonly kind: 'expired' }
-  | { readonly kind: 'unknown' };
 
 /** CAP-729: an unrevoked deploy token, as the project delete lists it. Never carries a secret. */
 export interface LiveDeployTokenInfo {
@@ -379,7 +327,7 @@ function retryAfterMsOf(res: Response): number | undefined {
 export function rateInfoOf(res: Response, now: number = Date.now()): RateInfo | undefined {
   const header = (name: string): number | undefined => {
     const raw = res.headers?.get?.(name);
-    const n = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+    const n = raw === null || raw === undefined || raw.length === 0 ? NaN : Number(raw);
     return Number.isFinite(n) && n >= 0 ? n : undefined;
   };
   const remaining = header('ratelimit-remaining');
@@ -469,7 +417,7 @@ export class ServiceClient {
         signal: controller.signal,
       });
     } catch (err: any) {
-      if (err.name === 'AbortError') {
+      if (controller.signal.aborted) {
         throw new CapyError(
           `Failed to connect to ${B('Capy')} service. Please check your internet connection.`,
           ERROR_CODES.NETWORK_ERROR,
@@ -505,7 +453,7 @@ export class ServiceClient {
     if (rate !== undefined) options?.onRateLimit?.(rate);
 
     if (!res.ok) {
-      const data = await readJsonWithin(res, timeoutMs).catch(() => ({})) as Record<string, any>;
+      const data = (await readJsonWithin(res, timeoutMs).catch(() => undefined) ?? {}) as Record<string, any>;
 
       if (res.status === 401) {
         // A 401 is decided by its STATUS alone. The token we sent was rejected, so re-sending
@@ -547,7 +495,7 @@ export class ServiceClient {
         );
       }
 
-      if (res.status === 402 && data.code === 'QUOTA_EXCEEDED') {
+      if (res.status === 402 && data.code === ERROR_CODES.QUOTA_EXCEEDED) {
         throw new CapyError(
           data.error || 'Account quota exceeded',
           ERROR_CODES.QUOTA_EXCEEDED,
@@ -558,7 +506,7 @@ export class ServiceClient {
       const serverMessage = data.error || data.message || 'Service request failed';
       throw new CapyError(
         serverMessage,
-        classifyResponse(res.status, data, serverMessage),
+        classifyResponse(data.code),
         { status: res.status, data }
       );
     }
@@ -603,11 +551,12 @@ export class ServiceClient {
     onRateLimit?: (rate: RateInfo) => void,
   ): Promise<DecryptResponse> {
     try {
-      const params: string[] = [];
-      if (branch) params.push(`branch=${encodeURIComponent(branch)}`);
-      if (keepHash) params.push(`keep_hash=${encodeURIComponent(keepHash)}`);
-      if (includeLatestHash) params.push('include_latest_hash=true');
-      const query = params.length ? `?${params.join('&')}` : '';
+      const params = [
+        ...(branch !== undefined && branch.length > 0 ? [`branch=${encodeURIComponent(branch)}`] : []),
+        ...(keepHash !== undefined && keepHash.length > 0 ? [`keep_hash=${encodeURIComponent(keepHash)}`] : []),
+        ...(includeLatestHash ? ['include_latest_hash=true'] : []),
+      ];
+      const query = params.length > 0 ? `?${params.join('&')}` : '';
       const data = await this.request<{
         env_file?: string;
         permissions: string[];
@@ -627,19 +576,9 @@ export class ServiceClient {
         keep_file: data.keep_file,
       };
     } catch (error: any) {
-      // A 404 here is two different facts wearing one status. "This project /
-      // branch / pinned snapshot does not exist" is the caller's problem and
-      // has to propagate; "this branch has no secrets yet" is an ordinary
-      // empty state on a first run and must not be. `classifyResponse` already
-      // told them apart on the way in, so this reads the verdict rather than
-      // re-deriving it from the sentence.
-      if (error instanceof CapyError && error.details?.status === 404) {
-        const PROPAGATE: string[] = [
-          ERROR_CODES.SNAPSHOT_NOT_FOUND, // pinned version missing — caller must handle
-          ERROR_CODES.PROJECT_NOT_FOUND,
-          ERROR_CODES.BRANCH_NOT_FOUND,
-        ];
-        if (PROPAGATE.includes(error.code)) throw error;
+      // Only the service's explicit empty-secret response permits a first run
+      // to continue with an empty environment.
+      if (error instanceof CapyError && error.details?.status === 404 && error.code === ERROR_CODES.NO_SECRETS) {
         return {
           env_content: '',
           decrypt_key: '', // Key is managed client-side via keyResolver
@@ -937,37 +876,38 @@ export class ServiceClient {
   }
 
   /**
-   * `capy transport`'s redemption poll (CAP-692 follow-up): is this
-   * transport row still waiting to be activated? `GET /transports/:id`
-   * returns `{state: 'pending', expires_at}` while unused, 404
-   * `TRANSPORT_NOT_FOUND` once activated (the row is deleted on pickup —
-   * same lifecycle `POST /transports` already documents), and 410
-   * `TRANSPORT_EXPIRED` once expired. Decided only on status + the
-   * server's `code` field (never message text, per cardinal Rule 5) —
-   * `classifyResponse`/`SERVER_CODES` already do that translation for
-   * every other call on this client; this reads the verdict rather than
-   * re-deriving it. Anything else — a network error, a 5xx, a 401, or a
-   * 404 WITHOUT that code (e.g. an older service with no route yet) —
-   * is `'unknown'`: never mistaken for `'redeemed'`.
+   * The service reports durable transport activation explicitly. The CLI
+   * currently issues legacy transports whose authenticated pickup deletes
+   * the row. Preserve the legacy coded-404 behavior until that pickup can
+   * leave an authoritative completion receipt. Other 404s remain unknown.
    */
   async getTransportStatus(id: string): Promise<TransportStatusResult> {
     try {
-      const data = await this.request<{ state: string; expires_at: string }>(
+      const data = await this.request<{ state?: unknown; expires_at?: unknown } | null>(
         'GET',
         `/transports/${encodeURIComponent(id)}`,
       );
-      return data.state === 'pending' ? { kind: 'pending', expiresAt: data.expires_at } : { kind: 'unknown' };
+      if (data?.state === TransportWireState.Activated) return { kind: TransportStatus.Redeemed };
+      if (data?.state === TransportWireState.Pending && typeof data.expires_at === 'string') {
+        return { kind: TransportStatus.Pending, expiresAt: data.expires_at };
+      }
     } catch (error: unknown) {
-      if (error instanceof CapyError && error.code === ERROR_CODES.TRANSPORT_NOT_FOUND) return { kind: 'redeemed' };
-      if (error instanceof CapyError && error.code === ERROR_CODES.TRANSPORT_EXPIRED) return { kind: 'expired' };
-      return { kind: 'unknown' };
+      if (error instanceof CapyError) {
+        if (error.details?.status === 404 && error.code === ERROR_CODES.TRANSPORT_NOT_FOUND) {
+          return { kind: TransportStatus.Redeemed };
+        }
+        if (error.details?.status === 410 && error.code === ERROR_CODES.TRANSPORT_EXPIRED) {
+          return { kind: TransportStatus.Expired };
+        }
+      }
     }
+    return { kind: TransportStatus.Unknown };
   }
 
   /**
    * `capy pair`'s last step: exchanges the now-authenticated device code for
    * whatever Keep sealed to the CLI's public key. The server returns this
-   * only once — the row is deleted on pickup, same lifecycle as `/transports`.
+   * only once. The device-pairing row is deleted on pickup.
    *
    * `sealed` is a JSON STRING (the `JSON.stringify` of the pair envelope
    * `{v:1, epk, iv, ct}`) — the caller must `JSON.parse` and validate it

@@ -1,25 +1,7 @@
 import { jest, describe, test, expect, beforeEach } from 'bun:test';
-import { ServiceClient, classifyResponse, rateInfoOf } from '../../src/service/serviceClient';
+import { ServiceClient, rateInfoOf } from '../../src/service/serviceClient';
+import { TransportStatus, TransportWireState } from '../../src/service/transportStatus';
 import { ServiceToken, CapyError, ERROR_CODES } from '../../src/types/index';
-
-describe('classifyResponse', () => {
-  // CAP-664: `code` is the primary signal; the message-text bridge is a
-  // fallback for a 404 from a server old enough not to send one.
-  test('a recognised `code` wins even over a message the legacy bridge would classify differently', () => {
-    const result = classifyResponse(404, { code: 'NO_SECRETS' }, 'Branch not found');
-    expect(result).toBe(ERROR_CODES.NO_SECRETS);
-  });
-
-  test('falls back to the legacy text bridge on a 404 with no code', () => {
-    const result = classifyResponse(404, {}, 'No secrets have been pushed to this project yet.');
-    expect(result).toBe(ERROR_CODES.NO_SECRETS);
-  });
-
-  test('an unrecognised code is ignored, not trusted', () => {
-    const result = classifyResponse(404, { code: 'SOMETHING_THE_CLIENT_HAS_NEVER_HEARD_OF' }, 'No secrets have been pushed to this project yet.');
-    expect(result).toBe(ERROR_CODES.NO_SECRETS);
-  });
-});
 
 // Mock global fetch
 const mockFetch = jest.fn();
@@ -35,16 +17,14 @@ function mockFetchResponse(data: any, ok = true, status = 200) {
 }
 
 describe('ServiceClient', () => {
-  let serviceClient: ServiceClient;
   const defaultServiceUrl = 'http://localhost:3002';
+  const makeClient = (): ServiceClient => new ServiceClient(defaultServiceUrl);
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-    serviceClient = new ServiceClient(defaultServiceUrl);
-  });
+  beforeEach(() => jest.clearAllMocks());
 
   describe('setTokenProvider', () => {
     test('should configure authorization header via provider callback', () => {
+      const serviceClient = makeClient();
       const token: ServiceToken = {
         access_token: 'test_token',
         expires_at: Date.now() + 3600000,
@@ -61,6 +41,7 @@ describe('ServiceClient', () => {
 
   describe('getDecryptData', () => {
     test('should retrieve decrypt data successfully', async () => {
+      const serviceClient = makeClient();
       const projectId = 'proj_123';
       const mockData = {
         env_file: 'API_KEY=test123\nDB_URL=postgres://localhost',
@@ -79,6 +60,7 @@ describe('ServiceClient', () => {
     });
 
     test('should include authorization header when token is set', async () => {
+      const serviceClient = makeClient();
       const token: ServiceToken = {
         access_token: 'test_token',
         expires_at: Date.now() + 3600000,
@@ -101,39 +83,38 @@ describe('ServiceClient', () => {
       );
     });
 
-    test('should return empty data on 404 (new project with no secrets)', async () => {
-      mockFetch.mockResolvedValue(mockFetchResponse(
-        { error: 'No secrets stored for this project' }, false, 404
-      ));
+    test.each(['No secrets have been pushed.', 'Project not found', 'The wording was changed.'])(
+      'returns empty data only on the NO_SECRETS contract, even when the error says %p', async (message) => {
+        const serviceClient = makeClient();
+        mockFetch.mockResolvedValue(mockFetchResponse(
+          { error: message, code: ERROR_CODES.NO_SECRETS }, false, 404,
+        ));
 
-      const result = await serviceClient.getDecryptData('new_proj');
-      expect(result.env_content).toBe('');
-    });
+        const result = await serviceClient.getDecryptData('new_proj');
+        expect(result.env_content).toHaveLength(0);
+      },
+    );
 
-    // CAP-664: the service now mints `code: 'NO_SECRETS'` on this 404 (see
-    // service/src/routes/secrets.ts + errorCodes.ts) — classifyResponse must
-    // take that code as the primary signal, with the legacy `message.includes`
-    // bridge kept only as a fallback for older servers. Both shapes must
-    // resolve to the same empty-state result.
-    test('should return empty data on 404 with code NO_SECRETS (current server)', async () => {
-      mockFetch.mockResolvedValue(mockFetchResponse(
-        { error: 'No secrets have been pushed to this project yet.', code: 'NO_SECRETS' }, false, 404
-      ));
+    test.each([
+      [undefined, ERROR_CODES.SERVICE_ERROR],
+      ['UNRECOGNISED_CODE', ERROR_CODES.SERVICE_ERROR],
+      [ERROR_CODES.PROJECT_NOT_FOUND, ERROR_CODES.PROJECT_NOT_FOUND],
+      [ERROR_CODES.SNAPSHOT_NOT_FOUND, ERROR_CODES.SNAPSHOT_NOT_FOUND],
+    ] as const)(
+      'a 404 with code %p never opens an empty project', async (code, expected) => {
+        const serviceClient = makeClient();
+        mockFetch.mockResolvedValue(mockFetchResponse(
+          { error: 'No secrets have been pushed to this project yet.', code }, false, 404,
+        ));
 
-      const result = await serviceClient.getDecryptData('new_proj');
-      expect(result.env_content).toBe('');
-    });
-
-    test('should return empty data on 404 with the real message and no code (legacy server)', async () => {
-      mockFetch.mockResolvedValue(mockFetchResponse(
-        { error: 'No secrets have been pushed to this project yet.' }, false, 404
-      ));
-
-      const result = await serviceClient.getDecryptData('new_proj');
-      expect(result.env_content).toBe('');
-    });
+        await expect(serviceClient.getDecryptData('new_proj')).rejects.toMatchObject({
+          code: expected,
+        });
+      },
+    );
 
     test('should throw on non-404 service errors', async () => {
+      const serviceClient = makeClient();
       mockFetch.mockResolvedValue(mockFetchResponse(
         { error: 'Internal server error' }, false, 500
       ));
@@ -142,8 +123,8 @@ describe('ServiceClient', () => {
     });
 
     test('should handle network errors', async () => {
-      const networkError = new Error('Network Error');
-      (networkError as any).code = 'ECONNREFUSED';
+      const serviceClient = makeClient();
+      const networkError = Object.assign(new Error('Network Error'), { code: 'ECONNREFUSED' });
       mockFetch.mockRejectedValue(networkError);
 
       await expect(serviceClient.getDecryptData('proj_123')).rejects.toThrow(CapyError);
@@ -153,6 +134,7 @@ describe('ServiceClient', () => {
 
   describe('initializeProject', () => {
     test('should create new project successfully', async () => {
+      const serviceClient = makeClient();
       const projectName = 'test-project';
       const organizationId = 'org_123';
       const mockData = {
@@ -180,6 +162,7 @@ describe('ServiceClient', () => {
     });
 
     test('should include auth headers when authenticated', async () => {
+      const serviceClient = makeClient();
       const token: ServiceToken = {
         access_token: 'test_token',
         expires_at: Date.now() + 3600000,
@@ -205,6 +188,7 @@ describe('ServiceClient', () => {
     });
 
     test('should handle project creation errors', async () => {
+      const serviceClient = makeClient();
       mockFetch.mockResolvedValue(mockFetchResponse(
         { error: 'Project name already exists' }, false, 400
       ));
@@ -215,6 +199,7 @@ describe('ServiceClient', () => {
 
   describe('pushVariables', () => {
     test('should push variables successfully', async () => {
+      const serviceClient = makeClient();
       const projectId = 'proj_123';
       const variables = { API_KEY: 'test123', DB_URL: 'postgres://localhost' };
 
@@ -244,6 +229,7 @@ describe('ServiceClient', () => {
     });
 
     test('should handle push errors', async () => {
+      const serviceClient = makeClient();
       mockFetch.mockResolvedValue(mockFetchResponse(
         { error: 'Insufficient permissions' }, false, 403
       ));
@@ -276,6 +262,7 @@ describe('ServiceClient', () => {
     // surfacing the server's `code` field — these tests pin that behavior.
 
     test('threads MEMBERSHIP_REVOKED code into err.details when present', async () => {
+      const serviceClient = makeClient();
       mockFetch.mockResolvedValue(mockFetchResponse(
         { error: 'You are no longer a member of this organization', code: 'MEMBERSHIP_REVOKED' },
         false,
@@ -294,6 +281,7 @@ describe('ServiceClient', () => {
     });
 
     test('leaves err.details.code undefined when the server omits code', async () => {
+      const serviceClient = makeClient();
       // Bare 403 (e.g., route-handler token-scope mismatch). Cleanup must
       // NOT fire — verified by the absence of any `code` on the error.
       mockFetch.mockResolvedValue(mockFetchResponse(
@@ -314,6 +302,7 @@ describe('ServiceClient', () => {
     });
 
     test('ignores non-string code fields on 403 to avoid spoofed wipes', async () => {
+      const serviceClient = makeClient();
       // Defense in depth: if the server (or a man-in-the-middle on a
       // localhost-vs-prod misconfig) returns code: true / 1 / object, we
       // must not coerce it into the kick gate.
@@ -332,71 +321,97 @@ describe('ServiceClient', () => {
     });
   });
 
-  // CAP-692 follow-up: `capy transport`'s redemption poll. Decided only on
-  // status + the response body's `code` field (never message text) —
-  // every case here asserts the resulting typed `TransportStatusResult`,
-  // never a raw status/code pair leaking through.
+  // The poll understands the explicit durable state and the legacy pickup contract.
   describe('getTransportStatus', () => {
     test('200 {state: "pending", expires_at} -> pending', async () => {
-      mockFetch.mockResolvedValue(mockFetchResponse({ state: 'pending', expires_at: '2026-10-01T00:15:00.000Z' }));
+      const serviceClient = makeClient();
+      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportWireState.Pending, expires_at: '2026-10-01T00:15:00.000Z' }));
       const result = await serviceClient.getTransportStatus('transport-1');
-      expect(result).toEqual({ kind: 'pending', expiresAt: '2026-10-01T00:15:00.000Z' });
+      expect(result).toEqual({ kind: TransportStatus.Pending, expiresAt: '2026-10-01T00:15:00.000Z' });
     });
 
-    test('404 with code TRANSPORT_NOT_FOUND -> redeemed', async () => {
-      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'not found', code: 'TRANSPORT_NOT_FOUND' }, false, 404));
+    test('an activated state confirms redemption', async () => {
+      const serviceClient = makeClient();
+      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportWireState.Activated }));
       const result = await serviceClient.getTransportStatus('transport-1');
-      expect(result).toEqual({ kind: 'redeemed' });
+      expect(result).toEqual({ kind: TransportStatus.Redeemed });
+    });
+
+    test('a coded 404 still closes the poll after legacy one-time pickup', async () => {
+      const serviceClient = makeClient();
+      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'The wording can change.', code: ERROR_CODES.TRANSPORT_NOT_FOUND }, false, 404));
+      expect(await serviceClient.getTransportStatus('transport-1')).toEqual({ kind: TransportStatus.Redeemed });
     });
 
     test('404 WITHOUT the TRANSPORT_NOT_FOUND code -> unknown, never redeemed', async () => {
+      const serviceClient = makeClient();
       // e.g. an older service with no /transports/:id route yet, returning
       // a bare 404 with no body or an unrelated one.
       mockFetch.mockResolvedValue(mockFetchResponse({}, false, 404));
       const result = await serviceClient.getTransportStatus('transport-1');
-      expect(result).toEqual({ kind: 'unknown' });
+      expect(result).toEqual({ kind: TransportStatus.Unknown });
     });
 
     test('410 with code TRANSPORT_EXPIRED -> expired', async () => {
-      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'expired', code: 'TRANSPORT_EXPIRED' }, false, 410));
+      const serviceClient = makeClient();
+      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'expired', code: ERROR_CODES.TRANSPORT_EXPIRED }, false, 410));
       const result = await serviceClient.getTransportStatus('transport-1');
-      expect(result).toEqual({ kind: 'expired' });
+      expect(result).toEqual({ kind: TransportStatus.Expired });
     });
 
     test('400 INVALID_FORMAT (bad id) -> unknown', async () => {
-      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'bad id', code: 'INVALID_FORMAT' }, false, 400));
+      const serviceClient = makeClient();
+      mockFetch.mockResolvedValue(mockFetchResponse({ error: 'bad id', code: ERROR_CODES.INVALID_FORMAT }, false, 400));
       const result = await serviceClient.getTransportStatus('not-an-id');
-      expect(result).toEqual({ kind: 'unknown' });
+      expect(result).toEqual({ kind: TransportStatus.Unknown });
     });
 
     test('429 (mutation limiter) -> unknown, same as any other non-decisive answer', async () => {
+      const serviceClient = makeClient();
       mockFetch.mockResolvedValue(mockFetchResponse({ error: 'rate limited' }, false, 429));
       const result = await serviceClient.getTransportStatus('transport-1');
-      expect(result).toEqual({ kind: 'unknown' });
+      expect(result).toEqual({ kind: TransportStatus.Unknown });
     });
 
     test('401 -> unknown (never treated as redeemed/expired)', async () => {
+      const serviceClient = makeClient();
       mockFetch.mockResolvedValue(mockFetchResponse({ error: 'unauthorized' }, false, 401));
       const result = await serviceClient.getTransportStatus('transport-1');
-      expect(result).toEqual({ kind: 'unknown' });
+      expect(result).toEqual({ kind: TransportStatus.Unknown });
     });
 
     test('5xx -> unknown', async () => {
+      const serviceClient = makeClient();
       mockFetch.mockResolvedValue(mockFetchResponse({ error: 'boom' }, false, 500));
       const result = await serviceClient.getTransportStatus('transport-1');
-      expect(result).toEqual({ kind: 'unknown' });
+      expect(result).toEqual({ kind: TransportStatus.Unknown });
+    });
+
+    test.each([ERROR_CODES.TRANSPORT_NOT_FOUND, ERROR_CODES.TRANSPORT_EXPIRED])(
+      'a 500 with %s does not imply redemption or expiration', async (code) => {
+        const serviceClient = makeClient();
+        mockFetch.mockResolvedValue(mockFetchResponse({ code }, false, 500));
+        expect(await serviceClient.getTransportStatus('transport-1')).toEqual({ kind: TransportStatus.Unknown });
+      },
+    );
+
+    test('a pending response without an expiration timestamp is unknown', async () => {
+      const serviceClient = makeClient();
+      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportWireState.Pending }));
+      expect(await serviceClient.getTransportStatus('transport-1')).toEqual({ kind: TransportStatus.Unknown });
     });
 
     test('a network error -> unknown', async () => {
-      const networkError = new Error('Network Error');
-      (networkError as any).code = 'ECONNREFUSED';
+      const serviceClient = makeClient();
+      const networkError = Object.assign(new Error('Network Error'), { code: 'ECONNREFUSED' });
       mockFetch.mockRejectedValue(networkError);
       const result = await serviceClient.getTransportStatus('transport-1');
-      expect(result).toEqual({ kind: 'unknown' });
+      expect(result).toEqual({ kind: TransportStatus.Unknown });
     });
 
     test('requests GET /transports/:id with the id URL-encoded', async () => {
-      mockFetch.mockResolvedValue(mockFetchResponse({ state: 'pending', expires_at: 'x' }));
+      const serviceClient = makeClient();
+      mockFetch.mockResolvedValue(mockFetchResponse({ state: TransportWireState.Pending, expires_at: 'x' }));
       await serviceClient.getTransportStatus('abc/def');
       expect(mockFetch).toHaveBeenCalledWith(
         `${defaultServiceUrl}/transports/${encodeURIComponent('abc/def')}`,
