@@ -20,6 +20,8 @@ import type { Refusal } from '../../src/commands/refusal';
 const USER = 'user_conv_test';
 /** CAP-952: the setup summary the CLI builds, which Keep draws at the end. */
 const SUMMARY = { project: 'billing', org: 'Acme', branch: 'development', variable_count: 3, services: [{ id: 'stripe', label: 'Stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] }], other: ['LOG_LEVEL', 'TZ'], deployments: [] };
+/** What Keep gets of it: the same, without `logo` (Keep decides each mark from the service id). */
+const KEEP_SUMMARY = { ...SUMMARY, services: [{ id: 'stripe', label: 'Stripe', names: ['STRIPE_SECRET_KEY'] }] };
 const ORG = 'org_conv_test';
 const TRANSPORT = '0b1c2d3e-4f50-4617-8a9b-0c1d2e3f4a5b';
 
@@ -290,7 +292,7 @@ describe('capy setup through the Keep conversation', () => {
     expect(calls.at(-1)).toMatchObject({ folder: 'api', project: 'new', name: 'billing' });
     const last = page.read().at(-1)!;
     expect(last.kind).toBe('end');
-    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' }, setup_summary: SUMMARY } });
+    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' }, setup_summary: KEEP_SUMMARY } });
     expect(store.files.size).toBe(0);
     expect(service.flows.get(state.id)!.state).toBe('done');
     // Every goal has its outcome at the end: answered ones succeeded, one never asked (this form had no choice) skipped.
@@ -329,7 +331,7 @@ describe('capy setup through the Keep conversation', () => {
     expect(ended).toBe(state.id);
     const last = page.read().at(-1)!;
     expect(last.kind).toBe('end');
-    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' }, setup: 'complete', setup_summary: SUMMARY } });
+    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' }, setup: 'complete', setup_summary: KEEP_SUMMARY } });
     expect(store.files.size).toBe(0);
     // Nothing is waiting any more: a second submit ends nothing.
     expect(await endWithSummary(deps, { summary: SUMMARY })).toBeNull();
@@ -834,6 +836,14 @@ describe('the end record summary (CAP-968)', () => {
   test('carries the summary the agent gets, built by the one builder', () => {
     const summary = built(3);
     expect(endSummary({ project: { name: 'billing' }, summary }).setup_summary).toEqual(summary);
+  });
+
+  test('sends Keep no logo: Keep decides each service and deploy target mark from its id', () => {
+    const summary = { ...SUMMARY, deployments: [{ id: 'vercel', label: 'Vercel', logo: 'vercel', state: 'needs_token' }] };
+    const sent = endSummary({ project: { name: 'billing' }, summary }).setup_summary as { services: object[]; deployments: object[] };
+    expect(sent.services).toEqual([{ id: 'stripe', label: 'Stripe', names: ['STRIPE_SECRET_KEY'] }]);
+    expect(sent.deployments).toEqual([{ id: 'vercel', label: 'Vercel', state: 'needs_token' }]);
+    expect(JSON.stringify(sent)).not.toContain('"logo"');
   });
 
   test('leaves the summary out when the whole end body would not fit one sealed record, and always fits', () => {

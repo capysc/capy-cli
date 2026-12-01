@@ -592,10 +592,24 @@ async function repeated(run: ConversationRun, goal: string, bin: string, echo: R
 /** What one sealed record can hold of the end body, in UTF-8 bytes: 64K of base64url is about 48K of padded plaintext. */
 export const END_BODY_BUDGET = 44_000;
 
+/** A summary's rows without `logo`: the local summary file draws logos, Keep draws its own from each row's id. */
+const withoutLogos = (summary: unknown): unknown => {
+  if (!isRecord(summary)) return summary;
+  const rows = (value: unknown): unknown => (Array.isArray(value)
+    ? value.map((row) => (isRecord(row) ? Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'logo')) : row))
+    : value);
+  return {
+    ...summary,
+    ...(Object.hasOwn(summary, 'services') ? { services: rows(summary.services) } : {}),
+    ...(Object.hasOwn(summary, 'deployments') ? { deployments: rows(summary.deployments) } : {}),
+  };
+};
+
 /**
  * The end record's summary: names and ids only. CAP-968: it carries `setup_summary`, the same summary the agent gets
- * (Detected services, Other, Deployments), which Keep draws with its kit. When the whole end body would not fit one
- * sealed record, `setup_summary` is left out and Keep shows project and branch only.
+ * (Detected services, Other, Deployments), which Keep draws with its kit, without `logo`: Keep decides each service's
+ * mark from its id. When the whole end body would not fit one sealed record, `setup_summary` is left out and Keep shows
+ * project and branch only.
  */
 export function endSummary(result: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
   const base = {
@@ -603,7 +617,7 @@ export function endSummary(result: Readonly<Record<string, unknown>>): Readonly<
     ...(result.discovery ? { discovery: result.discovery } : {}),
   };
   if (!result.summary) return base;
-  const full = { ...base, setup_summary: result.summary };
+  const full = { ...base, setup_summary: withoutLogos(result.summary) };
   const bytes = Buffer.byteLength(JSON.stringify({ v: 1, outcome: 'succeeded', summary: full }), 'utf8');
   return bytes <= END_BODY_BUDGET ? full : base;
 }
