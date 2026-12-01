@@ -5,18 +5,17 @@
  * Unlike systemStore.test.ts (which fakes the whole `ServiceClient` module),
  * this file fakes only `fetch` and drives the REAL `ServiceClient`, so the
  * real 404-interpretation logic in `classifyResponse`/`getDecryptData` runs
- * for real. It exercises both response shapes a service can send for the
- * fresh-store 404 — with the `code` field (current server) and without it
- * (older server, legacy text bridge) — and confirms `openSystemStore`
- * produces the same empty-store behavior either way, and that `set` still
- * works afterwards. See docs/org-system-store.md and
+ * for real. A 404 with the structured `NO_SECRETS` code opens an empty
+ * store and accepts its first write. A bare 404 fails safely even when
+ * the message sounds like an empty store. See docs/org-system-store.md and
  * service/src/routes/secrets.ts's `NO_SECRETS` 404.
  */
-import { mock, describe, it, expect, beforeAll, beforeEach, afterAll } from 'bun:test';
+import { mock, describe, it, expect, spyOn, afterEach, afterAll } from 'bun:test';
 import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { randomBytes } from 'crypto';
 import { Encryptor } from '../../src/crypto/encryptor';
+import { ERROR_CODES } from '../../src/types/index';
 
 const tempHome = mkdtempSync(join(require('os').tmpdir(), 'capy-system-store-fresh-test-'));
 mock.module('os', () => {
@@ -55,13 +54,9 @@ mock.module('../../src/auth/authService', () => {
 
 /** Per-test wiring: which project id the fake service serves, and how it answers the fresh-store GET. */
 interface FakeServiceState {
-  projectId: string;
-  secretsGetResponse: { status: number; body: Record<string, unknown> };
+  readonly projectId: string;
+  readonly secretsGetResponse: { readonly status: number; readonly body: Readonly<Record<string, unknown>> };
 }
-let current: FakeServiceState;
-
-/** Every push this fake service has accepted, so `set` can be proven to have worked. */
-const pushedBlobs: string[] = [];
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -72,48 +67,51 @@ function jsonResponse(status: number, body: unknown): Response {
   } as unknown as Response;
 }
 
-/** Real ServiceClient, real classifyResponse/getDecryptData — only the wire is faked. */
-const fakeFetch = async (url: string, init?: { method?: string; body?: string }): Promise<Response> => {
-  const method = init?.method ?? 'GET';
-  const path = url.replace(/^https?:\/\/[^/]+/, '');
-  const body = init?.body ? JSON.parse(init.body) : undefined;
+enum HttpMethod {
+  Get = 'GET',
+  Post = 'POST',
+}
 
-  if (method === 'POST' && /\/system-store$/.test(path)) {
-    return jsonResponse(200, { project_id: current.projectId, branch: 'system' });
-  }
-  if (method === 'POST' && /\/co-decrypt$/.test(path)) {
-    const ciphertext = body.ciphertext as string;
-    return jsonResponse(200, { plaintext: ciphertext.slice(KMS_PREFIX.length) });
-  }
-  if (method === 'POST' && /\/wrap$/.test(path)) {
-    return jsonResponse(200, { ciphertext: KMS_PREFIX + (body.plaintext as string) });
-  }
-  if (method === 'GET' && path.startsWith(`/secrets/${current.projectId}`)) {
-    return jsonResponse(current.secretsGetResponse.status, current.secretsGetResponse.body);
-  }
-  if (method === 'POST' && path === `/secrets/${current.projectId}`) {
-    pushedBlobs.push(body.env_blob as string);
-    return jsonResponse(200, { keep_hash: 'h1', keep_file: body.keep_file });
-  }
-  throw new Error(`fakeFetch: no route for ${method} ${path}`);
-};
+/** Real ServiceClient. Only the HTTP transport is faked. */
+function fakeService(state: FakeServiceState) {
+  const push = mock((blob: string): string => blob);
+  const fetch = async (url: string, init?: { method?: string; body?: string }): Promise<Response> => {
+    const method = init?.method ?? HttpMethod.Get;
+    const path = new URL(url).pathname;
+    const body = init?.body === undefined ? undefined : JSON.parse(init.body);
+
+    if (method === HttpMethod.Post && /\/system-store$/.test(path)) {
+      return jsonResponse(200, { project_id: state.projectId, branch: 'system' });
+    }
+    if (method === HttpMethod.Post && /\/co-decrypt$/.test(path)) {
+      const ciphertext = body.ciphertext as string;
+      return jsonResponse(200, { plaintext: ciphertext.slice(KMS_PREFIX.length) });
+    }
+    if (method === HttpMethod.Post && /\/wrap$/.test(path)) {
+      return jsonResponse(200, { ciphertext: KMS_PREFIX + (body.plaintext as string) });
+    }
+    if (Buffer.compare(Buffer.from(path), Buffer.from(`/secrets/${state.projectId}`)) === 0) {
+      if (method === HttpMethod.Get) return jsonResponse(state.secretsGetResponse.status, state.secretsGetResponse.body);
+      if (method === HttpMethod.Post) {
+        push(body.env_blob as string);
+        return jsonResponse(200, { keep_hash: 'h1', keep_file: body.keep_file });
+      }
+    }
+    throw new Error(`fakeFetch: no route for ${method} ${path}`);
+  };
+  spyOn(globalThis, 'fetch').mockImplementation(fetch as unknown as typeof globalThis.fetch);
+  return push;
+}
 
 afterAll(() => {
   mock.restore();
   rmSync(tempHome, { recursive: true, force: true });
 });
 
-let openSystemStore: typeof import('../../src/system/systemStore').openSystemStore;
-let wrapAndSaveMasterKey: typeof import('../../src/crypto/keyResolver').wrapAndSaveMasterKey;
-let resolveProjectKey: typeof import('../../src/crypto/keyResolver').resolveProjectKey;
+const { openSystemStore } = await import('../../src/system/systemStore');
+const { wrapAndSaveMasterKey, resolveProjectKey } = await import('../../src/crypto/keyResolver');
 
-beforeAll(async () => {
-  const ss = await import('../../src/system/systemStore');
-  openSystemStore = ss.openSystemStore;
-  const kr = await import('../../src/crypto/keyResolver');
-  wrapAndSaveMasterKey = kr.wrapAndSaveMasterKey;
-  resolveProjectKey = kr.resolveProjectKey;
-});
+afterEach(() => mock.restore());
 
 /**
  * Same KMS_PREFIX co-decrypt/wrap scheme `fakeFetch` speaks — used to
@@ -154,17 +152,13 @@ async function seedMasterKey(orgId: string): Promise<void> {
 }
 
 describe('systemStore — fresh store 404 (CAP-664, NO_SECRETS)', () => {
-  beforeEach(() => {
-    pushedBlobs.length = 0;
-    (global as any).fetch = fakeFetch;
-  });
-
   it('a fresh store\'s 404 WITH code NO_SECRETS opens empty, and set() still works', async () => {
     const orgId = `org_fresh_with_code_${randomBytes(4).toString('hex')}`;
-    current = {
-      projectId: `proj_${orgId}`,
-      secretsGetResponse: { status: 404, body: { error: NO_SECRETS_MESSAGE, code: 'NO_SECRETS' } },
-    };
+    const projectId = `proj_${orgId}`;
+    const pushedBlobs = fakeService({
+      projectId,
+      secretsGetResponse: { status: 404, body: { error: NO_SECRETS_MESSAGE, code: ERROR_CODES.NO_SECRETS } },
+    });
     await seedMasterKey(orgId);
 
     const store = await openSystemStore({ orgId, devMode: true });
@@ -179,37 +173,26 @@ describe('systemStore — fresh store 404 (CAP-664, NO_SECRETS)', () => {
     // round trip, not this absence check.
     const plaintext = `sentinel-${randomBytes(24).toString('hex')}`;
     await store.set('_CONNECTOR_DOKPLOY_API_KEY', plaintext);
-    expect(pushedBlobs).toHaveLength(1);
-    expect(pushedBlobs[0]).toContain('capy:');
-    expect(pushedBlobs[0]).not.toContain(plaintext);
+    expect(pushedBlobs).toHaveBeenCalledTimes(1);
+    const [[blob]] = pushedBlobs.mock.calls;
+    expect(blob).not.toContain(plaintext);
 
     // The property this test exists to prove: the pushed blob is not just
     // "doesn't look like the plaintext" but ACTUALLY decrypts, with this
     // org's own project key, back to the exact plaintext that was set.
-    const projectId = current.projectId;
     const projectKey = await resolveProjectKey(orgId, projectId, USER_ID, fakeKmsOps());
-    expect(decryptPushedLine(pushedBlobs[0], projectKey)).toBe(plaintext);
+    expect(decryptPushedLine(blob, projectKey)).toBe(plaintext);
   });
 
-  it('a fresh store\'s 404 WITHOUT code (legacy server, text-only) opens empty, and set() still works', async () => {
+  it('a 404 without a code rejects instead of opening a fresh store', async () => {
     const orgId = `org_fresh_no_code_${randomBytes(4).toString('hex')}`;
-    current = {
+    const push = fakeService({
       projectId: `proj_${orgId}`,
       secretsGetResponse: { status: 404, body: { error: NO_SECRETS_MESSAGE } },
-    };
+    });
     await seedMasterKey(orgId);
 
-    const store = await openSystemStore({ orgId, devMode: true });
-    expect(store.listNames()).toEqual([]);
-
-    const plaintext = `sentinel-${randomBytes(24).toString('hex')}`;
-    await store.set('_CONNECTOR_DOKPLOY_API_KEY', plaintext);
-    expect(pushedBlobs).toHaveLength(1);
-    expect(pushedBlobs[0]).toContain('capy:');
-    expect(pushedBlobs[0]).not.toContain(plaintext);
-
-    const projectId = current.projectId;
-    const projectKey = await resolveProjectKey(orgId, projectId, USER_ID, fakeKmsOps());
-    expect(decryptPushedLine(pushedBlobs[0], projectKey)).toBe(plaintext);
+    await expect(openSystemStore({ orgId, devMode: true })).rejects.toMatchObject({ code: ERROR_CODES.SERVICE_ERROR });
+    expect(push).not.toHaveBeenCalled();
   });
 });

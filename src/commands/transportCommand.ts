@@ -32,7 +32,7 @@ import { renderTerminalQr } from '../ui/terminalQr';
 import { printMaskedLinkBlock, maskLink } from '../ui/maskedLinkPrompt';
 import { isFullScreenQrEligible, startFullScreenQrView, printMaskedLinkFooter } from '../ui/fullScreenQr';
 import { pollTransportRedemption } from './transportPoll';
-import type { TransportStatusResult } from '../service/serviceClient';
+import { TransportStatus, type TransportStatusResult } from '../service/transportStatus';
 import { CapyError, ERROR_CODES } from '../types/index';
 import { refuseError } from './pairingRefusal';
 
@@ -57,6 +57,10 @@ interface ClosablePrompt {
   readonly stop: () => void;
 }
 
+export enum TransportWatchOutcome {
+  QuitByUser = 'quit-by-user',
+}
+
 /**
  * Watches `GET /transports/:id` (CAP-692 follow-up) while `handle`
  * (the masked-link prompt or the full-screen view) is open, so the
@@ -79,7 +83,7 @@ export async function watchForRedemption(args: {
   handle: ClosablePrompt;
   /** True for the full-screen view, where `stop()`'s terminal restoration needs one more microtask tick to complete; false for the plain masked-link prompt, where `stop()` is fully synchronous. */
   awaitStop: boolean;
-}): Promise<'quit-by-user' | void> {
+}): Promise<TransportWatchOutcome | void> {
   const outcome = await pollTransportRedemption({
     getStatus: () => args.serviceClient.getTransportStatus(args.id),
     sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
@@ -88,12 +92,12 @@ export async function watchForRedemption(args: {
     now: () => Date.now(),
     localExpiresAtMs: Date.parse(args.expiresAt),
   });
-  if (outcome === null) return 'quit-by-user';
+  if (outcome === null) return TransportWatchOutcome.QuitByUser;
 
   args.handle.stop();
   if (args.awaitStop) await args.handle.done;
 
-  if (outcome === 'redeemed') {
+  if (outcome === TransportStatus.Redeemed) {
     console.log(TRANSPORT_REDEEMED_MESSAGE);
     return;
   }
@@ -215,7 +219,7 @@ export class TransportCommand {
           extraFooterLines: [`Expires ${expires_at}`], // COPY-FLAG (same text as the non-full-screen path below)
         });
         const watch = await watchForRedemption({ serviceClient, id, expiresAt: expires_at, handle: view, awaitStop: true });
-        if (watch !== 'quit-by-user') return; // redeemed (printed) or expired (thrown) above.
+        if (watch !== TransportWatchOutcome.QuitByUser) return; // redeemed (printed) or expired (thrown) above.
         printMaskedLinkFooter(process.stdout, {
           fullUrl: url,
           maskedUrl: masked,

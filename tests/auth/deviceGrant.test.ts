@@ -17,8 +17,8 @@
  * pattern other pure-logic test files in this repo use.
  */
 import { describe, test, expect, jest, afterEach } from 'bun:test';
-import { authorizeDevice, pollDeviceTokenOnce, pollDeviceToken } from '../../src/auth/deviceGrant';
-import { CapyError } from '../../src/types/index';
+import { authorizeDevice, DeviceGrantWireStatus, DeviceTokenPollStatus, pollDeviceTokenOnce, pollDeviceToken, Rfc8628Error } from '../../src/auth/deviceGrant';
+import { CapyError, ERROR_CODES } from '../../src/types/index';
 
 const originalFetch = globalThis.fetch;
 
@@ -63,13 +63,13 @@ describe('authorizeDevice', () => {
   });
 
   test('surfaces the service INVALID_FORMAT code rather than a generic one', async () => {
-    mockFetchSequence([{ status: 400, body: { error: 'public_key must be a base64url-encoded raw uncompressed P-256 point', code: 'INVALID_FORMAT' } }]);
+    mockFetchSequence([{ status: 400, body: { error: 'public_key must be a base64url-encoded raw uncompressed P-256 point', code: ERROR_CODES.INVALID_FORMAT } }]);
     try {
       await authorizeDevice('https://api.example', 'not-a-key');
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err).toBeInstanceOf(CapyError);
-      expect(err.code).toBe('INVALID_FORMAT');
+      expect(err.code).toBe(ERROR_CODES.INVALID_FORMAT);
     }
   });
 
@@ -80,7 +80,7 @@ describe('authorizeDevice', () => {
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err).toBeInstanceOf(CapyError);
-      expect(err.code).toBe('AUTH_FAILED');
+      expect(err.code).toBe(ERROR_CODES.AUTH_FAILED);
     }
   });
 
@@ -91,41 +91,41 @@ describe('authorizeDevice', () => {
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err).toBeInstanceOf(CapyError);
-      expect(err.code).toBe('AUTH_FAILED');
+      expect(err.code).toBe(ERROR_CODES.AUTH_FAILED);
     }
   });
 });
 
 describe('pollDeviceTokenOnce', () => {
   test('maps {status:"pending", code:"authorization_pending"} (HTTP 200)', async () => {
-    mockFetchSequence([{ status: 200, body: { status: 'pending', code: 'authorization_pending' } }]);
+    mockFetchSequence([{ status: 200, body: { status: DeviceGrantWireStatus.Pending, code: Rfc8628Error.Pending } }]);
     const result = await pollDeviceTokenOnce('https://api.example', 'dc');
-    expect(result.status).toBe('pending');
+    expect(result.status).toBe(DeviceTokenPollStatus.Pending);
   });
 
   test('maps {status:"pending", code:"slow_down"} (HTTP 200 — WorkOS or the rate limiter tripping, same shape)', async () => {
-    mockFetchSequence([{ status: 200, body: { status: 'pending', code: 'slow_down' } }]);
+    mockFetchSequence([{ status: 200, body: { status: DeviceGrantWireStatus.Pending, code: Rfc8628Error.SlowDown } }]);
     const result = await pollDeviceTokenOnce('https://api.example', 'dc');
-    expect(result.status).toBe('slow_down');
+    expect(result.status).toBe(DeviceTokenPollStatus.SlowDown);
   });
 
   test('maps {status:"denied", code:"expired_token"} (HTTP 400)', async () => {
-    mockFetchSequence([{ status: 400, body: { status: 'denied', code: 'expired_token' } }]);
+    mockFetchSequence([{ status: 400, body: { status: DeviceGrantWireStatus.Denied, code: Rfc8628Error.Expired } }]);
     const result = await pollDeviceTokenOnce('https://api.example', 'dc');
-    expect(result.status).toBe('expired');
+    expect(result.status).toBe(DeviceTokenPollStatus.Expired);
   });
 
   test('maps {status:"denied", code:"access_denied"} (HTTP 400)', async () => {
-    mockFetchSequence([{ status: 400, body: { status: 'denied', code: 'access_denied' } }]);
+    mockFetchSequence([{ status: 400, body: { status: DeviceGrantWireStatus.Denied, code: Rfc8628Error.Denied } }]);
     const result = await pollDeviceTokenOnce('https://api.example', 'dc');
-    expect(result.status).toBe('denied');
+    expect(result.status).toBe(DeviceTokenPollStatus.Denied);
   });
 
   test('maps success (HTTP 200, no `status` field, a token present) to the /auth/exchange shape', async () => {
     mockFetchSequence([{ status: 200, body: SUCCESS_BODY }]);
     const result = await pollDeviceTokenOnce('https://api.example', 'dc');
-    expect(result.status).toBe('success');
-    if (result.status === 'success') {
+    expect(result.status).toBe(DeviceTokenPollStatus.Success);
+    if (result.status === DeviceTokenPollStatus.Success) {
       expect(result.user.id).toBe('user_1');
       expect(result.organizations[0].name).toBe('Acme');
     }
@@ -134,30 +134,30 @@ describe('pollDeviceTokenOnce', () => {
   test('a 200 with `status` set is NEVER treated as success even though the HTTP status is ok', async () => {
     // Regression guard for the exact bug this endpoint's shape invites: HTTP
     // 200 is not itself the success signal, `status` field absence is.
-    mockFetchSequence([{ status: 200, body: { status: 'pending', code: 'authorization_pending', ...SUCCESS_BODY } }]);
+    mockFetchSequence([{ status: 200, body: { status: DeviceGrantWireStatus.Pending, code: Rfc8628Error.Pending, ...SUCCESS_BODY } }]);
     const result = await pollDeviceTokenOnce('https://api.example', 'dc');
-    expect(result.status).toBe('pending');
+    expect(result.status).toBe(DeviceTokenPollStatus.Pending);
   });
 
   test('surfaces the service INVALID_FORMAT code for a malformed request', async () => {
-    mockFetchSequence([{ status: 400, body: { error: 'device_code is required', code: 'INVALID_FORMAT' } }]);
+    mockFetchSequence([{ status: 400, body: { error: 'device_code is required', code: ERROR_CODES.INVALID_FORMAT } }]);
     try {
       await pollDeviceTokenOnce('https://api.example', '');
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err).toBeInstanceOf(CapyError);
-      expect(err.code).toBe('INVALID_FORMAT');
+      expect(err.code).toBe(ERROR_CODES.INVALID_FORMAT);
     }
   });
 
   test('an unrecognized shape throws AUTH_FAILED rather than being treated as a poll state', async () => {
-    mockFetchSequence([{ status: 400, body: { status: 'denied', code: 'some_other_code' } }]);
+    mockFetchSequence([{ status: 400, body: { status: DeviceGrantWireStatus.Denied, code: 'some_other_code' } }]);
     try {
       await pollDeviceTokenOnce('https://api.example', 'dc');
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err).toBeInstanceOf(CapyError);
-      expect(err.code).toBe('AUTH_FAILED');
+      expect(err.code).toBe(ERROR_CODES.AUTH_FAILED);
     }
   });
 });
@@ -165,8 +165,8 @@ describe('pollDeviceTokenOnce', () => {
 describe('pollDeviceToken', () => {
   test('retries through pending and slow_down, then returns success', async () => {
     mockFetchSequence([
-      { status: 200, body: { status: 'pending', code: 'authorization_pending' } },
-      { status: 200, body: { status: 'pending', code: 'slow_down' } },
+      { status: 200, body: { status: DeviceGrantWireStatus.Pending, code: Rfc8628Error.Pending } },
+      { status: 200, body: { status: DeviceGrantWireStatus.Pending, code: Rfc8628Error.SlowDown } },
       { status: 200, body: SUCCESS_BODY },
     ]);
     // `jest.fn()` does its own call-recording — reading `.mock.calls` back
@@ -184,29 +184,29 @@ describe('pollDeviceToken', () => {
   });
 
   test('throws on expired_token', async () => {
-    mockFetchSequence([{ status: 400, body: { status: 'denied', code: 'expired_token' } }]);
+    mockFetchSequence([{ status: 400, body: { status: DeviceGrantWireStatus.Denied, code: Rfc8628Error.Expired } }]);
     try {
       await pollDeviceToken('https://api.example', 'dc', { intervalMs: 1000, timeoutMs: 60000, sleep: async () => {}, now: () => 0 });
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err).toBeInstanceOf(CapyError);
-      expect(err.details?.reason).toBe('expired_token');
+      expect(err.details?.reason).toBe(Rfc8628Error.Expired);
     }
   });
 
   test('throws on access_denied', async () => {
-    mockFetchSequence([{ status: 400, body: { status: 'denied', code: 'access_denied' } }]);
+    mockFetchSequence([{ status: 400, body: { status: DeviceGrantWireStatus.Denied, code: Rfc8628Error.Denied } }]);
     try {
       await pollDeviceToken('https://api.example', 'dc', { intervalMs: 1000, timeoutMs: 60000, sleep: async () => {}, now: () => 0 });
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err).toBeInstanceOf(CapyError);
-      expect(err.details?.reason).toBe('access_denied');
+      expect(err.details?.reason).toBe(Rfc8628Error.Denied);
     }
   });
 
   test('gives up as expired once the wall-clock budget is exceeded', async () => {
-    mockFetchSequence([{ status: 200, body: { status: 'pending', code: 'authorization_pending' } }]);
+    mockFetchSequence([{ status: 200, body: { status: DeviceGrantWireStatus.Pending, code: Rfc8628Error.Pending } }]);
     // First call establishes the deadline (small); every check after is past
     // it. `jest.fn()`'s own call count stands in for a counter this test
     // would otherwise have to mutate itself.
@@ -216,7 +216,7 @@ describe('pollDeviceToken', () => {
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err).toBeInstanceOf(CapyError);
-      expect(err.details?.reason).toBe('expired_token');
+      expect(err.details?.reason).toBe(Rfc8628Error.Expired);
     }
   });
 });
