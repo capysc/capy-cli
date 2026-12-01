@@ -32,7 +32,7 @@ export const SETUP_COPY = {
     question: 'How are you using Capy here?',
     /** Labels are Vincent's (2026-11-29); `import` means: link this folder to a project that exists (2026-11-27). */
     options: {
-      existing: { label: 'Create a new Capy project from the existing .env file', description: 'This folder\'s .env is imported and encrypted.' },
+      existing: { label: 'Create project from folder', description: 'This folder\'s .env is encrypted, and managed securely with Capy.' },
       new: { label: 'Create a new Capy project', description: 'The project starts empty.' },
       import: { label: 'Start from another project', description: 'Link this folder to a Capy project that already exists.' },
       skip: { label: 'Skip project setup for now', description: 'Nothing is created and the .env is left as it is. Run setup again later.' },

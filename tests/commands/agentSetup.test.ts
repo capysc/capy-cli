@@ -1435,7 +1435,7 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     // CAP-941: a new project's name and first branch are asked in the same form, for one round trip after the code.
     expect(fieldNames(out.json)).toEqual(['choice', 'discover', 'deployments', 'name', 'branch']);
     expect(form.fields[0].options.map((o: { value: string; label: string }) => [o.value, o.label])).toEqual([
-      ['existing', 'Create a new Capy project from the existing .env file'],
+      ['existing', 'Create project from folder'],
       ['import', 'Start from another project'],
       ['skip', 'Skip project setup for now'],
     ]);

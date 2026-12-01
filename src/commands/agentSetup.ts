@@ -458,7 +458,7 @@ function dryRunOutcome(ctx: RunContext, project: object, branch: object, pushes:
 
 /** Everything is answered: validate it against the service once more, then act. */
 async function act(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, projects: readonly ProjectRef[], kind: 'new' | 'existing'): Promise<AgentOutcome> {
-  // CAP-936: "Create a new Capy project from the existing .env file" and "Create a new Capy project" are a new project: the project
+  // CAP-936: "Create project from folder" and "Create a new Capy project" are a new project: the project
   // question is not asked (a typed existing --project was refused by the Set up step).
   if (kind === 'new') return actNew(deps, setup, ctx, projects, undefined);
   const choice = chooseProject(projects, setup);
