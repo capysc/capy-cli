@@ -14,7 +14,11 @@ import { displayAndConfirmRecoveryPhrase } from '../ui/recoveryPhrase';
 export const MAX_ORG_NAME_LENGTH = 100;
 
 /** Whether an organization name is free. A verdict, never a sentence to be parsed. */
-type OrgNameVerdict = 'available' | 'taken' | 'unreachable';
+enum OrgNameVerdict {
+  Available,
+  Taken,
+  Unreachable,
+}
 
 // (recovery-phrase display + confirm lives in ../ui/recoveryPhrase)
 
@@ -40,9 +44,9 @@ async function checkOrgNameAvailable(
 ): Promise<OrgNameVerdict> {
   try {
     const { available } = await authService.checkOrgName(name);
-    return available ? 'available' : 'taken';
+    return available ? OrgNameVerdict.Available : OrgNameVerdict.Taken;
   } catch {
-    return 'unreachable';
+    return OrgNameVerdict.Unreachable;
   }
 }
 
@@ -53,7 +57,7 @@ async function validateOrgName(authService: AuthService, input: string): Promise
   if (trimmed.length > MAX_ORG_NAME_LENGTH) {
     return `Organization name must be ${MAX_ORG_NAME_LENGTH} characters or fewer`;
   }
-  if ((await checkOrgNameAvailable(authService, trimmed)) === 'taken') {
+  if ((await checkOrgNameAvailable(authService, trimmed)) === OrgNameVerdict.Taken) {
     return `"${trimmed}" is already taken. Org names must be unique to prevent impersonation — try a variant (e.g. "${trimmed} HQ", "${trimmed} Labs").`;
   }
   return true;
