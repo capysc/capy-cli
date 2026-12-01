@@ -32,10 +32,10 @@ export const SETUP_COPY = {
     question: 'How are you using Capy here?',
     /** Labels are Vincent's (2026-11-29); `import` means: link this folder to a project that exists (2026-11-27). */
     options: {
-      existing: { label: 'Create project from folder', description: 'This folder\'s .env is encrypted, and managed securely with Capy.' },
+      existing: { label: 'Create project from folder', description: 'This folder\'s secrets are encrypted and managed securely.' },
       new: { label: 'Create a new Capy project', description: 'The project starts empty.' },
-      import: { label: 'Start from another project', description: 'Link this folder to a Capy project that already exists.' },
-      skip: { label: 'Skip project setup for now', description: 'Nothing is created and the .env is left as it is. Run setup again later.' },
+      import: { label: 'Use existing Capy project', description: 'Use secrets from an existing project in this folder.' },
+      skip: { label: 'Skip for now', description: 'This folder\'s secrets are left insecure. Run setup again to secure.' },
     } satisfies Record<SetupChoiceKey, { readonly label: string; readonly description: string }>,
   },
   scope: {

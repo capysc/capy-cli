@@ -178,7 +178,7 @@ const ALL_ANSWERS = { name: 'demo', branch: 'development', protectedAnswer: 'no'
 const fieldNames = (json: Record<string, any> | undefined): string[] => (json?.elicitation.fields as Array<{ name: string }>).map((f) => f.name);
 
 describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or written', () => {
-  test('one organization with projects, "Start from another project": asks which existing project only; not the organization or protection', async () => {
+  test('one organization with projects, "Use existing Capy project": asks which existing project only; not the organization or protection', async () => {
     const calls = fakeWorld({ projects: [{ id: 'proj-web', name: 'web', organization_id: ORG.id }] });
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\nDB_URL=other\n`, 'utf-8');
 
@@ -525,7 +525,7 @@ describe('an existing project', () => {
   /** What the form tells the human about the folder's variables, which the human approves before choosing a project. */
   const variablesRowOf = (display: string): string => display.split('\n').find((line) => line.includes('Variables')) ?? '';
 
-  test('"Start from another project": the summary states what linking does, and choosing an existing project does what it says (secrets: replaced, copy kept, nothing pushed)', async () => {
+  test('"Use existing Capy project": the summary states what linking does, and choosing an existing project does what it says (secrets: replaced, copy kept, nothing pushed)', async () => {
     const calls = fakeWorld({ projects: [WEB], branches: [{ name: 'development', is_protected: false }] });
     writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\nDB_URL=other\n`, 'utf-8');
 
@@ -1436,8 +1436,8 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     expect(fieldNames(out.json)).toEqual(['choice', 'discover', 'deployments', 'name', 'branch']);
     expect(form.fields[0].options.map((o: { value: string; label: string }) => [o.value, o.label])).toEqual([
       ['existing', 'Create project from folder'],
-      ['import', 'Start from another project'],
-      ['skip', 'Skip project setup for now'],
+      ['import', 'Use existing Capy project'],
+      ['skip', 'Skip for now'],
     ]);
     expect(form.fields[1]).toMatchObject({ question: 'Discover application services?', default: 'yes' });
     expect(form.fields[2]).toMatchObject({ question: 'Manage secrets deployments?', default: 'yes' });
@@ -1468,7 +1468,7 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     expect(calls.initializeProject).toHaveBeenCalled();
   });
 
-  test('CAP-941: "Start from another project" ignores the one form\'s name and branch, and asks the project to link', async () => {
+  test('CAP-941: "Use existing Capy project" ignores the one form\'s name and branch, and asks the project to link', async () => {
     const calls = fakeWorld({ projects: [WEB] });
     writeFileSync(folder('.env'), 'A=1\n', 'utf-8');
     const out = await run({ name: 'demo', branch: 'development', choice: 'import', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });
@@ -1479,7 +1479,7 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
     expect(calls.initializeProject).not.toHaveBeenCalled();
   });
 
-  test('CAP-941: with "Start from another project", the form\'s default branch never picks the linked project\'s branch', async () => {
+  test('CAP-941: with "Use existing Capy project", the form\'s default branch never picks the linked project\'s branch', async () => {
     fakeWorld({ projects: [WEB], branches: [{ name: 'development', is_protected: false }] });
     writeFileSync(folder('.env'), 'A=1\n', 'utf-8');
     const first = await run({ branch: 'development', choice: 'import', discoverAnswer: 'yes', deploymentsAnswer: 'yes' });

@@ -464,7 +464,7 @@ async function act(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, p
   const choice = chooseProject(projects, setup);
   if (choice.kind === 'unknown' || choice.kind === 'ambiguous') return problemOutcome(projectChoiceProblem(choice, ctx.org));
   if (choice.kind === 'existing') return actExisting(deps, setup, ctx, choice.project);
-  // "Start from another project" links an existing project, so only those are offered.
+  // "Use existing Capy project" links an existing project, so only those are offered.
   return needsInput(setupForm({
     org: ctx.org,
     projects,
@@ -797,7 +797,7 @@ function setUpStep(deps: AgentSetupDeps, setup: SetupOptions, ctx: RunContext, p
   const misfit = choiceFitProblem(choice, variables, projects.length, setup.project, NEW_PROJECT);
   if (misfit !== null) return { kind: 'stop', outcome: problemOutcome(misfit) };
   if (choice === 'skip') return { kind: 'stop', outcome: notNowOutcome(ctx) };
-  // CAP-941: the one form's name and first branch belong to the new-project choices. With "Start from another project"
+  // CAP-941: the one form's name and first branch belong to the new-project choices. With "Use existing Capy project"
   // the name is never used, and a branch is only one of the linked project's own once that project is answered: until
   // then a typed branch (the form's default) is dropped, so the project's branch is always asked, never picked for the
   // human. Once the project is answered the branch answer stands, so a conversation re-applying its answers moves on.
