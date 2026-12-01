@@ -330,20 +330,23 @@ export class CapyCommand {
   /**
    * CAP-976: puts setup's Detected services into keep.lock, on the service first (a keep-only upload: no value moves,
    * and its reindex updates Keep's home card) and then in the folder. Nothing happens when they are already there, in
-   * local-only mode, or for a folder that is not a project yet. Never fails the command that asked: the summary is the
-   * answer either way.
+   * local-only mode. Never fails the command that asked: the summary is the answer either way, so a services list
+   * that could not be recorded comes back as a code (undefined when recorded or nothing to record).
    */
-  async recordKeepServices(services: readonly KeepService[]): Promise<void> {
+  async recordKeepServices(services: readonly KeepService[]): Promise<string | undefined> {
     try {
+      if (isLocalOnly()) return undefined;
       const state = await this.detectOrRecoverProjectState();
-      if (isLocalOnly() || state?.projectId === undefined || state.activeBranch === null || state.activeBranch === undefined) return;
+      if (state?.projectId === undefined) return ERROR_CODES.NO_KEEP_FILE;
+      if (state.activeBranch === null || state.activeBranch === undefined) return ERROR_CODES.NO_ACTIVE_BRANCH;
       const same = (keep: KeepFile) => JSON.stringify(keep.services ?? null) === JSON.stringify(services);
       const done = await uploadKeepOnly(this.serviceClient, state.projectId, state.activeBranch, (keep) => (same(keep) ? keep : { ...keep, services: [...services] }));
-      if (!done.ok) return;
+      if (!done.ok) return done.code;
       const local = this.projectManager.readKeepFile();
       if (local !== null && !same(local)) this.fileManager.writeKeepFile({ ...local, services: [...services] });
-    } catch {
-      // The summary was still shown; the next setup or summary tries again.
+      return undefined;
+    } catch (err) {
+      return err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR;
     }
   }
 

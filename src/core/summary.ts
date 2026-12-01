@@ -131,7 +131,8 @@ function foundSummary(input: SummaryInput, findings: Pick<Findings, 'services'>,
       const row = known.get(service.id);
       known.set(service.id, { id: service.id, label: service.label, ...(service.logo !== undefined ? { logo: service.logo } : {}), names: [...(row?.names ?? []), ...own].sort() });
     } else {
-      unknown.push({ id: key, label: found.name, names: [...own].sort() });
+      // CAP-976: an id is lowercase words joined by dashes (keep.lock's `services`, Keep's home card), e.g. "Azure OpenAI" -> azure-openai.
+      unknown.push({ id: key.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'service', label: found.name, names: [...own].sort() });
     }
   }
   const services = [...catalogOrder(catalog).flatMap((s) => known.get(s.id) ?? []), ...unknown].filter((row) => row.names.length > 0);
