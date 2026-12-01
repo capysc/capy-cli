@@ -2,6 +2,7 @@
 // Imported first, and applied below before any other statement: the pin has to
 // land before a single Capy module reads configuration.
 import { setCommandShape, setRequestedOrg } from './core/requestedOrg';
+import { scrub } from './utils/scrub';
 import { exitIfOrgRefusal } from './core/orgSelection';
 import { applyProdPins, formatPinNotice } from './config/prodPins';
 import { Command, Option } from 'commander';
@@ -46,7 +47,8 @@ process.on('uncaughtException', (error: any) => {
     process.exit(0);
   }
   if (exitIfOrgRefusal(error)) return;
-  console.error(error);
+  // CAP-980: a crash prints its stack, scrubbed: a thrown message can quote a value (JSON.parse does).
+  console.error(scrub(String(error?.stack ?? error?.message ?? error)));
   process.exit(1);
 });
 process.on('unhandledRejection', (error: any) => {
@@ -55,7 +57,8 @@ process.on('unhandledRejection', (error: any) => {
     process.exit(0);
   }
   if (exitIfOrgRefusal(error)) return;
-  console.error(error);
+  // CAP-980: a crash prints its stack, scrubbed: a thrown message can quote a value (JSON.parse does).
+  console.error(scrub(String(error?.stack ?? error?.message ?? error)));
   process.exit(1);
 });
 
@@ -474,7 +477,12 @@ const deploy = program
  * once (only when it changed since it was last sent), so the Keep home card shows it. Never fails the command.
  */
 async function sendDeployConfig(): Promise<void> {
-  await new CapyCommand({}).sendDeployConfig();
+  // CAP-980: a send that fails is said on stderr (the command's JSON on stdout stays one object), never dropped.
+  const unsent = await new CapyCommand({}).sendDeployConfig();
+  if (unsent !== undefined) {
+    const { printStepFailure } = await import('./core/stepFailure');
+    printStepFailure(unsent);
+  }
 }
 
 deploy

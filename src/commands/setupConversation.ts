@@ -14,7 +14,8 @@
  * agent would have passed. The agent gets the CLI's JSON only, never a key or a decrypted record.
  */
 import { createHash } from 'crypto';
-import { ERROR_CODES } from '../types/index';
+import { CapyError, ERROR_CODES } from '../types/index';
+import { STEP_FAILURE_COPY, stepFailure } from '../core/stepFailure';
 import type { ElicitationField, ElicitationForm } from '../ui/elicitation';
 import { conversationFingerprint, conversationUrl, ConversationRun, ConversationStop, openConversation, type EngineDeps } from '../conversation/engine';
 import { cleanNote, formValues, type Goal, type GoalStatus } from '../conversation/protocol';
@@ -631,8 +632,10 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
   const summaryGoal = goals.find((g) => g.id === 'summary')!;
   await run.send('turn', { v: 1, turn: { kind: 'goal', goal: discovering ? { ...summaryGoal, working: DISCOVERY_COPY.working } : summaryGoal, goals } });
   if (discovering) return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, state: 'discovery', goals: goalList(goals) }, ...echo } };
-  await run.end('succeeded', summary);
-  return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, code: ERROR_CODES.CONVERSATION_DONE, state: 'done', goals: goalList(goals) }, ...echo } };
+  const told = await run.end('succeeded', summary);
+  // CAP-980: setup is done here either way; a Keep page that was not told so is said, not dropped.
+  const keep = told ? {} : { keep_not_told: stepFailure(ERROR_CODES.CONVERSATION_END_NOT_SENT, STEP_FAILURE_COPY.conversationNotEnded, '', null) };
+  return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, code: ERROR_CODES.CONVERSATION_DONE, state: 'done', goals: goalList(goals), ...keep }, ...echo } };
 }
 
 /**
@@ -650,7 +653,7 @@ export async function endWithSummary(deps: Pick<ConversationSetupDeps, 'engine' 
     const goals = withGoal(run.state.goals, 'summary', 'succeeded');
     run.update((s) => ({ ...s, goals }));
     await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === 'summary')!, goals } });
-    await run.end('succeeded', endSummary({ ...ended, setup: 'complete' }));
+    if (!(await run.end('succeeded', endSummary({ ...ended, setup: 'complete' })))) throw new CapyError(STEP_FAILURE_COPY.conversationNotEnded, ERROR_CODES.CONVERSATION_END_NOT_SENT);
     return run.state.id;
   } finally {
     await run.release();

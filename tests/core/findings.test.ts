@@ -7,7 +7,7 @@ import { readFindingsFile, writeFindingsFile } from '../../src/core/discoveryFil
 import { targetFor, type Discovery, type DiscoveredTarget } from '../../src/core/discovery/scan';
 import { setupSummary } from '../../src/core/summary';
 import { readFindingsInput, summaryOutcome, type SummaryDeps } from '../../src/commands/summaryCommand';
-import { ERROR_CODES } from '../../src/types/index';
+import { CapyError, ERROR_CODES } from '../../src/types/index';
 
 const NAMES = ['STRIPE_SECRET_KEY', 'DATABASE_URL', 'REDIS_URL', 'APP_NAME', 'MUX_TOKEN_ID'];
 const SCAN: Discovery = { catalog_version: 4, services: [], unmapped: [], infrastructure: [], scanned: { files: 3, truncated: false, names_capped: false } };
@@ -179,6 +179,32 @@ describe('capy summary --findings (CAP-971)', () => {
     expect(refused).toMatchObject({ kind: 'done', servicesNotRecorded: 'SECRETS_STALE_BASE' });
     const recorded = await summaryOutcome({ json: true, findings: '-' }, given.deps);
     expect(recorded.kind === 'done' && recorded.servicesNotRecorded).toBeUndefined();
+  });
+
+  test('CAP-980: a failed services record comes back as a step failure with its recovery; signed out says sign in first', async () => {
+    const given = base({ readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
+    const signedOut = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordServices: async () => 'session_ended' });
+    expect(signedOut).toMatchObject({ kind: 'done', failures: { services: { ok: false, code: 'AUTH_FAILED', next_command: 'capy pair --json && capy summary --json' } } });
+    const offline = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordServices: async () => 'SERVICE_ERROR' });
+    expect(offline).toMatchObject({ kind: 'done', failures: { services: { code: 'SERVICE_ERROR', next_command: 'capy summary --json' } } });
+  });
+
+  test('CAP-980: a Keep conversation that could not be ended is said, never dropped; none open is not a failure', async () => {
+    const given = base({ readFindingsInput: () => JSON.stringify({ services: [], deployments: [] }) });
+    const failed = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, endConversation: async () => { throw new Error('lease lost'); } });
+    expect(failed).toMatchObject({ kind: 'done', failures: { conversation: { ok: false, code: ERROR_CODES.CONVERSATION_END_NOT_SENT } } });
+    const none = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, endConversation: async () => null });
+    expect(none.kind === 'done' && none.failures?.conversation).toBeFalsy();
+  });
+
+  test('CAP-980: unreadable .env names, scan or kept findings are a scan_incomplete failure, not "nothing found"', async () => {
+    const unreadable = () => { throw new CapyError('Failed to read .env file', ERROR_CODES.PERMISSION_DENIED); };
+    for (const extra of [{ envNames: unreadable }, { discovery: unreadable }, { readFindings: unreadable }] as Partial<SummaryDeps>[]) {
+      const outcome = await summaryOutcome({ json: false }, base(extra).deps);
+      expect(outcome).toMatchObject({ kind: 'done', failures: { scan: { ok: false, code: ERROR_CODES.PERMISSION_DENIED } } });
+    }
+    const fine = await summaryOutcome({ json: false }, base().deps);
+    expect(fine.kind === 'done' && fine.failures).toBeFalsy();
   });
 
   test('CAP-976: a service outside the catalog gets an id of lowercase words joined by dashes', async () => {
