@@ -101,7 +101,7 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
       conversation = await deps.endConversation({ org: { id: folder.organizationId ?? null }, project: { id: folder.projectId, name: folder.projectName ?? null }, branch: { name: folder.activeBranch }, summary });
     } catch (err) {
       // CAP-980: no open conversation is null, not a throw; a throw is a Keep page left waiting, and it is said.
-      conversationFailure = stepFailure(err instanceof CapyError ? err.code : ERROR_CODES.CONVERSATION_END_NOT_SENT, STEP_FAILURE_COPY.conversationNotEnded, bin, `${bin} info --json`);
+      conversationFailure = stepFailure(err instanceof CapyError ? err.code : ERROR_CODES.CONVERSATION_END_NOT_SENT, STEP_FAILURE_COPY.conversationNotEnded, bin, null);
     }
   }
   const failures = {

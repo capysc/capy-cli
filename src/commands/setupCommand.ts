@@ -431,8 +431,9 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
       return new CapyCommand(cliOptions, devMode).recordKeepServices(services);
     },
     discovery: () => {
-      // CAP-980: a read that fails throws, so `discoveryOrNone` reports it instead of an empty scan passing as none.
-      const envNames = Object.keys(new FileManager().readEnvFile(options.envPath));
+      // CAP-980: an unreadable .env is reported by `finish` (through `envNames`), and the folder is still scanned. An
+      // unreadable folder throws, so `discoveryOrNone` reports it instead of an empty scan passing as none.
+      const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)), []);
       const walk = walkFolder(process.cwd());
       return discover({
         files: walk.files,
