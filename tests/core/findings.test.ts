@@ -60,6 +60,12 @@ describe('the agent\'s findings (CAP-971)', () => {
     expect(parseFindings({ services: [{ name: 'other', variables: [], evidence: ['a.ts:1'] }], deployments: [] }, NAMES).ok).toBe(false);
   });
 
+  test('GitHub\'s deployment records count as evidence for a target', () => {
+    const parsed = parseFindings({ services: [], deployments: [{ target: 'vercel', evidence: ['github:deployments', 'app/page.tsx:4'] }] }, NAMES);
+    expect(parsed.ok).toBe(true);
+    expect(parseFindings({ services: [], deployments: [{ target: 'vercel', evidence: ['github:anything'] }] }, NAMES).ok).toBe(false);
+  });
+
   test('duplicate deployments keep every piece of evidence', () => {
     const parsed = parseFindings({ services: [], deployments: [{ target: 'vercel', evidence: ['vercel.json:1'] }, { target: 'Vercel', evidence: ['.github/workflows/deploy.yml:9'] }] }, NAMES);
     if (!parsed.ok) throw new Error('expected ok');
@@ -97,6 +103,10 @@ describe('the agent\'s findings (CAP-971)', () => {
     expect(step).toEqual({ instructions: DISCOVERY_COPY.instructions('capy-staging summary --findings - --json'), command: 'capy-staging summary --findings - --json', variables: ['A', 'B'], suggestions: SCAN });
     expect(String(step.instructions)).toContain('a starting point, not the answer');
     expect(String(step.instructions)).toContain('Never open a .env file');
+    // Vincent, 2026-12-01: deploy targets come from CI and infrastructure as code too.
+    expect(String(step.instructions)).toContain('read the CI workflows (`.github/workflows`');
+    expect(String(step.instructions)).toContain('Terraform provider blocks, Pulumi, CDK');
+    expect(String(step.instructions)).toContain('repos/<owner>/<repo>/deployments');
     // CAP-936: what the Set up step left out is left out of the discovery too.
     const deploymentsOnly = DISCOVERY_COPY.instructions('c', { services: false, deployments: true });
     expect(deploymentsOnly).toContain('Leave `services` empty');

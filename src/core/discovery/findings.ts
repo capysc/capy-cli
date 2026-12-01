@@ -49,8 +49,8 @@ const MAX_EVIDENCE = 200;
 const SERVICE_NAME = /^[\p{L}\p{N}][\p{L}\p{N} .&+()/'-]*$/u;
 /** A variable name as a .env holds it. */
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
-/** `file:line` (or `file:line-line`): a path with no control characters, then a line number. */
-const EVIDENCE = /^[^\u0000-\u001f\u007f]+:\d+(-\d+)?$/;
+/** `file:line` (or `file:line-line`): a path with no control characters, then a line number; or `github:deployments`. */
+const EVIDENCE = /^(?:[^\u0000-\u001f\u007f]+:\d+(-\d+)?|github:deployments)$/;
 /** The name the summary gives names no service claims. */
 const OTHER = 'other';
 
@@ -65,7 +65,7 @@ export const DISCOVERY_COPY = {
       ...(scope.services ? ['which services the project really uses and which of its variables (`variables`) belong to each'] : []),
       ...(scope.deployments ? ['where it is deployed'] : []),
     ].join(', and ')}.`, // COPY-FLAG
-    ...(scope.deployments ? ['A deployment target often has no config file of its own: look for it in code comments, .gitignore entries (such as `.vercel`), dependencies, variable names, CI workflows and READMEs too.'] : []), // COPY-FLAG
+    ...(scope.deployments ? ['For where it is deployed, read the CI workflows (`.github/workflows` and the like: deploy steps such as `vercel deploy`, `wrangler-action`, `flyctl`, `aws-actions`, and the secrets they use) and any infrastructure as code or platform file (Terraform provider blocks, Pulumi, CDK, SST, CloudFormation or SAM, Kubernetes or Helm, Docker Compose, fly.toml, netlify.toml, render.yaml, railway.json). A target often has no file of its own, so also look at code comments, .gitignore entries (such as `.vercel`), dependencies and variable names. When the repository is on GitHub and `gh` works, `gh api repos/<owner>/<repo>/deployments` shows who deploys it (`vercel[bot]` is Vercel); give `github:deployments` as that evidence.'] : []), // COPY-FLAG
     'Never open a .env file and never read or print a value: names and file paths only.', // COPY-FLAG
     `Then run \`${command}\` with your findings as JSON on stdin, in this shape: ${FINDINGS_SHAPE}.`, // COPY-FLAG
     ...(scope.services ? [] : ['Leave `services` empty: the human chose not to look for services.']), // COPY-FLAG
