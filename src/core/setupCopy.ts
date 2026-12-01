@@ -35,7 +35,7 @@ export const SETUP_COPY = {
       existing: { label: 'Create project from folder', description: 'This folder\'s secrets are encrypted and managed securely.' },
       new: { label: 'Create a new Capy project', description: 'The project starts empty.' },
       import: { label: 'Use existing Capy project', description: 'Use secrets from an existing project in this folder.' },
-      skip: { label: 'Skip for now', description: 'This folder\'s secrets are left insecure. Run setup again to secure.' },
+      skip: { label: 'Skip for now', description: 'This folder\'s secrets are left insecure.' },
     } satisfies Record<SetupChoiceKey, { readonly label: string; readonly description: string }>,
   },
   scope: {
