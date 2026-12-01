@@ -885,11 +885,17 @@ export class ServiceClient {
     branch: string,
     onRateLimit?: (rate: RateInfo) => void,
     baseKeepHash?: string,
+    /**
+     * CAP-976: the folder's `.capy/deploy.json`, verbatim, or null when it has none. Only a push from that folder
+     * sends it; undefined (every other caller) leaves the service's stored copy alone.
+     */
+    deployConfig?: string | null,
   ): Promise<{ keep_hash: string; keep_file?: string }> {
     return this.request('POST', `/secrets/${projectId}`, {
       keep_file: keepFile,
       env_blob: envBlob,
       branch,
+      ...(deployConfig === undefined ? {} : { deploy_config: deployConfig }),
       // The branch hash of the latest keep the caller built this push from. A server
       // that knows the field refuses (409 SECRETS_STALE_BASE) when it is no longer the
       // latest; one that does not ignores it.

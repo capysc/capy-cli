@@ -11,6 +11,7 @@ import {
   getTarget,
   listTargets,
   deployConfigPath,
+  folderDeployConfig,
 } from '../../src/deploy/config';
 import { TargetConfig } from '../../src/deploy/adapter';
 
@@ -154,5 +155,23 @@ describe('deploy/config', () => {
     mkdirSync(join(ROOT, '.capy'), { recursive: true });
     writeFileSync(join(ROOT, '.capy/deploy.json'), '{ not json');
     expect(() => readDeployConfig(ROOT)).toThrow(/malformed/);
+  });
+});
+
+describe('folderDeployConfig (CAP-976)', () => {
+  test('the file exactly as on disk, null when there is none, undefined when it cannot be read', () => {
+    const dir = join(tmpdir(), `capy-folder-deploy-${process.pid}-${Date.now()}`);
+    mkdirSync(join(dir, '.capy'), { recursive: true });
+    try {
+      expect(folderDeployConfig(dir)).toBeNull();
+      const text = '{ "version": "1",\n  "targets": {} }\n';
+      writeFileSync(join(dir, '.capy', 'deploy.json'), text);
+      expect(folderDeployConfig(dir)).toBe(text);
+      rmSync(join(dir, '.capy', 'deploy.json'));
+      mkdirSync(join(dir, '.capy', 'deploy.json'));
+      expect(folderDeployConfig(dir)).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

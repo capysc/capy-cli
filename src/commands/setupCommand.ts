@@ -19,10 +19,10 @@ import { isLocalOnly } from '../config/profileConfig';
 import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
 import { DISCOVERY_COPY, discoverStep } from '../core/discovery/findings';
-import { setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
+import { keepServices, setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
 import { writeSummaryFile } from '../core/summaryFile';
 import { FileManager } from '../files/fileManager';
-import { ERROR_CODES, type CliOptions, type SetupOptions } from '../types/index';
+import { ERROR_CODES, type CliOptions, type KeepService, type SetupOptions } from '../types/index';
 import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
 import { binName } from './binName';
@@ -162,6 +162,8 @@ export interface SetupDeps {
   readonly envNames?: () => readonly string[];
   /** Writes the full summary file (`.capy/summary.md`) and returns its absolute path, or null when it couldn't. */
   readonly writeSummary?: (summary: SetupSummary) => string | null;
+  /** CAP-976: puts the summary's Detected services into keep.lock (service, then folder). Never throws. */
+  readonly recordServices?: (services: readonly KeepService[]) => Promise<void>;
 }
 
 export type SetupOutcome =
@@ -271,6 +273,15 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   const summary = setupSummary({ project: nameOf(rest.project), org: nameOf(rest.org), branch: nameOf(rest.branch), names, discovery, groupServices: false });
   const summaryPath = summaryFileOrNone(deps, summary);
   return { kind: 'done', result: { ...head, summary, summary_path: summaryPath, summary_display: summaryMarkdown(summary, summaryPath) } };
+}
+
+/** CAP-976: keep.lock's `services` for Keep's home card; like the summary file, it never fails setup. */
+export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, summary: SetupSummary): Promise<void> {
+  try {
+    await deps.recordServices?.(keepServices(summary));
+  } catch {
+    // Nothing to report: the summary is the answer either way.
+  }
 }
 
 /** The full summary file is a convenience and never fails setup: anything it throws means no file. */
@@ -409,6 +420,10 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
     envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
     writeSummary: (summary) => writeSummaryFile(process.cwd(), summary, undefined, binName(devMode)),
+    recordServices: async (services) => {
+      const { CapyCommand } = await import('./capyCommand');
+      await new CapyCommand(cliOptions, devMode).recordKeepServices(services);
+    },
     discovery: () => {
       const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)));
       const walk = walkOrNone(() => walkFolder(process.cwd()));

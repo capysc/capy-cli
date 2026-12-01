@@ -9,7 +9,7 @@ import { readFileSync, statSync } from 'fs';
 import { targetFor, type Discovery, type DiscoveredTarget } from '../core/discovery/scan';
 import { DISCOVERY_COPY, discoverStep, foundInfrastructure, parseFindings, type DeploymentTarget, type Findings, type FindingsIgnored } from '../core/discovery/findings';
 import { readFindingsFile, writeFindingsFile } from '../core/discoveryFile';
-import { realDeps, summaryFileOrNone, type LinkedFolder, type SetupDeps } from './setupCommand';
+import { realDeps, recordServicesOrNone, summaryFileOrNone, type LinkedFolder, type SetupDeps } from './setupCommand';
 import { binName } from './binName';
 
 export interface SummaryOptions {
@@ -37,7 +37,7 @@ export interface FindingsDeps {
   readonly endConversation: (ended: Readonly<Record<string, unknown>>) => Promise<string | null>;
 }
 
-export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'writeSummary'> & Partial<FindingsDeps>;
+export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'writeSummary' | 'recordServices'> & Partial<FindingsDeps>;
 
 export type SummaryOutcome =
   | {
@@ -56,63 +56,26 @@ export type SummaryOutcome =
   }
   | { readonly kind: 'refusal'; readonly code: string; readonly message: string; readonly next_command: string };
 
+type SummaryRefusal = Extract<SummaryOutcome, { kind: 'refusal' }>;
+
+/** The findings this run uses: the `--findings` given (refused when unusable), else the ones kept last. */
+type FindingsRead =
+  | { readonly ok: true; readonly findings: Findings | undefined; readonly ignored?: FindingsIgnored; readonly findingsPath?: string | null }
+  | { readonly ok: false; readonly refusal: SummaryRefusal };
+
 export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps): Promise<SummaryOutcome> {
-  let folder: LinkedFolder;
-  try {
-    folder = await deps.linked();
-  } catch {
-    folder = { activeBranch: null };
-  }
+  const folder = await linkedOrNone(deps);
   if (folder.projectId === undefined) {
     const next = `${binName(options.devMode === true)} setup --json`;
     return { kind: 'refusal', code: ERROR_CODES.NO_KEEP_FILE, message: `This folder is not set up with Capy yet. Run \`${next}\` to set it up.`, next_command: next }; // COPY-FLAG
   }
-  let names: readonly string[] = [];
-  try {
-    names = deps.envNames?.() ?? [];
-  } catch {
-    names = [];
-  }
+  const names = envNamesOrNone(deps);
   const bin = binName(options.devMode === true);
   const again = DISCOVERY_COPY.command(bin);
-  let findings: Findings | undefined;
-  let ignored: FindingsIgnored | undefined;
-  let findingsPath: string | null | undefined;
-  if (options.findings !== undefined) {
-    let text: string;
-    try {
-      text = deps.readFindingsInput?.(options.findings) ?? '';
-    } catch (error) {
-      return { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message: error instanceof FindingsInputError ? error.message : DISCOVERY_COPY.unreadable, next_command: again };
-    }
-    let raw: unknown;
-    try {
-      raw = JSON.parse(text);
-    } catch {
-      return { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message: DISCOVERY_COPY.unreadable, next_command: again };
-    }
-    const parsed = parseFindings(raw, names);
-    if (!parsed.ok) return { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message: parsed.message, next_command: again };
-    findings = parsed.findings;
-    ignored = parsed.ignored;
-    try {
-      findingsPath = deps.writeFindings?.(findings) ?? null;
-    } catch {
-      findingsPath = null;
-    }
-  } else {
-    try {
-      findings = deps.readFindings?.(names);
-    } catch {
-      findings = undefined;
-    }
-  }
-  let scan: Discovery | undefined;
-  try {
-    scan = deps.discovery();
-  } catch {
-    scan = undefined;
-  }
+  const read = options.findings !== undefined ? givenFindings(options.findings, names, again, deps) : keptFindings(names, deps);
+  if (read.ok === false) return read.refusal;
+  const { findings, ignored, findingsPath } = read;
+  const scan = scanOrNone(deps);
   // CAP-971: the summary is the agent's findings, never the fixed scan. With none kept yet, every name is under Other
   // and no deployment is shown, and the agent is handed the discovery step with the scan as its suggestions.
   const infrastructure = findings !== undefined && deps.target !== undefined ? foundInfrastructure(findings, scan?.infrastructure ?? [], deps.target) : [];
@@ -121,6 +84,10 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   // kept yet, an agent gets only that step: a summary of every name under Other is no answer.
   const discover = options.findings === undefined && scan !== undefined ? discoverStep(scan, names, again) : undefined;
   if (findings === undefined && discover !== undefined && options.json) return { kind: 'done', summary, path: null, discover, kept: false };
+  const path = summaryFileOrNone(deps, summary);
+  // CAP-976: only a summary built from findings records keep.lock's services. Without findings every name is under
+  // Other, and recording that empty list would replace the services the agent's findings recorded.
+  if (findings !== undefined) await recordServicesOrNone(deps, summary);
   let conversation: string | null = null;
   if (options.findings !== undefined && deps.endConversation !== undefined) {
     try {
@@ -129,7 +96,78 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
       conversation = null;
     }
   }
-  return { kind: 'done', summary, path: summaryFileOrNone(deps, summary), kept: findings !== undefined, ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
+  return { kind: 'done', summary, path, kept: findings !== undefined, ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
+}
+
+async function linkedOrNone(deps: Pick<SummaryDeps, 'linked'>): Promise<LinkedFolder> {
+  try {
+    return await deps.linked();
+  } catch {
+    return { activeBranch: null };
+  }
+}
+
+function envNamesOrNone(deps: Pick<SummaryDeps, 'envNames'>): readonly string[] {
+  try {
+    return deps.envNames?.() ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function scanOrNone(deps: Pick<SummaryDeps, 'discovery'>): Discovery | undefined {
+  try {
+    return deps.discovery();
+  } catch {
+    return undefined;
+  }
+}
+
+function findingsRefusal(message: string, again: string): FindingsRead {
+  return { ok: false, refusal: { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message, next_command: again } };
+}
+
+/** The `--findings` text, or the message that says why it can't be read. */
+function findingsText(source: string, deps: Pick<SummaryDeps, 'readFindingsInput'>): { readonly ok: true; readonly text: string } | { readonly ok: false; readonly message: string } {
+  try {
+    return { ok: true, text: deps.readFindingsInput?.(source) ?? '' };
+  } catch (error) {
+    return { ok: false, message: error instanceof FindingsInputError ? error.message : DISCOVERY_COPY.unreadable };
+  }
+}
+
+function parsedJson(text: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function keptFindingsPath(findings: Findings, deps: Pick<SummaryDeps, 'writeFindings'>): string | null {
+  try {
+    return deps.writeFindings?.(findings) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function givenFindings(source: string, names: readonly string[], again: string, deps: SummaryDeps): FindingsRead {
+  const input = findingsText(source, deps);
+  if (input.ok === false) return findingsRefusal(input.message, again);
+  const raw = parsedJson(input.text);
+  if (raw.ok === false) return findingsRefusal(DISCOVERY_COPY.unreadable, again);
+  const parsed = parseFindings(raw.value, names);
+  if (!parsed.ok) return findingsRefusal(parsed.message, again);
+  return { ok: true, findings: parsed.findings, ignored: parsed.ignored, findingsPath: keptFindingsPath(parsed.findings, deps) };
+}
+
+function keptFindings(names: readonly string[], deps: Pick<SummaryDeps, 'readFindings'>): FindingsRead {
+  try {
+    return { ok: true, findings: deps.readFindings?.(names) };
+  } catch {
+    return { ok: true, findings: undefined };
+  }
 }
 
 /** A `--findings` source that can't be read, with what to do instead. */

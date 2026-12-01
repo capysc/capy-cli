@@ -62,6 +62,20 @@ export function readDeployConfig(cwd: string): DeployConfigFile | null {
   }
 }
 
+/**
+ * CAP-976: the folder's deploy.json exactly as it is on disk, for a push to carry to the service (which indexes only
+ * its target kinds for Keep's home card). `null` when the folder has none; `undefined` when it can't be read, so the
+ * push sends nothing and the service keeps the copy it has. Nothing here parses or repairs the file.
+ */
+export function folderDeployConfig(cwd: string): string | null | undefined {
+  const p = deployConfigPath(cwd);
+  try {
+    return existsSync(p) ? readFileSync(p, 'utf-8') : null;
+  } catch {
+    return undefined;
+  }
+}
+
 export function writeDeployConfig(cwd: string, cfg: DeployConfigFile): void {
   const p = deployConfigPath(cwd);
   new FileManager(cwd).ensureCapyGitignore();
