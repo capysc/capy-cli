@@ -20,7 +20,6 @@ import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
 import { DISCOVERY_COPY, discoverStep } from '../core/discovery/findings';
 import { keepServices, setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
-import { writeSummaryFile } from '../core/summaryFile';
 import { FileManager } from '../files/fileManager';
 import { CapyError, ERROR_CODES, type CliOptions, type KeepService, type SetupOptions } from '../types/index';
 import type { AgentOutcome } from './agentSetup';
@@ -161,8 +160,6 @@ export interface SetupDeps {
   readonly discovery: () => Discovery;
   /** The folder's variable names for the summary (CAP-952); never a value. Missing or failing means none. */
   readonly envNames?: () => readonly string[];
-  /** Writes the full summary file (`.capy/summary.md`) and returns its absolute path, or null when it couldn't. */
-  readonly writeSummary?: (summary: SetupSummary) => string | null;
   /** CAP-976: puts the summary's Detected services into keep.lock (service, then folder). Never throws. */
   /** CAP-976: a code when the services could not be recorded; undefined when recorded or nothing to record. */
   readonly recordServices?: (services: readonly KeepService[]) => Promise<string | undefined>;
@@ -277,8 +274,7 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
     return { kind: 'done', result: { ...head, discover: discoverStep(discovery, names, withFolder(DISCOVERY_COPY.command(bin), bin, options.answers.folder), scope) } };
   }
   const summary = setupSummary({ project: nameOf(rest.project), org: nameOf(rest.org), branch: nameOf(rest.branch), names, discovery, groupServices: false });
-  const summaryPath = summaryFileOrNone(deps, summary);
-  return { kind: 'done', result: { ...head, summary, summary_path: summaryPath, summary_display: summaryMarkdown(summary, summaryPath) } };
+  return { kind: 'done', result: { ...head, summary, summary_display: summaryMarkdown(summary) } };
 }
 
 /** CAP-976: keep.lock's `services` for Keep's home card. Never fails setup: a failure comes back as its code. */
@@ -290,14 +286,6 @@ export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices
   }
 }
 
-/** The full summary file is a convenience and never fails setup: anything it throws means no file. */
-export function summaryFileOrNone(deps: Pick<SetupDeps, 'writeSummary'>, summary: SetupSummary): string | null {
-  try {
-    return deps.writeSummary?.(summary) ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /** `{name}` of a result's org, project or branch, when it has one. */
 function nameOf(value: unknown): string | null {
@@ -425,7 +413,6 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     },
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
     envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
-    writeSummary: (summary) => writeSummaryFile(process.cwd(), summary, undefined, binName(devMode)),
     recordServices: async (services) => {
       const { CapyCommand } = await import('./capyCommand');
       return new CapyCommand(cliOptions, devMode).recordKeepServices(services);

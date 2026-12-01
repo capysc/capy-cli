@@ -1,7 +1,7 @@
 /**
  * `capy summary` (CAP-952, spec 3k §6.1): what this folder has hooked up, in two sections, Detected services and Detected Deployment Targets.
- * The terminal gets the table; `--json` gets `summary`, `summary_path` and `summary_display`, the same as `capy setup` ends with.
- * Both write the full summary file, `.capy/summary.md`. Names only, never a value; nothing is sent anywhere.
+ * The terminal gets the table; `--json` gets `summary` and `summary_display`, the same as `capy setup` ends with.
+ * CAP-981: no summary file is written; the summary is presentation only. Names only, never a value.
  */
 import { CapyError, ERROR_CODES } from '../types/index';
 import { printStepFailure, STEP_FAILURE_COPY, stepFailure, type StepFailure } from '../core/stepFailure';
@@ -10,7 +10,7 @@ import { readFileSync, statSync } from 'fs';
 import { targetFor, type Discovery, type DiscoveredTarget } from '../core/discovery/scan';
 import { DISCOVERY_COPY, discoverStep, foundInfrastructure, parseFindings, type DeploymentTarget, type Findings, type FindingsIgnored } from '../core/discovery/findings';
 import { readFindingsFile, writeFindingsFile } from '../core/discoveryFile';
-import { realDeps, recordServicesOrNone, summaryFileOrNone, type LinkedFolder, type SetupDeps } from './setupCommand';
+import { realDeps, recordServicesOrNone, type LinkedFolder, type SetupDeps } from './setupCommand';
 import { binName } from './binName';
 
 export interface SummaryOptions {
@@ -38,13 +38,12 @@ export interface FindingsDeps {
   readonly endConversation: (ended: Readonly<Record<string, unknown>>) => Promise<string | null>;
 }
 
-export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'writeSummary' | 'recordServices'> & Partial<FindingsDeps>;
+export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'recordServices'> & Partial<FindingsDeps>;
 
 export type SummaryOutcome =
   | {
     readonly kind: 'done';
     readonly summary: SetupSummary;
-    readonly path: string | null;
     /** CAP-971: no findings are kept yet, so the summary has every name under Other and the agent gets `discover`. */
     readonly discover?: Readonly<Record<string, unknown>>;
     /** False when no findings are kept yet: the summary is every name under Other. */
@@ -89,8 +88,7 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   // Without `--findings`, the discovery step is handed back so the agent can run discovery (again). With no findings
   // kept yet, an agent gets only that step: a summary of every name under Other is no answer.
   const discover = options.findings === undefined && scan !== undefined ? discoverStep(scan, names, again) : undefined;
-  if (findings === undefined && discover !== undefined && options.json) return { kind: 'done', summary, path: null, discover, kept: false };
-  const path = summaryFileOrNone(deps, summary);
+  if (findings === undefined && discover !== undefined && options.json) return { kind: 'done', summary, discover, kept: false };
   // CAP-976: only a summary built from findings records keep.lock's services. Without findings every name is under
   // Other, and recording that empty list would replace the services the agent's findings recorded.
   const notRecorded = findings !== undefined ? await recordServicesOrNone(deps, summary) : undefined;
@@ -109,7 +107,7 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
     ...(conversationFailure !== undefined ? { conversation: conversationFailure } : {}),
     ...(unread.length > 0 ? { scan: stepFailure(unread[0]!, STEP_FAILURE_COPY.scanIncomplete, bin, again) } : {}),
   };
-  return { kind: 'done', summary, path, kept: findings !== undefined, ...(notRecorded !== undefined ? { servicesNotRecorded: notRecorded } : {}), ...(Object.keys(failures).length > 0 ? { failures } : {}), ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
+  return { kind: 'done', summary, kept: findings !== undefined, ...(notRecorded !== undefined ? { servicesNotRecorded: notRecorded } : {}), ...(Object.keys(failures).length > 0 ? { failures } : {}), ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
 }
 
 async function linkedOrNone(deps: Pick<SummaryDeps, 'linked'>): Promise<LinkedFolder> {
@@ -240,7 +238,7 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
     const body = outcome.kept === false
       ? { ok: true, discover: outcome.discover }
       : {
-        ok: true, summary: outcome.summary, summary_path: outcome.path, summary_display: summaryMarkdown(outcome.summary, outcome.path),
+        ok: true, summary: outcome.summary, summary_display: summaryMarkdown(outcome.summary),
         ...(outcome.ignored !== undefined ? { ignored: outcome.ignored, findings_path: outcome.findingsPath ?? null, ...(outcome.findingsPath === null ? { warning: DISCOVERY_COPY.notKept } : {}) } : {}),
         ...(outcome.discover !== undefined ? { discover: outcome.discover } : {}),
         ...(outcome.conversation !== undefined ? { conversation: { flow_id: outcome.conversation, state: 'done' } } : {}),
@@ -252,7 +250,6 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
     return;
   }
   console.log(summaryLines(outcome.summary).join('\n'));
-  if (outcome.path !== null) console.log(`\n${SUMMARY_COPY.fullSummaryAt(outcome.path)}`);
   if (outcome.kept === false) console.log(`\n${DISCOVERY_COPY.none}\n\n${SUMMARY_COPY.rediscoverPrompt(binName(options.devMode === true))}`);
   if (outcome.findingsPath === null) console.log(`\n${DISCOVERY_COPY.notKept}`);
   for (const failure of Object.values(outcome.failures ?? {})) printStepFailure(failure);
