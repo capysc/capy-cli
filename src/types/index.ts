@@ -548,6 +548,8 @@ export const ERROR_CODES = {
   // AES-GCM auth-tag failure: wrong decryption key for this ciphertext.
   DECRYPT_KEY_MISMATCH: 'DECRYPT_KEY_MISMATCH',
   INVALID_FORMAT: 'INVALID_FORMAT',
+  /** CAP-971: `capy summary --findings` got findings it can't use; the message says what to fix. */
+  DISCOVERY_FINDINGS_INVALID: 'DISCOVERY_FINDINGS_INVALID',
   CONFLICT_RESOLUTION: 'CONFLICT_RESOLUTION',
   SERVICE_ERROR: 'SERVICE_ERROR',
   QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',

@@ -11,7 +11,7 @@ import * as w from '../../src/crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type StoredRecord } from '../../src/conversation/api';
 import { encodeBody } from '../../src/conversation/protocol';
 import { fileRecoveryStore, memoryRecoveryStore, type ConversationState } from '../../src/conversation/recovery';
-import { asTurnElicitation, endSummary, keepFolderAndDisplay, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
+import { asTurnElicitation, endSummary, endWithSummary, keepFolderAndDisplay, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
 import type { FolderAnswers, SetupOutcome } from '../../src/commands/setupCommand';
 import { setupSummary } from '../../src/core/summary';
 import type { Refusal } from '../../src/commands/refusal';
@@ -295,6 +295,38 @@ describe('capy setup through the Keep conversation', () => {
     // Every goal has its outcome at the end: answered ones succeeded, one never asked (this form had no choice) skipped.
     expect((done.result.conversation as { goals: { id: string; status: string }[] }).goals.map((g) => `${g.id}:${g.status}`))
       .toEqual(['pair:succeeded', 'folder:succeeded', 'choose:skipped', 'project:succeeded', 'apply:succeeded', 'summary:succeeded']);
+  });
+
+  test('CAP-971: with discovery to do, the Summary step waits for the agent\'s findings, which end it with the summary', async () => {
+    deps = { ...deps, setup: async (answers) => {
+      const r = await scriptedSetup(calls)(answers);
+      if (r.kind !== 'done') return r;
+      const { summary: _summary, ...rest } = r.result;
+      return { kind: 'done', result: { ...rest, discover: { instructions: 'i', command: 'capy summary --findings - --json', variables: [], suggestions: {} } } };
+    } };
+    const state = await open();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    page.send('answer', { v: 1, turn: page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn.id, values: { folder: '.' } });
+    await wait();
+    await wait();
+    page.send('answer', { v: 1, turn: page.read().filter((r) => r.body.turn?.kind === 'question').at(-1)!.body.turn.id, values: { project: 'new', name: 'billing' } });
+    await wait();
+    const done = await wait();
+    if (done.kind !== 'done') throw new Error('expected done');
+    expect(done.result.conversation).toMatchObject({ state: 'discovery' });
+    expect(page.read().some((r) => r.kind === 'end')).toBe(false);
+    expect(store.load(USER, state.id)!.goals.find((g) => g.id === 'summary')?.status).toBe('started');
+
+    const ended = await endWithSummary(deps, { org: { id: ORG }, project: { id: 'prj_1', name: 'billing' }, branch: { name: 'development' }, summary: SUMMARY });
+    expect(ended).toBe(state.id);
+    const last = page.read().at(-1)!;
+    expect(last.kind).toBe('end');
+    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' }, setup: 'complete', setup_summary: SUMMARY } });
+    expect(store.files.size).toBe(0);
+    // Nothing is waiting any more: a second submit ends nothing.
+    expect(await endWithSummary(deps, { summary: SUMMARY })).toBeNull();
   });
 
   test('a hello without K_local (a service or another browser forging it) ends the conversation with one generic failure', async () => {

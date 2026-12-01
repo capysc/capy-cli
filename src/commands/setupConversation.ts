@@ -586,12 +586,18 @@ export function endSummary(result: Readonly<Record<string, unknown>>): Readonly<
   return bytes <= END_BODY_BUDGET ? full : base;
 }
 
-/** The setup finished: every goal gets its outcome, the summary goes to Keep, and the conversation ends. */
+/**
+ * The setup finished: every goal gets its outcome, the summary goes to Keep, and the conversation ends. CAP-971: when
+ * the result hands the agent its discovery (`discover`), the Summary step stays under way and the conversation stays
+ * open until the agent's findings come in (`capy summary --findings`, which ends it with the summary).
+ */
 async function finished(run: ConversationRun, result: Readonly<Record<string, unknown>>, echo: Readonly<Record<string, unknown>>): Promise<ConversationOutcome> {
   const summary = endSummary(result);
+  const discovering = isRecord(result.discover);
   const answered = (id: string): boolean => (GOALS.find((g) => g.id === id)?.fields ?? []).some((field) => Object.hasOwn(run.state.answers, field));
   const goals = run.state.goals.map((goal): Goal => {
-    if (goal.id === 'apply' || goal.id === 'summary') return { ...goal, status: 'succeeded' };
+    if (goal.id === 'summary') return { ...goal, status: discovering ? 'started' : 'succeeded' };
+    if (goal.id === 'apply') return { ...goal, status: 'succeeded' };
     // A step that stopped and then went through on a later wait is done (CAP-957).
     if (goal.status === 'failed') return { ...goal, status: 'succeeded' };
     if (goal.status !== 'pending' && goal.status !== 'started') return goal;
@@ -600,8 +606,31 @@ async function finished(run: ConversationRun, result: Readonly<Record<string, un
   });
   run.update((s) => ({ ...s, goals }));
   await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === 'summary')!, goals } });
+  if (discovering) return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, state: 'discovery', goals: goalList(goals) }, ...echo } };
   await run.end('succeeded', summary);
   return { kind: 'done', result: { ...result, conversation: { flow_id: run.state.id, code: ERROR_CODES.CONVERSATION_DONE, state: 'done', goals: goalList(goals) }, ...echo } };
+}
+
+/**
+ * CAP-971: the agent's findings are in. The open conversation for this folder whose Summary step is under way gets the
+ * summary (CAP-968) and ends. Returns its id, or null when there is none (setup ran in chat, or it already ended).
+ */
+export async function endWithSummary(deps: Pick<ConversationSetupDeps, 'engine' | 'identity' | 'folder' | 'now'>, ended: Readonly<Record<string, unknown>>): Promise<string | null> {
+  const identity = await deps.identity();
+  if (identity === null) return null;
+  const open = deps.engine.store.list(identity.userId).filter((state) => state.folder === deps.folder && state.goals.some((goal) => goal.id === 'summary' && goal.status === 'started'));
+  if (open.length !== 1) return null;
+  const now = deps.now ?? Date.now;
+  const run = await startRun({ ...deps, setup: async () => { throw new Error('no setup here'); }, keepOrigin: '' } as ConversationSetupDeps, open[0]!, 5, now() + 10_000);
+  try {
+    const goals = withGoal(run.state.goals, 'summary', 'succeeded');
+    run.update((s) => ({ ...s, goals }));
+    await run.send('turn', { v: 1, turn: { kind: 'goal', goal: goals.find((g) => g.id === 'summary')!, goals } });
+    await run.end('succeeded', endSummary({ ...ended, setup: 'complete' }));
+    return run.state.id;
+  } finally {
+    await run.release();
+  }
 }
 
 /** The real conversation steps: the signed-in session, this machine's K_local and key file, and the service. */
