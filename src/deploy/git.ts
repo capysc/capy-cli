@@ -423,6 +423,22 @@ export function readFileAtRef(
   return r.code === 0 ? r.stdout : null;
 }
 
+/** Resolve the commit first so the evidence and the inspected blob share one snapshot. */
+export function committedKeepLock(cwd: string, projectId: string): string | undefined {
+  const head = git(['rev-parse', '--verify', 'HEAD^{commit}'], cwd);
+  const commit = head.stdout.trim();
+  if (head.code !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return undefined;
+  const blob = readFileAtRef(cwd, commit, './keep.lock');
+  if (blob === null) return undefined;
+  try {
+    const lock: unknown = JSON.parse(blob);
+    return lock !== null && typeof lock === 'object' && 'project_id' in lock && lock.project_id === projectId
+      ? commit : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Create an isolated linked worktree on a NEW branch off `startPoint`
  * (e.g. `origin/staging`). The user's working tree and current branch are never

@@ -240,7 +240,7 @@ describe('setupOutcome', () => {
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect(outcome.result.discover).toBeUndefined();
     expect(outcome.result.summary).toEqual({ project: 'web', org: 'Acme', branch: 'development', variable_count: 1, services: [], other: ['STRIPE_SECRET_KEY'], deployments: [] });
-    expect(outcome.result.summary_display).toBe('**web** · Acme · development · 1 variable\n\n**Detected services**\n\n| Service | Variables |\n| --- | --- |\n| Other | 1 variable |\n\n**Deployments**\n\nNo deployment found.');
+    expect(outcome.result.summary_display).toBe('### Project Summary\n\n**web** · Acme · development · 1 variable\n\n**Detected services**\n\n| Service | Variables |\n| --- | --- |\n| Other | 1 variable |\n\n**Detected Deployment Targets**\n\nNo deployment found.');
   });
 
   test('CAP-952: the full summary file is written, and summary_display ends with a link to it', async () => {
