@@ -71,6 +71,7 @@ export const DISCOVERY_COPY = {
     ...(scope.services ? [] : ['Leave `services` empty: the human chose not to look for services.']), // COPY-FLAG
     ...(scope.deployments ? [] : ['Leave `deployments` empty: the human chose not to look for deployments.']), // COPY-FLAG
     'Each variable belongs to one service at most. When a service is one of the suggestions, use its `provider` as the name, so it gets its logo. Give every service and deployment at least one `file:line` you read in `evidence`. A deployment `target` is one of vercel, dokploy, cloudflare or aws-ssm.', // COPY-FLAG
+    ...(scope.services ? ['Capy records each variable\'s service in keep.lock itself, as that variable\'s connector with source `discovery`, from these findings only. Never write keep.lock yourself.'] : []), // COPY-FLAG
     'Then write that command\'s `summary_display` in your reply exactly as given, and tell the human anything it lists under `ignored`.', // COPY-FLAG
   ].join(' '),
   command: (bin: string): string => `${bin} summary --findings - --json`,
