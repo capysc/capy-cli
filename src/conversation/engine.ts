@@ -18,7 +18,10 @@ import {
 } from '../crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
 import { decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
-import { capPending, type OutputChunk, type PendingOutput } from './outputStream';
+import {
+  capPending, CONVERSATION_CUT, MAX_CONVERSATION_OUTPUT_CHARS, MAX_CONVERSATION_OUTPUT_RECORDS, MAX_PIECE_CHARS, pieces, scrubbedOutput,
+  type OutputChunk, type PendingOutput,
+} from './outputStream';
 import { stateExpired, type ConversationAbout, type ConversationState, type Outgoing, type PendingQuestion, type RecoveryStore } from './recovery';
 
 export const SECRET_TURN_SECONDS = 15 * 60;
@@ -125,6 +128,8 @@ type CliKind = 'cli-hello' | 'turn' | 'end' | 'output';
 export class ConversationRun {
   private keys: SessionKeys | null = null;
   private output: { readonly source: OutputSource; readonly run: number } | null = null;
+  /** CAP-930: this run's output from before the page's hello, kept in memory only. */
+  private preHello: PendingOutput[] = [];
 
   private constructor(private readonly deps: EngineDeps, private current: ConversationState, private readonly lease: Lease, private readonly releaseLock: () => void) {}
 
@@ -233,7 +238,8 @@ export class ConversationRun {
   async send(kind: CliKind, body: unknown, change: (state: ConversationState) => ConversationState = (s) => s): Promise<number> {
     // CAP-930: what the run wrote so far goes first, so Keep reads it in the order it happened.
     if (kind !== 'output') await this.streamOutput(false);
-    const next = this.sealInto(change(this.current), kind, scrubbedForKeep(body));
+    // Output was scrubbed (and split) in streamOutput; a second scrub here could grow a piece past MAX_PIECE_CHARS.
+    const next = this.sealInto(change(this.current), kind, kind === 'output' ? body : scrubbedForKeep(body));
     this.save(next);
     await this.flush();
     return next.sent;
@@ -252,21 +258,43 @@ export class ConversationRun {
 
   /**
    * Sends the output captured so far (all of it when `final`). Before the page's hello there is no key to seal with,
-   * so it waits in the recovery file (scrubbed, the newest MAX_PENDING_CHARS kept) and goes out after the hello.
+   * so it waits in memory (scrubbed, the newest MAX_PENDING_CHARS kept) and goes out after the hello in this run.
    */
   async streamOutput(final: boolean): Promise<void> {
     if (this.output === null) return;
     const run = this.output.run;
     const fresh: PendingOutput[] = this.output.source.take(final).map((chunk) => ({ ...chunk, run }));
     if (!this.helloDone) {
-      if (fresh.length > 0) this.save({ ...this.current, pendingOutput: capPending([...(this.current.pendingOutput ?? []), ...fresh]) });
+      // Held in memory, never in the recovery file: the run's output can carry other tools' text, and the file holds
+      // only what Capy wrote itself (the command and the link line, saved when the conversation opened).
+      this.preHello = capPending([...this.preHello, ...fresh]);
       return;
     }
-    const all = [...(this.current.pendingOutput ?? []), ...fresh];
+    const waiting = [...this.preHello, ...fresh];
+    this.preHello = [];
+    if (this.current.outputCut) {
+      if (this.current.pendingOutput?.length) this.save({ ...this.current, pendingOutput: [] });
+      return;
+    }
+    // The file's waiting lines first (from the open), then this run's. Only the file's are removed from the file.
+    const all = [...(this.current.pendingOutput ?? []), ...waiting];
     for (const item of all) {
-      const seq = (this.current.outputSeq ?? 0) + 1;
-      await this.send('output', { v: 1, run: item.run, seq, stream: item.stream, text: item.text },
-        (s) => ({ ...s, outputSeq: seq, pendingOutput: (s.pendingOutput ?? []).filter((p) => p !== item) }));
+      // Scrubbed again with what this run knows (a waiting piece was scrubbed by an earlier run), then split, so no
+      // record is over MAX_PIECE_CHARS after the scrub.
+      const parts = pieces({ stream: item.stream, text: scrubbedOutput(item.text) });
+      for (const [index, part] of parts.entries()) {
+        const last = index === parts.length - 1;
+        const done = (s: ConversationState): ConversationState => (last ? { ...s, pendingOutput: (s.pendingOutput ?? []).filter((p) => p !== item) } : s);
+        // The conversation's output budget keeps room under the service's caps for every later turn and the end.
+        const seq = (this.current.outputSeq ?? 0) + 1;
+        const used = this.current.outputChars ?? 0;
+        const room = MAX_CONVERSATION_OUTPUT_CHARS - used;
+        const cut = seq >= MAX_CONVERSATION_OUTPUT_RECORDS || part.text.length > room;
+        const text = cut ? [...part.text].slice(0, Math.max(0, Math.min(room, MAX_PIECE_CHARS) - CONVERSATION_CUT.length)).join('') + CONVERSATION_CUT : part.text;
+        await this.send('output', { v: 1, run: item.run, seq, stream: item.stream, text },
+          (s) => ({ ...done(s), outputSeq: seq, outputChars: used + text.length, ...(cut ? { outputCut: true, pendingOutput: [] } : {}) }));
+        if (cut) return;
+      }
     }
   }
 

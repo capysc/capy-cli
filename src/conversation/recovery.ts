@@ -92,6 +92,9 @@ export interface ConversationState {
   /** CAP-930: how many runs this conversation has had, and the last `output` record's sequence number. */
   readonly runs?: number;
   readonly outputSeq?: number;
+  /** CAP-930: output characters sent in this conversation, and whether its output budget ran out. */
+  readonly outputChars?: number;
+  readonly outputCut?: boolean;
   /** CAP-930: scrubbed output written before the page's hello, sent once it has said hello. Never a value. */
   readonly pendingOutput?: readonly PendingOutput[];
 }
