@@ -3,21 +3,16 @@ import { ServiceClient, classifyResponse, rateInfoOf } from '../../src/service/s
 import { ServiceToken, CapyError, ERROR_CODES } from '../../src/types/index';
 
 describe('classifyResponse', () => {
-  // CAP-664: `code` is the primary signal; the message-text bridge is a
-  // fallback for a 404 from a server old enough not to send one.
-  test('a recognised `code` wins even over a message the legacy bridge would classify differently', () => {
-    const result = classifyResponse(404, { code: 'NO_SECRETS' }, 'Branch not found');
-    expect(result).toBe(ERROR_CODES.NO_SECRETS);
+  test('a recognised `code` decides it, whatever the message says', () => {
+    expect(classifyResponse({ code: 'NO_SECRETS', error: 'Branch not found' })).toBe(ERROR_CODES.NO_SECRETS);
   });
 
-  test('falls back to the legacy text bridge on a 404 with no code', () => {
-    const result = classifyResponse(404, {}, 'No secrets have been pushed to this project yet.');
-    expect(result).toBe(ERROR_CODES.NO_SECRETS);
+  test('CAP-981: with no code the message is not read', () => {
+    expect(classifyResponse({ error: 'No secrets have been pushed to this project yet.' })).toBe(ERROR_CODES.SERVICE_ERROR);
   });
 
   test('an unrecognised code is ignored, not trusted', () => {
-    const result = classifyResponse(404, { code: 'SOMETHING_THE_CLIENT_HAS_NEVER_HEARD_OF' }, 'No secrets have been pushed to this project yet.');
-    expect(result).toBe(ERROR_CODES.NO_SECRETS);
+    expect(classifyResponse({ code: 'SOMETHING_THE_CLIENT_HAS_NEVER_HEARD_OF' })).toBe(ERROR_CODES.SERVICE_ERROR);
   });
 });
 
@@ -103,7 +98,7 @@ describe('ServiceClient', () => {
 
     test('should return empty data on 404 (new project with no secrets)', async () => {
       mockFetch.mockResolvedValue(mockFetchResponse(
-        { error: 'No secrets stored for this project' }, false, 404
+        { error: 'No secrets stored for this project', code: 'NO_SECRETS' }, false, 404
       ));
 
       const result = await serviceClient.getDecryptData('new_proj');
@@ -124,13 +119,11 @@ describe('ServiceClient', () => {
       expect(result.env_content).toBe('');
     });
 
-    test('should return empty data on 404 with the real message and no code (legacy server)', async () => {
+    test('CAP-981: a 404 with the no-secrets message but no code is a failed read; the message is never read', async () => {
       mockFetch.mockResolvedValue(mockFetchResponse(
         { error: 'No secrets have been pushed to this project yet.' }, false, 404
       ));
-
-      const result = await serviceClient.getDecryptData('new_proj');
-      expect(result.env_content).toBe('');
+      await expect(serviceClient.getDecryptData('new_proj')).rejects.toMatchObject({ code: ERROR_CODES.SERVICE_ERROR });
     });
 
     test('an unrecognized 404 is a failed read, not permission to create an empty branch', async () => {
@@ -586,7 +579,7 @@ describe('ServiceClient deploy tokens: credential generation', () => {
 
   test('the new error code is in the registry, so a service answer carrying it is recognised', () => {
     expect(ERROR_CODES.INVALID_CREDENTIAL_GENERATION).toBe('INVALID_CREDENTIAL_GENERATION');
-    expect(classifyResponse(400, { code: 'INVALID_CREDENTIAL_GENERATION' }, 'whatever')).toBe(
+    expect(classifyResponse({ code: 'INVALID_CREDENTIAL_GENERATION' })).toBe(
       ERROR_CODES.INVALID_CREDENTIAL_GENERATION,
     );
   });

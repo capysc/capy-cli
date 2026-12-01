@@ -83,35 +83,16 @@ const SERVER_CODES = new Set<string>([
  * PRECEDENCE.
  *   1. The server's own `code` field, when it is one we recognise. This is the
  *      contract, and it is what new code should rely on.
- *   2. Otherwise, for 404s only, the historical message shapes — because a CLI
- *      talks to whatever version of the service is deployed, and the older one
- *      sends prose and nothing else. This is the ONLY place that match is
- *      allowed to live, and it is here rather than downstream so it is one
- *      bridge to delete rather than three to find. Delete it once every
- *      supported service emits `code`.
- *   3. SERVICE_ERROR.
+ *   2. SERVICE_ERROR. CAP-981: the message is never read. The 404 prose
+ *      bridge is gone now that the service sends `code` on every such 404.
  *
  * `MEMBERSHIP_REVOKED` is deliberately not minted here: it stays a
  * `details.code` on a PERMISSION_DENIED, because `isMembershipRevokedError`
  * is the single gate for a destructive wipe and its contract is pinned by
  * tests. One vocabulary, two shapes, both machine-readable.
  */
-export function classifyResponse(
-  status: number,
-  data: Record<string, any>,
-  message: string,
-): string {
+export function classifyResponse(data: Record<string, any>): string {
   if (typeof data.code === 'string' && SERVER_CODES.has(data.code)) return data.code;
-
-  if (status === 404) {
-    // Legacy bridge — prose, quarantined. Each predicate is the one that used
-    // to live at the call site named above, moved verbatim so behaviour is
-    // identical and only its LOCATION has changed.
-    if (message.includes('Snapshot not found')) return ERROR_CODES.SNAPSHOT_NOT_FOUND;
-    if (message.includes('No secrets')) return ERROR_CODES.NO_SECRETS;
-    if (message.includes('Project not found')) return ERROR_CODES.PROJECT_NOT_FOUND;
-    if (message.includes('Branch')) return ERROR_CODES.BRANCH_NOT_FOUND;
-  }
 
   return ERROR_CODES.SERVICE_ERROR;
 }
@@ -624,7 +605,7 @@ export class ServiceClient {
       const serverMessage = data.error || data.message || 'Service request failed';
       throw new CapyError(
         serverMessage,
-        classifyResponse(res.status, data, serverMessage),
+        classifyResponse(data),
         { status: res.status, data }
       );
     }

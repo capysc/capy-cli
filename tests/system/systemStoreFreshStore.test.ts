@@ -17,6 +17,7 @@ import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { randomBytes } from 'crypto';
 import { Encryptor } from '../../src/crypto/encryptor';
+import { ERROR_CODES } from '../../src/types/index';
 
 const tempHome = mkdtempSync(join(require('os').tmpdir(), 'capy-system-store-fresh-test-'));
 mock.module('os', () => {
@@ -191,25 +192,14 @@ describe('systemStore — fresh store 404 (CAP-664, NO_SECRETS)', () => {
     expect(decryptPushedLine(pushedBlobs[0], projectKey)).toBe(plaintext);
   });
 
-  it('a fresh store\'s 404 WITHOUT code (legacy server, text-only) opens empty, and set() still works', async () => {
+  it('CAP-981: a 404 WITHOUT code is a failed read, whatever its message says', async () => {
     const orgId = `org_fresh_no_code_${randomBytes(4).toString('hex')}`;
     current = {
       projectId: `proj_${orgId}`,
       secretsGetResponse: { status: 404, body: { error: NO_SECRETS_MESSAGE } },
     };
     await seedMasterKey(orgId);
-
-    const store = await openSystemStore({ orgId, devMode: true });
-    expect(store.listNames()).toEqual([]);
-
-    const plaintext = `sentinel-${randomBytes(24).toString('hex')}`;
-    await store.set('_CONNECTOR_DOKPLOY_API_KEY', plaintext);
-    expect(pushedBlobs).toHaveLength(1);
-    expect(pushedBlobs[0]).toContain('capy:');
-    expect(pushedBlobs[0]).not.toContain(plaintext);
-
-    const projectId = current.projectId;
-    const projectKey = await resolveProjectKey(orgId, projectId, USER_ID, fakeKmsOps());
-    expect(decryptPushedLine(pushedBlobs[0], projectKey)).toBe(plaintext);
+    await expect(openSystemStore({ orgId, devMode: true })).rejects.toMatchObject({ code: ERROR_CODES.SERVICE_ERROR });
+    expect(pushedBlobs).toHaveLength(0);
   });
 });
