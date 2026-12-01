@@ -19,7 +19,7 @@ import { isLocalOnly } from '../config/profileConfig';
 import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
 import { DISCOVERY_COPY, discoverStep } from '../core/discovery/findings';
-import { keepServices, setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
+import { keepDeployments, keepServices, setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
 import { writeSummaryFile } from '../core/summaryFile';
 import { FileManager } from '../files/fileManager';
 import { CapyError, ERROR_CODES, type CliOptions, type KeepService, type SetupOptions } from '../types/index';
@@ -164,7 +164,7 @@ export interface SetupDeps {
   readonly writeSummary?: (summary: SetupSummary) => string | null;
   /** CAP-976: puts the summary's Detected services into keep.lock (service, then folder). Never throws. */
   /** CAP-976: a code when the services could not be recorded; undefined when recorded or nothing to record. */
-  readonly recordServices?: (services: readonly KeepService[]) => Promise<string | undefined>;
+  readonly recordServices?: (services: readonly KeepService[], deployments: readonly KeepService[]) => Promise<string | undefined>;
 }
 
 export type SetupOutcome =
@@ -279,7 +279,7 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
 /** CAP-976: keep.lock's `services` for Keep's home card. Never fails setup: a failure comes back as its code. */
 export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, summary: SetupSummary): Promise<string | undefined> {
   try {
-    return await deps.recordServices?.(keepServices(summary));
+    return await deps.recordServices?.(keepServices(summary), keepDeployments(summary));
   } catch (err) {
     return err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR;
   }
@@ -421,9 +421,9 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
     envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
     writeSummary: (summary) => writeSummaryFile(process.cwd(), summary, undefined, binName(devMode)),
-    recordServices: async (services) => {
+    recordServices: async (services, deployments) => {
       const { CapyCommand } = await import('./capyCommand');
-      return new CapyCommand(cliOptions, devMode).recordKeepServices(services);
+      return new CapyCommand(cliOptions, devMode).recordKeepServices(services, deployments);
     },
     discovery: () => {
       const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)));

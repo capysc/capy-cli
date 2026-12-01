@@ -52,6 +52,7 @@ export function serializeKeep(keep: KeepFile): string {
       : {}),
     // CAP-976: only once setup or summary has written it, so other lockfiles stay byte-identical.
     ...(Array.isArray(keep.services) ? { services: keep.services.map(serializeService) } : {}),
+    ...(Array.isArray(keep.deployments) ? { deployments: keep.deployments.map(serializeService) } : {}),
     variables,
   };
   return JSON.stringify(sorted, null, 2) + '\n';

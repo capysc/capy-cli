@@ -90,6 +90,11 @@ export function keepServices(summary: SetupSummary): KeepService[] {
   return summary.services.map(({ id, label, logo }) => (logo === undefined ? { id, label } : { id, label, logo }));
 }
 
+/** CAP-979: keep.lock's `deployments`: the summary's Detected Deployment Targets, as id, name and simple-icons slug. */
+export function keepDeployments(summary: SetupSummary): KeepService[] {
+  return summary.deployments.map(({ id, label, logo }) => (logo === undefined ? { id, label } : { id, label, logo }));
+}
+
 export function setupSummary(input: SummaryInput, catalog: Catalog = CATALOG): SetupSummary {
   const names = [...new Set(input.names)].sort();
   if (input.findings !== undefined && input.groupServices !== false) return { ...foundSummary(input, input.findings, names, catalog), deployments: deploymentsOf(input, catalog) };

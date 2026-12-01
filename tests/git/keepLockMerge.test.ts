@@ -400,6 +400,14 @@ describe('keep.lock merge: top-level fields', () => {
       .toBe(text(withTop({ services: [stripe, sentry, workos] })));
   });
 
+  test('CAP-979: deployments merge like services', () => {
+    const dokploy = { id: 'dokploy', label: 'Dokploy', logo: 'dokploy' };
+    const vercel = { id: 'vercel', label: 'Vercel', logo: 'vercel' };
+    expect(mergedText(merge(base, base, withTop({ deployments: [dokploy] })))).toBe(text(withTop({ deployments: [dokploy] })));
+    expect(mergedText(merge(withTop({ deployments: [] }), withTop({ deployments: [dokploy] }), withTop({ deployments: [vercel] }))))
+      .toBe(text(withTop({ deployments: [dokploy, vercel] })));
+  });
+
   test('deploy_revision is a count of forced redeploys: both sides redeployed, so both increases count', () => {
     expect(mergedText(merge(withTop({ deploy_revision: 3 }), withTop({ deploy_revision: 4 }), withTop({ deploy_revision: 4 })))).toBe(
       text(withTop({ deploy_revision: 5 })),

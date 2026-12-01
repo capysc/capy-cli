@@ -220,6 +220,12 @@ export interface KeepFile {
    * until one of those commands runs.
    */
   services?: KeepService[];
+  /**
+   * CAP-979: the setup summary's Detected Deployment Targets (catalog ids such as dokploy, vercel), written with
+   * `services` by `capy setup` and `capy summary`. Same rules as `services`; deploy.json stays the only source of
+   * configured targets.
+   */
+  deployments?: KeepService[];
   variables: Record<string, KeepVariableEntry[]>;
 }
 

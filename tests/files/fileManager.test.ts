@@ -239,6 +239,13 @@ describe('FileManager', () => {
       expect(text).toContain('"id": "stripe",\n      "label": "Stripe",\n      "logo": "stripe"');
       expect(JSON.parse(serializeKeep(base))).not.toHaveProperty('services');
     });
+
+    test('CAP-979: deployments come right after services, in the same shape', () => {
+      const parsed = JSON.parse(serializeKeep({ ...base, services: [], deployments: [{ logo: 'dokploy', label: 'Dokploy', id: 'dokploy' }] }));
+      expect(Object.keys(parsed)).toEqual(['_comment', 'version', 'org_id', 'project_id', 'project_name', 'services', 'deployments', 'variables']);
+      expect(parsed.deployments).toEqual([{ id: 'dokploy', label: 'Dokploy', logo: 'dokploy' }]);
+      expect(JSON.parse(serializeKeep(base))).not.toHaveProperty('deployments');
+    });
   });
 
   describe('serializeKeep canonical comparison (sync self-heal)', () => {

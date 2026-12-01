@@ -199,7 +199,7 @@ function branchKey(entry: Obj): string {
 
 /** Names the file's own writer emits besides `variables` and the constant `_comment`. */
 const IDENTITY_FIELDS: readonly string[] = REQUIRED_STRING_FIELDS;
-const HANDLED_TOP_LEVEL: ReadonlySet<string> = new Set(['_comment', 'variables', 'deploy_revision', 'services', ...IDENTITY_FIELDS]);
+const HANDLED_TOP_LEVEL: ReadonlySet<string> = new Set(['_comment', 'variables', 'deploy_revision', 'services', 'deployments', ...IDENTITY_FIELDS]);
 
 function mergeIdentityField(base: Obj, ours: Obj, theirs: Obj, field: string): Result<unknown> {
   const three = threeWay(base[field], ours[field], theirs[field]);
@@ -230,16 +230,17 @@ function mergeDeployRevision(base: Obj, ours: Obj, theirs: Obj): Result<number |
 }
 
 /**
- * CAP-976: `services` describes the project (setup's Detected services). The side that changed it wins; when both
- * did, the union by `id` (ours first, then theirs' new ones) rather than a conflict: neither side's list is wrong.
+ * CAP-976: `services` (and CAP-979 `deployments`) describe the project (setup's Detected services and deployment
+ * targets). The side that changed it wins; when both did, the union by `id` (ours first, then theirs' new ones)
+ * rather than a conflict: neither side's list is wrong.
  */
-function mergeServices(base: Obj, ours: Obj, theirs: Obj): unknown {
-  const three = threeWay(base.services, ours.services, theirs.services);
+function mergeDetected(field: 'services' | 'deployments', base: Obj, ours: Obj, theirs: Obj): unknown {
+  const three = threeWay(base[field], ours[field], theirs[field]);
   if (three.agreed) return three.value;
   const list = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
   const idOf = (s: unknown): unknown => (s !== null && typeof s === 'object' ? (s as { id?: unknown }).id : undefined);
-  const ids = new Set(list(ours.services).map(idOf));
-  return [...list(ours.services), ...list(theirs.services).filter((s) => !ids.has(idOf(s)))];
+  const ids = new Set(list(ours[field]).map(idOf));
+  return [...list(ours[field]), ...list(theirs[field]).filter((s) => !ids.has(idOf(s)))];
 }
 
 function mergeTopLevel(
@@ -462,11 +463,13 @@ export function mergeKeepLock(base: unknown | null, ours: unknown, theirs: unkno
   if (!top.ok || !variables.ok) {
     return { conflict: [...(top.ok ? [] : top.reasons), ...(variables.ok ? [] : variables.reasons)] };
   }
-  const services = mergeServices(b, o, t);
+  const services = mergeDetected('services', b, o, t);
+  const deployments = mergeDetected('deployments', b, o, t);
   const merged = {
     ...top.value.identity,
     ...(top.value.deployRevision === undefined ? {} : { deploy_revision: top.value.deployRevision }),
     ...(services === undefined ? {} : { services }),
+    ...(deployments === undefined ? {} : { deployments }),
     variables: variables.value,
   } as unknown as KeepFile;
   return { merged };

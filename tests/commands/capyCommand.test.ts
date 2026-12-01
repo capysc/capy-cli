@@ -256,6 +256,16 @@ describe('CapyCommand', () => {
       expect(pushed[2]).toBe('blob');
       expect(mockFileManager.writeKeepFile).toHaveBeenCalledWith(expect.objectContaining({ services }));
     });
+
+    test('CAP-979: detected deployments go up in the same keep-only upload as the services', async () => {
+      mockAuthService.authenticateSilent.mockResolvedValue({ success: true, organization_id: 'org-1' });
+      const deployments = [{ id: 'dokploy', label: 'Dokploy', logo: 'dokploy' }];
+      expect(await new CapyCommand().recordKeepServices(services, deployments)).toBeUndefined();
+      expect((mockServiceClient.pushSecrets as any).mock.calls).toHaveLength(1);
+      const pushed = JSON.parse((mockServiceClient.pushSecrets as any).mock.calls[0][1]);
+      expect([pushed.services, pushed.deployments]).toEqual([services, deployments]);
+      expect(mockFileManager.writeKeepFile).toHaveBeenCalledWith(expect.objectContaining({ services, deployments }));
+    });
   });
 
   describe('constructor', () => {

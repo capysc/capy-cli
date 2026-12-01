@@ -333,7 +333,7 @@ export class CapyCommand {
    * local-only mode. Never fails the command that asked: the summary is the answer either way, so a services list
    * that could not be recorded comes back as a code (undefined when recorded or nothing to record).
    */
-  async recordKeepServices(services: readonly KeepService[]): Promise<string | undefined> {
+  async recordKeepServices(services: readonly KeepService[], deployments?: readonly KeepService[]): Promise<string | undefined> {
     try {
       if (isLocalOnly()) return undefined;
       const state = await this.detectOrRecoverProjectState();
@@ -341,11 +341,14 @@ export class CapyCommand {
       if (state.activeBranch === null || state.activeBranch === undefined) return ERROR_CODES.NO_ACTIVE_BRANCH;
       const signedOut = await this.signInSilently(state.organizationId);
       if (signedOut !== undefined) return signedOut;
-      const same = (keep: KeepFile) => JSON.stringify(keep.services ?? null) === JSON.stringify(services);
-      const done = await uploadKeepOnly(this.serviceClient, state.projectId, state.activeBranch, (keep) => (same(keep) ? keep : { ...keep, services: [...services] }));
+      // CAP-979: the summary's detected deployments travel in the same keep-only upload as its services.
+      const detected = { services: [...services], ...(deployments === undefined ? {} : { deployments: [...deployments] }) };
+      const same = (keep: KeepFile) => JSON.stringify(keep.services ?? null) === JSON.stringify(services)
+        && (deployments === undefined || JSON.stringify(keep.deployments ?? null) === JSON.stringify(deployments));
+      const done = await uploadKeepOnly(this.serviceClient, state.projectId, state.activeBranch, (keep) => (same(keep) ? keep : { ...keep, ...detected }));
       if (!done.ok) return done.code;
       const local = this.projectManager.readKeepFile();
-      if (local !== null && !same(local)) this.fileManager.writeKeepFile({ ...local, services: [...services] });
+      if (local !== null && !same(local)) this.fileManager.writeKeepFile({ ...local, ...detected });
       return undefined;
     } catch (err) {
       return err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR;
