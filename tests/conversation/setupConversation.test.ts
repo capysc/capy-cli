@@ -16,7 +16,9 @@ import { asTurnElicitation, endSummary, endWithSummary, keepFolderAndDisplay, op
 import type { FolderAnswers, SetupOutcome } from '../../src/commands/setupCommand';
 import { setupSummary } from '../../src/core/summary';
 import type { Refusal } from '../../src/commands/refusal';
-import { OutputCapture, CUT, MAX_RUN_OUTPUT_CHARS, WITHHELD } from '../../src/conversation/outputStream';
+import {
+  OutputCapture, CONVERSATION_CUT, CUT, MAX_CONVERSATION_OUTPUT_RECORDS, MAX_PIECE_CHARS, MAX_RUN_OUTPUT_CHARS, pieces, scrubbedOutput, WITHHELD,
+} from '../../src/conversation/outputStream';
 import { forgetSecretsForTest, rememberSecrets } from '../../src/utils/scrub';
 import { outcomeLine } from '../../src/commands/setupConversation';
 
@@ -858,21 +860,21 @@ describe('CAP-930: each run\'s output goes to Keep, sealed, scrubbed, and before
   test('the opening run\'s line waits for the hello, then every run arrives in order, each ending with the line the agent got', async () => {
     const state = await open();
     expect(store.load(USER, state.id)!.pendingOutput?.map((p) => p.run)).toEqual([1]);
-    // Before the hello there is no key: this run's output waits in the recovery file too.
-    const before = await wait();
-    expect([...new Set(store.load(USER, state.id)!.pendingOutput?.map((p) => p.run))]).toEqual([1, 2]);
+    // Before the hello there is no key. A run's own output waits in memory only, never in the recovery file, so a run
+    // that ends before the hello sends none of it.
+    await wait();
+    expect([...new Set(store.load(USER, state.id)!.pendingOutput?.map((p) => p.run))]).toEqual([1]);
     const page = fakePage(state, kLocal, service);
     page.hello();
     const first = await wait();
     const seen = page.read();
     const out = outputs(seen);
-    expect([...new Set(out.map((o) => o.run))]).toEqual([1, 2, 3]);
+    expect([...new Set(out.map((o) => o.run))]).toEqual([1, 3]);
     expect(out.map((o) => o.seq)).toEqual(out.map((_, i) => i + 1));
     expect(out[0]!.text).toContain('$ capy setup --wait --json');
     expect(out[0]!.text).toContain('"code":"CONVERSATION_OPEN"');
     // The pin in the link's fragment never leaves the machine, sealed or not.
     expect(out[0]!.text).not.toContain(state.k);
-    expect(out.filter((o) => o.run === 2).map((o) => o.text).join("")).toBe(`$ capy setup --wait --json\n${outcomeLine(before)}\n`);
     expect(out.at(-1)!.text).toBe(`${outcomeLine(first)}\n`);
     // The run's own output goes before its first turn, the result line last.
     const kinds = seen.map((r) => r.kind);
@@ -932,12 +934,43 @@ describe('CAP-930: each run\'s output goes to Keep, sealed, scrubbed, and before
     expect(cap.take(true)).toEqual([{ stream: 'stdout', text: 'next' }]);
   });
 
-  test('a run that writes too much is cut with a line saying so', () => {
+  test('a run that writes too much is cut at a line end with a line saying so', () => {
     const cap = new OutputCapture((t) => t);
-    cap.push('stdout', 'x'.repeat(MAX_RUN_OUTPUT_CHARS + 10));
-    cap.push('stdout', 'more');
-    const text = cap.take(true).map((c) => c.text).join('');
-    expect(text.endsWith(CUT)).toBe(true);
-    expect(text.length).toBe(MAX_RUN_OUTPUT_CHARS + CUT.length);
+    cap.push('stdout', 'partial ');
+    cap.push('stdout', `${'x'.repeat(MAX_RUN_OUTPUT_CHARS)}\nmore`);
+    expect(cap.take(true).map((c) => c.text).join('')).toBe(CUT);
+    const lines = new OutputCapture((t) => t);
+    lines.push('stdout', `${'y'.repeat(100)}\n${'z'.repeat(MAX_RUN_OUTPUT_CHARS)}`);
+    expect(lines.take(true).map((c) => c.text).join('')).toBe(`${'y'.repeat(100)}\n${CUT}`);
+  });
+
+  test('each stream keeps its own unfinished line, so the other stream writing in between sends no half value', () => {
+    const cap = new OutputCapture();
+    cap.push('stdout', `token ${FAKE_SECRET.slice(0, 10)}`);
+    cap.push('stderr', 'warning\n');
+    expect(cap.take(false)).toEqual([{ stream: 'stderr', text: 'warning\n' }]);
+    cap.push('stdout', `${FAKE_SECRET.slice(10)}\n`);
+    expect(cap.take(false)).toEqual([{ stream: 'stdout', text: 'token [redacted]\n' }]);
+  });
+
+  test('a conversation\'s output stops short of the service\'s caps, so every later turn and the end still go', async () => {
+    const state = await open();
+    store.save({ ...store.load(USER, state.id)!, outputSeq: MAX_CONVERSATION_OUTPUT_RECORDS - 2 });
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    const seen = page.read();
+    const out = outputs(seen);
+    expect(out.at(-1)!.seq).toBe(MAX_CONVERSATION_OUTPUT_RECORDS);
+    expect(out.at(-1)!.text.endsWith(CONVERSATION_CUT)).toBe(true);
+    expect(store.load(USER, state.id)!.outputCut).toBe(true);
+    expect(seen.some((r) => r.kind === 'turn')).toBe(true);
+    await wait();
+    expect(outputs(page.read()).filter((o) => o.seq > MAX_CONVERSATION_OUTPUT_RECORDS)).toEqual([]);
+  });
+
+  test('a re-scrubbed piece is split again, never over one record', () => {
+    const grown = pieces({ stream: 'stdout', text: scrubbedOutput('abcd'.repeat(MAX_PIECE_CHARS / 4), (t) => t.replaceAll('abcd', '[redacted]')) });
+    expect(grown.every((p) => [...p.text].length <= MAX_PIECE_CHARS)).toBe(true);
   });
 });
