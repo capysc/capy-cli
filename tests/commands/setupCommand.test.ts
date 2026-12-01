@@ -8,6 +8,7 @@ import { asSetupCommand, forSetup, setupOutcome, type FolderOutcome, type Linked
 import type { PairAgentOutcome } from '../../src/commands/pairAgentCommand';
 import type { Refusal } from '../../src/commands/refusal';
 import type { Discovery } from '../../src/core/discovery/scan';
+import { DISCOVERY_COPY } from '../../src/core/discovery/findings';
 import { CapyError, ERROR_CODES } from '../../src/types/index';
 
 const INTENT = { title: 'Set up Capy for the web app', description: 'Encrypt its .env and link it to a Capy project.' } as const;
@@ -195,6 +196,8 @@ describe('asSetupCommand', () => {
   });
 });
 
+const OFF = { discoverAnswer: 'no', deploymentsAnswer: 'no' } as const;
+
 describe('setupOutcome', () => {
   test('signed in, questions answered: folder, agent instructions, then the finished setup with discovery', async () => {
     const { made, calls } = deps({});
@@ -212,26 +215,38 @@ describe('setupOutcome', () => {
         pushed: 2,
         env_found: true,
         agents_files: [{ path: 'AGENTS.md', action: 'created' }, { path: 'CLAUDE.md', action: 'unchanged' }],
-        discovery: DISCOVERY,
-        summary: { project: 'web', org: 'Acme', branch: 'development', variable_count: 0, services: [], other: [], deployments: [] },
-        summary_path: null,
-        summary_display: '### Project Summary\n\n**web** · Acme · development · 0 variables\n\n**Detected services**\n\nNo variables yet.\n\n**Detected Deployment Targets**\n\nNo deployment found.',
+        // CAP-971: discovery is the agent's: the scan is only its suggestions, and the summary comes from its findings.
+        discover: {
+          instructions: DISCOVERY_COPY.instructions('capy summary --findings - --json', { services: true, deployments: true }),
+          command: 'capy summary --findings - --json',
+          variables: [],
+          suggestions: DISCOVERY,
+        },
       },
     });
   });
 
-  test('CAP-952: the finished setup carries the summary of what is hooked up, built from the names and the targets', async () => {
+  test('CAP-971: the discovery step hands the agent the project\'s names, so it never opens the .env', async () => {
     const { made } = deps({});
     const outcome = await setupOutcome(OPTIONS, { ...made, envNames: () => ['STRIPE_SECRET_KEY', 'APP_NAME'] });
     if (outcome.kind !== 'done') throw new Error('expected done');
-    expect(outcome.result.summary).toMatchObject({ variable_count: 2, services: [{ id: 'stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] }], other: ['APP_NAME'] });
-    expect(outcome.result.summary_display).toContain('| Stripe | 1 variable |');
+    expect((outcome.result.discover as { variables: string[] }).variables).toEqual(['APP_NAME', 'STRIPE_SECRET_KEY']);
+    expect(outcome.result.summary_display).toBeUndefined();
+  });
+
+  test('CAP-971: with nothing to discover, setup carries the summary itself, every name under Other', async () => {
+    const { made } = deps({});
+    const outcome = await setupOutcome({ ...OPTIONS, answers: OFF }, { ...made, envNames: () => ['STRIPE_SECRET_KEY'] });
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect(outcome.result.discover).toBeUndefined();
+    expect(outcome.result.summary).toEqual({ project: 'web', org: 'Acme', branch: 'development', variable_count: 1, services: [], other: ['STRIPE_SECRET_KEY'], deployments: [] });
+    expect(outcome.result.summary_display).toBe('### Project Summary\n\n**web** · Acme · development · 1 variable\n\n**Detected services**\n\n| Service | Variables |\n| --- | --- |\n| Other | 1 variable |\n\n**Detected Deployment Targets**\n\nNo deployment found.');
   });
 
   test('CAP-952: the full summary file is written, and summary_display ends with a link to it', async () => {
     const { made } = deps({});
     let written: unknown = null;
-    const outcome = await setupOutcome(OPTIONS, { ...made, envNames: () => ['STRIPE_SECRET_KEY'], writeSummary: (s) => { written = s; return '/work/my app/.capy/summary.md'; } });
+    const outcome = await setupOutcome({ ...OPTIONS, answers: OFF }, { ...made, envNames: () => ['STRIPE_SECRET_KEY'], writeSummary: (s) => { written = s; return '/work/my app/.capy/summary.md'; } });
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect(written).toEqual(outcome.result.summary);
     expect(outcome.result.summary_path).toBe('/work/my app/.capy/summary.md');
@@ -240,20 +255,13 @@ describe('setupOutcome', () => {
 
   test('CAP-952: a summary file that fails leaves no link, and setup still finishes; a dry run writes none', async () => {
     const { made } = deps({});
-    const failed = await setupOutcome(OPTIONS, { ...made, writeSummary: () => { throw new Error('read-only'); } });
+    const failed = await setupOutcome({ ...OPTIONS, answers: OFF }, { ...made, writeSummary: () => { throw new Error('read-only'); } });
     if (failed.kind !== 'done') throw new Error('expected done');
     expect(failed.result.summary_path).toBeNull();
     expect(String(failed.result.summary_display)).not.toContain('See full summary');
     let calls = 0;
-    await setupOutcome({ ...OPTIONS, dryRun: true }, { ...made, writeSummary: () => { calls += 1; return '/x'; } });
+    await setupOutcome({ ...OPTIONS, answers: OFF, dryRun: true }, { ...made, writeSummary: () => { calls += 1; return '/x'; } });
     expect(calls).toBe(0);
-  });
-
-  test('CAP-952: with "Discover application services" off, names are not matched to services: all are Other', async () => {
-    const { made } = deps({});
-    const outcome = await setupOutcome({ ...OPTIONS, answers: { discoverAnswer: 'no' } }, { ...made, envNames: () => ['STRIPE_SECRET_KEY'] });
-    if (outcome.kind !== 'done') throw new Error('expected done');
-    expect(outcome.result.summary).toMatchObject({ services: [], other: ['STRIPE_SECRET_KEY'] });
   });
 
   test('CAP-952: names that cannot be read leave the summary empty, and setup still finishes', async () => {
@@ -521,7 +529,7 @@ describe('the Set up step in capy setup (CAP-936)', () => {
       const { made } = deps({});
       const outcome = await setupOutcome({ ...OPTIONS, answers }, { ...made, discovery: () => INFRA });
       if (outcome.kind !== 'done') throw new Error('expected done');
-      return outcome.result.discovery as Discovery;
+      return (outcome.result.discover as { suggestions: Discovery }).suggestions;
     };
     const all = await run({});
     expect(all.services).toHaveLength(1);
@@ -541,5 +549,24 @@ describe('the Set up step in capy setup (CAP-936)', () => {
     if (outcome.kind !== 'refusal') throw new Error('expected a refusal');
     // The folder step's own rerun is rewritten to capy setup; the typed answers ride on intent-carrying reruns.
     expect(JSON.stringify(outcome.refusal)).toContain('capy setup');
+  });
+});
+
+describe('the discovery step (CAP-971)', () => {
+  test('its command runs in the folder the human chose, and a dry run hands back none', async () => {
+    const { made } = deps({});
+    const chosen = await setupOutcome({ ...OPTIONS, answers: { folder: 'apps/web' } }, made);
+    if (chosen.kind !== 'done') throw new Error('expected done');
+    expect((chosen.result.discover as { command: string }).command).toBe('capy summary --folder apps/web --findings - --json');
+    const dry = await setupOutcome({ ...OPTIONS, dryRun: true }, made);
+    if (dry.kind !== 'done') throw new Error('expected done');
+    expect(dry.result.discover).toBeUndefined();
+  });
+
+  test('with services off, the agent is asked for deployments only', async () => {
+    const { made } = deps({});
+    const outcome = await setupOutcome({ ...OPTIONS, answers: { discoverAnswer: 'no' } }, made);
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect((outcome.result.discover as { instructions: string }).instructions).toContain('Leave `services` empty');
   });
 });
