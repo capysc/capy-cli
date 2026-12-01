@@ -198,6 +198,13 @@ describe('uploadKeepOnly (a deploy record, a connector entry: no value moves)', 
     pushSecrets: server.pushSecrets,
   });
 
+  test('CAP-980: a push whose deploy.json the service did not store is DEPLOY_CONFIG_NOT_STORED, never a sent deploy.json', async () => {
+    const w = world();
+    const client = { ...clientOf(w.server), pushSecrets: async (...args: Parameters<typeof w.server.pushSecrets>) => ({ ...(await w.server.pushSecrets(...args) as object), deploy_config: { stored: false, code: 'DEPLOY_CONFIG_NOT_STORED' } }) };
+    expect(await uploadKeepOnly(client, 'proj', DEV, (k) => k, '{"targets":[]}')).toEqual({ ok: false, code: ERROR_CODES.DEPLOY_CONFIG_NOT_STORED });
+    expect(await uploadKeepOnly(clientOf(w.server), 'proj', DEV, (k) => k, '{"targets":[]}')).toMatchObject({ ok: true, pushed: true });
+  });
+
   test('re-sends the blob exactly as the server holds it and names the keep it read', async () => {
     const w = world();
     const done = await uploadKeepOnly(clientOf(w.server), 'proj', DEV, addNote);

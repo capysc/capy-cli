@@ -281,14 +281,20 @@ export class ConversationRun {
   /**
    * Ends the conversation with an authenticated end record (MUST 8), then erases the recovery file. Before the hello
    * there is no key to seal with, and when the post fails the service is told instead: the key goes either way.
+   * CAP-980: true when the page was sent the end record, false when it was not (the caller reports that, never drops it).
    */
-  async end(outcome: Outcome, summary?: Readonly<Record<string, unknown>>, code?: string): Promise<void> {
+  async end(outcome: Outcome, summary?: Readonly<Record<string, unknown>>, code?: string): Promise<boolean> {
     const body: EndBody = { v: 1, outcome, ...(code ? { code } : {}), ...(summary ? { summary } : {}) };
     try {
-      if (this.helloDone) await this.send('end', body);
-      else await this.deps.api.cancel(this.current.id).catch(() => undefined);
+      if (!this.helloDone) {
+        await this.deps.api.cancel(this.current.id).catch(() => undefined); // The service ends it either way: it expires.
+        return false;
+      }
+      await this.send('end', body);
+      return true;
     } catch {
-      await this.deps.api.cancel(this.current.id).catch(() => undefined);
+      await this.deps.api.cancel(this.current.id).catch(() => undefined); // As above: a failed cancel still expires.
+      return false;
     } finally {
       this.deps.store.erase(this.current.userId, this.current.id);
     }

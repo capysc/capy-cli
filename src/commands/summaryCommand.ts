@@ -3,7 +3,8 @@
  * The terminal gets the table; `--json` gets `summary`, `summary_path` and `summary_display`, the same as `capy setup` ends with.
  * Both write the full summary file, `.capy/summary.md`. Names only, never a value; nothing is sent anywhere.
  */
-import { ERROR_CODES } from '../types/index';
+import { CapyError, ERROR_CODES } from '../types/index';
+import { printStepFailure, STEP_FAILURE_COPY, stepFailure, type StepFailure } from '../core/stepFailure';
 import { setupSummary, summaryLines, summaryMarkdown, SUMMARY_COPY, type SetupSummary } from '../core/summary';
 import { readFileSync, statSync } from 'fs';
 import { targetFor, type Discovery, type DiscoveredTarget } from '../core/discovery/scan';
@@ -50,6 +51,8 @@ export type SummaryOutcome =
     readonly kept?: boolean;
     /** CAP-976: the code when the summary's services could not be recorded in keep.lock for Keep's home card. */
     readonly servicesNotRecorded?: string;
+    /** CAP-980: steps that failed without failing the summary, each with its code and recovery. Never dropped. */
+    readonly failures?: { readonly services?: StepFailure; readonly conversation?: StepFailure; readonly scan?: StepFailure };
     /** After `--findings`: what was left out, and where the findings were kept (null when they couldn't be). */
     readonly ignored?: FindingsIgnored;
     readonly findingsPath?: string | null;
@@ -71,13 +74,14 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
     const next = `${binName(options.devMode === true)} setup --json`;
     return { kind: 'refusal', code: ERROR_CODES.NO_KEEP_FILE, message: `This folder is not set up with Capy yet. Run \`${next}\` to set it up.`, next_command: next }; // COPY-FLAG
   }
-  const names = envNamesOrNone(deps);
+  const unread: string[] = [];
+  const names = envNamesOrNone(deps, unread);
   const bin = binName(options.devMode === true);
   const again = DISCOVERY_COPY.command(bin);
-  const read = options.findings !== undefined ? givenFindings(options.findings, names, again, deps) : keptFindings(names, deps);
+  const read = options.findings !== undefined ? givenFindings(options.findings, names, again, deps) : keptFindings(names, deps, unread);
   if (read.ok === false) return read.refusal;
   const { findings, ignored, findingsPath } = read;
-  const scan = scanOrNone(deps);
+  const scan = scanOrNone(deps, unread);
   // CAP-971: the summary is the agent's findings, never the fixed scan. With none kept yet, every name is under Other
   // and no deployment is shown, and the agent is handed the discovery step with the scan as its suggestions.
   const infrastructure = findings !== undefined && deps.target !== undefined ? foundInfrastructure(findings, scan?.infrastructure ?? [], deps.target) : [];
@@ -91,14 +95,21 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   // Other, and recording that empty list would replace the services the agent's findings recorded.
   const notRecorded = findings !== undefined ? await recordServicesOrNone(deps, summary) : undefined;
   let conversation: string | null = null;
+  let conversationFailure: StepFailure | undefined;
   if (options.findings !== undefined && deps.endConversation !== undefined) {
     try {
       conversation = await deps.endConversation({ org: { id: folder.organizationId ?? null }, project: { id: folder.projectId, name: folder.projectName ?? null }, branch: { name: folder.activeBranch }, summary });
-    } catch {
-      conversation = null;
+    } catch (err) {
+      // CAP-980: no open conversation is null, not a throw; a throw is a Keep page left waiting, and it is said.
+      conversationFailure = stepFailure(err instanceof CapyError ? err.code : ERROR_CODES.CONVERSATION_END_NOT_SENT, STEP_FAILURE_COPY.conversationNotEnded, bin, `${bin} info --json`);
     }
   }
-  return { kind: 'done', summary, path, kept: findings !== undefined, ...(notRecorded !== undefined ? { servicesNotRecorded: notRecorded } : {}), ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
+  const failures = {
+    ...(notRecorded !== undefined ? { services: stepFailure(notRecorded, STEP_FAILURE_COPY.servicesNotRecorded, bin, `${bin} summary --json`) } : {}),
+    ...(conversationFailure !== undefined ? { conversation: conversationFailure } : {}),
+    ...(unread.length > 0 ? { scan: stepFailure(unread[0]!, STEP_FAILURE_COPY.scanIncomplete, bin, again) } : {}),
+  };
+  return { kind: 'done', summary, path, kept: findings !== undefined, ...(notRecorded !== undefined ? { servicesNotRecorded: notRecorded } : {}), ...(Object.keys(failures).length > 0 ? { failures } : {}), ...(conversation !== null ? { conversation } : {}), ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
 }
 
 async function linkedOrNone(deps: Pick<SummaryDeps, 'linked'>): Promise<LinkedFolder> {
@@ -109,18 +120,25 @@ async function linkedOrNone(deps: Pick<SummaryDeps, 'linked'>): Promise<LinkedFo
   }
 }
 
-function envNamesOrNone(deps: Pick<SummaryDeps, 'envNames'>): readonly string[] {
+/** CAP-980: an unreadable source still gives an empty list, but its code goes into `unread`, so the run says so. */
+function envNamesOrNone(deps: Pick<SummaryDeps, 'envNames'>, unread: string[]): readonly string[] {
   try {
     return deps.envNames?.() ?? [];
-  } catch {
+  } catch (err) {
+    unread.push(unreadCode(err));
     return [];
   }
 }
 
-function scanOrNone(deps: Pick<SummaryDeps, 'discovery'>): Discovery | undefined {
+function unreadCode(err: unknown): string {
+  return err instanceof CapyError ? err.code : ERROR_CODES.SCAN_INCOMPLETE;
+}
+
+function scanOrNone(deps: Pick<SummaryDeps, 'discovery'>, unread: string[]): Discovery | undefined {
   try {
     return deps.discovery();
-  } catch {
+  } catch (err) {
+    unread.push(unreadCode(err));
     return undefined;
   }
 }
@@ -164,10 +182,12 @@ function givenFindings(source: string, names: readonly string[], again: string, 
   return { ok: true, findings: parsed.findings, ignored: parsed.ignored, findingsPath: keptFindingsPath(parsed.findings, deps) };
 }
 
-function keptFindings(names: readonly string[], deps: Pick<SummaryDeps, 'readFindings'>): FindingsRead {
+function keptFindings(names: readonly string[], deps: Pick<SummaryDeps, 'readFindings'>, unread: string[]): FindingsRead {
   try {
     return { ok: true, findings: deps.readFindings?.(names) };
-  } catch {
+  } catch (err) {
+    // Kept findings that can't be read are not "none kept": the run says so, and the agent runs discovery again.
+    unread.push(unreadCode(err));
     return { ok: true, findings: undefined };
   }
 }
@@ -224,7 +244,9 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
         ...(outcome.ignored !== undefined ? { ignored: outcome.ignored, findings_path: outcome.findingsPath ?? null, ...(outcome.findingsPath === null ? { warning: DISCOVERY_COPY.notKept } : {}) } : {}),
         ...(outcome.discover !== undefined ? { discover: outcome.discover } : {}),
         ...(outcome.conversation !== undefined ? { conversation: { flow_id: outcome.conversation, state: 'done' } } : {}),
-        ...(outcome.servicesNotRecorded !== undefined ? { services_recorded: { ok: false, code: outcome.servicesNotRecorded } } : {}),
+        ...(outcome.failures?.services !== undefined ? { services_recorded: outcome.failures.services } : {}),
+        ...(outcome.failures?.conversation !== undefined ? { keep_not_told: outcome.failures.conversation } : {}),
+        ...(outcome.failures?.scan !== undefined ? { scan_incomplete: outcome.failures.scan } : {}),
       };
     console.log(JSON.stringify(body, null, 2));
     return;
@@ -233,4 +255,5 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
   if (outcome.path !== null) console.log(`\n${SUMMARY_COPY.fullSummaryAt(outcome.path)}`);
   if (outcome.kept === false) console.log(`\n${DISCOVERY_COPY.none}\n\n${SUMMARY_COPY.rediscoverPrompt(binName(options.devMode === true))}`);
   if (outcome.findingsPath === null) console.log(`\n${DISCOVERY_COPY.notKept}`);
+  for (const failure of Object.values(outcome.failures ?? {})) printStepFailure(failure);
 }

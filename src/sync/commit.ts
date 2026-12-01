@@ -463,6 +463,8 @@ async function keepOnlyOnce(client: KeepOnlyClient, projectId: string, branch: s
   if (next === keep && deployConfig === undefined) return { ok: true, pushed: false, previous: keep, keep };
   // The blob goes back exactly as the server holds it: a keep-only change moves no value.
   const response = await client.pushSecrets(projectId, JSON.stringify(next), latest.env_file, branch, undefined, SyncEngine.computeKeepHash(keep, branch), deployConfig);
+  // CAP-980: a push the service took without storing its deploy.json is not a sent deploy.json.
+  if (deployConfig !== undefined && !deployConfigStored(response)) return { ok: false, code: ERROR_CODES.DEPLOY_CONFIG_NOT_STORED };
   const serverKeepFile = (response as { keep_file?: unknown } | null | undefined)?.keep_file;
   return { ok: true, pushed: true, previous: keep, keep: next, ...(typeof serverKeepFile === 'string' ? { serverKeepFile } : {}) };
 }
@@ -572,7 +574,8 @@ async function uploadForFolder(ctx: FolderContext, changes: Changes, opts: Folde
     adopted: adoptedKeepFor(ctx.keep, uploaded, ctx.branch),
     cacheHash: uploaded.result?.keep_hash ?? SyncEngine.computeKeepHash(uploaded.keep, ctx.branch),
     uploaded: uploaded.result !== undefined,
-    sentDeployConfig: uploaded.result !== undefined ? deployConfig : undefined,
+    // CAP-980: only a deploy.json the service says it stored counts as sent; otherwise the next `capy` sends it again.
+    sentDeployConfig: uploaded.result !== undefined && deployConfigStored(uploaded.result) ? deployConfig : undefined,
     written: uploaded.written,
     removed: uploaded.removed,
   };
@@ -607,6 +610,15 @@ export async function commitFolder(ctx: FolderContext, changes: Changes, opts: F
 // ── The folder's deploy.json (CAP-976) ──────────────────────────────────────
 
 /** What the sync state remembers of a sent deploy.json: its sha256 (`null`, the folder has none, hashes ''). */
+/**
+ * CAP-980: whether the service stored the deploy.json a push carried. A service that could not store it answers
+ * `deploy_config: { stored: false }`; an older service says nothing, which counts as stored.
+ */
+export function deployConfigStored(response: unknown): boolean {
+  const reported = (response as { deploy_config?: { stored?: unknown } } | null | undefined)?.deploy_config;
+  return reported?.stored !== false;
+}
+
 export function deployConfigHash(config: string | null): string {
   return createHash('sha256').update(config ?? '').digest('hex');
 }

@@ -69,6 +69,7 @@ import { tracksKeepLock } from '../git/keepTracking';
 import { configureSetupTracking, commitInitialKeep, initialKeepCommitLines, SETUP_COMMIT_FAILED, setupCommitWarning, sharedSetupFiles } from '../git/setupKeep';
 import { agentGitAction } from '../git/setupPullRequest';
 import { binName } from './binName';
+import { printStepFailure, STEP_FAILURE_COPY, stepFailure, type StepFailure } from '../core/stepFailure';
 import { folderScriptPlan, runReport, wireScripts, type WiredScripts } from '../core/runScripts';
 import { pickProjectFolder, chooseSetupSharing, offerSetupPullRequest } from '../ui/projectSetup';
 import { isInteractive } from '../ui/interactive';
@@ -1462,8 +1463,10 @@ export class CapyCommand {
     try {
       const gitDir = execSync('git rev-parse --git-dir', { stdio: 'pipe', encoding: 'utf-8' }).trim();
       installSyncHooks(gitDir, this.devMode ? 'capy-dev' : 'capy');
-    } catch {
-      // Not a git repo or hooks dir inaccessible — silently skip
+    } catch (err) {
+      // CAP-980: keep.lock is tracked here, so this is a git repo: hooks that could not be installed are said.
+      const bin = binName(this.devMode);
+      printStepFailure(stepFailure(err instanceof CapyError ? err.code : ERROR_CODES.PERMISSION_DENIED, STEP_FAILURE_COPY.hooksNotInstalled, bin, bin));
     }
   }
 
@@ -1592,25 +1595,36 @@ export class CapyCommand {
    */
   private async syncProject(projectState: ProjectState, retried: boolean = false): Promise<SyncOutcome> {
     const outcome = await this.syncProjectValues(projectState, retried);
-    if (outcome !== 'stopped') await this.sendDeployConfig(projectState);
+    if (outcome !== 'stopped') {
+      const unsent = await this.sendDeployConfig(projectState);
+      if (unsent !== undefined) printStepFailure(unsent);
+    }
     return outcome;
   }
 
-  /** The folder's deploy.json, when it has changed since it was last sent for this branch (see `syncProject`). */
-  async sendDeployConfig(projectState?: ProjectState): Promise<void> {
+  /**
+   * The folder's deploy.json, when it has changed since it was last sent for this branch (see `syncProject`). CAP-980:
+   * a send that fails is not marked sent (the next `capy` sends it again) and comes back as a step failure, AUTH_FAILED
+   * included, instead of being dropped. Undefined when sent or when there was nothing to send.
+   */
+  async sendDeployConfig(projectState?: ProjectState): Promise<StepFailure | undefined> {
+    const bin = binName(this.devMode);
+    const failed = (code: string) => stepFailure(code, STEP_FAILURE_COPY.deployConfigNotSent, bin, bin);
     try {
       const state = projectState ?? await this.detectOrRecoverProjectState();
       const branch = state?.activeBranch;
-      if (isLocalOnly() || state?.projectId === undefined || branch === null || branch === undefined) return;
+      if (isLocalOnly() || state?.projectId === undefined || branch === null || branch === undefined) return undefined;
       const config = deployConfigToSend(this.projectManager.readSyncState(), branch, process.cwd());
-      if (config === undefined) return;
-      if (await this.signInSilently(state.organizationId) !== undefined) return;
+      if (config === undefined) return undefined;
+      const signedOut = await this.signInSilently(state.organizationId);
+      if (signedOut !== undefined) return failed(signedOut);
       const done = await uploadKeepOnly(this.serviceClient, state.projectId, branch, (keep) => keep, config);
-      if (!done.ok) return;
+      if (!done.ok) return failed(done.code);
       const current = this.projectManager.readSyncState();
       if (current !== null) this.fileManager.writeSyncState({ ...current, ...withDeployConfigSent(current, branch, config) });
-    } catch {
-      // The next run sends it again.
+      return undefined;
+    } catch (err) {
+      return failed(err instanceof CapyError ? err.code : ERROR_CODES.SERVICE_ERROR);
     }
   }
 

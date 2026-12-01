@@ -477,7 +477,12 @@ const deploy = program
  * once (only when it changed since it was last sent), so the Keep home card shows it. Never fails the command.
  */
 async function sendDeployConfig(): Promise<void> {
-  await new CapyCommand({}).sendDeployConfig();
+  // CAP-980: a send that fails is said on stderr (the command's JSON on stdout stays one object), never dropped.
+  const unsent = await new CapyCommand({}).sendDeployConfig();
+  if (unsent !== undefined) {
+    const { printStepFailure } = await import('./core/stepFailure');
+    printStepFailure(unsent);
+  }
 }
 
 deploy
