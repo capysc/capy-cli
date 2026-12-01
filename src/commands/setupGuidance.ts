@@ -22,7 +22,7 @@ export const SETUP_STEP = {
   setUp: 'The Set up step: one form asking what Capy sets up, with a new project\'s name, first branch and sharing beside it.',
   linkProject: `Only after "${SETUP_COPY.choice.options.import.label}": the project to link and its branch.`,
   project: `The project questions: a new project's name, its first branch and sharing, or the project to link and its branch. Usually one form, sometimes two; none after "${SETUP_COPY.choice.options.skip.label}".`,
-  done: 'Once no question is left, setup runs and returns "setup": "complete". Then write its `summary_display` in your reply exactly as given, and tell the human each of its `warnings` with its `next` step; when it has `git`, follow its `instructions`. Setup writes the Capy block to AGENTS.md and CLAUDE.md: read it before you run another Capy command, not now.',
+  done: 'Once no question is left, setup runs and returns "setup": "complete". When it has `discover`, do that discovery now: follow `discover.instructions`, run `discover.command` with your findings, and write the `summary_display` it returns in your reply exactly as given; otherwise write setup\'s own `summary_display` that way. Tell the human each of its `warnings` with its `next` step; when it has `git`, follow its `instructions`. Setup writes the Capy block to AGENTS.md and CLAUDE.md: read it before you run another Capy command, not now.',
 } as const;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
