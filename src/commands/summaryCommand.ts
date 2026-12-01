@@ -5,7 +5,7 @@
  */
 import { ERROR_CODES } from '../types/index';
 import { setupSummary, summaryLines, summaryMarkdown, SUMMARY_COPY, type SetupSummary } from '../core/summary';
-import { readFileSync } from 'fs';
+import { readFileSync, statSync } from 'fs';
 import { targetFor, type Discovery, type DiscoveredTarget } from '../core/discovery/scan';
 import { DISCOVERY_COPY, discoverStep, foundInfrastructure, parseFindings, type DeploymentTarget, type Findings, type FindingsIgnored } from '../core/discovery/findings';
 import { readFindingsFile, writeFindingsFile } from '../core/discoveryFile';
@@ -35,7 +35,18 @@ export interface FindingsDeps {
 export type SummaryDeps = Pick<SetupDeps, 'linked' | 'discovery' | 'envNames' | 'writeSummary'> & Partial<FindingsDeps>;
 
 export type SummaryOutcome =
-  | { readonly kind: 'done'; readonly summary: SetupSummary; readonly path: string | null; readonly ignored?: FindingsIgnored; readonly discover?: Readonly<Record<string, unknown>> }
+  | {
+    readonly kind: 'done';
+    readonly summary: SetupSummary;
+    readonly path: string | null;
+    /** CAP-971: no findings are kept yet, so the summary has every name under Other and the agent gets `discover`. */
+    readonly discover?: Readonly<Record<string, unknown>>;
+    /** False when no findings are kept yet: the summary is every name under Other. */
+    readonly kept?: boolean;
+    /** After `--findings`: what was left out, and where the findings were kept (null when they couldn't be). */
+    readonly ignored?: FindingsIgnored;
+    readonly findingsPath?: string | null;
+  }
   | { readonly kind: 'refusal'; readonly code: string; readonly message: string; readonly next_command: string };
 
 export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps): Promise<SummaryOutcome> {
@@ -55,22 +66,32 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   } catch {
     names = [];
   }
+  const bin = binName(options.devMode === true);
+  const again = DISCOVERY_COPY.command(bin);
   let findings: Findings | undefined;
   let ignored: FindingsIgnored | undefined;
+  let findingsPath: string | null | undefined;
   if (options.findings !== undefined) {
-    let parsed;
+    let text: string;
     try {
-      parsed = parseFindings(JSON.parse(deps.readFindingsInput?.(options.findings) ?? '') as unknown, names);
-    } catch {
-      return { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message: DISCOVERY_COPY.unreadable, next_command: DISCOVERY_COPY.command(binName(options.devMode === true)) };
+      text = deps.readFindingsInput?.(options.findings) ?? '';
+    } catch (error) {
+      return { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message: error instanceof FindingsInputError ? error.message : DISCOVERY_COPY.unreadable, next_command: again };
     }
-    if (!parsed.ok) return { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message: parsed.message, next_command: DISCOVERY_COPY.command(binName(options.devMode === true)) };
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message: DISCOVERY_COPY.unreadable, next_command: again };
+    }
+    const parsed = parseFindings(raw, names);
+    if (!parsed.ok) return { kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, message: parsed.message, next_command: again };
     findings = parsed.findings;
     ignored = parsed.ignored;
     try {
-      deps.writeFindings?.(findings);
+      findingsPath = deps.writeFindings?.(findings) ?? null;
     } catch {
-      // Kept for later summaries only: the summary below still shows them.
+      findingsPath = null;
     }
   } else {
     try {
@@ -85,18 +106,34 @@ export async function summaryOutcome(options: SummaryOptions, deps: SummaryDeps)
   } catch {
     scan = undefined;
   }
-  let infrastructure: Discovery['infrastructure'] = scan?.infrastructure ?? [];
-  if (findings !== undefined && deps.target !== undefined) infrastructure = foundInfrastructure(findings, infrastructure, deps.target);
-  const summary = setupSummary({ project: folder.projectName ?? null, org: null, branch: folder.activeBranch, names, discovery: { infrastructure }, ...(findings !== undefined ? { findings } : {}) });
-  // Without findings, the agent gets the same discovery step setup hands it (CAP-971), so "Run discovery again" works.
-  const discover = options.findings === undefined && scan !== undefined ? discoverStep(scan, names, binName(options.devMode === true)) : undefined;
-  return { kind: 'done', summary, path: summaryFileOrNone(deps, summary), ...(ignored !== undefined ? { ignored } : {}), ...(discover !== undefined ? { discover } : {}) };
+  // CAP-971: the summary is the agent's findings, never the fixed scan. With none kept yet, every name is under Other
+  // and no deployment is shown, and the agent is handed the discovery step with the scan as its suggestions.
+  const infrastructure = findings !== undefined && deps.target !== undefined ? foundInfrastructure(findings, scan?.infrastructure ?? [], deps.target) : [];
+  const summary = setupSummary({ project: folder.projectName ?? null, org: null, branch: folder.activeBranch, names, discovery: { infrastructure }, ...(findings !== undefined ? { findings } : { groupServices: false }) });
+  // Without `--findings`, the discovery step is handed back so the agent can run discovery (again). With no findings
+  // kept yet, an agent gets only that step: a summary of every name under Other is no answer.
+  const discover = options.findings === undefined && scan !== undefined ? discoverStep(scan, names, again) : undefined;
+  if (findings === undefined && discover !== undefined && options.json) return { kind: 'done', summary, path: null, discover, kept: false };
+  return { kind: 'done', summary, path: summaryFileOrNone(deps, summary), kept: findings !== undefined, ...(discover !== undefined ? { discover } : {}), ...(ignored !== undefined ? { ignored, findingsPath: findingsPath ?? null } : {}) };
 }
 
-/** Reads `--findings`: stdin for `-`, the value itself when it starts with `{`, else the file it names. */
+/** A `--findings` source that can't be read, with what to do instead. */
+export class FindingsInputError extends Error {}
+
+/** The most `--findings` reads. */
+const MAX_FINDINGS_BYTES = 1024 * 1024;
+
+/** Reads `--findings`: stdin for `-`, the value itself when it starts with `{`, else the regular file it names. */
 export function readFindingsInput(source: string): string {
-  if (source === '-') return readFileSync(0, 'utf-8');
+  if (source === '-') {
+    if (process.stdin.isTTY === true) throw new FindingsInputError(DISCOVERY_COPY.noStdin);
+    const text = readFileSync(0, 'utf-8');
+    if (Buffer.byteLength(text, 'utf8') > MAX_FINDINGS_BYTES) throw new FindingsInputError(DISCOVERY_COPY.tooBig);
+    return text;
+  }
   if (source.trimStart().startsWith('{')) return source;
+  const stat = statSync(source);
+  if (!stat.isFile() || stat.size > MAX_FINDINGS_BYTES) throw new FindingsInputError(DISCOVERY_COPY.tooBig);
   return readFileSync(source, 'utf-8');
 }
 
@@ -120,9 +157,18 @@ export async function summaryCommand(options: SummaryOptions, deps: SummaryDeps 
     return;
   }
   if (options.json) {
-    console.log(JSON.stringify({ ok: true, summary: outcome.summary, summary_path: outcome.path, summary_display: summaryMarkdown(outcome.summary, outcome.path), ...(outcome.ignored !== undefined ? { ignored: outcome.ignored } : {}), ...(outcome.discover !== undefined ? { discover: outcome.discover } : {}) }, null, 2));
+    const body = outcome.kept === false
+      ? { ok: true, discover: outcome.discover }
+      : {
+        ok: true, summary: outcome.summary, summary_path: outcome.path, summary_display: summaryMarkdown(outcome.summary, outcome.path),
+        ...(outcome.ignored !== undefined ? { ignored: outcome.ignored, findings_path: outcome.findingsPath ?? null, ...(outcome.findingsPath === null ? { warning: DISCOVERY_COPY.notKept } : {}) } : {}),
+        ...(outcome.discover !== undefined ? { discover: outcome.discover } : {}),
+      };
+    console.log(JSON.stringify(body, null, 2));
     return;
   }
   console.log(summaryLines(outcome.summary).join('\n'));
   if (outcome.path !== null) console.log(`\n${SUMMARY_COPY.fullSummaryAt(outcome.path)}`);
+  if (outcome.kept === false) console.log(`\n${DISCOVERY_COPY.none}\n\n${SUMMARY_COPY.rediscoverPrompt(binName(options.devMode === true))}`);
+  if (outcome.findingsPath === null) console.log(`\n${DISCOVERY_COPY.notKept}`);
 }

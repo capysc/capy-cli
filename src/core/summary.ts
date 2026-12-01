@@ -196,10 +196,10 @@ export function summaryMarkdown(summary: SetupSummary, fullPath: string | null =
   const rows = serviceRows(summary);
   const services = rows.length === 0
     ? SUMMARY_COPY.noServices
-    : [`| ${SUMMARY_COPY.serviceColumn} | ${SUMMARY_COPY.variablesColumn} |`, '| --- | --- |', ...rows.map((row) => `| ${cell(row.label)} | ${SUMMARY_COPY.count(row.names.length)} |`)].join('\n');
+    : [`| ${SUMMARY_COPY.serviceColumn} | ${SUMMARY_COPY.variablesColumn} |`, '| --- | --- |', ...rows.map((row) => `| ${cell(inline(row.label))} | ${SUMMARY_COPY.count(row.names.length)} |`)].join('\n');
   const deployments = summary.deployments.length === 0
     ? SUMMARY_COPY.noDeployments
-    : [`| ${SUMMARY_COPY.deploymentColumn} | ${SUMMARY_COPY.stateColumn} |`, '| --- | --- |', ...summary.deployments.map((d) => `| ${cell(d.label)} | ${SUMMARY_COPY.state[d.state]} |`)].join('\n');
+    : [`| ${SUMMARY_COPY.deploymentColumn} | ${SUMMARY_COPY.stateColumn} |`, '| --- | --- |', ...summary.deployments.map((d) => `| ${cell(inline(d.label))} | ${SUMMARY_COPY.state[d.state]} |`)].join('\n');
   const link = fullPath === null ? [] : [`[${SUMMARY_COPY.fullSummary}](${target(fullPath)})`];
   return [head, `**${SUMMARY_COPY.services}**`, services, `**${SUMMARY_COPY.deployments}**`, deployments, ...link].join('\n\n');
 }

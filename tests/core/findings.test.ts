@@ -6,7 +6,7 @@ import { DISCOVERY_COPY, discoverStep, parseFindings, type Findings } from '../.
 import { readFindingsFile, writeFindingsFile } from '../../src/core/discoveryFile';
 import { targetFor, type Discovery, type DiscoveredTarget } from '../../src/core/discovery/scan';
 import { setupSummary } from '../../src/core/summary';
-import { summaryOutcome, type SummaryDeps } from '../../src/commands/summaryCommand';
+import { readFindingsInput, summaryOutcome, type SummaryDeps } from '../../src/commands/summaryCommand';
 import { ERROR_CODES } from '../../src/types/index';
 
 const NAMES = ['STRIPE_SECRET_KEY', 'DATABASE_URL', 'REDIS_URL', 'APP_NAME', 'MUX_TOKEN_ID'];
@@ -36,20 +36,43 @@ describe('the agent\'s findings (CAP-971)', () => {
   });
 
   test('every service and deployment needs evidence, and the message says what to fix', () => {
-    const parsed = parseFindings({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'] }] }, NAMES);
+    const parsed = parseFindings({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'] }], deployments: [] }, NAMES);
     expect(parsed.ok).toBe(false);
-    if (!parsed.ok) expect(parsed.message).toContain('services[0] ("Stripe") has no evidence');
-    expect(parseFindings({ deployments: [{ target: 'vercel', evidence: [] }] }, NAMES).ok).toBe(false);
+    if (!parsed.ok) expect(parsed.message).toContain('services[0].evidence must list at least one `file:line`');
+    expect(parseFindings({ services: [], deployments: [{ target: 'vercel', evidence: [] }] }, NAMES).ok).toBe(false);
     expect(parseFindings([], NAMES).ok).toBe(false);
   });
 
-  test('a name two services claim goes to the first', () => {
+  test('anything but services and deployments is refused, so a typo or another JSON file is never kept as empty findings', () => {
+    const typo = parseFindings({ service: [], deployments: [] }, NAMES);
+    expect(typo.ok).toBe(false);
+    if (!typo.ok) expect(typo.message).toContain('only `services` and `deployments` are read');
+    expect(parseFindings({ name: 'my-app', version: '1.0.0', dependencies: {} }, NAMES).ok).toBe(false);
+    expect(parseFindings(null, NAMES).ok).toBe(false);
+  });
+
+  test('only names and file:line are taken: something that may be a value, or markup, is refused and never echoed', () => {
+    const value = parseFindings({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['sk_live_value'] }], deployments: [] }, NAMES);
+    expect(value.ok).toBe(false);
+    if (!value.ok) expect(value.message).not.toContain('sk_live_value');
+    expect(parseFindings({ services: [{ name: '[x](http://e) <img src=x>', variables: [], evidence: ['a.ts:1'] }], deployments: [] }, NAMES).ok).toBe(false);
+    expect(parseFindings({ services: [{ name: 'Stripe', variables: ['sk live 123=abc'], evidence: ['a.ts:1'] }], deployments: [] }, NAMES).ok).toBe(false);
+    expect(parseFindings({ services: [{ name: 'other', variables: [], evidence: ['a.ts:1'] }], deployments: [] }, NAMES).ok).toBe(false);
+  });
+
+  test('duplicate deployments keep every piece of evidence', () => {
+    const parsed = parseFindings({ services: [], deployments: [{ target: 'vercel', evidence: ['vercel.json:1'] }, { target: 'Vercel', evidence: ['.github/workflows/deploy.yml:9'] }] }, NAMES);
+    if (!parsed.ok) throw new Error('expected ok');
+    expect(parsed.findings.deployments).toEqual([{ target: 'vercel', evidence: ['vercel.json:1', '.github/workflows/deploy.yml:9'] }]);
+  });
+
+  test('a name two services claim is refused: a variable belongs to one service at most', () => {
     const parsed = parseFindings({ services: [
       { name: 'Redis', variables: ['REDIS_URL'], evidence: ['a.ts:1'] },
       { name: 'Upstash', variables: ['REDIS_URL'], evidence: ['b.ts:1'] },
-    ] }, NAMES);
-    if (!parsed.ok) throw new Error('expected ok');
-    expect(parsed.findings.services.map((s) => s.variables)).toEqual([['REDIS_URL'], []]);
+    ], deployments: [] }, NAMES);
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.message).toContain('REDIS_URL is in services[1] and in an earlier service');
   });
 
   test('the summary is the agent\'s: catalog services get their label and logo, others keep the agent\'s name, the rest is Other', () => {
@@ -70,10 +93,14 @@ describe('the agent\'s findings (CAP-971)', () => {
   });
 
   test('the discovery step carries the instructions, the command, the names and the scan as suggestions', () => {
-    const step = discoverStep(SCAN, ['B', 'A', 'B'], 'capy-staging');
-    expect(step).toEqual({ instructions: DISCOVERY_COPY.instructions('capy-staging'), command: 'capy-staging summary --findings - --json', variables: ['A', 'B'], suggestions: SCAN });
+    const step = discoverStep(SCAN, ['B', 'A', 'B'], 'capy-staging summary --findings - --json');
+    expect(step).toEqual({ instructions: DISCOVERY_COPY.instructions('capy-staging summary --findings - --json'), command: 'capy-staging summary --findings - --json', variables: ['A', 'B'], suggestions: SCAN });
     expect(String(step.instructions)).toContain('a starting point, not the answer');
     expect(String(step.instructions)).toContain('Never open a .env file');
+    // CAP-936: what the Set up step left out is left out of the discovery too.
+    const deploymentsOnly = DISCOVERY_COPY.instructions('c', { services: false, deployments: true });
+    expect(deploymentsOnly).toContain('Leave `services` empty');
+    expect(deploymentsOnly).not.toContain('which services the project really uses');
   });
 
   test('a target the agent found that the scan did not still gets its state and what it needs', () => {
@@ -133,6 +160,28 @@ describe('capy summary --findings (CAP-971)', () => {
     const { deps } = base({ readFindingsInput: () => 'not json' });
     const outcome = await summaryOutcome({ json: true, findings: '-' }, deps);
     expect(outcome).toMatchObject({ kind: 'refusal', code: ERROR_CODES.DISCOVERY_FINDINGS_INVALID, next_command: 'capy summary --findings - --json' });
+  });
+
+  test('without findings kept, an agent gets only the discovery step: the fixed scan is never the summary', async () => {
+    const { deps } = base({ discovery: () => ({ ...SCAN, infrastructure: [targetFor('vercel', env())] }) });
+    const outcome = await summaryOutcome({ json: true }, deps);
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect(outcome.kept).toBe(false);
+    expect(outcome.path).toBeNull();
+    expect(outcome.summary.services).toEqual([]);
+    expect(outcome.summary.deployments).toEqual([]);
+  });
+
+  test('a file that is not a regular file is refused, never read', async () => {
+    const { deps } = base({ readFindingsInput });
+    const outcome = await summaryOutcome({ json: true, findings: '/dev/null' }, deps);
+    expect(outcome).toMatchObject({ kind: 'refusal', message: DISCOVERY_COPY.tooBig });
+  });
+
+  test('findings that cannot be kept are still the summary, and the result says they were not kept', async () => {
+    const { deps } = base({ readFindingsInput: () => '{"services": [], "deployments": []}', writeFindings: () => null });
+    const outcome = await summaryOutcome({ json: true, findings: '-' }, deps);
+    expect(outcome).toMatchObject({ kind: 'done', findingsPath: null });
   });
 
   test('without --findings, the kept findings are the summary and the discovery step is handed back', async () => {
