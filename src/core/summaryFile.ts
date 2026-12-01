@@ -9,14 +9,14 @@
 import { lstatSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { SUMMARY_ICON_DIR, summaryDocument, summaryIconFiles, type SetupSummary } from './summary';
-import { SERVICE_MARKS } from './serviceMarks';
+import { SERVICE_MARK_EVENODD, SERVICE_MARKS } from './serviceMarks';
 
 export const SUMMARY_FILE = 'summary.md';
 /** A mid grey reads on light and dark backgrounds alike; an `<img>` can't take the page's text colour. */
 const ICON_FILL = '#888888';
 
-export const iconSvg = (path: string): string =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="${ICON_FILL}"><path d="${path}"/></svg>\n`;
+export const iconSvg = (path: string, evenOdd = false): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="${ICON_FILL}"${evenOdd ? ' fill-rule="evenodd"' : ''}><path d="${path}"/></svg>\n`;
 
 /** A service with no mark: its initial in a rounded box the size of a mark. The dot is for Other. */
 export const initialSvg = (letter: string): string =>
@@ -27,7 +27,8 @@ export const initialSvg = (letter: string): string =>
 
 const svgFor = (file: string): string => {
   const initial = /^initial-([a-z0-9]|dot)\.svg$/.exec(file);
-  return initial ? initialSvg(initial[1]!) : iconSvg(SERVICE_MARKS[file.replace(/\.svg$/, '')]!);
+  const slug = file.replace(/\.svg$/, '');
+  return initial ? initialSvg(initial[1]!) : iconSvg(SERVICE_MARKS[slug]!, SERVICE_MARK_EVENODD.has(slug));
 };
 
 export interface SummaryFileDeps {
