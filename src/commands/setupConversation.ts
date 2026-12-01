@@ -106,7 +106,7 @@ const ANSWER_KEYS: Readonly<Record<string, keyof FolderAnswers>> = {
 const GOALS: ReadonlyArray<{ readonly id: string; readonly name: string; readonly fields: readonly string[] }> = [
   { id: 'pair', name: 'Unlock this device', fields: [] },
   { id: 'folder', name: 'Choose the folder', fields: ['folder'] },
-  { id: 'choose', name: 'Choose what to set up', fields: ['choice', 'discover', 'deployments', 'run_scripts'] },
+  { id: 'choose', name: 'Project Configuration', fields: ['choice', 'discover', 'deployments', 'run_scripts'] },
   // Sharing is asked in the same form as the project, so it is one step with it (run 19). Encrypting the .env is
   // folded into the Set up step (Vincent, 2026-11-28).
   { id: 'project', name: 'Choose the project, branch and sharing', fields: ['project', 'name', 'branch', 'protected', 'share'] }, // COPY-FLAG
