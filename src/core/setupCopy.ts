@@ -49,8 +49,8 @@ export const SETUP_COPY = {
     deployments: {
       label: 'Manage secrets deployments',
       description: 'Capy scans your codebase and lets you connect it to your infrastructure, to automate secrets deployments to the right environments.',
-      yes: 'Capy looks for where this app is deployed and lists the targets it can deploy secrets to.',
-      no: 'Set up without looking for deployment targets. You can connect one later.',
+      /** The choices' own words, with nothing under them (Vincent, 2026-12-01). */
+      choices: { yes: 'Find where this project deploys', no: 'Skip for now' },
     },
     /** CAP-960: asked only when package.json has local scripts to wrap. Vincent chose wrapping in place (2026-11-30). */
     runScripts: {
