@@ -2,9 +2,9 @@
  * The Set up step (CAP-936; spec 3k §2 and §3, user flow Step 6 turn 1): what Capy sets up in a folder that is not a
  * project yet, asked once, in one screen, after sign-in and before the project questions.
  *
- *   - The choice (3k §2), only the choices that fit the folder: a `.env` with secrets offers "Create a new Capy
- *     project from the existing .env file", no `.env` offers "Create a new Capy project", an organization with a
- *     project offers "Start from another project" (link this folder to it). "Skip project setup for now" is always a
+ *   - The choice (3k §2), only the choices that fit the folder: a `.env` with secrets offers "Create project from
+ *     folder", no `.env` offers "Create a new Capy project", an organization with a
+ *     project offers "Use existing Capy project" (link this folder to it). "Skip for now" is always a
  *     way out. When only one choice fits, it is not asked.
  *   - The scope (3k §3): encrypting the `.env` is always on and is not a checkbox; discovering application services
  *     and managing secrets deployments are on unless the person turns them off.
