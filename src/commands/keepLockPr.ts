@@ -52,7 +52,7 @@ const BASE_MESSAGE = 'Select base branch for PR';
 
 // COPY-FLAG: no approved string fits these; minimal and neutral.
 const NOT_COMMITTED_MESSAGE = 'Saved to Keep — not committed to git (no PR opened).'; // COPY-FLAG
-const NO_DIFF_MESSAGE = 'no keep.lock changes to commit against the base branch'; // COPY-FLAG
+const NO_DIFF_MESSAGE = 'no changes to Capy\'s project file to commit against the base branch'; // COPY-FLAG
 const PR_AND_NO_PR_MESSAGE = '--pr and --no-pr cannot be used together.'; // COPY-FLAG
 const BAD_BASE_MESSAGE = '--pr-base is not a valid branch name.'; // COPY-FLAG
 

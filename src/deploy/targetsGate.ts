@@ -40,7 +40,7 @@ export function branchPushProblem(activeBranch: string | null, targetBranch: str
 
 export function describeBranchProblem(p: BranchProblem): string {
   return p.code === ERROR_CODES.DEPLOY_BRANCH_UNKNOWN
-    ? `[${p.code}] the active branch could not be determined; refusing to push keep.lock for "${p.targetBranch}" against an unknown .env branch.`
+    ? `[${p.code}] the active branch could not be determined; refusing to push Capy's project file for "${p.targetBranch}" against an unknown .env branch.`
     : `[${p.code}] the active branch (${p.activeBranch}) does not match "${p.targetBranch}"; refusing to push .env's values under the wrong branch.`;
 }
 

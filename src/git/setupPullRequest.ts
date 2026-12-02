@@ -138,7 +138,7 @@ export async function openSetupPullRequest(folder: string, rev = 'HEAD', deps: S
     const keepPath = repoRelPath(folder, 'keep.lock');
     const ignorePath = repoRelPath(folder, '.gitignore');
     const keep = gitOut(folder, ['show', `${rev}:${keepPath}`]);
-    if (keep === undefined) return { kind: 'failed', code: 'KEEP_LOCK_NOT_COMMITTED', reason: 'keep.lock is not in the setup commit.' };
+    if (keep === undefined) return { kind: 'failed', code: 'KEEP_LOCK_NOT_COMMITTED', reason: 'Capy\'s project file is not in the setup commit.' };
     const branchBase = await resolveDefaultBase(github, repo);
     if (!branchBase.ok) return { kind: 'failed', code: branchBase.code, reason: keepPrErrorMessage(branchBase.code) };
     // CAP-955: on top of any open Capy pull request, so the two never conflict over keep.lock.

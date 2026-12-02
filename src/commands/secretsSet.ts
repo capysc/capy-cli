@@ -64,6 +64,7 @@ import {
   readKeepLockBases,
   resolveDefaultBase,
 } from './keepLockPr';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -388,7 +389,7 @@ async function pushLocation(
   // Already holding the new value is `unchanged` for a write on its first try or after a refused push; never after a read-back miss (the pin may be what is missing), and never for a restore or a removal.
   const mayBeUnchanged = retried.plan === undefined || (retried.plan.action === 'write' && !retried.rewrite);
   if (mayBeUnchanged && entry?.plaintext === value) return withRate<LocationOutcome>({ kind: 'unchanged', location: loc }, readRate);
-  if (snapshot.keep === undefined) return failedItem(loc, new CapyError('keep.lock unavailable', ERROR_CODES.NO_KEEP_FILE), readRate);
+  if (snapshot.keep === undefined) return failedItem(loc, new CapyError(PROJECT_FILE_COPY.damaged, ERROR_CODES.NO_KEEP_FILE), readRate);
   if (entry !== undefined && entry.plaintext === undefined) return failedItem(loc, new CapyError('variable not readable', ERROR_CODES.PERMISSION_DENIED), readRate);
 
   // Someone else changed it since the person looked: not overwritten unless they answered, against exactly this state.

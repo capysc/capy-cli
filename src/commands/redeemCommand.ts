@@ -211,7 +211,7 @@ export class RedeemCommand {
     if (existsSync(keepPath) && readTrackedRepoOrgId(process.cwd()) === undefined) {
       unlinkSync(keepPath);
       if (existsSync(workingKeepPath)) unlinkSync(workingKeepPath);
-      console.log('  Removed invalid keep.lock');
+      console.log('  Removed this folder\'s damaged Capy project file');
     }
   }
 }

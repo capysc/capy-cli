@@ -179,7 +179,7 @@ export function mismatchWarning(known: readonly KnownRepo[], mine: ProjectRepoRe
   const repos = [...new Set(known.map((k) => `${k.owner}/${k.name}`))];
   return {
     code: ERROR_CODES.KEEP_LOCK_REPO_MISMATCH,
-    message: `keep.lock project is also linked to other repos: ${repos.join(', ')}`, // COPY-FLAG
+    message: `This folder's Capy project is also linked to other repos: ${repos.join(', ')}`, // COPY-FLAG
     repos,
   };
 }

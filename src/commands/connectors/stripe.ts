@@ -816,7 +816,7 @@ async function rotate(
   const nonTty = opts.nonTty;
   if (previous.mode !== 'test' && previous.mode !== 'live') {
     console.error(
-      `\n  ${varName} keep.lock entry has invalid mode "${previous.mode ?? '(unset)'}".`,
+      `\n  ${varName} has an invalid connector mode in Capy's project file: "${previous.mode ?? '(unset)'}".`,
     );
     console.error(`  Expected 'test' or 'live'. Re-run \`capy connect stripe\`.`);
     process.exit(1);

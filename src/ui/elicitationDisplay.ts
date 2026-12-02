@@ -162,7 +162,7 @@ function folderRow(input: SetupDisplayInput): readonly [string, string] {
 /** The sharing row, inside a git repository only. */
 function sharingRows(input: SetupDisplayInput): ReadonlyArray<readonly [string, string]> {
   if (input.sharing === undefined) return [];
-  const cells = { ask: TO_CHOOSE, shared: 'shared through Git (keep.lock is committed)', 'folder-only': 'this folder only' } as const; // COPY-FLAG
+  const cells = { ask: TO_CHOOSE, shared: 'shared through Git (Capy\'s setup is committed)', 'folder-only': 'this folder only' } as const; // COPY-FLAG
   return [['Setup', cells[input.sharing]]]; // COPY-FLAG
 }
 

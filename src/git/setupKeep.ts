@@ -12,7 +12,7 @@ import { onlyCapyWrapped } from '../core/runScripts';
 export function configureSetupTracking(folder: string, share: boolean): void {
   const inGit = isGitRepo(folder);
   if (inGit && spawnSync('git', ['ls-files', '--error-unmatch', '--', 'keep.lock'], { cwd: folder, stdio: 'ignore' }).status === 0) {
-    throw new CapyError('This folder already has a tracked keep.lock. Restore it before setting up the project.', ERROR_CODES.INVALID_FORMAT);
+    throw new CapyError('This folder already has Capy\'s project file tracked in Git, and it is missing from disk. Restore it with Git before setting up the project.', ERROR_CODES.INVALID_FORMAT);
   }
   const file = join(folder, '.gitignore');
   const contents = existsSync(file) ? readFileSync(file, 'utf8') : '';
@@ -22,7 +22,7 @@ export function configureSetupTracking(folder: string, share: boolean): void {
     appendFileSync(file, `${contents && !contents.endsWith('\n') ? '\n' : ''}# Capy\n${rule}\n`, 'utf8');
   }
   if (share !== tracksKeepLock(folder)) {
-    throw new CapyError('Git could not apply this tracking choice to keep.lock. Check the ignore rules for this folder.', ERROR_CODES.INVALID_FORMAT);
+    throw new CapyError('Git could not apply this tracking choice to Capy\'s project file. Check the ignore rules for this folder.', ERROR_CODES.INVALID_FORMAT);
   }
 }
 

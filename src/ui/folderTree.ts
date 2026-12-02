@@ -353,7 +353,7 @@ export function displayPath(path: string): string {
   return path === home ? '~' : path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
 }
 
-const MARKER_LABEL: Readonly<Record<string, string>> = { git: 'Git' };
+const MARKER_LABEL: Readonly<Record<string, string>> = { git: 'Git', 'keep.lock': 'Capy project' }; // COPY-FLAG: CAP-982, never show keep.lock
 
 /** What an open folder says when it has nothing to show. */
 const openNote = (row: FolderRow): string =>

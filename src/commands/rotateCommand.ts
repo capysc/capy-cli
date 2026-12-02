@@ -23,6 +23,7 @@ import { conflictFlagsOrExit } from '../sync/conflicts';
 import { gateFirst, type GateOptions } from '../sync/gate';
 import type { RotatePlanStop } from '../ui/screens/contract';
 import { writeSync } from 'fs';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s: string) => `\x1b[90m${s}\x1b[0m`;
@@ -176,7 +177,7 @@ export class RotateCommand {
     const branch = pm.deriveActiveBranch();
 
     if (!keep) {
-      await refuse(new CapyError('No keep.lock found in this directory.', ERROR_CODES.NO_KEEP_FILE));
+      await refuse(new CapyError(PROJECT_FILE_COPY.notSetUp('`capy`'), ERROR_CODES.NO_KEEP_FILE));
       return;
     }
     if (!branch) {

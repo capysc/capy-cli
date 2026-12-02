@@ -80,7 +80,7 @@ export function cleanupOrgData(orgId: string, userId?: string): void {
   if (existsSync(keepPath)) {
     try {
       unlinkSync(keepPath);
-      console.log('  Removed keep.lock (no longer a member).');
+      console.log('  Removed this folder\'s Capy setup (no longer a member).');
     } catch {}
   }
   const workingKeepPath = join(process.cwd(), '.capy', 'keep.lock');

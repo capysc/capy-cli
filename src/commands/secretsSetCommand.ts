@@ -408,7 +408,7 @@ export function renderPlanText(plan: SetPlan): string {
     (l) => `  ${l.project} · ${l.branch}${l.protected ? '  protected' : ''}  ${l.action}`, // COPY-FLAG
   );
   const prs = plan.prs.map(
-    (p) => `  ${p.repo}  ${p.base ?? '(default branch)'}  ${p.keep_lock_paths.join(', ')}${p.keep_lock_diverged ? '  keep.lock differs' : ''}`, // COPY-FLAG
+    (p) => `  ${p.repo}  ${p.base ?? '(default branch)'}  ${p.keep_lock_paths.join(', ')}${p.keep_lock_diverged ? '  Capy setup differs' : ''}`, // COPY-FLAG
   );
   return [
     `Plan ${plan.plan_id} for ${plan.name}`, // COPY-FLAG
