@@ -300,12 +300,7 @@ function scopeField(name: 'discover' | 'deployments'): ElicitationField {
     question: SETUP_COPY.scope.question(copy.label),
     default: YES,
     description: copy.description,
-    options: name === 'discover'
-      ? [{ value: YES, label: SCOPE_COPY.discover.choices.yes }, { value: NO, label: SCOPE_COPY.discover.choices.no }]
-      : [
-        { value: YES, label: SETUP_COPY.yes, description: SCOPE_COPY.deployments.yes },
-        { value: NO, label: SETUP_COPY.no, description: SCOPE_COPY.deployments.no },
-      ],
+    options: [{ value: YES, label: copy.choices.yes }, { value: NO, label: copy.choices.no }],
   };
 }
 
