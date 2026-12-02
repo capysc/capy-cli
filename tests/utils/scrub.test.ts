@@ -110,3 +110,15 @@ describe('scrub (CAP-980)', () => {
     expect((out as { cause: { code: string } }).cause.code).toBe('SERVICE_ERROR');
   });
 });
+
+describe('CAP-985: the process\'s own folder path is never scrubbed', () => {
+  test('an .env value spelled like the folder name is kept inside the folder path and removed everywhere else', () => {
+    const folder = process.cwd();
+    const name = folder.split('/').filter((p) => p.length > 0).at(-1)!;
+    // A slug long enough to be remembered, as DD_SERVICE=ferry-ops was.
+    rememberSecrets([name]);
+    const wait = `capy setup --wait --folder ${folder} --flow abc --json`;
+    expect(scrub(wait)).toBe(wait);
+    expect(scrubKnown(`service is ${name}`)).toBe(`service is ${REDACTED}`);
+  });
+});
