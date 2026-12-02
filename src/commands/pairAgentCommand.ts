@@ -158,10 +158,15 @@ function startQr(approvalUrl: string, image: PairingQrImage | null): Elicitation
   return { ...(text !== null ? { text } : {}), ...(image ? { image } : {}) };
 }
 
-/** The QR of a still-waiting answer: only the PNG's file path, and only while that file exists. No text, no data URI. */
+/**
+ * The QR of a still-waiting answer: the text QR (CAP-987: the agent shows this link again and ends its turn, so a
+ * terminal agent needs `qr.text` here too) and the PNG's file path while that file exists. No data URI.
+ */
 function waitQr(grant: PendingPairGrant): ElicitationLinkQr | null {
-  if (grant.qrFile === undefined || !existsSync(grant.qrFile)) return null;
-  return { image: { mime_type: 'image/png', file: grant.qrFile } };
+  const text = tryQrText(grant.deviceLink);
+  const file = grant.qrFile !== undefined && existsSync(grant.qrFile) ? grant.qrFile : undefined;
+  if (text === null && file === undefined) return null;
+  return { ...(text !== null ? { text } : {}), ...(file !== undefined ? { image: { mime_type: 'image/png' as const, file } } : {}) };
 }
 
 /** Saves the grant; when that fails its QR file is removed too, so nothing is left behind. */

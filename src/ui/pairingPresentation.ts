@@ -26,22 +26,43 @@ export const PAIR_LINK_TEXT_RULE =
   'Every time you show a link (the first one and each PAIR_LINK_RENEWED), write the `url` as a clickable link, with the `code`, `fingerprint` and `expires_at`, as plain text in your reply. The QR is an addition, never the only way: not every agent or client can show images.'; // COPY-FLAG
 
 /**
- * CAP-913 (runs 9c to 10b: every fresh agent stopped to ask the human after the second renewal, so nothing renewed
- * after that). The same sentence goes in the link instructions, the pairing presentation and the AGENTS block.
+ * CAP-987 (2026-12-02, smolvm fresh-user run 1): when the QR can't be an image. It sits in the link result itself,
+ * because a fresh agent never reads `capy help --json`; there it lived only in `conventions.pairing`, so a terminal
+ * agent showed no QR at all.
  */
-export const PAIR_KEEP_WAITING_RULE =
-  'Keep showing each new link and running its `answer.wait` without stopping to ask the human, until the human gives you the one-time code or says stop, the pairing is denied, or the CLI answers PAIR_EXPIRED. The CLI renews a link at most 4 times; when the last one expires it exits 3 with PAIR_EXPIRED and a confirm: only then ask the human whether to start again, and run `answer.yes` if they say yes.'; // COPY-FLAG
+export const PAIR_QR_TEXT_RULE =
+  'If you cannot show an image, put `qr.text` in a code block, but only if your client is a real terminal with a monospace grid and no extra line spacing; otherwise say plainly that the QR cannot be shown here.'; // COPY-FLAG
+
+/**
+ * CAP-987 (spec 3q, Vincent 2026-12-02): the link ends the agent's turn. In run 1 the agent read "show the link, then run
+ * `answer.wait` at once" and went straight into the 10-minute wait with the link only in its thinking, so the human saw
+ * nothing until their own message moved the wait aside. A turn's final reply is what every client shows.
+ */
+export const PAIR_END_TURN_RULE =
+  'Then ask the human to approve it and paste back the 4-character one-time code Keep shows them, and end your turn: run no command, `answer.wait` included, until the human replies. A link that is only in your thinking or in a tool result never reaches them.'; // COPY-FLAG
+
+/** CAP-987: what the agent runs once the human replies to a link. */
+export const PAIR_REPLY_RULE =
+  'When the human replies with the 4-character one-time code, not the 8-character code in the link, run `answer.wait` with `--code <code>`, even if the link has expired since. When they reply with anything else (approved, done, the link expired), run `answer.wait` in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. It exits 3 with PAIR_CODE_REQUIRED once they have approved (ask them for the code), with PAIR_LINK_RENEWED and a new link if the old one expired, or with PAIR_STILL_WAITING if nothing changed. Show any link it returns the same way and end your turn again.'; // COPY-FLAG
+
+/** CAP-913: the renewal cap, unchanged by CAP-987. */
+export const PAIR_RENEWAL_CAP_RULE =
+  'The CLI renews a link at most 4 times; when the last one expires it exits 3 with PAIR_EXPIRED and a confirm: only then ask the human whether to start again, and run `answer.yes` if they say yes. Never start a new `capy pair` for an expired link any other way, and never fill in the one-time code yourself.'; // COPY-FLAG
 
 /**
  * CAP-897: what every `link` elicitation says to do next, in its own `instructions` field. An agent in a fresh folder
- * has no AGENTS block yet and may never read `capy help --json`, so the link response itself has to carry the wait and
- * renew rule (run 9: the agent showed the link, ended its turn and planned a new `capy pair` on expiry).
+ * has no AGENTS block yet and may never read `capy help --json`, so the link response itself has to carry everything:
+ * how to show the link and QR, ending the turn (CAP-987), what to run on the reply, and the renewal cap.
  */
-export const PAIR_LINK_INSTRUCTIONS =
-  PAIR_LINK_TEXT_RULE +
-  ' Do that now and add the QR as an inline image if your client can show one (never as an attached file), then run `answer.wait` at once in the foreground, without waiting for a reply. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. Run it again whenever it exits 3 with PAIR_STILL_WAITING, or if your tool stopped it early. If it exits 3 with PAIR_LINK_RENEWED, the old link expired and this is a new one: show the human the new link the same way and run its `answer.wait`. ' +
-  PAIR_KEEP_WAITING_RULE +
-  ' After the human approves, Keep shows them a 4-character one-time code, not the 8-character code in the link: ask them for it and run `answer.wait` with `--code <code>`, even if the link has expired since. Never start a new `capy pair` for an expired link except through `answer.yes`, and never fill in the one-time code yourself.'; // COPY-FLAG
+export const PAIR_LINK_INSTRUCTIONS = [
+  PAIR_LINK_TEXT_RULE,
+  PAIRING_QR_IMAGE_RULE,
+  PAIR_QR_TEXT_RULE,
+  'Never send the link to an external QR service.', // COPY-FLAG
+  PAIR_END_TURN_RULE,
+  PAIR_REPLY_RULE,
+  PAIR_RENEWAL_CAP_RULE,
+].join(' ');
 
 export const PAIRING_PRESENTATION = {
   version: 1,
@@ -51,12 +72,13 @@ export const PAIRING_PRESENTATION = {
     'The refusal PAIR_APPROVAL_PENDING carries an elicitation of kind "link". Always show the human its `url`, `code`, `fingerprint` and `expires_at`.', // COPY-FLAG
     PAIR_LINK_TEXT_RULE, // CAP-900: the same sentence as the link instructions, the AGENTS block and the README
     PAIRING_QR_IMAGE_RULE, // CAP-888: the same sentence as the AGENTS block and the README
-    'If you cannot show an image, show `qr.text` only if your client is a real terminal with a monospace grid and no extra line spacing.', // COPY-FLAG
-    'Otherwise say plainly that the QR cannot be shown here.', // COPY-FLAG
+    PAIR_QR_TEXT_RULE, // CAP-987: the same sentence as the link instructions, the AGENTS block and the README
     'Never send the pairing link to an external QR service.', // COPY-FLAG
-    'Then run `answer.wait` at once in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. Run it again whenever it exits 3 with PAIR_STILL_WAITING, or if your tool stopped it early. The wait response does not repeat `qr.text` or `qr.image.data_uri`. A wait that exits 3 with PAIR_LINK_RENEWED carries a new link with its full QR, because the old one expired: show the human the new link, code and QR, then run `answer.wait` again.', // COPY-FLAG
-    PAIR_KEEP_WAITING_RULE, // CAP-913: the same sentence as the link instructions and the AGENTS block
-    'After the human approves, Keep shows them a one-time code and the wait exits 3 with PAIR_CODE_REQUIRED and a form with one `code` field: ask the human for that code and run `answer.rerun` (`capy pair --wait --code <code> --json`). Never fill in the code yourself; only the person who approved can see it. A wrong code returns PAIR_CODE_MISMATCH with the form again.', // COPY-FLAG
+    PAIR_END_TURN_RULE, // CAP-987
+    PAIR_REPLY_RULE, // CAP-987
+    'A wait response has no `qr.image.data_uri`: read `qr.image.file` to show its QR inline. A PAIR_LINK_RENEWED carries a new link with its full QR.', // COPY-FLAG
+    PAIR_RENEWAL_CAP_RULE, // CAP-913
+    'After a wrong code, the wait returns PAIR_CODE_MISMATCH with the code form again. Never fill in the code yourself; only the person who approved can see it.', // COPY-FLAG
     'When the keys are already on this machine, the pairing only signs in: the result says `"keys": "already_present"`.', // COPY-FLAG
   ],
 } as const;
