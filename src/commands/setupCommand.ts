@@ -307,7 +307,7 @@ function nameOf(value: unknown): string | null {
 
 /**
  * CAP-936: the Set up step's scope. "Discover application services" off leaves the services (and the names that match
- * none) out; "Manage secrets deployments" off leaves the deployment targets out. Encrypting is never optional.
+ * none) out; "Manage where your secrets go" off leaves the deployment targets out. Encrypting is never optional.
  */
 export function inScope(discovery: Discovery, answers: Pick<FolderAnswers, 'discoverAnswer' | 'deploymentsAnswer'>): Discovery {
   return {
