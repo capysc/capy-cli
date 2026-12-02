@@ -13,9 +13,10 @@
  */
 import { scrub } from '../utils/scrub';
 import {
-  acceptAck, acceptNumber, ackedHash, authKey, b64u, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
+  acceptAck, acceptNumber, ackedHash, authKey, b64u, handoffTag, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
   sessionKeys, tagsEqual, unb64u, type ConversationContext, type ConversationKeyPair, type SessionKeys,
 } from '../crypto/conversationWire';
+import { takeHandoff } from './handoff';
 import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
 import { decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
 import {
@@ -95,6 +96,15 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
     await deps.api.cancel(created.id).catch(() => undefined);
     throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
   }
+  // CAP-983 (spec 3o): with this run's handoff secret from pairing, tag the conversation for the tab that approved it.
+  // The secret is dropped before the call; any failure only means the agent shows the link, as before.
+  const opensInKeep = await (async (): Promise<boolean> => {
+    const secret = takeHandoff(input.orgId, input.userId);
+    if (!secret) return false;
+    let tag: string;
+    try { tag = b64u(handoffTag(secret, created.id, pair.publicKey)); } finally { secret.fill(0); }
+    return (await deps.api.handoff(created.id, tag).catch(() => ({ opensInKeep: false }))).opensInKeep;
+  })();
   const endsAt = new Date(Math.min(serviceEndsAt, startedAt + LIFETIME_SECONDS * 1000)).toISOString();
   const openBy = new Date(Math.min(serviceOpenBy, Date.parse(endsAt), startedAt + OPEN_SECONDS * 1000)).toISOString();
   const state: ConversationState = {
@@ -102,7 +112,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
     transportId: input.transportId, k: b64u(pinFor(created.id, pair.publicKey)), cliPrivate: b64u(pair.privateKey),
     cliPub: b64u(pair.publicKey), pagePub: null, unlock: null, protection: null, openBy, endsAt,
     folder: input.folder, sent: 0, received: 0, peerAck: 0, outbox: [], goals: [], pending: null, answers: input.answers ?? {},
-    secretSince: null, ...(input.about ? { about: input.about } : {}),
+    secretSince: null, ...(input.about ? { about: input.about } : {}), ...(opensInKeep ? { opensInKeep: true } : {}),
   };
   try {
     deps.store.save(state);

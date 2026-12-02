@@ -29,4 +29,9 @@ export interface PairingEntry {
 export interface PairingPayload {
   v: 1;
   entries: PairingEntry[];
+  /**
+   * CAP-983 (spec 3o): base64url of the 32-byte handoff secret the approving Keep tab keeps in memory. Setup tags its
+   * conversation with it so that tab can open the conversation itself. Unauthenticated input: validated before use.
+   */
+  handoff?: unknown;
 }
