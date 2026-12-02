@@ -19,9 +19,9 @@
  * (never two outstanding `getStatus` calls at once: every iteration fully
  * awaits one call, then sleeps, then recurses).
  */
-import type { TransportStatusResult } from '../service/serviceClient';
+import { TransportStatus, type TransportStatusResult } from '../service/transportStatus';
 
-export type TransportPollOutcome = 'redeemed' | 'expired';
+export type TransportPollOutcome = TransportStatus.Redeemed | TransportStatus.Expired;
 
 export interface PollTransportRedemptionOptions {
   readonly getStatus: () => Promise<TransportStatusResult>;
@@ -42,7 +42,12 @@ export interface PollTransportRedemptionOptions {
   readonly now: () => number;
 }
 
-type StepResult = TransportPollOutcome | 'stopped' | 'continue';
+enum PollControl {
+  Stopped,
+  Continue,
+}
+
+type StepResult = TransportPollOutcome | PollControl;
 
 async function step(opts: PollTransportRedemptionOptions): Promise<StepResult> {
   // `stopSignal` races FIRST in both `Promise.race` calls below: when both
@@ -56,20 +61,21 @@ async function step(opts: PollTransportRedemptionOptions): Promise<StepResult> {
   // is still genuinely pending is unaffected either way — the real
   // winner is whichever promise actually settles first in wall-clock time.
   const stopOrStatus = await Promise.race([
-    opts.stopSignal.then((): 'stopped' => 'stopped'),
-    opts.getStatus().then((status): TransportStatusResult | 'stopped' => status),
+    opts.stopSignal.then((): PollControl.Stopped => PollControl.Stopped),
+    opts.getStatus().then((status) => status),
   ]);
-  if (stopOrStatus === 'stopped') return 'stopped';
-  if (stopOrStatus.kind === 'redeemed') return 'redeemed';
-  if (stopOrStatus.kind === 'expired') return 'expired';
-  if (opts.localExpiresAtMs !== undefined && opts.now() >= opts.localExpiresAtMs) return 'expired';
+  if (stopOrStatus === PollControl.Stopped) return PollControl.Stopped;
+  if (stopOrStatus.kind === TransportStatus.Redeemed || stopOrStatus.kind === TransportStatus.Expired) {
+    return stopOrStatus.kind;
+  }
+  if (opts.localExpiresAtMs !== undefined && opts.now() >= opts.localExpiresAtMs) return TransportStatus.Expired;
   // 'pending' and 'unknown' (which also covers a 429 from the service's
   // mutation limiter — a non-decisive answer, not a verdict) both just
   // mean "keep waiting silently".
 
   const stopOrSlept = await Promise.race([
-    opts.stopSignal.then((): 'stopped' => 'stopped'),
-    opts.sleep(opts.intervalMs).then((): 'continue' => 'continue'),
+    opts.stopSignal.then((): PollControl.Stopped => PollControl.Stopped),
+    opts.sleep(opts.intervalMs).then((): PollControl.Continue => PollControl.Continue),
   ]);
   return stopOrSlept;
 }
@@ -81,7 +87,7 @@ async function step(opts: PollTransportRedemptionOptions): Promise<StepResult> {
  */
 export async function pollTransportRedemption(opts: PollTransportRedemptionOptions): Promise<TransportPollOutcome | null> {
   const result = await step(opts);
-  if (result === 'stopped') return null;
-  if (result === 'continue') return pollTransportRedemption(opts);
+  if (result === PollControl.Stopped) return null;
+  if (result === PollControl.Continue) return pollTransportRedemption(opts);
   return result;
 }

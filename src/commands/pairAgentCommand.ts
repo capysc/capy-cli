@@ -26,7 +26,7 @@
  */
 import { existsSync } from 'fs';
 import { timedWait } from '../utils/timingLog';
-import { authorizeDevice, pairAccessDenied, pairCodeFailed, pollDeviceTokenOnce, type DeviceAuthorizeResult, type DeviceTokenExchange, type DeviceTokenPoll } from '../auth/deviceGrant';
+import { authorizeDevice, DeviceTokenPollStatus, pairAccessDenied, pairCodeFailed, pollDeviceTokenOnce, type DeviceAuthorizeResult, type DeviceTokenExchange, type DeviceTokenPoll } from '../auth/deviceGrant';
 import {
   readPendingPairGrant,
   removePendingPairGrant,
@@ -438,21 +438,21 @@ async function pollUntil(
     }
     failuresInARow = 0;
     switch (result.status) {
-      case 'confirm':
+      case DeviceTokenPollStatus.Confirm:
         return { kind: 'confirm', mismatch: result.mismatch, attemptsLeft: result.attemptsLeft };
-      case 'confirmation_failed':
+      case DeviceTokenPollStatus.ConfirmationFailed:
         return { kind: 'confirmation_failed' };
-      case 'success':
+      case DeviceTokenPollStatus.Success:
         return { kind: 'approved', exchange: result };
-      case 'expired':
+      case DeviceTokenPollStatus.Expired:
         return { kind: 'expired' };
-      case 'denied':
+      case DeviceTokenPollStatus.Denied:
         return { kind: 'denied' };
-      case 'forbidden':
+      case DeviceTokenPollStatus.Forbidden:
         return { kind: 'forbidden' };
-      case 'slow_down':
+      case DeviceTokenPollStatus.SlowDown:
         return schedule(intervalMs + 5000, clock.now() + intervalMs + 5000);
-      case 'pending':
+      case DeviceTokenPollStatus.Pending:
         return schedule(intervalMs, clock.now() + intervalMs);
     }
   };

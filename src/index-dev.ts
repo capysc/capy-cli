@@ -7,7 +7,9 @@
 import { setCommandShape, setRequestedOrg } from './core/requestedOrg';
 import { exitIfOrgRefusal } from './core/orgSelection';
 import { config } from 'dotenv';
-import { resolve } from 'path';
+import { join, resolve } from 'path';
+import { execSync } from 'child_process';
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { Command, Option } from 'commander';
 import { CapyCommand } from './commands/capyCommand';
 import { CliOptions } from './types/index';
@@ -17,9 +19,12 @@ import { answersByProtocol } from './sync/gate';
 import { registerBareSetupOptions, setupOptionsFrom } from './core/bareSetupFlags';
 import { enterFolder } from './core/folderFlag';
 import { refuseWebMode } from './core/webModeRemoved';
+import { commandPath, dryRunRefusal } from './core/dryRunGuard';
+import { refuseDryRunUnsupported } from './commands/pipedValue';
 import { ACCENT } from './ui/colors';
 import { SETUP_COPY } from './core/setupCopy';
 import { setTimingCommand, startTimingLog } from './utils/timingLog';
+import { SYNC_HOOK_MARKER, withoutSyncHookBlock } from './git/syncHooks';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -99,7 +104,7 @@ program
   .option('--env-path <path>', 'specify custom .env file location')
   .option('-v, --verbose', 'enable detailed logging')
   .option('-f, --force', 're-encrypt existing variables')
-  .option('-d, --dry-run', 'preview changes without applying')
+  .option('-d, --dry-run', 'preview changes without applying; a command that cannot preview refuses and changes nothing')
   .addOption(resolveOption())
   .addOption(conflictOption())
   // Hidden: `--web` was removed. It still parses so the hook below can refuse it (WEB_MODE_REMOVED).
@@ -120,6 +125,11 @@ program
     const takes = (flag: string): boolean => actionCommand.options.some((o: { long?: string }) => o.long === flag);
     setCommandShape({ org: takes('--org'), json: takes('--json'), nonTty: takes('--non-tty') });
     if (typeof opts.org === 'string' && takes('--org')) setRequestedOrg(opts.org);
+    // `--dry-run` never runs a command for real: one that cannot preview refuses here, before it starts.
+    if (opts.dryRun === true) {
+      const refusal = dryRunRefusal(commandPath(actionCommand), opts);
+      if (refusal !== undefined) refuseDryRunUnsupported(opts.json === true, refusal);
+    }
   })
   .action(async (options, cmd) => {
     if (cmd.args.length > 0) {
@@ -751,7 +761,6 @@ program
         process.exit(0);
       }
 
-      const { writeFileSync, readFileSync } = await import('fs');
       const { dotenvEscape } = await import('./commands/exportCommand');
       const { upsertEnvText } = await import('./files/envUpsert');
       // Escape so multi-line secrets survive being re-read by dotenv. Values are
@@ -774,8 +783,6 @@ program
   .command('logout')
   .description('End the current session')
   .action(async () => {
-    const { existsSync, unlinkSync, rmSync } = await import('fs');
-    const { join } = await import('path');
     const { getGlobalCapyDir } = await import('./config/globalConfig');
 
     const capyDir = join(process.cwd(), '.capy');
@@ -818,7 +825,6 @@ program
     // Clear project key caches (master keys survive logout — they require the seed phrase)
     const orgsDir = join(globalCapyDir, 'orgs');
     if (existsSync(orgsDir)) {
-      const { readdirSync } = await import('fs');
       for (const orgId of readdirSync(orgsDir)) {
         const projectsDir = join(orgsDir, orgId, 'projects');
         if (existsSync(projectsDir)) {
@@ -1134,8 +1140,6 @@ program
   .command('cleanup')
   .description('Remove Capy git hooks from this repository')
   .action(async () => {
-    const { execSync } = await import('child_process');
-    const { existsSync, readFileSync, writeFileSync, unlinkSync, chmodSync } = await import('fs');
 
     let gitDir: string;
     try {
@@ -1146,8 +1150,6 @@ program
     }
 
     const hooksDir = `${gitDir}/hooks`;
-    const MARKER = '# --- capy auto-sync (do not remove) ---';
-    const END_MARKER = '# --- end capy ---';
     const hookNames = ['post-checkout', 'post-merge', 'pre-push'];
     let removed = false;
 
@@ -1156,12 +1158,9 @@ program
       if (!existsSync(hookPath)) continue;
 
       const content = readFileSync(hookPath, 'utf-8');
-      if (!content.includes(MARKER)) continue;
+      if (!content.includes(SYNC_HOOK_MARKER)) continue;
 
-      const escMarker = MARKER.replace(/[()]/g, '\\$&');
-      const escEnd = END_MARKER.replace(/[()]/g, '\\$&');
-      const re = new RegExp(`${escMarker}[\\s\\S]*?${escEnd}\\n?`);
-      const updated = content.replace(re, '').trim();
+      const updated = withoutSyncHookBlock(content).trim();
 
       if (!updated || /^#!.*sh$/.test(updated)) {
         unlinkSync(hookPath);
