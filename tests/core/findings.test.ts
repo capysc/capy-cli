@@ -5,7 +5,7 @@ import { join } from 'path';
 import { DISCOVERY_COPY, discoverStep, parseFindings, type Findings } from '../../src/core/discovery/findings';
 import { readFindingsFile, writeFindingsFile } from '../../src/core/discoveryFile';
 import { targetFor, type Discovery, type DiscoveredTarget } from '../../src/core/discovery/scan';
-import { setupSummary } from '../../src/core/summary';
+import { recordedSummary, servicesFromFindings } from '../../src/core/summary';
 import { readFindingsInput, summaryOutcome, type SummaryDeps } from '../../src/commands/summaryCommand';
 import { ERROR_CODES } from '../../src/types/index';
 
@@ -17,21 +17,22 @@ describe('the agent\'s findings (CAP-971)', () => {
   test('findings are checked: a name the project does not have and a target Capy cannot deploy to are listed back, not shown', () => {
     const parsed = parseFindings({
       services: [
-        { name: 'Stripe', variables: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'], evidence: ['src/billing.ts:4'] },
+        { name: 'Stripe', service: 'stripe', variables: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'], evidence: ['src/billing.ts:4'] },
         { name: 'Postgres (Neon)', variables: ['DATABASE_URL'], evidence: ['src/db.ts:2'] },
       ],
-      deployments: [{ target: 'Dokploy', evidence: ['README.md:12'] }, { target: 'render', evidence: ['render.yaml:1'] }],
+      deployments: [{ target: 'dokploy', evidence: ['README.md:12'] }, { target: 'render', evidence: ['render.yaml:1'] }, { target: 'Vercel', evidence: ['vercel.json:1'] }],
     }, NAMES);
     expect(parsed).toEqual({
       ok: true,
       findings: {
         services: [
-          { name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['src/billing.ts:4'] },
-          { name: 'Postgres (Neon)', variables: ['DATABASE_URL'], evidence: ['src/db.ts:2'] },
+          { name: 'Stripe', service: 'stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['src/billing.ts:4'] },
+          { name: 'Postgres (Neon)', service: null, variables: ['DATABASE_URL'], evidence: ['src/db.ts:2'] },
         ],
         deployments: [{ target: 'dokploy', evidence: ['README.md:12'] }],
       },
-      ignored: { variables: ['STRIPE_WEBHOOK_SECRET'], targets: ['render'] },
+      // A target is the launch target id as written: `Vercel` is not the id `vercel`.
+      ignored: { variables: ['STRIPE_WEBHOOK_SECRET'], targets: ['render', 'Vercel'] },
     });
   });
 
@@ -67,7 +68,7 @@ describe('the agent\'s findings (CAP-971)', () => {
   });
 
   test('duplicate deployments keep every piece of evidence', () => {
-    const parsed = parseFindings({ services: [], deployments: [{ target: 'vercel', evidence: ['vercel.json:1'] }, { target: 'Vercel', evidence: ['.github/workflows/deploy.yml:9'] }] }, NAMES);
+    const parsed = parseFindings({ services: [], deployments: [{ target: 'vercel', evidence: ['vercel.json:1'] }, { target: 'vercel', evidence: ['.github/workflows/deploy.yml:9'] }] }, NAMES);
     if (!parsed.ok) throw new Error('expected ok');
     expect(parsed.findings.deployments).toEqual([{ target: 'vercel', evidence: ['vercel.json:1', '.github/workflows/deploy.yml:9'] }]);
   });
@@ -81,21 +82,32 @@ describe('the agent\'s findings (CAP-971)', () => {
     if (!parsed.ok) expect(parsed.message).toContain('REDIS_URL is in services[1] and in an earlier service');
   });
 
-  test('the summary is the agent\'s: catalog services get their label and logo, others keep the agent\'s name, the rest is Other', () => {
+  test('the summary is what the findings record: a catalog service by its id, others under the agent\'s name, the rest is Other', () => {
     const findings: Findings = {
       services: [
-        { name: 'Mux', variables: ['MUX_TOKEN_ID'], evidence: ['src/video.ts:3'] },
-        { name: 'stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['src/billing.ts:4'] },
-        { name: 'Nothing here', variables: [], evidence: ['x.ts:1'] },
+        { name: 'Mux', service: null, variables: ['MUX_TOKEN_ID'], evidence: ['src/video.ts:3'] },
+        { name: 'payments', service: 'stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['src/billing.ts:4'] },
+        { name: 'Nothing here', service: null, variables: [], evidence: ['x.ts:1'] },
       ],
       deployments: [],
     };
-    const summary = setupSummary({ project: 'web', org: null, branch: 'dev', names: NAMES, discovery: { infrastructure: [] }, findings });
+    const summary = recordedSummary({ project: 'web', org: null, branch: 'dev', names: NAMES, services: servicesFromFindings(findings), targets: [], platform: (p) => targetFor(p, env()) });
     expect(summary.services).toEqual([
-      { id: 'stripe', label: 'Stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] },
-      { id: 'mux', label: 'Mux', names: ['MUX_TOKEN_ID'] },
+      { id: 'stripe', label: 'Stripe', names: ['STRIPE_SECRET_KEY'] },
+      { id: 'custom:Mux', label: 'Mux', names: ['MUX_TOKEN_ID'] },
     ]);
     expect(summary.other).toEqual(['APP_NAME', 'DATABASE_URL', 'REDIS_URL']);
+  });
+
+  test('a service is the catalog\'s only by its `service` id: a name or label that matches one is not', () => {
+    const parse = (service: Readonly<Record<string, unknown>>) => parseFindings({ services: [{ variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'], ...service }], deployments: [] }, NAMES);
+    const byName = parse({ name: 'Stripe' });
+    const byId = parse({ name: 'Billing', service: 'stripe' });
+    expect(byName.ok && servicesFromFindings(byName.findings)).toEqual([{ id: 'custom:Stripe', label: 'Stripe', variables: ['STRIPE_SECRET_KEY'] }]);
+    expect(byId.ok && servicesFromFindings(byId.findings)).toEqual([{ id: 'stripe', label: 'Stripe', variables: ['STRIPE_SECRET_KEY'] }]);
+    const unknown = parse({ name: 'Stripe', service: 'stripe-payments' });
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) expect(unknown.message).toContain('services[0].service must be the `provider` id');
   });
 
   test('the discovery step carries the instructions, the command, the names and the scan as suggestions', () => {
@@ -123,11 +135,11 @@ describe('.capy/discovery.json', () => {
   test('findings are kept and read back, checked against the names the project has now', () => {
     const root = mkdtempSync(join(tmpdir(), 'capy-findings-'));
     try {
-      const findings: Findings = { services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY', 'APP_NAME'], evidence: ['a.ts:1'] }], deployments: [{ target: 'vercel', evidence: ['vercel.json:1'] }] };
+      const findings: Findings = { services: [{ name: 'Stripe', service: 'stripe', variables: ['STRIPE_SECRET_KEY', 'APP_NAME'], evidence: ['a.ts:1'] }], deployments: [{ target: 'vercel', evidence: ['vercel.json:1'] }] };
       const path = writeFindingsFile(root, findings);
       expect(path).toBe(join(root, '.capy', 'discovery.json'));
       expect(JSON.parse(readFileSync(path!, 'utf-8')).version).toBe(1);
-      expect(readFindingsFile(root, ['STRIPE_SECRET_KEY'])).toEqual({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [{ target: 'vercel', evidence: ['vercel.json:1'] }] });
+      expect(readFindingsFile(root, ['STRIPE_SECRET_KEY'])).toEqual({ services: [{ name: 'Stripe', service: 'stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [{ target: 'vercel', evidence: ['vercel.json:1'] }] });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -148,29 +160,28 @@ describe('capy summary --findings (CAP-971)', () => {
         envNames: () => NAMES,
         discovery: () => SCAN,
         writeFindings: (f) => { kept.push(f); return '/x/.capy/discovery.json'; },
-        readFindings: () => undefined,
-        target: (t): DiscoveredTarget => targetFor(t, env()),
+        platform: (t): DiscoveredTarget => targetFor(t, env()),
         ...extra,
       },
     };
   };
 
-  test('the agent\'s findings become the summary and are kept; its deployments are the summary\'s', async () => {
-    const { deps, kept } = base({ readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [{ target: 'dokploy', evidence: ['README.md:3'] }] }) });
+  test('the agent\'s findings are recorded and kept; deployments are deploy.json\'s, never the findings\'', async () => {
+    const { deps, kept } = base({ readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', service: 'stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [{ target: 'dokploy', evidence: ['README.md:3'] }] }) });
     const outcome = await summaryOutcome({ json: true, findings: '-' }, deps);
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect(kept).toHaveLength(1);
     expect(outcome.summary.services.map((s) => s.label)).toEqual(['Stripe']);
-    expect(outcome.summary.deployments).toMatchObject([{ id: 'dokploy', state: 'needs_token' }]);
+    expect(outcome.summary.deployments).toEqual([]);
     expect(outcome.ignored).toEqual({ variables: [], targets: [] });
     expect(outcome.discover).toBeUndefined();
   });
 
   test('CAP-976: a summary from findings records its services for keep.lock; one without findings records none', async () => {
     const recordServices = mock(async (_services: unknown): Promise<void> => undefined);
-    const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
+    const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Stripe', service: 'stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
     await summaryOutcome({ json: true, findings: '-' }, given.deps);
-    expect(recordServices.mock.calls).toEqual([[[{ id: 'stripe', label: 'Stripe', logo: 'stripe' }]]]);
+    expect(recordServices.mock.calls).toEqual([[[{ id: 'stripe', label: 'Stripe', variables: ['STRIPE_SECRET_KEY'] }]]]);
     await summaryOutcome({ json: false }, base({ recordServices }).deps);
     expect(recordServices).toHaveBeenCalledTimes(1);
     const failing = await summaryOutcome({ json: true, findings: '-' }, { ...given.deps, recordServices: async () => { throw new Error('offline'); } });
@@ -188,7 +199,7 @@ describe('capy summary --findings (CAP-971)', () => {
     const outcome = await summaryOutcome({ json: true }, deps);
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect(outcome.kept).toBe(false);
-    expect(outcome.path).toBeNull();
+    expect(JSON.stringify(outcome)).not.toContain('summary.md');
     expect(outcome.summary.services).toEqual([]);
     expect(outcome.summary.deployments).toEqual([]);
   });
@@ -205,8 +216,8 @@ describe('capy summary --findings (CAP-971)', () => {
     expect(outcome).toMatchObject({ kind: 'done', findingsPath: null });
   });
 
-  test('without --findings, the kept findings are the summary and the discovery step is handed back', async () => {
-    const { deps } = base({ readFindings: () => ({ services: [{ name: 'Redis', variables: ['REDIS_URL'], evidence: ['a.ts:1'] }], deployments: [] }) });
+  test('without --findings, keep.lock\'s recorded services are the summary and the discovery step is handed back', async () => {
+    const { deps } = base({ recorded: () => ({ services: [{ id: 'custom:Redis', label: 'Redis', variables: ['REDIS_URL'] }], targets: [] }) });
     const outcome = await summaryOutcome({ json: true }, deps);
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect(outcome.summary.services.map((s) => s.label)).toEqual(['Redis']);

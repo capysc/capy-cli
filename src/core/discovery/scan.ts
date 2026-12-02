@@ -22,7 +22,6 @@ export interface CatalogService {
   readonly id: string;
   readonly label: string;
   /** A simple-icons slug (CAP-952). Keep vendors the mark; the CLI only ever sends the slug. */
-  readonly logo?: string;
   readonly connector?: boolean;
   readonly env: readonly string[];
   readonly packages?: Partial<Record<Ecosystem, readonly string[]>>;
@@ -37,10 +36,10 @@ export interface Catalog {
   readonly services: readonly CatalogService[];
   readonly infrastructure: {
     /** `systemNames`: variables Vercel itself sets on a deployment; code that reads one runs on Vercel. */
-    readonly vercel: { readonly label: string; readonly logo?: string; readonly files: readonly string[]; readonly systemNames: readonly string[] };
-    readonly dokploy: { readonly label: string; readonly logo?: string; readonly composeMarker: string };
-    readonly cloudflare: { readonly label: string; readonly logo?: string; readonly files: readonly string[] };
-    readonly 'aws-ssm': { readonly label: string; readonly logo?: string; readonly textMarkers: readonly string[] };
+    readonly vercel: { readonly label: string; readonly files: readonly string[]; readonly systemNames: readonly string[] };
+    readonly dokploy: { readonly label: string; readonly composeMarker: string };
+    readonly cloudflare: { readonly label: string; readonly files: readonly string[] };
+    readonly 'aws-ssm': { readonly label: string; readonly textMarkers: readonly string[] };
   };
 }
 

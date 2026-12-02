@@ -14,14 +14,15 @@ import { encodeBody } from '../../src/conversation/protocol';
 import { fileRecoveryStore, memoryRecoveryStore, type ConversationState } from '../../src/conversation/recovery';
 import { asTurnElicitation, endSummary, endWithSummary, keepFolderAndDisplay, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
 import type { FolderAnswers, SetupOutcome } from '../../src/commands/setupCommand';
-import { setupSummary } from '../../src/core/summary';
+import { recordedSummary } from '../../src/core/summary';
+import { targetFor } from '../../src/core/discovery/scan';
 import type { Refusal } from '../../src/commands/refusal';
 
 const USER = 'user_conv_test';
 /** CAP-952: the setup summary the CLI builds, which Keep draws at the end. */
-const SUMMARY = { project: 'billing', org: 'Acme', branch: 'development', variable_count: 3, services: [{ id: 'stripe', label: 'Stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] }], other: ['LOG_LEVEL', 'TZ'], deployments: [] };
-/** What Keep gets of it: the same, without `logo` (Keep decides each mark from the service id). */
-const KEEP_SUMMARY = { ...SUMMARY, services: [{ id: 'stripe', label: 'Stripe', names: ['STRIPE_SECRET_KEY'] }] };
+const SUMMARY = { project: 'billing', org: 'Acme', branch: 'development', variable_count: 3, services: [{ id: 'stripe', label: 'Stripe', names: ['STRIPE_SECRET_KEY'] }], other: ['LOG_LEVEL', 'TZ'], deployments: [] };
+/** What Keep gets of it: the summary as built (no assets: Keep decides each mark from the service id). */
+const KEEP_SUMMARY = SUMMARY;
 const ORG = 'org_conv_test';
 const TRANSPORT = '0b1c2d3e-4f50-4617-8a9b-0c1d2e3f4a5b';
 
@@ -828,8 +829,8 @@ describe('CAP-957: the folder goes to Keep as the turn folder, not a "Running in
 });
 
 describe('the end record summary (CAP-968)', () => {
-  const discovery = { services: [], infrastructure: [], unmapped: [] } as never;
-  const built = (count: number) => setupSummary({ project: 'billing', org: 'Acme', branch: 'development', discovery,
+  const platform = (p: Parameters<typeof targetFor>[0]) => targetFor(p, { envIsSet: () => false, bin: 'capy' });
+  const built = (count: number) => recordedSummary({ project: 'billing', org: 'Acme', branch: 'development', services: undefined, targets: [], platform,
     names: Array.from({ length: count }, (_, i) => `SOME_FAIRLY_LONG_VARIABLE_NAME_${i}`) });
   const sealedChars = (summary: Readonly<Record<string, unknown>>) => Math.ceil((12 + encodeBody({ v: 1, outcome: 'succeeded', summary }).length + 16) / 3) * 4;
 
@@ -838,11 +839,13 @@ describe('the end record summary (CAP-968)', () => {
     expect(endSummary({ project: { name: 'billing' }, summary }).setup_summary).toEqual(summary);
   });
 
-  test('sends Keep no logo: Keep decides each service and deploy target mark from its id', () => {
-    const summary = { ...SUMMARY, deployments: [{ id: 'vercel', label: 'Vercel', logo: 'vercel', state: 'needs_token' }] };
+  test('sends Keep ids and no assets: Keep decides each service and deploy target mark from its id', () => {
+    const summary = recordedSummary({ project: 'billing', org: 'Acme', branch: 'development', names: ['STRIPE_SECRET_KEY'], platform,
+      services: [{ id: 'stripe', label: 'Stripe', variables: ['STRIPE_SECRET_KEY'] }],
+      targets: [{ name: 'prod', kind: 'vercel', branch: 'main', vars: [], options: {} }] });
     const sent = endSummary({ project: { name: 'billing' }, summary }).setup_summary as { services: object[]; deployments: object[] };
     expect(sent.services).toEqual([{ id: 'stripe', label: 'Stripe', names: ['STRIPE_SECRET_KEY'] }]);
-    expect(sent.deployments).toEqual([{ id: 'vercel', label: 'Vercel', state: 'needs_token' }]);
+    expect(sent.deployments).toMatchObject([{ id: 'vercel', label: 'Vercel', state: 'needs_token' }]);
     expect(JSON.stringify(sent)).not.toContain('"logo"');
   });
 

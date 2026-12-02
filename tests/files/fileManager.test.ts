@@ -232,11 +232,12 @@ describe('FileManager', () => {
   describe('serializeKeep services (CAP-976)', () => {
     const base = { version: '3.0', org_id: 'o', project_id: 'p', project_name: 'n', variables: {} };
     test('written after the identity fields with a fixed key order and nothing extra; absent stays absent', () => {
-      const text = serializeKeep({ ...base, services: [{ logo: 'stripe', label: 'Stripe', id: 'stripe', names: ['X'] } as never, { label: 'WorkOS', id: 'workos' }] });
+      const text = serializeKeep({ ...base, services: [{ variables: ['X'], logo: 'stripe', label: 'Stripe', id: 'stripe', names: ['X'] } as never, { label: 'WorkOS', id: 'workos' }] });
       const parsed = JSON.parse(text);
       expect(Object.keys(parsed)).toEqual(['_comment', 'version', 'org_id', 'project_id', 'project_name', 'services', 'variables']);
-      expect(parsed.services).toEqual([{ id: 'stripe', label: 'Stripe', logo: 'stripe' }, { id: 'workos', label: 'WorkOS' }]);
-      expect(text).toContain('"id": "stripe",\n      "label": "Stripe",\n      "logo": "stripe"');
+      // No assets: a stray `logo` (or anything else) is dropped; `variables` is kept when recorded.
+      expect(parsed.services).toEqual([{ id: 'stripe', label: 'Stripe', variables: ['X'] }, { id: 'workos', label: 'WorkOS' }]);
+      expect(Object.keys(parsed.services[0])).toEqual(['id', 'label', 'variables']);
       expect(JSON.parse(serializeKeep(base))).not.toHaveProperty('services');
     });
   });

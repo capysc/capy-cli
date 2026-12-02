@@ -497,7 +497,7 @@ capy summary [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--json` | emit machine-readable JSON instead of the table: `summary`, `summary_path` and `summary_display` |  |
+| `--json` | emit machine-readable JSON instead of the table: `summary` and `summary_display` |  |
 | `--findings <file|->` | your discovery of this folder as JSON (a file, `-` for stdin, or the JSON itself), kept in `.capy/discovery.json`: see `discover.instructions` |  |
 
 JSON support: yes (`--json`)

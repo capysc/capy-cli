@@ -16,12 +16,14 @@
  */
 import { readPendingPairGrant } from '../auth/pairing/pendingGrant';
 import { isLocalOnly } from '../config/profileConfig';
-import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
+import { CATALOG, discover, targetFor, type DiscoveredTarget, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
 import { DISCOVERY_COPY, discoverStep } from '../core/discovery/findings';
-import { keepServices, setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
-import { writeSummaryFile } from '../core/summaryFile';
+import { recordedSummary, summaryMarkdown } from '../core/summary';
+import { readDeployConfig } from '../deploy/config';
+import type { TargetConfig } from '../deploy/adapter';
 import { FileManager } from '../files/fileManager';
+import { ProjectManager } from '../core/projectManager';
 import { ERROR_CODES, type CliOptions, type KeepService, type SetupOptions } from '../types/index';
 import type { AgentOutcome } from './agentSetup';
 import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agentsCommand';
@@ -160,9 +162,11 @@ export interface SetupDeps {
   readonly discovery: () => Discovery;
   /** The folder's variable names for the summary (CAP-952); never a value. Missing or failing means none. */
   readonly envNames?: () => readonly string[];
-  /** Writes the full summary file (`.capy/summary.md`) and returns its absolute path, or null when it couldn't. */
-  readonly writeSummary?: (summary: SetupSummary) => string | null;
-  /** CAP-976: puts the summary's Detected services into keep.lock (service, then folder). Never throws. */
+  /** The folder's recorded state the summary is built from: keep.lock's services and .capy/deploy.json's targets. */
+  readonly recorded?: () => Recorded;
+  /** A platform's name, what connecting it needs, and whether its token is in the system store. */
+  readonly platform?: (platform: DiscoveredTarget['target']) => DiscoveredTarget;
+  /** CAP-976: puts the services the agent's findings name into keep.lock (service, then folder). Never throws. */
   readonly recordServices?: (services: readonly KeepService[]) => Promise<void>;
 }
 
@@ -270,26 +274,36 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
     const bin = binName(options.devMode === true);
     return { kind: 'done', result: { ...head, discover: discoverStep(discovery, names, withFolder(DISCOVERY_COPY.command(bin), bin, options.answers.folder), scope) } };
   }
-  const summary = setupSummary({ project: nameOf(rest.project), org: nameOf(rest.org), branch: nameOf(rest.branch), names, discovery, groupServices: false });
-  const summaryPath = summaryFileOrNone(deps, summary);
-  return { kind: 'done', result: { ...head, summary, summary_path: summaryPath, summary_display: summaryMarkdown(summary, summaryPath) } };
+  const summary = recordedSummary({ project: nameOf(rest.project), org: nameOf(rest.org), branch: nameOf(rest.branch), names, ...recordedOrNone(deps), platform: platformOf(deps) });
+  return { kind: 'done', result: { ...head, summary, summary_display: summaryMarkdown(summary) } };
 }
 
-/** CAP-976: keep.lock's `services` for Keep's home card; like the summary file, it never fails setup. */
-export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, summary: SetupSummary): Promise<void> {
+/** The folder's recorded state: keep.lock's services (undefined when none are recorded) and deploy.json's targets. */
+export interface Recorded {
+  readonly services: readonly KeepService[] | undefined;
+  readonly targets: readonly TargetConfig[];
+}
+
+/** The recorded state, or nothing recorded when it can't be read: the summary then shows every name under Other. */
+export function recordedOrNone(deps: Pick<SetupDeps, 'recorded'>): Recorded {
   try {
-    await deps.recordServices?.(keepServices(summary));
+    return deps.recorded?.() ?? { services: undefined, targets: [] };
   } catch {
-    // Nothing to report: the summary is the answer either way.
+    return { services: undefined, targets: [] };
   }
 }
 
-/** The full summary file is a convenience and never fails setup: anything it throws means no file. */
-export function summaryFileOrNone(deps: Pick<SetupDeps, 'writeSummary'>, summary: SetupSummary): string | null {
+/** How a platform is described: the deps' own, or the catalog's with no token found. */
+export function platformOf(deps: Pick<SetupDeps, 'platform'>): (platform: DiscoveredTarget['target']) => DiscoveredTarget {
+  return deps.platform ?? ((platform) => targetFor(platform, { envIsSet: () => false, bin: 'capy' }));
+}
+
+/** CAP-976: keep.lock's `services`, from the agent's findings, for the summary and Keep's home card; never fails. */
+export async function recordServicesOrNone(deps: Pick<SetupDeps, 'recordServices'>, services: readonly KeepService[]): Promise<void> {
   try {
-    return deps.writeSummary?.(summary) ?? null;
+    await deps.recordServices?.(services);
   } catch {
-    return null;
+    // Nothing to report: the summary shows the services the findings named either way.
   }
 }
 
@@ -409,6 +423,11 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
       const withAnswers: CliOptions = answers === undefined ? cliOptions : { ...cliOptions, setup: { ...answers, json: true, nonTty: true, agentMode: true } };
       return new CapyCommand(withAnswers, devMode).folderSetupOutcome();
     },
+    recorded: () => ({
+      services: new ProjectManager().readKeepFile()?.services,
+      targets: Object.values(readDeployConfig(process.cwd())?.targets ?? {}),
+    }),
+    platform: (platform) => targetFor(platform, { envIsSet: (name) => (process.env[name] ?? '') !== '', bin: binName(devMode) }),
     linked: async () => {
       const { CapyCommand } = await import('./capyCommand');
       return new CapyCommand(cliOptions, devMode).linkedFolder();
@@ -419,7 +438,6 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     },
     agentsFiles: (apply) => writeAgentsBlock(resolveRepoRoot(process.cwd()), apply),
     envNames: () => Object.keys(new FileManager().readEnvFile(options.envPath)),
-    writeSummary: (summary) => writeSummaryFile(process.cwd(), summary, undefined, binName(devMode)),
     recordServices: async (services) => {
       const { CapyCommand } = await import('./capyCommand');
       await new CapyCommand(cliOptions, devMode).recordKeepServices(services);

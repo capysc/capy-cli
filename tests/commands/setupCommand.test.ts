@@ -243,25 +243,27 @@ describe('setupOutcome', () => {
     expect(outcome.result.summary_display).toBe('### Project Summary\n\n**web** · Acme · development · 1 variable\n\n**Detected services**\n\n| Service | Variables |\n| --- | --- |\n| Other | 1 variable |\n\n**Detected Deployment Targets**\n\nNo deployment found.');
   });
 
-  test('CAP-952: the full summary file is written, and summary_display ends with a link to it', async () => {
+  test('the summary is the recorded state: keep.lock\'s services and .capy/deploy.json\'s targets; no summary file', async () => {
     const { made } = deps({});
-    let written: unknown = null;
-    const outcome = await setupOutcome({ ...OPTIONS, answers: OFF }, { ...made, envNames: () => ['STRIPE_SECRET_KEY'], writeSummary: (s) => { written = s; return '/work/my app/.capy/summary.md'; } });
+    const recorded = () => ({
+      services: [{ id: 'stripe', label: 'Stripe', variables: ['STRIPE_SECRET_KEY'] }],
+      targets: [{ name: 'my-stripe-site', kind: 'vercel', branch: 'main', vars: [], options: {} }],
+    });
+    const outcome = await setupOutcome({ ...OPTIONS, answers: OFF }, { ...made, envNames: () => ['STRIPE_SECRET_KEY', 'APP_NAME'], recorded });
     if (outcome.kind !== 'done') throw new Error('expected done');
-    expect(written).toEqual(outcome.result.summary);
-    expect(outcome.result.summary_path).toBe('/work/my app/.capy/summary.md');
-    expect(String(outcome.result.summary_display).endsWith('\n\n[See full summary](</work/my app/.capy/summary.md>)')).toBe(true);
+    const summary = outcome.result.summary as { services: object[]; other: string[]; deployments: { id: string }[] };
+    expect(summary.services).toEqual([{ id: 'stripe', label: 'Stripe', names: ['STRIPE_SECRET_KEY'] }]);
+    expect(summary.other).toEqual(['APP_NAME']);
+    expect(summary.deployments.map((d) => d.id)).toEqual(['vercel']);
+    expect(outcome.result).not.toHaveProperty('summary_path');
+    expect(String(outcome.result.summary_display)).not.toContain('summary.md');
   });
 
-  test('CAP-952: a summary file that fails leaves no link, and setup still finishes; a dry run writes none', async () => {
+  test('a recorded state that cannot be read is nothing recorded: every name is Other, and setup still finishes', async () => {
     const { made } = deps({});
-    const failed = await setupOutcome({ ...OPTIONS, answers: OFF }, { ...made, writeSummary: () => { throw new Error('read-only'); } });
-    if (failed.kind !== 'done') throw new Error('expected done');
-    expect(failed.result.summary_path).toBeNull();
-    expect(String(failed.result.summary_display)).not.toContain('See full summary');
-    let calls = 0;
-    await setupOutcome({ ...OPTIONS, answers: OFF, dryRun: true }, { ...made, writeSummary: () => { calls += 1; return '/x'; } });
-    expect(calls).toBe(0);
+    const outcome = await setupOutcome({ ...OPTIONS, answers: OFF }, { ...made, envNames: () => ['STRIPE_SECRET_KEY'], recorded: () => { throw new Error('unreadable'); } });
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect(outcome.result.summary).toMatchObject({ services: [], other: ['STRIPE_SECRET_KEY'], deployments: [] });
   });
 
   test('CAP-952: names that cannot be read leave the summary empty, and setup still finishes', async () => {

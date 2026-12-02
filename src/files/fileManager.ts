@@ -59,7 +59,7 @@ export function serializeKeep(keep: KeepFile): string {
 
 /** A service entry with a fixed key order and nothing else on it. */
 function serializeService(service: KeepService): KeepService {
-  return { id: service.id, label: service.label, ...(typeof service.logo === 'string' ? { logo: service.logo } : {}) };
+  return { id: service.id, label: service.label, ...(Array.isArray(service.variables) ? { variables: [...service.variables] } : {}) };
 }
 
 /** A sorted copy of `items`: the sorted array is built here and the input is never changed (`toSorted` is ES2023; this package supports Node 18). */

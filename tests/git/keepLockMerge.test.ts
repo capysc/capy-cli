@@ -392,8 +392,8 @@ describe('keep.lock merge: top-level fields', () => {
   const rawWithTop = (top: Record<string, unknown>): string => JSON.stringify(withTop(top));
 
   test('CAP-976: services changed on one side is that side\'s; changed on both is their union by id, never a conflict', () => {
-    const stripe = { id: 'stripe', label: 'Stripe', logo: 'stripe' };
-    const sentry = { id: 'sentry', label: 'Sentry', logo: 'sentry' };
+    const stripe = { id: 'stripe', label: 'Stripe', variables: ['STRIPE_SECRET_KEY'] };
+    const sentry = { id: 'sentry', label: 'Sentry', variables: ['SENTRY_DSN'] };
     const workos = { id: 'workos', label: 'WorkOS' };
     expect(mergedText(merge(base, withTop({ services: [stripe] }), base))).toBe(text(withTop({ services: [stripe] })));
     expect(mergedText(merge(withTop({ services: [stripe] }), withTop({ services: [stripe, sentry] }), withTop({ services: [workos] }))))

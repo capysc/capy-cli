@@ -1,17 +1,17 @@
 /**
- * The agent's discovery (CAP-971), kept in `.capy/discovery.json` beside the full summary, so a later `capy summary`
+ * The agent's discovery (CAP-971), kept in `.capy/discovery.json`, so a later `capy summary`
  * shows what the agent found until discovery runs again. Git-ignored by `/.capy/*`. Names and file paths only, never
  * a value, and nothing leaves the machine. Never throws: a folder that can't be read or written has no findings.
  */
 import { readFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { parseFindings, type Findings } from './discovery/findings';
-import { fsSummaryDeps, type SummaryFileDeps } from './summaryFile';
+import { fsCapyFolderDeps, type CapyFolderDeps } from './capyFolder';
 
 export const DISCOVERY_FILE = 'discovery.json';
 const VERSION = 1;
 
-export function writeFindingsFile(root: string, findings: Findings, deps: SummaryFileDeps = fsSummaryDeps): string | null {
+export function writeFindingsFile(root: string, findings: Findings, deps: CapyFolderDeps = fsCapyFolderDeps): string | null {
   try {
     const dir = resolve(root, '.capy');
     const file = join(dir, DISCOVERY_FILE);
@@ -25,7 +25,7 @@ export function writeFindingsFile(root: string, findings: Findings, deps: Summar
 }
 
 /** The findings last kept, checked again against the project's current names; undefined when there are none. */
-export function readFindingsFile(root: string, projectNames: readonly string[], read: (path: string) => string = (path) => readFileSync(path, 'utf-8'), isLink: (path: string) => boolean = fsSummaryDeps.isLink): Findings | undefined {
+export function readFindingsFile(root: string, projectNames: readonly string[], read: (path: string) => string = (path) => readFileSync(path, 'utf-8'), isLink: (path: string) => boolean = fsCapyFolderDeps.isLink): Findings | undefined {
   try {
     const file = join(resolve(root, '.capy'), DISCOVERY_FILE);
     if (isLink(resolve(root, '.capy')) || isLink(file)) return undefined;
