@@ -47,18 +47,19 @@ export const SETUP_COPY = {
       choices: { yes: 'Let Capy Detect', no: 'Skip for now' },
     },
     deployments: {
-      label: 'Manage secrets deployments',
-      description: 'Capy scans your codebase and lets you connect it to your infrastructure, to automate secrets deployments to the right environments.',
+      /** Capy finds where the project deploys, so it can push its secrets there (Vincent, 2026-12-01). */
+      label: 'Manage where your secrets go',
+      description: 'Capy finds the places your app is deployed, like Vercel or Cloudflare, and keeps their secrets in sync with Capy.',
       /** The choices' own words, with nothing under them (Vincent, 2026-12-01). */
       choices: { yes: 'Find where this project deploys', no: 'Skip for now' },
     },
     /** CAP-960: asked only when package.json has local scripts to wrap. Vincent chose wrapping in place (2026-11-30). */
     runScripts: {
-      label: 'Run your scripts with your encrypted variables',
-      description: (scripts: readonly string[], bin: string): string =>
-        `After setup your variables are stored encrypted, so your app only gets the real values through ${bin} run. Capy changes ${listOf(scripts)} in package.json to start with "${bin} run --". Build, deploy and install scripts are not changed.`,
-      yes: (bin: string): string => `The listed scripts start with "${bin} run --", so npm run dev and the others work as before.`,
-      no: (bin: string): string => `package.json is left as it is. Start the app with ${bin} run -- <your command>.`,
+      /** So the app still runs locally once its secrets are encrypted; Capy changes its start scripts (Vincent, 2026-12-01). */
+      label: 'Make your local app work with encrypted secrets',
+      description: 'Capy changes your app\'s start commands so it can read your encrypted secrets when you run it locally.',
+      /** The choices' own words, with nothing under them (Vincent, 2026-12-01). */
+      choices: { yes: 'Let Capy update the way your app runs', no: 'Skip for now' },
     },
   },
   /** CAP-960: what every finished setup says about running the app (terminal line, JSON `run`, AGENTS block). */

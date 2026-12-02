@@ -175,9 +175,9 @@ describe('CAP-951: setup copy has one source, and everything has a description',
         // The folder question's sentence was cut too (Vincent, 2026-12-01, ebb9673); its options carry the descriptions (CAP-982).
         if (!f.description && f.name !== 'choice' && f.name !== 'folder') problems.push(`${shape}.${f.name}: no description`);
         for (const c of f.ask!.choices) {
-          // Discover's and deployments' choices say it all in their labels, with nothing under them (Vincent, 2026-12-01).
+          // The scope questions' choices say it all in their labels, with nothing under them (Vincent, 2026-12-01).
           if (!c.description) {
-            if (f.name !== 'discover' && f.name !== 'deployments') problems.push(`${shape}.${f.name}.${c.label}: no description`);
+            if (f.name !== 'discover' && f.name !== 'deployments' && f.name !== 'run_scripts') problems.push(`${shape}.${f.name}.${c.label}: no description`);
           } else if (c.label.toLowerCase().includes(c.description.replace(/\.$/, '').toLowerCase())) problems.push(`${shape}.${f.name}.${c.label}: description repeats its label`);
           if (c.description === 'The suggested answer.') problems.push(`${shape}.${f.name}.${c.label}: generic default description`);
         }
