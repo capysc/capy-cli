@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
-import { PAIRING_PRESENTATION, PAIRING_QR_IMAGE_RULE, PAIR_LINK_INSTRUCTIONS, PAIR_LINK_TEXT_RULE, createPairingQrImage, removePairingQrImage } from '../../src/ui/pairingPresentation';
+import { PAIRING_PRESENTATION, PAIRING_QR_IMAGE_RULE, PAIR_END_TURN_RULE, PAIR_LINK_INSTRUCTIONS, PAIR_LINK_TEXT_RULE, PAIR_QR_TEXT_RULE, PAIR_RENEWAL_CAP_RULE, PAIR_REPLY_RULE, createPairingQrImage, removePairingQrImage } from '../../src/ui/pairingPresentation';
 import { ELICITATION_HELP } from '../../src/ui/elicitation';
 import { AGENTS_BLOCK } from '../../src/core/agentsBlockPlan';
 
@@ -187,7 +187,7 @@ describe('pairing contract', () => {
   test('names the one command and the QR order: image, then text in a real terminal, then say it cannot be shown', () => {
     expect(PAIRING_PRESENTATION.command).toBe('capy pair --title <title> --description <description> --json');
     expect(text.indexOf('show the PNG')).toBeGreaterThan(-1);
-    expect(text.indexOf('show `qr.text` only if your client is a real terminal')).toBeGreaterThan(text.indexOf('show the PNG'));
+    expect(text.indexOf('put `qr.text` in a code block, but only if your client is a real terminal')).toBeGreaterThan(text.indexOf('show the PNG'));
     expect(text.indexOf('say plainly that the QR cannot be shown here')).toBeGreaterThan(text.indexOf('qr.text'));
     expect(text).toContain('Never send the pairing link to an external QR service.');
   });
@@ -198,12 +198,21 @@ describe('pairing contract', () => {
     expect(text).toContain('without asking the human anything first');
     expect(text).not.toMatch(/email/i);
     expect(text).toContain('Always show the human its `url`, `code`, `fingerprint` and `expires_at`.');
-    expect(text).toContain('Run it again whenever it exits 3 with PAIR_STILL_WAITING');
+    // CAP-987: the link ends the agent's turn, and every source says so in the same sentences, QR text fallback included.
+    for (const source of [text, AGENTS_BLOCK, PAIR_LINK_INSTRUCTIONS, readmeSection.replace(/\s+/g, ' ')]) {
+      for (const rule of [PAIR_QR_TEXT_RULE, PAIR_END_TURN_RULE, PAIR_REPLY_RULE, PAIR_RENEWAL_CAP_RULE]) expect(source).toContain(rule);
+      expect(source).not.toContain('at once in the foreground');
+      expect(source).not.toContain('without stopping to ask the human');
+    }
+    expect(ELICITATION_HELP).toContain('then end your turn');
+    expect(ELICITATION_HELP).not.toContain('`answer.wait` at once in the foreground (it can take');
     // CAP-900: the link always reaches the human as text, in the same sentence everywhere; the QR is only an addition.
     for (const source of [text, AGENTS_BLOCK, PAIR_LINK_INSTRUCTIONS, readmeSection.replace(/\s*\n\s*/g, ' ')]) {
       expect(source).toContain(PAIR_LINK_TEXT_RULE);
     }
     expect(PAIR_LINK_INSTRUCTIONS.startsWith(PAIR_LINK_TEXT_RULE)).toBe(true);
+    // CAP-987: the link ends the turn before anything else is run.
+    expect(PAIR_LINK_INSTRUCTIONS.indexOf(PAIR_END_TURN_RULE)).toBeLessThan(PAIR_LINK_INSTRUCTIONS.indexOf(PAIR_REPLY_RULE));
     // CAP-902: an agent that never saw the code form still knows what Keep's code looks like and where it goes.
     expect(PAIR_LINK_INSTRUCTIONS).toContain('4-character one-time code, not the 8-character code in the link');
     expect(PAIR_LINK_INSTRUCTIONS).toContain('`--code <code>`, even if the link has expired since');
@@ -260,7 +269,7 @@ describe('pairing contract', () => {
       expect(source).not.toMatch(/attach or send/i);
       expect(source).not.toMatch(/\battach (the|`qr\.image\.file`)/i);
       // The image comes before the terminal text.
-      expect(source.indexOf(PAIRING_QR_IMAGE_RULE)).toBeLessThan(source.indexOf('`qr.text` only'));
+      expect(source.indexOf(PAIRING_QR_IMAGE_RULE)).toBeLessThan(source.indexOf('`qr.text` in a code block'));
     }
   });
 

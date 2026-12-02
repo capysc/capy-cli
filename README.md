@@ -244,19 +244,11 @@ Every time you show a link (the first one and each PAIR_LINK_RENEWED), write the
 Show the QR in this order:
 
 1. Show the QR as an image the human can scan right in the conversation: if your client can show images or HTML widgets, show the PNG inline with `qr.image.data_uri` as the image source (a wait response has no data URI, so read `qr.image.file` and show it inline the same way). An attached file, a download link or a file path is not showing the QR.
-2. If you cannot show an image, show `qr.text` only if your client is a real
-   terminal with a monospace grid and no extra line spacing.
-3. Otherwise say plainly that the QR cannot be shown here.
+2. If you cannot show an image, put `qr.text` in a code block, but only if your client is a real terminal with a monospace grid and no extra line spacing; otherwise say plainly that the QR cannot be shown here.
 
 Never use an external QR service.
 
-Then run `answer.wait` (`capy pair --wait --json`) at once in the foreground. It can
-take up to 9 minutes, because it returns only when something changes, so give it
-a tool timeout of at least 10 minutes. Run it again whenever it exits 3 with
-`PAIR_STILL_WAITING`, or if your tool stopped it early. That answer repeats the link
-and only the PNG's file path, not `qr.text` or `qr.image.data_uri`. If it exits
-3 with `PAIR_LINK_RENEWED`, the old link expired: show the new one the same way and
-run its `answer.wait`. Keep showing each new link and running its `answer.wait` without stopping to ask the human, until the human gives you the one-time code or says stop, the pairing is denied, or the CLI answers PAIR_EXPIRED. The CLI renews a link at most 4 times; when the last one expires it exits 3 with PAIR_EXPIRED and a confirm: only then ask the human whether to start again, and run `answer.yes` if they say yes. After the
+Then ask the human to approve it and paste back the 4-character one-time code Keep shows them, and end your turn: run no command, `answer.wait` included, until the human replies. A link that is only in your thinking or in a tool result never reaches them. When the human replies with the 4-character one-time code, not the 8-character code in the link, run `answer.wait` with `--code <code>`, even if the link has expired since. When they reply with anything else (approved, done, the link expired), run `answer.wait` in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. It exits 3 with PAIR_CODE_REQUIRED once they have approved (ask them for the code), with PAIR_LINK_RENEWED and a new link if the old one expired, or with PAIR_STILL_WAITING if nothing changed. Show any link it returns the same way and end your turn again. A wait response repeats the link with `qr.text` and the PNG's file path, but no `qr.image.data_uri`. The CLI renews a link at most 4 times; when the last one expires it exits 3 with PAIR_EXPIRED and a confirm: only then ask the human whether to start again, and run `answer.yes` if they say yes. Never start a new `capy pair` for an expired link any other way, and never fill in the one-time code yourself. After the
 human approves, Keep shows them a one-time code, and the wait exits 3 with
 `PAIR_CODE_REQUIRED` and a form with one `code` field. Ask the human for the code
 and run `capy pair --wait --code <code> --json`; a wrong code returns

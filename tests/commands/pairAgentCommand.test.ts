@@ -452,10 +452,10 @@ describe('capy pair, agent mode', () => {
       expect(ran.exit).toBe(3);
       expect(ran.json.ok).toBe(false);
       expect(ran.json.code).toBe(ERROR_CODES.PAIR_STILL_WAITING);
-      // The same link, but its QR is cut down to the PNG's file path.
+      // The same link, but its QR is cut down to the text and the PNG's file path (CAP-987: the agent shows it again).
       expect(ran.json.elicitation).toEqual({
         ...started.json.elicitation,
-        qr: { image: { mime_type: 'image/png', file: started.json.elicitation.qr.image.file } },
+        qr: { text: started.json.elicitation.qr.text, image: { mime_type: 'image/png', file: started.json.elicitation.qr.image.file } },
       });
       expect(ran.json.elicitation.answer).toEqual({ wait: `${BIN} pair --wait --json` });
       expect(pendingExists()).toBe(true);
@@ -650,7 +650,7 @@ describe('capy pair, agent mode', () => {
       const renewed = await run({ wait: true }, fakeClock(Date.now() + 10_000_000));
       expect(renewed.json.code).toBe(ERROR_CODES.PAIR_LINK_RENEWED);
       expect(renewed.json.elicitation.instructions).toBe(PAIR_LINK_INSTRUCTIONS);
-      for (const phrase of ['at once in the foreground', 'PAIR_STILL_WAITING', 'PAIR_LINK_RENEWED', 'Never start a new `capy pair`', 'never fill in the one-time code']) {
+      for (const phrase of ['end your turn', 'PAIR_STILL_WAITING', 'PAIR_LINK_RENEWED', 'Never start a new `capy pair`', 'never fill in the one-time code']) {
         expect(PAIR_LINK_INSTRUCTIONS).toContain(phrase);
       }
     });
@@ -1178,35 +1178,35 @@ describe('capy pair, agent mode', () => {
       [file.device_code, file.pair_private_key, 'jwt-secret', 'rt-secret'].forEach((secret) => expect(ran.stdout).not.toContain(secret));
     });
 
-    test('still-waiting carries only the PNG file path: no data URI, no text, no device code or key', async () => {
+    test('still-waiting carries the text QR and the PNG file path: no data URI, no device code or key', async () => {
       const { ran: start, file } = await started();
       stubFetch([PENDING]);
       const ran = await run({ wait: true });
       expect(ran.json.code).toBe(ERROR_CODES.PAIR_STILL_WAITING);
-      expect(ran.json.elicitation.qr).toEqual({ image: { mime_type: 'image/png', file } });
-      expect(ran.stdout).not.toContain('data_uri');
+      // CAP-987: the agent shows the link again and ends its turn, so a terminal agent needs the text QR here too.
+      expect(ran.json.elicitation.qr).toEqual({ text: start.json.elicitation.qr.text, image: { mime_type: 'image/png', file } });
+      expect(ran.json.elicitation.qr.image).not.toHaveProperty('data_uri');
       expect(ran.stdout).not.toContain('data:image');
-      expect(ran.stdout).not.toContain(start.json.elicitation.qr.text);
       const pending = JSON.parse(pendingRaw());
       [pending.device_code, pending.pair_private_key].forEach((secret) => expect(ran.stdout).not.toContain(secret));
       expect(existsSync(file)).toBe(true);
     });
 
-    test('still-waiting leaves qr out when the file is gone', async () => {
+    test('still-waiting keeps only the text QR when the file is gone', async () => {
       const { file } = await started();
       try {
         rmSync(file, { force: true });
         stubFetch([PENDING]);
         const ran = await run({ wait: true });
         expect(ran.json.code).toBe(ERROR_CODES.PAIR_STILL_WAITING);
-        expect(ran.json.elicitation).not.toHaveProperty('qr');
+        expect(Object.keys(ran.json.elicitation.qr)).toEqual(['text']);
       } finally {
         // Only the file was removed by hand: its directory goes too.
         rmSync(dirname(file), { recursive: true, force: true });
       }
     });
 
-    test('a pending file written without qr_file still works: waiting has no qr, approval completes', async () => {
+    test('a pending file written without qr_file still works: waiting has only the text QR, approval completes', async () => {
       const { ran: start, publicKey } = await started();
       const { qr_file: qrFile, ...older } = JSON.parse(pendingRaw());
       savePairPendingRaw(JSON.stringify(older));
@@ -1216,7 +1216,7 @@ describe('capy pair, agent mode', () => {
       stubFetch([PENDING]);
       const waiting = await run({ wait: true });
       expect(waiting.json.code).toBe(ERROR_CODES.PAIR_STILL_WAITING);
-      expect(waiting.json.elicitation).not.toHaveProperty('qr');
+      expect(Object.keys(waiting.json.elicitation.qr)).toEqual(['text']);
       expect(waiting.json.elicitation.url).toBe(start.json.elicitation.url);
       mockPickupDevicePairing.mockImplementation(async () => ({ sealed: await sealAsBrowser(PAYLOAD, publicKey) }));
       stubFetch([APPROVED]);
