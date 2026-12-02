@@ -20,6 +20,7 @@ import {
   OutputCapture, CONVERSATION_CUT, CUT, MAX_CONVERSATION_OUTPUT_RECORDS, MAX_PIECE_CHARS, MAX_RUN_OUTPUT_CHARS, pieces, scrubbedOutput, WITHHELD,
 } from '../../src/conversation/outputStream';
 import { forgetSecretsForTest, rememberSecrets } from '../../src/utils/scrub';
+import { forgetHandoff, rememberHandoff } from '../../src/conversation/handoff';
 import { outcomeLine } from '../../src/commands/setupConversation';
 
 const USER = 'user_conv_test';
@@ -30,8 +31,9 @@ const TRANSPORT = '0b1c2d3e-4f50-4617-8a9b-0c1d2e3f4a5b';
 
 /** The service as capy's routes frame it: numbering, the hello pin, the lease, deletion after ack. Nothing cryptographic. */
 function fakeService(clock: () => number) {
-  type Flow = { state: string; openBy: number; endsAt: number; cliPub: string; pagePub: string | null; records: StoredRecord[]; lease: string | null; last: { c2p: number; p2c: number }; pageAuth?: string };
+  type Flow = { state: string; openBy: number; endsAt: number; cliPub: string; pagePub: string | null; records: StoredRecord[]; lease: string | null; last: { c2p: number; p2c: number }; pageAuth?: string; handoffTag?: string };
   const flows = new Map<string, Flow>();
+  let keepWaiting = false;
   const fail = (code: string, status = 409): never => { throw new ConversationApiError(code, status); };
   const get = (id: string): Flow => flows.get(id) ?? fail('CONVERSATION_NOT_FOUND', 404);
   let postFailures = 0;
@@ -42,6 +44,8 @@ function fakeService(clock: () => number) {
       return { id, openBy: new Date(clock() + 15 * 60_000).toISOString(), endsAt: new Date(clock() + 60 * 60_000).toISOString() };
     },
     pageAuth: async (id, pageAuth) => { const f = get(id); if (f.pageAuth && f.pageAuth !== pageAuth) fail('CONVERSATION_PAGE_KEY_PINNED'); f.pageAuth = pageAuth; },
+    // CAP-983: the pairing tab is waiting when `keepWaiting` says so.
+    handoff: async (id, tag) => { const f = get(id); if (!f.pageAuth) fail('CONVERSATION_PAGE_KEY_PINNED'); f.handoffTag = tag; return { opensInKeep: keepWaiting }; },
     info: async (id) => { const f = get(id); return { state: f.state, transportId: TRANSPORT, pagePub: f.pagePub, last: f.last }; },
     lease: async (id) => {
       const f = get(id);
@@ -81,7 +85,7 @@ function fakeService(clock: () => number) {
     if (record.kind === 'end') f.state = 'done';
   };
   const c2p = (id: string, after: number): StoredRecord[] => get(id).records.filter((r) => r.direction === 'c2p' && r.n > after);
-  return { api, flows, page, c2p, failPosts: (n: number) => { postFailures = n; } };
+  return { api, flows, page, c2p, failPosts: (n: number) => { postFailures = n; }, tabWaiting: (on: boolean) => { keepWaiting = on; } };
 }
 
 /** Keep's page: it holds K_local through the unlocked Transport, and the pin from the link's fragment. */
@@ -994,3 +998,67 @@ describe('CAP-930: each run\'s output goes to Keep, sealed, scrubbed, and before
     expect(grown.every((p) => [...p.text].length <= MAX_PIECE_CHARS)).toBe(true);
   });
 });
+
+describe('CAP-983: the pairing tab opens the conversation itself (spec 3o)', () => {
+  beforeEach(() => forgetHandoff());
+
+  test('with this run\'s handoff secret, the conversation is tagged for the tab and the agent is told not to post the link', async () => {
+    const secret = randomBytes(32);
+    rememberHandoff(ORG, USER, secret.toString('base64url'));
+    service.tabWaiting(true);
+    const outcome = await openSetupConversation(folderForm, deps, {});
+    if (outcome.kind !== 'refusal') throw new Error('expected the link');
+    const { elicitation, flow_id: id } = outcome.refusal.extra as { elicitation: { url: string; opens_in_keep: boolean }; flow_id: string };
+    const state = store.load(USER, id)!;
+    // The tag the tab checks: HMAC under its secret over the id and this CLI's key.
+    expect(service.flows.get(id)!.handoffTag).toBe(w.b64u(w.handoffTag(secret, id, w.unb64u(state.cliPub))));
+    expect(elicitation.opens_in_keep).toBe(true);
+    expect(outcome.refusal.message).toContain('Do not post the link');
+    // The link is still there for the fallback, and the secret is used once: the next conversation has none.
+    expect(elicitation.url).toBe(`https://keep.example/flow/conversation?f=${id}#k=${state.k}`);
+    expect(JSON.stringify(store.load(USER, id))).not.toContain(secret.toString('base64url'));
+    await waitSetupConversation({ answers: {}, cancel: true }, deps);
+    const next = await openSetupConversation(folderForm, { ...deps, folder: '/other' }, {});
+    if (next.kind !== 'refusal') throw new Error('expected the link');
+    expect((next.refusal.extra as { elicitation: { opens_in_keep: boolean } }).elicitation.opens_in_keep).toBe(false);
+  });
+
+  test('no secret, a malformed one, another org, or no tab waiting: the agent shows the link as before', async () => {
+    for (const [field, org, waiting] of [[undefined, ORG, true], ['short', ORG, true], [randomBytes(32).toString('base64url'), 'org_other', true], [randomBytes(32).toString('base64url'), ORG, false]] as const) {
+      forgetHandoff();
+      store = memoryRecoveryStore();
+      deps = { ...deps, engine: { ...deps.engine, store } };
+      rememberHandoff(org, USER, field);
+      service.tabWaiting(waiting);
+      const outcome = await openSetupConversation(folderForm, deps, {});
+      if (outcome.kind !== 'refusal') throw new Error('expected the link');
+      expect((outcome.refusal.extra as { elicitation: { opens_in_keep: boolean } }).elicitation.opens_in_keep).toBe(false);
+      expect(outcome.refusal.message).toContain('Show the human the link');
+    }
+  });
+
+  test('if Keep does not open it within 45 seconds, the wait hands the agent the link (no silent failure)', async () => {
+    rememberHandoff(ORG, USER, randomBytes(32).toString('base64url'));
+    service.tabWaiting(true);
+    const state = await open();
+    const started = now;
+    const outcome = await waitSetupConversation({ answers: {} }, deps);
+    if (outcome.kind !== 'refusal') throw new Error('expected the fallback');
+    expect(outcome.refusal.code).toBe('CONVERSATION_NOT_OPENED_IN_KEEP');
+    expect(now - started).toBeLessThan(60_000);
+    const { elicitation } = outcome.refusal.extra as { elicitation: { url: string; fingerprint: string; answer: { wait: string } } };
+    expect(elicitation.url).toBe(`https://keep.example/flow/conversation?f=${state.id}#k=${state.k}`);
+    expect(elicitation.answer.wait).toContain(`--flow ${state.id}`);
+    // Once the agent holds the link, the next wait is an ordinary one.
+    expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
+  });
+
+  test('when Keep opens it in time, the wait goes on as usual', async () => {
+    rememberHandoff(ORG, USER, randomBytes(32).toString('base64url'));
+    service.tabWaiting(true);
+    const state = await open();
+    fakePage(state, kLocal, service).hello();
+    expect(codeOf(await wait())).not.toBe('CONVERSATION_NOT_OPENED_IN_KEEP');
+  });
+});
+

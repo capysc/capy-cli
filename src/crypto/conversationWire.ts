@@ -49,6 +49,8 @@ const L = {
   msg: `${SCHEME}/msg`,
   pageWrite: `${SCHEME}/page-write`,
   acked: `${SCHEME}/acked`,
+  /** CAP-983 (spec 3o): the pairing tab's handoff tag. Its own label, outside the conversation scheme's. */
+  handoff: 'capy.conv.handoff.v1',
 } as const;
 
 export type Direction = 'c2p' | 'p2c';
@@ -116,6 +118,8 @@ export const ctxBytes = (c: ConversationContext): Buffer =>
 
 /** The pin carried in the link as `#k=`: it names the CLI's conversation key. */
 export const pinFor = (id: string, cliPub: Uint8Array): Buffer => sha256(lp(L.k, uuid(id), point(cliPub)));
+/** CAP-983: the tag the pairing tab checks before it opens this conversation, keyed by the pairing's handoff secret. */
+export const handoffTag = (secret: Uint8Array, id: string, cliPub: Uint8Array): Buffer => hmac(secret, lp(L.handoff, uuid(id), point(cliPub)));
 /** Refuses a CLI key the link didn't pin. */
 const pinned = (c: ConversationContext, cliPub: Uint8Array): void => { if (!tagsEqual(pinFor(c.id, cliPub), key32(c.k))) invalid(); };
 

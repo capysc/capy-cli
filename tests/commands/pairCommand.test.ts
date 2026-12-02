@@ -358,6 +358,29 @@ describe('pairCommand', () => {
     expect(mockSaveLocalRoot).toHaveBeenCalledTimes(1);
   });
 
+  test('CAP-983: the sealed handoff secret is kept in memory for this run once the keys are installed, never printed', async () => {
+    const { forgetHandoff, takeHandoff } = await import('../../src/conversation/handoff');
+    forgetHandoff();
+    const handoff = Buffer.alloc(32, 9).toString('base64url');
+    mockPickupDevicePairing.mockImplementation(async () => ({ sealed: await sealAsBrowser({ ...buildPayload(), handoff } as PairingPayload, capturedPairPublicKey()) }));
+    const { stdout } = await withCapturedIo(() => pairCommand({ transport: true, json: true }));
+    expect(JSON.parse(stdout).ok).toBe(true);
+    expect(stdout).not.toContain(handoff);
+    expect(takeHandoff('org-other', 'user-456')).toBeNull();
+    expect(takeHandoff('org-123', 'user-456')?.toString('base64url')).toBe(handoff);
+    // Taken once.
+    expect(takeHandoff('org-123', 'user-456')).toBeNull();
+  });
+
+  test('CAP-983: no handoff secret is kept when the keys are not installed', async () => {
+    const { forgetHandoff, takeHandoff } = await import('../../src/conversation/handoff');
+    forgetHandoff();
+    const handoff = Buffer.alloc(32, 9).toString('base64url');
+    mockPickupDevicePairing.mockImplementation(async () => ({ sealed: await sealAsBrowser({ ...buildPayload({ entries: [] }), handoff } as PairingPayload, capturedPairPublicKey()) }));
+    await withCapturedIo(async () => { await expect(pairCommand({ transport: true, json: true })).rejects.toThrow(); });
+    expect(takeHandoff('org-123', 'user-456')).toBeNull();
+  });
+
   test('refuses with coded PAIR_NO_KEYS when no entry matches the logged-in user', async () => {
     mockPickupDevicePairing.mockImplementation(async () => ({
       sealed: await sealAsBrowser(buildPayload({ entries: [] }), capturedPairPublicKey()),
