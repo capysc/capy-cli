@@ -1,3 +1,4 @@
+import { spawnSync } from 'child_process';
 import { readFileSync, writeFileSync, existsSync, appendFileSync, chmodSync, mkdirSync, unlinkSync } from 'fs';
 import { rememberSecrets } from '../utils/scrub';
 import { join, dirname } from 'path';
@@ -149,6 +150,20 @@ export const CAPY_GITIGNORE_ENTRIES = [
   '.env.pre-capy.old',
   '.env.*.decrypted',
 ] as const;
+
+/** The Capy block line that keeps `.capy/deploy.json` visible to Git, written only in a folder shared through Git. */
+export const DEPLOY_CONFIG_UNIGNORE = '!/.capy/deploy.json';
+
+/**
+ * CAP-979: whether the folder shares its setup through Git, read from Git's own state for keep.lock: the
+ * `!/keep.lock` rule setup writes, or keep.lock already in the index. Anything else, including no choice yet, is
+ * synced through Capy only.
+ */
+export function sharesSetupThroughGit(folder: string): boolean {
+  const ignoreFile = join(folder, '.gitignore');
+  if (existsSync(ignoreFile) && readFileSync(ignoreFile, 'utf-8').split(/\r?\n/).includes('!/keep.lock')) return true;
+  return spawnSync('git', ['ls-files', '--error-unmatch', '--', 'keep.lock'], { cwd: folder, stdio: 'ignore' }).status === 0;
+}
 
 export class FileManager {
   private projectRoot: string;
@@ -597,8 +612,30 @@ export class FileManager {
     }
   }
 
+  /**
+   * CAP-979: deploy.json follows the folder's Git sharing choice. Shared through Git, the Capy block keeps
+   * `!/.capy/deploy.json`. Synced through Capy only, or no choice yet, the line is left out so `/.capy/*` ignores the
+   * file, and a line an earlier run wrote is removed. The choice is read from Git's own state for keep.lock.
+   */
   ensureCapyGitignore(): void {
-    this.updateGitignore(CAPY_GITIGNORE_ENTRIES);
+    const shared = sharesSetupThroughGit(this.projectRoot);
+    if (!shared) this.dropGitignoreLine(DEPLOY_CONFIG_UNIGNORE);
+    this.updateGitignore(shared ? CAPY_GITIGNORE_ENTRIES : CAPY_GITIGNORE_ENTRIES.filter((e) => e !== DEPLOY_CONFIG_UNIGNORE));
+  }
+
+  /** Removes every copy of one exact line from `.gitignore`, when the file is on disk. */
+  private dropGitignoreLine(line: string): void {
+    const gitignorePath = join(this.projectRoot, '.gitignore');
+    if (!existsSync(gitignorePath)) return;
+    const content = readFileSync(gitignorePath, 'utf-8');
+    const lines = content.split('\n');
+    const kept = lines.filter((l) => l.replace(/\r$/, '') !== line);
+    if (kept.length === lines.length) return;
+    try {
+      writeFileSync(gitignorePath, kept.join('\n'), 'utf-8');
+    } catch (error) {
+      throw new CapyError('Failed to update .gitignore', ERROR_CODES.PERMISSION_DENIED, { error, path: gitignorePath });
+    }
   }
 
   /**
