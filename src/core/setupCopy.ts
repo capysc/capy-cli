@@ -59,7 +59,7 @@ export const SETUP_COPY = {
       label: 'Make your local app work with encrypted secrets',
       description: 'Capy changes your app\'s start commands so it can read your encrypted secrets when you run it locally.',
       /** The choices' own words, with nothing under them (Vincent, 2026-12-01). */
-      choices: { yes: 'Let Capy update the way your app runs', no: 'Skip for now' },
+      choices: { yes: 'Yes, update my app', no: 'Skip for now' },
     },
   },
   /** CAP-960: what every finished setup says about running the app (terminal line, JSON `run`, AGENTS block). */
