@@ -21,14 +21,14 @@ function press(state: SetUpState, ...keys: SetUpKey[]) {
   return current;
 }
 
-describe('CAP-960: the "Run your scripts with your encrypted variables" row', () => {
+describe('CAP-960: the "Make your local app work with encrypted secrets" row', () => {
   const withScripts = { offered: [], fixed: 'existing' as const, variables: 2, scripts: ['dev', 'test'], bin: 'capy' };
 
-  test('shown only when package.json has scripts to wrap, ticked, naming them', () => {
+  test('shown only when package.json has scripts to wrap, ticked, with its description', () => {
     expect(setUpRows(withScripts).map((r) => r.kind)).toEqual(['discover', 'deployments', 'runScripts', 'confirm', 'notNow']);
     const text = plain(setUpLines(initialSetUpState(withScripts)));
     expect(text).toContain(`[x] ${SCOPE_COPY.runScripts.label}`);
-    expect(text).toContain('"dev" and "test"');
+    expect(text).toContain(SCOPE_COPY.runScripts.description);
     expect(setUpRows({ offered: [], fixed: 'new', variables: 0 }).some((r) => r.kind === 'runScripts')).toBe(false);
   });
 

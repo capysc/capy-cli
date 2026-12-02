@@ -452,11 +452,11 @@ export interface SetupAnswers {
   readonly choice?: string;
   /** `--discover` / `--no-discover` as typed, as `yes` or `no`: the Set up step's "Discover application services". */
   readonly discoverAnswer?: string;
-  /** `--deployments` / `--no-deployments` as typed, as `yes` or `no`: the Set up step's "Manage secrets deployments". */
+  /** `--deployments` / `--no-deployments` as typed, as `yes` or `no`: the Set up step's "Manage where your secrets go". */
   readonly deploymentsAnswer?: string;
   /** `--pr` / `--no-pr` as typed, as `yes` or `no` (CAP-954): whether a shared setup opens a pull request. No: "Commit without a pull request". */
   readonly prAnswer?: string;
-  /** `--run-scripts` / `--no-run-scripts` as typed, as `yes` or `no` (CAP-960): the Set up step's "Run your scripts with your encrypted variables". */
+  /** `--run-scripts` / `--no-run-scripts` as typed, as `yes` or `no` (CAP-960): the Set up step's "Make your local app work with encrypted secrets". */
   readonly runScriptsAnswer?: string;
 }
 

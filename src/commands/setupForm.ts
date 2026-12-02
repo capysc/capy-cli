@@ -300,16 +300,11 @@ function scopeField(name: 'discover' | 'deployments'): ElicitationField {
     question: SETUP_COPY.scope.question(copy.label),
     default: YES,
     description: copy.description,
-    options: name === 'discover'
-      ? [{ value: YES, label: SCOPE_COPY.discover.choices.yes }, { value: NO, label: SCOPE_COPY.discover.choices.no }]
-      : [
-        { value: YES, label: SETUP_COPY.yes, description: SCOPE_COPY.deployments.yes },
-        { value: NO, label: SETUP_COPY.no, description: SCOPE_COPY.deployments.no },
-      ],
+    options: [{ value: YES, label: copy.choices.yes }, { value: NO, label: copy.choices.no }],
   };
 }
 
-/** CAP-960: "Run your scripts with your encrypted variables", naming the scripts it changes; on by default like the scope boxes. */
+/** CAP-960: "Make your local app work with encrypted secrets"; on by default like the scope boxes. */
 function runScriptsField(scripts: readonly string[], bin: string): ElicitationField {
   const copy = SCOPE_COPY.runScripts;
   return {
@@ -318,11 +313,8 @@ function runScriptsField(scripts: readonly string[], bin: string): ElicitationFi
     pattern: `^(${YES}|${NO})$`,
     question: SETUP_COPY.scope.question(copy.label),
     default: YES,
-    description: copy.description(scripts, bin),
-    options: [
-      { value: YES, label: SETUP_COPY.yes, description: copy.yes(bin) },
-      { value: NO, label: SETUP_COPY.no, description: copy.no(bin) },
-    ],
+    description: copy.description,
+    options: [{ value: YES, label: copy.choices.yes }, { value: NO, label: copy.choices.no }],
   };
 }
 
