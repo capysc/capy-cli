@@ -44,6 +44,7 @@ import { isFullScreenQrEligible, startFullScreenQrView, printMaskedLinkFooter } 
 import { CapyError, ERROR_CODES } from '../types/index';
 import { refuseError } from './pairingRefusal';
 import type { PairingEntry } from '../crypto/pairingPayload';
+import { rememberHandoff } from '../conversation/handoff';
 
 export interface PairOptions {
   readonly json?: boolean;
@@ -244,10 +245,14 @@ async function pickUpPairedKeys(
   }
   // Every organization is checked before the first write, so a conflict in a later one leaves no keys half-installed.
   for (const entry of prepared) assertEntryCompatible(entry, options.force === true);
-  return prepared.map((entry) => {
+  const installed = prepared.map((entry) => {
     writeEntry(entry, options.force === true);
     return { org_id: entry.org_id, user_id: entry.user_id };
   });
+  // CAP-983: only after the keys are installed, and only for the org Keep bound this pairing to. Memory only.
+  const bound = exchange.pairedOrgId ?? (installed.length === 1 ? installed[0]!.org_id : null);
+  if (bound !== null && installed.some((entry) => entry.org_id === bound)) rememberHandoff(bound, exchange.user.id, payload.handoff);
+  return installed;
 }
 
 /**

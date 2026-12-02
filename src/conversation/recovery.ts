@@ -87,6 +87,11 @@ export interface ConversationState {
   readonly about?: ConversationAbout;
   /** CAP-957: the last stop shown in Keep (code and message), so a rerun that hits the same stop doesn't repeat it. */
   readonly shownStop?: string;
+  /**
+   * CAP-983 (spec 3o): the service said the pairing tab is waiting, so Keep opens this conversation itself and the agent
+   * does not post the link. Cleared once the CLI has handed the link out after all (CONVERSATION_NOT_OPENED_IN_KEEP).
+   */
+  readonly opensInKeep?: boolean;
   /** CAP-977: the fingerprint of the question the human last answered, until a different question is asked or it is asked again on purpose. */
   readonly answered?: string;
   /** CAP-930: how many runs this conversation has had, and the last `output` record's sequence number. */
