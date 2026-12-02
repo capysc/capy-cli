@@ -1258,13 +1258,12 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(out.json).toMatchObject({ ok: true, scripts: { wrapped: [] }, run: { command: 'capy run -- npm run dev' } });
   });
 
-  test('CAP-960: the Set up step asks run_scripts only when package.json has scripts to wrap, naming them', async () => {
+  test('CAP-960: the Set up step asks run_scripts only when package.json has scripts to wrap, naming them in details', async () => {
     writeFileSync(folder('package.json'), JSON.stringify({ scripts: { dev: 'next dev', test: 'vitest', build: 'next build' } }));
     fakeWorld();
     const out = await run({ choice: undefined, shareAnswer: 'no' });
     const field = (out.json!.elicitation.fields as { name: string; description: string; default: string }[]).find((f) => f.name === 'run_scripts');
     expect(field).toMatchObject({ default: 'yes' });
-    expect(field!.description).toContain('"dev" and "test"');
     expect(out.json!.elicitation.details.scripts).toEqual(['dev', 'test']);
     expect(out.json!.elicitation.answer.rerun).toContain('--run-scripts <run_scripts>');
   });
@@ -1440,7 +1439,7 @@ describe('the Set up step (CAP-936, spec 3k §2 and §3): choice, scope and the 
       ['skip', 'Skip for now'],
     ]);
     expect(form.fields[1]).toMatchObject({ question: 'Discover application services?', default: 'yes' });
-    expect(form.fields[2]).toMatchObject({ question: 'Manage secrets deployments?', default: 'yes' });
+    expect(form.fields[2]).toMatchObject({ question: 'Manage where your secrets go?', default: 'yes' });
     expect(form.display).toBe('');
     expect(form.details).toMatchObject({ step: 'set_up', choices: ['existing', 'import', 'skip'], always: { encrypt_line: 'Encrypt these 2 secrets' }, variables: 2, new_project_fields: ['name', 'branch'] });
     expect(form.fields[3]).toMatchObject({ name: 'name', question: 'What should the project be called?' });

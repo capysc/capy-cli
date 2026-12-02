@@ -131,7 +131,7 @@ export function setUpLines(state: SetUpState): readonly string[] {
       case 'choice': return `${cursor(i)} ${box(state.choice === row.choice)} ${CHOICE_COPY[row.choice].label}  ${DIM(CHOICE_COPY[row.choice].description)}`;
       case 'discover': return `${cursor(i)} ${tick(state.discover)} ${SCOPE_COPY.discover.label}  ${DIM(SCOPE_COPY.discover.description)}`;
       case 'deployments': return `${cursor(i)} ${tick(state.deployments)} ${SCOPE_COPY.deployments.label}  ${DIM(SCOPE_COPY.deployments.description)}`;
-      case 'runScripts': return `${cursor(i)} ${tick(state.runScripts)} ${SCOPE_COPY.runScripts.label}  ${DIM(SCOPE_COPY.runScripts.description(state.input.scripts ?? [], state.input.bin ?? 'capy'))}`;
+      case 'runScripts': return `${cursor(i)} ${tick(state.runScripts)} ${SCOPE_COPY.runScripts.label}  ${DIM(SCOPE_COPY.runScripts.description)}`;
       case 'confirm': return `${cursor(i)} ${i === state.active ? BOLD(confirmLabel(state.choice, state.input.variables)) : confirmLabel(state.choice, state.input.variables)}`;
       case 'notNow': return `${cursor(i)} ${i === state.active ? BOLD(NOT_NOW) : NOT_NOW}`;
     }
