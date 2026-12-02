@@ -25,6 +25,7 @@ import type { ProjectState } from '../types/index';
 import { gateFirst } from '../sync/gate';
 import { conflictFlagsOrExit, type RawConflictFlags } from '../sync/conflicts';
 import { DEPLOY_KEY_RUNTIME_PAIR, OLD_RUNTIME_PAIR } from '../deploy/dokployApi';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 /**
  * `deploy revoke <id>` (CAP-679): strip every `targets` element carrying
@@ -63,7 +64,7 @@ async function stripRevokedTargets(
     const branch = projectState.activeBranch;
     if (!branch) {
       console.error(
-        `  \x1b[33m!\x1b[0m could not strip revoked deploy targets in keep.lock — ` +
+        `  \x1b[33m!\x1b[0m could not remove the revoked deploy targets — ` +
           `[${ERROR_CODES.DEPLOY_BRANCH_UNKNOWN}] the active branch could not be determined.`,
       );
       return;
@@ -73,14 +74,14 @@ async function stripRevokedTargets(
     // moves, so nothing in this folder's `.env` can leak into the blob or revert anyone's value.
     const done = await uploadKeepOnly(serviceClient, projectState.projectId, branch, (latest) => stripTargetsForDeployId(latest, deployId));
     if (!done.ok) {
-      console.error(`  \x1b[33m!\x1b[0m could not strip revoked deploy targets in keep.lock: ${done.code}`);
+      console.error(`  \x1b[33m!\x1b[0m could not remove the revoked deploy targets: ${done.code}`);
       return;
     }
     if (done.pushed) {
       new FileManager().writeKeepFile(SyncEngine.spliceKeepBranch(keep, SyncEngine.adoptServerKeep(done.serverKeepFile, done.keep, branch), branch));
     }
   } catch (err: any) {
-    console.error(`  \x1b[33m!\x1b[0m could not strip revoked deploy targets in keep.lock: ${err?.message ?? err}`);
+    console.error(`  \x1b[33m!\x1b[0m could not remove the revoked deploy targets: ${err?.message ?? err}`);
   }
 }
 
@@ -573,7 +574,7 @@ export class DeployCommand {
       const projectState = await pm.detectProjectState();
 
       if (!projectState.initialized || !projectState.organizationId || !projectState.projectId) {
-        console.error(`No keep.lock file found. Run ${B('capy')} first to initialize.`);
+        console.error(PROJECT_FILE_COPY.notSetUp(B('capy')));
         process.exit(1);
       }
 
@@ -688,7 +689,7 @@ export class DeployRevokeCommand {
       const projectState = await pm.detectProjectState();
 
       if (!projectState.initialized || !projectState.organizationId) {
-        console.error(`No keep.lock file found. Run ${B('capy')} first to initialize.`);
+        console.error(PROJECT_FILE_COPY.notSetUp(B('capy')));
         process.exit(1);
       }
 
@@ -778,7 +779,7 @@ export class DeployListCommand {
       const projectState = await pm.detectProjectState();
 
       if (!projectState.initialized || !projectState.organizationId || !projectState.projectId) {
-        console.error(`No keep.lock file found. Run ${B('capy')} first to initialize.`);
+        console.error(PROJECT_FILE_COPY.notSetUp(B('capy')));
         process.exit(1);
       }
 

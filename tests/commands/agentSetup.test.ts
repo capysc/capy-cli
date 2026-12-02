@@ -190,7 +190,7 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     expect(form.kind).toBe('form');
     expect(fieldNames(out.json)).toEqual(['project']);
     expect(form.fields[0].options).toEqual([
-      { value: 'proj-web', label: 'web', description: 'Link this folder to it. Its secrets replace this .env, and a copy of the old one is kept' },
+      { value: 'proj-web', label: 'web', description: 'Link this folder to it. Its secrets replace this folder\'s variables, and a copy of the old ones is kept' },
     ]);
     expect(form.fields[0].description).toBe('The Capy project this folder links to.');
     expect(form.answer.rerun).toBe('capy --folder . --project <project> --share-setup no --encrypt-env yes --choice import --json');
@@ -1146,8 +1146,8 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(field.question).toBe('How would you like to set up Capy for this project?');
     expect(field.default).toBeUndefined();
     expect(field.options).toEqual([
-      { value: 'no', label: 'Set up this folder only', description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.' },
-      { value: 'yes', label: 'Share the setup with your team', description: 'keep.lock is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).' },
+      { value: 'no', label: 'Sync through Capy', description: "Capy keeps this project's setup in sync. It isn't committed to Git, so a teammate setting up their own copy of the code picks this project in Capy." },
+      { value: 'yes', label: 'Sync through Capy and Git', description: "Capy's setup is also committed to Git (and, on GitHub, opened as a pull request), so every copy of the code points to the same Capy project and secret versions without picking it." },
     ]);
     expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name demo --branch development --protected no --share-setup <share> --encrypt-env yes --choice new --json');
     expect(calls.initializeProject).not.toHaveBeenCalled();

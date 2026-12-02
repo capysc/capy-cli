@@ -16,13 +16,13 @@ const REVIEW_AND_MERGE = 'Review and merge to deploy:'; // existing: `capy deplo
 /** The two approved sentences `capy deploy` writes in a deploy PR. */
 const CLOSING = [
   'The new values are already in Dokploy. The next release of this branch will use them.',
-  'Merging the PR records them in keep.lock, and it starts a release if Dokploy builds on merge.',
+  'Merging the PR records them in Capy\'s project file, and it starts a release if Dokploy builds on merge.',
 ]; // approved by Vince 2026-10-04, from the deploy PR body
 const NOTHING_TO_DEPLOY = 'Nothing to deploy.'; // COPY-FLAG
 const SKIPPED_HEADING = 'Skipped'; // COPY-FLAG
 const FAILED_HEADING = 'Failed'; // COPY-FLAG
 const CANCELLED_HEADING = 'Cancelled'; // COPY-FLAG
-const NO_PR_NEEDED = 'No pull request needed: keep.lock is already up to date.'; // COPY-FLAG
+const NO_PR_NEEDED = 'No pull request needed: Capy\'s project file is already up to date.'; // COPY-FLAG
 const VALUES_IN_DOKPLOY = 'The values are already in Dokploy.'; // COPY-FLAG
 export const DRY_RUN_DEPLOY_NOTE = 'Dry run: nothing was changed.'; // COPY-FLAG (same words as the edit's dry run)
 

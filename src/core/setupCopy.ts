@@ -31,15 +31,15 @@ export const SETUP_COPY = {
     question: 'How are you using Capy here?',
     /** Labels are Vincent's (2026-11-29); `import` means: link this folder to a project that exists (2026-11-27). */
     options: {
-      existing: { label: 'Create a new Capy project from the existing .env file', description: 'This folder\'s .env is imported and encrypted.' },
+      existing: { label: 'Create a new Capy project from the existing .env file', description: 'Its variables are imported into the new project and encrypted.' },
       new: { label: 'Create a new Capy project', description: 'The project starts empty.' },
       import: { label: 'Start from another project', description: 'Link this folder to a Capy project that already exists.' },
-      skip: { label: 'Skip project setup for now', description: 'Nothing is created and the .env is left as it is. Run setup again later.' },
+      skip: { label: 'Skip project setup for now', description: 'Nothing is created and your variables are left as they are. Run setup again later.' },
     } satisfies Record<SetupChoiceKey, { readonly label: string; readonly description: string }>,
   },
   scope: {
     question: (label: string): string => `${label}?`,
-    encrypt: { label: 'Encrypt your local .env and manage secrets with Capy', description: 'Always on.' },
+    encrypt: { label: 'Encrypt your variables and manage secrets with Capy', description: 'Always on.' },
     discover: {
       label: 'Discover application services',
       description: 'Capy reads this folder\'s variable names, code and dependencies to find the services your app uses and where each secret is used. Nothing is connected until you choose to.',
@@ -54,17 +54,17 @@ export const SETUP_COPY = {
     },
     /** CAP-960: asked only when package.json has local scripts to wrap. Vincent chose wrapping in place (2026-11-30). */
     runScripts: {
-      label: 'Run your scripts with the encrypted .env',
+      label: 'Run your scripts with your encrypted variables',
       description: (scripts: readonly string[], bin: string): string =>
-        `After setup the .env holds ciphertext, so your app only gets the real values through ${bin} run. Capy changes ${listOf(scripts)} in package.json to start with "${bin} run --". Build, deploy and install scripts are not changed.`,
+        `After setup your variables are stored encrypted, so your app only gets the real values through ${bin} run. Capy changes ${listOf(scripts)} in package.json to start with "${bin} run --". Build, deploy and install scripts are not changed.`,
       yes: (bin: string): string => `The listed scripts start with "${bin} run --", so npm run dev and the others work as before.`,
       no: (bin: string): string => `package.json is left as it is. Start the app with ${bin} run -- <your command>.`,
     },
   },
   /** CAP-960: what every finished setup says about running the app (terminal line, JSON `run`, AGENTS block). */
   run: {
-    wrapped: (scripts: readonly string[], bin: string): string => `Your app reads the encrypted .env through ${bin} run: ${listOf(scripts)} in package.json now start with it.`,
-    prefix: (bin: string): string => `Your .env is now encrypted. To run your app with decrypted secrets, start it with ${bin} run -- <your command>.`,
+    wrapped: (scripts: readonly string[], bin: string): string => `Your app reads its encrypted variables through ${bin} run: ${listOf(scripts)} in package.json now start with it.`,
+    prefix: (bin: string): string => `Your variables are now encrypted. To run your app with them decrypted, start it with ${bin} run -- <your command>.`,
     skipped: (scripts: readonly string[], bin: string): string => `Not changed, because ${scripts.length === 1 ? 'it chains' : 'they chain'} several shell commands: ${listOf(scripts)}. Put ${bin} run -- in front of the command that needs the secrets.`,
     agentsLine: 'To start the app, its tests or any command that reads the .env, use the package.json script when it already starts with `capy run`; otherwise run it as `capy run -- <command>` (for example `capy run -- npm run dev`, `capy run -- make dev`, `capy run -- python app.py`). Without it the app gets ciphertext. Never decrypt the .env any other way.',
   },
@@ -73,9 +73,9 @@ export const SETUP_COPY = {
     description: 'The Capy project this folder links to.',
     newLabel: 'New project',
     newLabelNamed: (name: string): string => `New project (${name})`,
-    newWithEnv: 'Import this folder\'s .env into a new project',
+    newWithEnv: 'Import this folder\'s variables into a new project',
     newEmpty: 'Start a new project for this folder',
-    existingWithEnv: 'Link this folder to it. Its secrets replace this .env, and a copy of the old one is kept',
+    existingWithEnv: 'Link this folder to it. Its secrets replace this folder\'s variables, and a copy of the old ones is kept',
     existingEmpty: 'Link this folder to it',
   },
   /** The whole form's question while the project questions are asked. */
@@ -113,14 +113,14 @@ export const SETUP_COPY = {
   },
   share: {
     question: 'How would you like to set up Capy for this project?',
-    description: 'Whether keep.lock, which names this folder\'s Capy project, is committed to Git.',
+    description: 'Capy keeps this project\'s setup in sync either way. The choice is whether Git carries it as well.',
     folderOnly: {
-      label: 'Set up this folder only',
-      description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.',
+      label: 'Sync through Capy',
+      description: 'Capy keeps this project\'s setup in sync. It isn\'t committed to Git, so a teammate setting up their own copy of the code picks this project in Capy.',
     },
     shared: {
-      label: 'Share the setup with your team',
-      description: 'keep.lock is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
+      label: 'Sync through Capy and Git',
+      description: 'Capy\'s setup is also committed to Git (and, on GitHub, opened as a pull request), so every copy of the code points to the same Capy project and secret versions without picking it.',
     },
   },
   /**
@@ -129,7 +129,7 @@ export const SETUP_COPY = {
    */
   commitFailed: {
     code: 'SETUP_COMMIT_FAILED',
-    message: (reason: string): string => `The project is set up, but Git could not commit keep.lock${reason === '' ? '' : ` (${reason})`}, so the pull request is not open yet.`,
+    message: (reason: string): string => `The project is set up, but Git could not commit Capy's setup${reason === '' ? '' : ` (${reason})`}, so the pull request is not open yet.`,
     next: 'Run these commands in the project folder, then push the commit and open a pull request on the default branch.',
     nextIdentity: 'Git has no name or email on this machine. Set yours first (Capy never changes Git settings), then run these commands in the project folder, push the commit and open a pull request on the default branch.',
     commitMessage: 'Set up Capy for this project',
@@ -137,29 +137,29 @@ export const SETUP_COPY = {
   /** CAP-954: a shared setup in a GitHub repository opens a pull request through the person's GitHub CLI (gh) sign-in. */
   github: {
     question: 'Sign in to GitHub to open the pull request?',
-    description: 'keep.lock is committed in this folder. Its pull request, with keep.lock and Capy\'s .gitignore lines, is opened through the GitHub CLI (gh), which is not signed in on this machine yet.',
+    description: 'Capy\'s setup is committed in this folder. Its pull request is opened through the GitHub CLI (gh), which is not signed in on this machine yet.',
     signIn: {
       label: 'Sign in to GitHub',
       description: 'GitHub opens in the browser with a one-time code to sign in the GitHub CLI; setup then goes on and opens the pull request.',
     },
     noPr: {
       label: 'Commit without a pull request',
-      description: 'keep.lock is committed in this folder only, and no pull request is opened. Push the commit yourself when you are ready.',
+      description: 'Capy\'s setup is committed in this folder only, and no pull request is opened. Push the commit yourself when you are ready.',
     },
     signInNotFinished: 'The GitHub CLI is not signed in to GitHub, so no pull request was opened.',
     prInvalid: '--pr takes yes or no.',
     prTitle: 'Set up Capy for this project',
     prBody: (...paths: readonly string[]): string =>
       `Shares this folder's Capy setup through Git.\n\n${paths.map((p) => `- \`${p}\``).join('\n')}\n\nkeep.lock names the Capy project and branch this code reads its secrets from, so every copy of the code points to the same project. It holds names and versions only, never a secret value.`,
-    opened: (url: string): string => `Opened a pull request with keep.lock: ${url}`,
+    opened: (url: string): string => `Opened a pull request with Capy's setup: ${url}`,
     notOpened: {
       code: 'PULL_REQUEST_NOT_OPENED',
-      ghMissing: 'keep.lock is committed in this folder, but no pull request was opened: the GitHub CLI (gh) is not installed.',
-      notGithub: 'keep.lock is committed in this folder, but no pull request was opened: this repository\'s origin is not on GitHub.',
-      declined: 'keep.lock is committed in this folder. No pull request was opened, as asked.',
-      failed: (reason: string): string => `keep.lock is committed in this folder, but the pull request could not be opened: ${reason}`,
-      alreadyOnBase: (base: string): string => `keep.lock is committed in this folder. No pull request was needed: ${base} already has the same keep.lock.`,
-      next: 'Push the commit "Set up Capy for this project" and open a pull request, so teammates\' copies get keep.lock.',
+      ghMissing: 'Capy\'s setup is committed in this folder, but no pull request was opened: the GitHub CLI (gh) is not installed.',
+      notGithub: 'Capy\'s setup is committed in this folder, but no pull request was opened: this repository\'s origin is not on GitHub.',
+      declined: 'Capy\'s setup is committed in this folder. No pull request was opened, as asked.',
+      failed: (reason: string): string => `Capy's setup is committed in this folder, but the pull request could not be opened: ${reason}`,
+      alreadyOnBase: (base: string): string => `Capy's setup is committed in this folder. No pull request was needed: ${base} already has the same setup.`,
+      next: 'Push the commit "Set up Capy for this project" and open a pull request, so teammates\' copies get the same setup.',
       nextSignIn: 'Sign in with gh auth login, then push the commit "Set up Capy for this project" and open a pull request.',
       nextGhMissing: 'Install the GitHub CLI (gh) and sign in with gh auth login, or push the commit "Set up Capy for this project" and open a pull request yourself.',
     },
@@ -178,12 +178,12 @@ export const SETUP_COPY = {
     confirmImport: 'Link and set up',
     secrets: (variables: number): string => `${variables} secrets`,
     question: (secrets: string, project: string, org: string, branch: string): string => `Encrypt these ${secrets} and push to ${project} (${org}) on ${branch}?`,
-    yes: (project: string, secrets: string): string => `Create ${project}, encrypt the .env and push its ${secrets}`,
-    description: 'After this the .env holds ciphertext, so check this is the right project first.',
-    no: 'Nothing is created and the .env is not changed',
+    yes: (project: string, secrets: string): string => `Create ${project}, encrypt your variables and push its ${secrets}`,
+    description: 'After this your variables are stored encrypted, so check this is the right project first.',
+    no: 'Nothing is created and your variables are not changed',
   },
   /** `--run-scripts` (CAP-960). */
-  runScriptsFlag: 'whether setup changes the local scripts in package.json (dev, test and the like) to start with capy run, so they get the decrypted .env (asked when there are any; default yes); build and deploy scripts are never changed',
+  runScriptsFlag: 'whether setup changes the local scripts in package.json (dev, test and the like) to start with capy run, so they get the decrypted variables (asked when there are any; default yes); build and deploy scripts are never changed',
   runScriptsNoFlag: 'Leave package.json as it is',
   yes: 'Yes',
   no: 'No',

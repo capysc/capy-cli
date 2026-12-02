@@ -25,6 +25,7 @@ import { ACCENT } from './ui/colors';
 import { SETUP_COPY } from './core/setupCopy';
 import { setTimingCommand, startTimingLog } from './utils/timingLog';
 import { SYNC_HOOK_MARKER, withoutSyncHookBlock } from './git/syncHooks';
+import { PROJECT_FILE_COPY } from './core/projectFileCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -176,7 +177,7 @@ program
     const pm = new ProjectManager();
     const projectState = await pm.detectProjectState();
     if (!projectState.initialized) {
-      console.error(`No keep.lock file found. Run ${B('capy-dev')} first to initialize.`);
+      console.error(PROJECT_FILE_COPY.notSetUp(B('capy-dev')));
       process.exit(1);
     }
 
@@ -345,8 +346,8 @@ program
   .option('--no-push', 'piped value: write .env only; do not push to Capy')
   .option('--json', 'emit machine-readable JSON instead of the human UI (piped value)')
   .option('--non-tty', 'treat stdin as not a terminal; never prompt (agents/CI)')
-  .option('--pr', 'create a PR with the keep.lock change (answers the prompt)') // COPY-FLAG
-  .option('--no-pr', 'do not create a PR with the keep.lock change') // COPY-FLAG
+  .option('--pr', 'open a pull request with the change to Capy\'s project file (answers the prompt)') // COPY-FLAG
+  .option('--no-pr', 'do not open a pull request with the change to Capy\'s project file') // COPY-FLAG
   .option('--pr-base <branch>', 'base branch for the PR (answers the prompt)') // COPY-FLAG
   .addHelpText(
     'after',
@@ -480,7 +481,7 @@ deploy
 
 program
   .command('invite <email>')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description('Invite a teammate to your organization')
   .option('--role <role>', 'invitee role: member | project-admin | admin')
   .option('--project <id|name>', 'grant project access (repeatable, comma-ok)', collectProjects, [])
@@ -530,7 +531,7 @@ program
   .option('--code <code>', 'agent mode, with --wait: the one-time code Keep shows the person who approved; ask them for it') // COPY-FLAG
   .option('--transport', 'receive this project\'s keys from Keep (/transport/pair); once per machine. Without it, pair only signs in a machine that already has its keys (/pair); a machine with no keys asks for them anyway') // COPY-FLAG
   .option('--signup', 'a new project: the approver creates the organization in Keep and this machine gets its first keys') // COPY-FLAG
-  .option('--org <id>', 'prefer this organization when your account has several and the folder does not say (no keep.lock); the organization you approve in Keep decides') // COPY-FLAG
+  .option('--org <id>', 'prefer this organization when your account has several and the folder does not say (it is not set up with Capy); the organization you approve in Keep decides') // COPY-FLAG
   .option('--title <text>', 'short summary of why you are pairing, shown as the Keep pairing heading (max 120 chars)') // COPY-FLAG
   .option('--description <text>', 'what you will do once paired, shown under it on the Keep pairing page (max 600 chars)') // COPY-FLAG
   .addHelpText('after', '\nIn a terminal, after you approve in Keep: Enter the code shown in Keep.\nAgents: run `capy pair --title "<what you are doing and why>" --description "<what you will do once approved>" --json`, in your own words (Keep shows them on the unlock request), without asking anything first, write the url as a clickable link, with the code, fingerprint and expires_at, as plain text (the QR is only an addition), then run `capy pair --wait`. Do the same for every renewed link (PAIR_LINK_RENEWED). When it answers PAIR_CODE_REQUIRED, ask the human for the code Keep shows and run `capy pair --wait --code <code>`. Never fill in the code yourself.\n') // COPY-FLAG
@@ -553,9 +554,9 @@ program
   .option('--branch <name>', 'the first branch of a new project (offered by default: development), or the branch of an existing project to use') // COPY-FLAG
   .option('--protected [yes|no]', 'whether the first branch is protected (invite-only)')
   .option('--no-protected', 'Create it open to the project')
-  .option('--share-setup [yes|no]', 'whether keep.lock is committed so copies of the same code point to the same Capy project (asked in a git repository); no sets up this folder only') // COPY-FLAG
+  .option('--share-setup [yes|no]', 'whether Capy\'s setup is also committed to Git so every copy of the code points to the same Capy project (asked in a git repository); Capy syncs it either way') // COPY-FLAG
   .option('--no-share-setup', SETUP_COPY.share.folderOnly.label) // COPY-FLAG
-  .option('--pr [yes|no]', 'whether a shared setup opens a pull request with keep.lock (default yes; in agent mode, no leaves the pull request out of the git action)') // COPY-FLAG
+  .option('--pr [yes|no]', 'whether a shared setup opens a pull request with Capy\'s setup (default yes; in agent mode, no leaves the pull request out of the git action)') // COPY-FLAG
   .option('--no-pr', SETUP_COPY.github.noPr.label) // COPY-FLAG
   .option('--encrypt-env [yes|no]', 'whether a new project encrypts this folder\'s .env and pushes its secrets (asked when the .env has any); no creates nothing') // COPY-FLAG
   .option('--no-encrypt-env', 'Create nothing and leave the .env as it is') // COPY-FLAG
@@ -605,7 +606,7 @@ program
 
 program
   .command('kick <email>')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description('Remove a teammate from this organization')
   .option('--yes', 'the human\'s yes to the confirmation. An agent never adds it on its own: run without it to get the question to ask the human') // COPY-FLAG
   .option('--non-tty', 'same as --json: never ask, and answer in JSON (agents/CI)') // COPY-FLAG
@@ -720,7 +721,7 @@ program
     const keep = pm.readKeepFile();
 
     if (!keep) {
-      console.error(`No keep.lock file found. Run ${B('capy-dev')} first to initialize.`);
+      console.error(PROJECT_FILE_COPY.notSetUp(B('capy-dev')));
       process.exit(1);
     }
 
@@ -868,7 +869,7 @@ const projectCmd = program
 
 projectCmd
   .command('create [name]')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description('Create a project and its first branch in the active organization (owners and admins only; does not link this folder)') // COPY-FLAG
   .option('--branch <name>', 'the first branch; a Capy branch works like a git branch (offered by default: development)') // COPY-FLAG
   .option('--protected <yes|no>', 'whether the first branch is protected (invite-only)') // COPY-FLAG
@@ -882,7 +883,7 @@ projectCmd
 
 projectCmd
   .command('delete <name-or-id>')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description('Delete a project (owners and admins only; hidden, not destroyed; an owner or admin can restore it)') // COPY-FLAG
   .option('--force', 'delete even if the project has live deploy tokens (those deploys stop on their next restart)') // COPY-FLAG
   .option('--yes', 'the human\'s yes to the confirmation. An agent never adds it on its own: run without it to get the question to ask the human') // COPY-FLAG
@@ -896,7 +897,7 @@ projectCmd
 
 projectCmd
   .command('restore <name-or-id>')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description('Restore a deleted project (owners and admins only)') // COPY-FLAG
   .option('--yes', 'the human\'s yes to the confirmation. An agent never adds it on its own: run without it to get the question to ask the human') // COPY-FLAG
   .option('--non-tty', 'same as --json: never ask, and answer in JSON (agents/CI)') // COPY-FLAG
@@ -929,7 +930,7 @@ program
 
 program
   .command('users')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description('List organization users and their project access')
   .option('--json', 'emit machine-readable JSON instead of the human UI')
   .action(async (options) => {
@@ -940,7 +941,7 @@ program
 
 const projectsCmd = program
   .command('projects')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description('List projects in the active organization and their branches')
   .option('--deleted', 'also list deleted projects, marked as deleted, with the date (owners and admins only)') // COPY-FLAG
   .option('--json', 'emit machine-readable JSON instead of the human UI')
@@ -952,8 +953,8 @@ const projectsCmd = program
 
 projectsCmd
   .command('rename [new-name]')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
-  .description("Rename a project and update its keep.lock: this folder's project, or the one --project-id names (owners and admins only)") // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
+  .description("Rename a project: this folder's project, or the one --project-id names (owners and admins only)") // COPY-FLAG
   .option('--project-id <id>', 'rename the project with this id instead of the one this folder belongs to') // COPY-FLAG
   .option('--non-tty', 'same as --json: never ask, and answer in JSON (agents/CI)') // COPY-FLAG
   .option('--json', 'emit machine-readable JSON instead of the human UI')
@@ -965,7 +966,7 @@ projectsCmd
 
 const secretsCmd = program
   .command('secrets')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description('List every secret name across the active organization, grouped by value (read-only, never shows a value)')
   .option('--json', 'emit machine-readable JSON instead of the human UI')
   .option('--project <name>', 'only rows with a location in this project')
@@ -980,9 +981,9 @@ const secretsCmd = program
 
 secretsCmd
   .command('set <name>')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   // COPY-FLAG: minimal-neutral. Agent mode: never prompts; the value is read from stdin only.
-  .description('Set one secret to a new value (read from stdin) in several locations and open keep.lock PRs. Never prompts.')
+  .description('Set one secret to a new value (read from stdin) in several locations and open a pull request in each. Never prompts.')
   .option('--json', 'emit machine-readable JSON instead of the human UI')
   // COPY-FLAG: the option descriptions of `secrets set` are minimal and neutral.
   .option('--row <row_id>', 'change this row of that name (repeatable; ids from `capy secrets --name NAME --json`)', collectRepeatable, [])
@@ -1029,9 +1030,9 @@ secretsCmd
 
 secretsCmd
   .command('deploy <names...>')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   // COPY-FLAG: minimal-neutral. Agent mode: never prompts; takes no value.
-  .description('Deploy the Dokploy targets of one or more secrets with no project folder, and open one keep.lock PR per target. Never prompts.')
+  .description('Deploy the Dokploy targets of one or more secrets with no project folder, and open one pull request per target. Never prompts.')
   .option('--json', 'emit machine-readable JSON instead of the human UI')
   // COPY-FLAG: the option descriptions of `secrets deploy` are minimal and neutral.
   .option('--row <row_id>', 'deploy this row of a name (repeatable; ids from `capy secrets --name NAME --json`)', collectRepeatable, [])
@@ -1074,7 +1075,7 @@ secretsCmd
 
 program
   .command('grant-branch <email> <project> <branch>')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description('Grant a user wildcard access to a protected branch')
   .action(async (email: string, project: string, branch: string) => {
     const { UsersCommand } = await import('./commands/usersCommand');
@@ -1084,7 +1085,7 @@ program
 
 program
   .command('revoke-branch <email> <project> <branch>')
-  .option('--org <id|name>', 'the organization, when your account has several and the folder has no keep.lock') // COPY-FLAG
+  .option('--org <id|name>', 'the organization, when your account has several and the folder is not set up with Capy') // COPY-FLAG
   .description("Revoke a user's wildcard access to a protected branch")
   .action(async (email: string, project: string, branch: string) => {
     const { UsersCommand } = await import('./commands/usersCommand');
@@ -1226,8 +1227,8 @@ program
   .option('-f, --force', 'overwrite existing values without prompting')
   .option('--non-tty', 'never prompt; resolve from flags or fail fast (agents/CI)')
   .option('--json', 'emit machine-readable JSON instead of the human UI (piped value)')
-  .option('--pr', 'create a PR with the keep.lock change (answers the prompt)') // COPY-FLAG
-  .option('--no-pr', 'do not create a PR with the keep.lock change') // COPY-FLAG
+  .option('--pr', 'open a pull request with the change to Capy\'s project file (answers the prompt)') // COPY-FLAG
+  .option('--no-pr', 'do not open a pull request with the change to Capy\'s project file') // COPY-FLAG
   .option('--pr-base <branch>', 'base branch for the PR (answers the prompt)') // COPY-FLAG
   .addHelpText(
     'after',
@@ -1260,8 +1261,8 @@ program
   .option('-y, --yes', 'the human\'s yes to the confirmation. An agent never adds it on its own: run without it to get the question to ask the human') // COPY-FLAG
   .option('--json', 'emit machine-readable JSON instead of the human UI')
   .option('--non-tty', 'never prompt; resolve from flags or fail fast (agents/CI)')
-  .option('--pr', 'create a PR with the keep.lock change (answers the prompt)') // COPY-FLAG
-  .option('--no-pr', 'do not create a PR with the keep.lock change') // COPY-FLAG
+  .option('--pr', 'open a pull request with the change to Capy\'s project file (answers the prompt)') // COPY-FLAG
+  .option('--no-pr', 'do not open a pull request with the change to Capy\'s project file') // COPY-FLAG
   .option('--pr-base <branch>', 'base branch for the PR (answers the prompt)') // COPY-FLAG
   .addOption(resolveOption())
   .addOption(conflictOption())
@@ -1400,7 +1401,7 @@ program
 program
   .command('merge-keep-lock <ancestor> <ours> <theirs> [ourLabel] [baseLabel] [theirLabel] [markerSize]', { hidden: true })
   // COPY-FLAG
-  .description('Merge keep.lock (git merge driver)')
+  .description('Merge Capy\'s project file (git merge driver)')
   .action(async (ancestor: string, ours: string, theirs: string, ourLabel?: string, baseLabel?: string, theirLabel?: string, markerSize?: string) => {
     const { mergeKeepLockCommand } = await import('./commands/mergeKeepLockCommand');
     process.exit(mergeKeepLockCommand(ancestor, ours, theirs, ourLabel, baseLabel, theirLabel, markerSize));

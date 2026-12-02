@@ -8,6 +8,7 @@ import { KeepFile, ConnectorMetadata, CapyError, ERROR_CODES, AuthResult } from 
 import type { ImportOutcome } from './registry';
 import { reportRepoLinkForCommand, type RepoLinkWarning } from '../../core/repoLinkReporter';
 import { clearedPlaceholders, withPlaceholders, type PlaceholderRequest } from '../../core/placeholder';
+import { PROJECT_FILE_COPY } from '../../core/projectFileCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -83,7 +84,7 @@ export async function resolveContext(
   const projectState = await pm.detectProjectState();
 
   if (!projectState.initialized || !projectState.organizationId || !projectState.projectId) {
-    return refuse(ERROR_CODES.NO_KEEP_FILE, `No keep.lock found. Run ${B('capy')} to initialize.`);
+    return refuse(ERROR_CODES.NO_KEEP_FILE, PROJECT_FILE_COPY.notSetUp(B('capy')));
   }
   const orgId = projectState.organizationId;
   const projectId = projectState.projectId;
@@ -94,7 +95,7 @@ export async function resolveContext(
 
   const keep = pm.readKeepFile();
   if (!keep) {
-    return refuse(ERROR_CODES.NO_KEEP_FILE, 'Could not read keep.lock');
+    return refuse(ERROR_CODES.NO_KEEP_FILE, PROJECT_FILE_COPY.damagedNext(B('capy')));
   }
 
   const fileManager = new FileManager();

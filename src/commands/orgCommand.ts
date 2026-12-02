@@ -15,6 +15,7 @@ import { orgProjectQuestion } from '../ui/projectQuestions';
 import { answersByProtocol, gateFirst, type GateOptions } from '../sync/gate';
 import { conflictFlagsOrExit } from '../sync/conflicts';
 import { switchRepoOrgRefusal, exitWithRepoOrgRefusal } from '../core/repoOrgGuard';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -35,7 +36,7 @@ async function resolveAuthResultWithFallback(authService: AuthService, currentOr
 }
 
 /** The error `detectProjectState` already raises for a keep.lock it cannot use. */
-const invalidKeepLockError = (): CapyError => new CapyError('Invalid keep.lock file format', ERROR_CODES.INVALID_FORMAT);
+const invalidKeepLockError = (): CapyError => new CapyError(PROJECT_FILE_COPY.damaged, ERROR_CODES.INVALID_FORMAT);
 
 /** The branch a first project is bootstrapped with. */
 const FIRST_BRANCH = 'development';

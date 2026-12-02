@@ -86,7 +86,7 @@ describe('ProjectManager', () => {
       mockReadFileSync.mockReturnValue('invalid json');
 
       await expect(projectManager.detectProjectState()).rejects.toThrow(CapyError);
-      await expect(projectManager.detectProjectState()).rejects.toThrow('Invalid keep.lock file format');
+      await expect(projectManager.detectProjectState()).rejects.toThrow("This folder's Capy project file could not be read.");
     });
   });
 
@@ -169,7 +169,7 @@ describe('ProjectManager', () => {
       mockReadFileSync.mockReturnValue('invalid json');
 
       expect(() => projectManager.readKeepFile()).toThrow(CapyError);
-      expect(() => projectManager.readKeepFile()).toThrow('Failed to read keep.lock file');
+      expect(() => projectManager.readKeepFile()).toThrow("This folder's Capy project file could not be read.");
     });
 
     test('should throw CapyError for missing required fields', () => {

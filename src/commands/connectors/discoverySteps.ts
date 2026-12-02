@@ -47,6 +47,7 @@ import {
   GitRemoteRef,
   defaultDiscoveryProjectName,
 } from './dokployDiscovery';
+import { PROJECT_FILE_COPY } from '../../core/projectFileCopy';
 
 export async function defaultConfirm(message: string, defaultValue: boolean): Promise<boolean> {
   const inquirer = (await import('inquirer')).default;
@@ -400,7 +401,7 @@ async function ensureProjectSafe(
       return {
         ok: false,
         code: opts.codes.folderNotInitialized,
-        message: `${folder || '.'} has no keep.lock. Run \`capy\` there to initialize it, then re-run discovery.`,
+        message: `${PROJECT_FILE_COPY.folderNotSetUp(folder || '.')} Run \`capy\` there to set it up, then re-run discovery.`,
       };
     }
     const snapshot = opts.existingProjectsSnapshot;
@@ -711,7 +712,7 @@ async function checkoutBranchSafe(
 
     const existingKeep = pm.readKeepFile();
     if (!existingKeep) {
-      return { ok: false, code: codes.keepMissing, message: `${folder || '.'} has no keep.lock.` };
+      return { ok: false, code: codes.keepMissing, message: PROJECT_FILE_COPY.folderNotSetUp(folder || '.') };
     }
     // Splice in only THIS branch's server pins — keep.lock holds every
     // branch's metadata and is git-owned; a sibling branch's pins must not
@@ -791,7 +792,7 @@ async function importIntoBranchSafe(
   }
   const keep = pm.readKeepFile();
   if (!keep) {
-    return { ok: false, code: runOpts.codes.keepMissing, message: `${folder || '.'} has no keep.lock.` };
+    return { ok: false, code: runOpts.codes.keepMissing, message: PROJECT_FILE_COPY.folderNotSetUp(folder || '.') };
   }
 
   const keyOps = {

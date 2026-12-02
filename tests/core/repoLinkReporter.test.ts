@@ -114,7 +114,7 @@ describe('mismatchWarning', () => {
     );
     expect(warning?.code).toBe(ERROR_CODES.KEEP_LOCK_REPO_MISMATCH);
     expect(warning?.repos).toEqual(['a/b', 'c/d']);
-    expect(warning?.message).toBe('keep.lock project is also linked to other repos: a/b, c/d');
+    expect(warning?.message).toBe("This folder's Capy project is also linked to other repos: a/b, c/d");
   });
 
   test('no warning for no other repos, or when one is this repo (case-insensitive, any folder)', () => {
@@ -285,7 +285,7 @@ describe('what it prints', () => {
     out.mockRestore();
     err.mockRestore();
     expect(stdoutCalls).toBe(0);
-    expect(lines).toEqual(['  ! keep.lock project is also linked to other repos: x/y']);
+    expect(lines).toEqual(["  ! This folder's Capy project is also linked to other repos: x/y"]);
   });
 
   test('--json / quiet: nothing printed; the caller carries `warnings` in its envelope', async () => {

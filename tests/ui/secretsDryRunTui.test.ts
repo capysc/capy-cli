@@ -150,7 +150,7 @@ describe('the walk-through changes nothing', () => {
     const diverged: readonly Loc[] = LOCATIONS.map((l) => (l.project === 'pC' ? { ...l, githubOtherHash: 'ffffffffffffffff' } : l));
     const w = world(LOCATIONS, standardRepos(diverged));
     const { frames } = await walk(w);
-    expect(frames.done).toContain('Acme/solo (trunk)  keep.lock differs');
+    expect(frames.done).toContain('Acme/solo (trunk)  Capy setup differs');
     expect(frames.done).not.toContain('Acme/mono (main)  keep.lock differs');
     expectNoWrites(w);
   });

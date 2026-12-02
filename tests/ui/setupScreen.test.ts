@@ -21,7 +21,7 @@ function press(state: SetUpState, ...keys: SetUpKey[]) {
   return current;
 }
 
-describe('CAP-960: the "Run your scripts with the encrypted .env" row', () => {
+describe('CAP-960: the "Run your scripts with your encrypted variables" row', () => {
   const withScripts = { offered: [], fixed: 'existing' as const, variables: 2, scripts: ['dev', 'test'], bin: 'capy' };
 
   test('shown only when package.json has scripts to wrap, ticked, naming them', () => {

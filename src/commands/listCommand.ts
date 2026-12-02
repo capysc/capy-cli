@@ -1,6 +1,7 @@
 import { ProjectManager } from '../core/projectManager';
 import { listAllVarsOnBranch, listManagedKeys, findManagedConnector } from './connectors/shared';
 import { placeholderLabel, placeholderOf, placeholderSetCommand } from '../core/placeholder';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 const DIM = '\x1b[90m';
@@ -17,12 +18,12 @@ export class ListCommand {
     const pm = new ProjectManager();
     const projectState = await pm.detectProjectState();
     if (!projectState.initialized) {
-      console.error(`No keep.lock found. Run ${B('capy')} to initialize.`);
+      console.error(PROJECT_FILE_COPY.notSetUp(B('capy')));
       process.exit(1);
     }
     const keep = pm.readKeepFile();
     if (!keep) {
-      console.error('Could not read keep.lock');
+      console.error(PROJECT_FILE_COPY.damagedNext(B('capy')));
       process.exit(1);
     }
     const branch = projectState.activeBranch;

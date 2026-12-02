@@ -116,7 +116,7 @@ export function renderSecretSetConfirmation(result: SecretSetResult, style: Conf
       ? []
       : [
           '',
-          "Pull requests (merge each to update that repo's keep.lock):",
+          "Pull requests (merge each to update that repo's Capy setup):",
           ...blocks.flatMap((b) => ['', `  ${b.repo}`, `    ${b.line}`]),
         ];
   const skipped = skippedRepos(result);
@@ -160,7 +160,7 @@ export function renderDryRunPlan(view: DryRunView): string {
       ? []
       : [
           'Would open pull requests in:', // COPY-FLAG
-          ...view.prs.map((p) => `  ${p.repo} (${p.base ?? 'default branch'})${p.diverged ? '  keep.lock differs' : ''}`), // COPY-FLAG
+          ...view.prs.map((p) => `  ${p.repo} (${p.base ?? 'default branch'})${p.diverged ? '  Capy setup differs' : ''}`), // COPY-FLAG
         ];
   return [
     'Dry run: nothing was changed.', // COPY-FLAG
