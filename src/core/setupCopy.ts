@@ -113,14 +113,14 @@ export const SETUP_COPY = {
   },
   share: {
     question: 'How would you like to set up Capy for this project?',
-    description: 'Whether this folder\'s Capy setup, which names its Capy project, is committed to Git.',
+    description: 'Capy keeps this project\'s setup in sync either way. The choice is whether Git carries it as well.',
     folderOnly: {
-      label: 'Set up this folder only',
-      description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.',
+      label: 'Sync through Capy',
+      description: 'Capy keeps this project\'s setup in sync. It isn\'t committed to Git, so a teammate setting up their own copy of the code picks this project in Capy.',
     },
     shared: {
-      label: 'Share the setup with your team',
-      description: 'Capy\'s setup is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
+      label: 'Sync through Capy and Git',
+      description: 'Capy\'s setup is also committed to Git (and, on GitHub, opened as a pull request), so every copy of the code points to the same Capy project and secret versions without picking it.',
     },
   },
   /**

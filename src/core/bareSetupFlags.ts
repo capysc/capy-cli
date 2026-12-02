@@ -20,9 +20,9 @@ export function bareSetupOptions(): readonly Option[] {
     new Option('--branch <name>', 'the first branch of a new project (offered by default: development), or the branch of an existing project to use; a Capy branch works like a git branch'), // COPY-FLAG
     new Option('--protected [yes|no]', 'whether the first branch is protected (invite-only)'),
     new Option('--no-protected', 'Create it open to the project'),
-    new Option('--share-setup [yes|no]', 'whether keep.lock is committed so copies of the same code point to the same Capy project (asked in a git repository); no sets up this folder only'), // COPY-FLAG
+    new Option('--share-setup [yes|no]', 'whether Capy\'s setup is also committed to Git so every copy of the code points to the same Capy project (asked in a git repository); Capy syncs it either way'), // COPY-FLAG
     new Option('--no-share-setup', SETUP_COPY.share.folderOnly.label), // COPY-FLAG
-    new Option('--pr [yes|no]', 'whether a shared setup opens a pull request with keep.lock (default yes; in agent mode, no leaves the pull request out of the git action)'), // COPY-FLAG
+    new Option('--pr [yes|no]', 'whether a shared setup opens a pull request with Capy\'s setup (default yes; in agent mode, no leaves the pull request out of the git action)'), // COPY-FLAG
     new Option('--no-pr', SETUP_COPY.github.noPr.label), // COPY-FLAG
     new Option('--encrypt-env [yes|no]', 'whether a new project encrypts this folder\'s .env and pushes its secrets (asked when the .env has any); no creates nothing'), // COPY-FLAG
     new Option('--no-encrypt-env', 'Create nothing and leave the .env as it is'), // COPY-FLAG
