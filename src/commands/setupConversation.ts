@@ -378,7 +378,7 @@ const fingerprintOf = (form: ElicitationForm): string =>
  * with any other key, so fields added for chat (CAP-942 `ask`, CAP-951 `defaultDescription`) are left out here.
  */
 const FORM_KEYS = ['kind', 'question', 'details', 'display', 'fields'] as const;
-const FIELD_KEYS = ['name', 'type', 'pattern', 'question', 'description', 'default', 'options', 'other'] as const;
+const FIELD_KEYS = ['name', 'type', 'format', 'pattern', 'question', 'description', 'default', 'options', 'other'] as const;
 const OPTION_KEYS = ['value', 'label', 'description'] as const;
 const pickKeys = (value: object, keys: readonly string[]): Record<string, unknown> =>
   Object.fromEntries(Object.entries(value).filter(([key, v]) => keys.includes(key) && v !== undefined));

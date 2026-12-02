@@ -140,7 +140,7 @@ export interface SetupDisplayInput {
   readonly variables?: number;
   /** Whether the human is still choosing between a new project and an existing one: then the row says what each choice does to the variables. */
   readonly projectChoice?: boolean;
-  /** CAP-936: the project question offers only existing projects ("Start from another project"). */
+  /** CAP-936: the project question offers only existing projects ("Use existing Capy project"). */
   readonly linkOnly?: boolean;
   /** Whether the folder is being linked to an existing project: the branch is one of its own, nothing is protected here, and nothing is pushed. */
   readonly existingProject?: boolean;

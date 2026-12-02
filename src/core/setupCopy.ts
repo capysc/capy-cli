@@ -31,10 +31,10 @@ export const SETUP_COPY = {
     question: 'How are you using Capy here?',
     /** Labels are Vincent's (2026-11-29); `import` means: link this folder to a project that exists (2026-11-27). */
     options: {
-      existing: { label: 'Create a new Capy project from the existing .env file', description: 'Its variables are imported into the new project and encrypted.' },
+      existing: { label: 'Create project from folder', description: 'This folder\'s secrets are encrypted and managed securely.' },
       new: { label: 'Create a new Capy project', description: 'The project starts empty.' },
-      import: { label: 'Start from another project', description: 'Link this folder to a Capy project that already exists.' },
-      skip: { label: 'Skip project setup for now', description: 'Nothing is created and your variables are left as they are. Run setup again later.' },
+      import: { label: 'Use existing Capy project', description: 'Use secrets from an existing project in this folder.' },
+      skip: { label: 'Skip for now', description: 'This folder\'s secrets are left insecure.' },
     } satisfies Record<SetupChoiceKey, { readonly label: string; readonly description: string }>,
   },
   scope: {
@@ -43,8 +43,8 @@ export const SETUP_COPY = {
     discover: {
       label: 'Discover application services',
       description: 'Capy reads this folder\'s variable names, code and dependencies to find the services your app uses and where each secret is used. Nothing is connected until you choose to.',
-      yes: 'Capy looks for them during setup and lists what it finds.',
-      no: 'Set up without looking for services. You can look for them later.',
+      /** The choices' own words, with nothing under them (Vincent, 2026-12-01). */
+      choices: { yes: 'Let Capy Detect', no: 'Skip for now' },
     },
     deployments: {
       label: 'Manage secrets deployments',
