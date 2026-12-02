@@ -190,7 +190,7 @@ describe('questions left: one INIT_INPUT_REQUIRED form, nothing created or writt
     expect(form.kind).toBe('form');
     expect(fieldNames(out.json)).toEqual(['project']);
     expect(form.fields[0].options).toEqual([
-      { value: 'proj-web', label: 'web', description: 'Link this folder to it. Its secrets replace this .env, and a copy of the old one is kept' },
+      { value: 'proj-web', label: 'web', description: 'Link this folder to it. Its secrets replace this folder\'s variables, and a copy of the old ones is kept' },
     ]);
     expect(form.fields[0].description).toBe('The Capy project this folder links to.');
     expect(form.answer.rerun).toBe('capy --folder . --project <project> --share-setup no --encrypt-env yes --choice import --json');

@@ -306,7 +306,7 @@ function scopeField(name: 'discover' | 'deployments'): ElicitationField {
   };
 }
 
-/** CAP-960: "Run your scripts with the encrypted .env", naming the scripts it changes; on by default like the scope boxes. */
+/** CAP-960: "Run your scripts with your encrypted variables", naming the scripts it changes; on by default like the scope boxes. */
 function runScriptsField(scripts: readonly string[], bin: string): ElicitationField {
   const copy = SCOPE_COPY.runScripts;
   return {

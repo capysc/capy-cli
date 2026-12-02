@@ -1127,7 +1127,7 @@ export class CapyCommand {
     return this.resolveSetUpScreen({ offered, fixed: offered.length === 0 ? fitting[0] : undefined, variables, ...this.scriptsRow() });
   }
 
-  /** CAP-960: the Set up step's "Run your scripts with the encrypted .env" row, when package.json has local scripts to wrap. */
+  /** CAP-960: the Set up step's "Run your scripts with your encrypted variables" row, when package.json has local scripts to wrap. */
   private scriptsRow(): { readonly scripts?: readonly string[]; readonly bin?: string } {
     const wrap = folderScriptPlan(process.cwd())?.wrap ?? [];
     return wrap.length === 0 ? {} : { scripts: wrap, bin: binName(this.devMode) };
