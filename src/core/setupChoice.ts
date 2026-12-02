@@ -4,7 +4,7 @@
  *
  *   - The choice (3k §2), only the choices that fit the folder: a `.env` with secrets offers "Create a new Capy
  *     project from the existing .env file", no `.env` offers "Create a new Capy project", an organization with a
- *     project offers "Start from another project" (link this folder to it). "Skip project setup for now" is always a
+ *     project offers "Use existing Capy project" (link this folder to it). "Skip for now" is always a
  *     way out. When only one choice fits, it is not asked.
  *   - The scope (3k §3): encrypting the `.env` is always on and is not a checkbox; discovering application services
  *     and managing secrets deployments are on unless the person turns them off.
