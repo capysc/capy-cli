@@ -1078,7 +1078,6 @@ export const ERROR_CODES = {
   CONVERSATION_OPEN: 'CONVERSATION_OPEN',
   CONVERSATION_WAITING: 'CONVERSATION_WAITING',
   /** CAP-983 (spec 3o): Keep was to open the conversation by itself in the pairing tab and has not within 45 seconds. Show the link now. Exit 3. */
-  CONVERSATION_NOT_OPENED_IN_KEEP: 'CONVERSATION_NOT_OPENED_IN_KEEP',
   CONVERSATION_STEP_DONE: 'CONVERSATION_STEP_DONE',
   /** CAP-977: setup asked again the exact form the human just answered in Keep. The CLI does not post it a second time; the step is failed in Keep with one note. Exit 1. */
   CONVERSATION_STEP_REPEATED: 'CONVERSATION_STEP_REPEATED',
