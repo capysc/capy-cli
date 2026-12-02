@@ -235,6 +235,7 @@ function folderField(choices: FolderChoices): ElicitationField {
   return {
     name: 'folder',
     type: 'string',
+    format: 'folder',
     pattern: FOLDER_PATTERN_SOURCE,
     question: FOLDER_QUESTION,
     options: [
@@ -299,10 +300,12 @@ function scopeField(name: 'discover' | 'deployments'): ElicitationField {
     question: SETUP_COPY.scope.question(copy.label),
     default: YES,
     description: copy.description,
-    options: [
-      { value: YES, label: SETUP_COPY.yes, description: copy.yes },
-      { value: NO, label: SETUP_COPY.no, description: copy.no },
-    ],
+    options: name === 'discover'
+      ? [{ value: YES, label: SCOPE_COPY.discover.choices.yes }, { value: NO, label: SCOPE_COPY.discover.choices.no }]
+      : [
+        { value: YES, label: SETUP_COPY.yes, description: SCOPE_COPY.deployments.yes },
+        { value: NO, label: SETUP_COPY.no, description: SCOPE_COPY.deployments.no },
+      ],
   };
 }
 
