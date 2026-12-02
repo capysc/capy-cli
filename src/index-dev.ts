@@ -554,7 +554,7 @@ program
   .option('--branch <name>', 'the first branch of a new project (offered by default: development), or the branch of an existing project to use') // COPY-FLAG
   .option('--protected [yes|no]', 'whether the first branch is protected (invite-only)')
   .option('--no-protected', 'Create it open to the project')
-  .option('--share-setup [yes|no]', 'whether Capy\'s setup is committed to Git so copies of the same code point to the same Capy project (asked in a git repository); no sets up this folder only') // COPY-FLAG
+  .option('--share-setup [yes|no]', 'whether Capy\'s setup is also committed to Git so every copy of the code points to the same Capy project (asked in a git repository); Capy syncs it either way') // COPY-FLAG
   .option('--no-share-setup', SETUP_COPY.share.folderOnly.label) // COPY-FLAG
   .option('--pr [yes|no]', 'whether a shared setup opens a pull request with Capy\'s setup (default yes; in agent mode, no leaves the pull request out of the git action)') // COPY-FLAG
   .option('--no-pr', SETUP_COPY.github.noPr.label) // COPY-FLAG
