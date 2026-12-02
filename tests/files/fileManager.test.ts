@@ -533,8 +533,8 @@ describe('FileManager', () => {
   });
 
   describe('ensureCapyGitignore', () => {
-    test('should add all capy entries in a single block', () => {
-      const existingContent = 'node_modules\n';
+    test('should add all capy entries in a single block in a folder shared through Git', () => {
+      const existingContent = 'node_modules\n!/keep.lock\n';
       mockExistsSync.mockReturnValue(true);
       mockReadFileSync.mockReturnValue(existingContent);
 
@@ -553,7 +553,7 @@ describe('FileManager', () => {
     });
 
     test('should override a legacy whole-directory ignore without removing it', () => {
-      const existingContent = '.env\n.capy\n.env.pre-capy.old\n.env.*.decrypted\n';
+      const existingContent = '!/keep.lock\n.env\n.capy\n.env.pre-capy.old\n.env.*.decrypted\n';
       mockExistsSync.mockReturnValue(true);
       mockReadFileSync.mockReturnValue(existingContent);
 
@@ -566,8 +566,38 @@ describe('FileManager', () => {
       );
     });
 
+    test('CAP-979: synced through Capy only, deploy.json stays ignored (no unignore line)', () => {
+      const existingContent = 'node_modules\n/keep.lock\n';
+      mockExistsSync.mockReturnValue(true);
+      mockReadFileSync.mockReturnValue(existingContent);
+
+      fileManager.ensureCapyGitignore();
+
+      expect(mockAppendFileSync).toHaveBeenCalledWith(
+        join(testRoot, '.gitignore'),
+        '.env\n!/.capy/\n/.capy/*\n.env.pre-capy.old\n.env.*.decrypted\n',
+        'utf-8'
+      );
+      expect(mockWriteFileSync).not.toHaveBeenCalled();
+    });
+
+    test('CAP-979: synced through Capy only, an unignore line an earlier run wrote is removed', () => {
+      const existingContent = ['/keep.lock', '.env', '!/.capy/', '/.capy/*', '!/.capy/deploy.json', '.env.pre-capy.old', '.env.*.decrypted', ''].join('\n');
+      mockExistsSync.mockReturnValue(true);
+      mockReadFileSync.mockReturnValue(existingContent);
+
+      fileManager.ensureCapyGitignore();
+
+      expect(mockWriteFileSync).toHaveBeenCalledWith(
+        join(testRoot, '.gitignore'),
+        ['/keep.lock', '.env', '!/.capy/', '/.capy/*', '.env.pre-capy.old', '.env.*.decrypted', ''].join('\n'),
+        'utf-8'
+      );
+    });
+
     test('should not duplicate an existing portable Capy block', () => {
       const existingContent = [
+        '!/keep.lock',
         '.env',
         '!/.capy/',
         '/.capy/*',
