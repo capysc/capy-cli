@@ -39,11 +39,11 @@ export const PAIR_QR_TEXT_RULE =
  * nothing until their own message moved the wait aside. A turn's final reply is what every client shows.
  */
 export const PAIR_END_TURN_RULE =
-  'Then ask the human to approve it and paste back the 4-character one-time code Keep shows them, and end your turn: run no command, `answer.wait` included, until the human replies. A link that is only in your thinking or in a tool result never reaches them.'; // COPY-FLAG
+  'Then ask the human to approve the link and paste back the 4-character one-time code Keep shows them, and end your turn: run no command, `answer.wait` included, until the human replies. A link that is only in your thinking or in a tool result never reaches them.'; // COPY-FLAG
 
 /** CAP-987: what the agent runs once the human replies to a link. */
 export const PAIR_REPLY_RULE =
-  'When the human replies with the 4-character one-time code, not the 8-character code in the link, run `answer.wait` with `--code <code>`, even if the link has expired since. When they reply with anything else (approved, done, the link expired), run `answer.wait` in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. It exits 3 with PAIR_CODE_REQUIRED once they have approved (ask them for the code), with PAIR_LINK_RENEWED and a new link if the old one expired, or with PAIR_STILL_WAITING if nothing changed. Show any link it returns the same way and end your turn again.'; // COPY-FLAG
+  'When the human replies with the 4-character one-time code, not the 8-character code in the link, run `answer.wait` with `--code <code>`, even if the link has expired since. If they say stop, run `capy pair --cancel --json`. When they reply with anything else (approved, done, the link expired), run `answer.wait` in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. It exits 3 with PAIR_CODE_REQUIRED once they have approved (ask them for the code), with PAIR_LINK_RENEWED and a new link if the old one expired, or with PAIR_STILL_WAITING if nothing changed. Show any link it returns the same way and end your turn again.'; // COPY-FLAG
 
 /** CAP-913: the renewal cap, unchanged by CAP-987. */
 export const PAIR_RENEWAL_CAP_RULE =
