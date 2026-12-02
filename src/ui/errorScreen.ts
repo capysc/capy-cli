@@ -133,7 +133,7 @@ function renderPermissionDenied(error: CapyError, ctx: ErrorContext): string {
       `  These secrets were encrypted with a different project's key.`,
       `  This usually happens when:`,
       `    - The project was re-initialized to a different org`,
-      `    - The keep.lock/.capy files were reset without clearing .env`,
+      `    - This folder's Capy setup was reset without clearing .env`,
       '',
       `  To fix:`,
       `    1. Delete ${bold('.env')} and run ${bold('capy')} to pull fresh secrets`,
@@ -215,11 +215,10 @@ function renderProjectNotFound(ctx: ErrorContext): string {
     `  This can happen when:`,
     `    - The database was reset`,
     `    - The project was deleted`,
-    `    - The keep.lock file is from a different environment`,
+    `    - This folder's Capy setup is from a different environment`,
     '',
     `  To fix:`,
-    `    1. Delete ${bold('keep.lock')} and ${bold('.capy/')} then run ${bold('capy')} to re-initialize`,
-    `    2. Or run ${bold('capy')} — it will offer to recreate the project`,
+    `    Run ${bold('capy')}: it offers to recreate the project.`,
     '',
   ];
   return lines.filter(l => l !== '').join('\n') + '\n';
@@ -274,7 +273,7 @@ function renderInvalidFormat(error: CapyError): string {
     `  ${bold('Invalid file format')}`,
     `  ${grey(error.message)}`,
     '',
-    `  Try deleting ${bold('keep.lock')} and ${bold('.capy/')} then run ${bold('capy')} to re-initialize.`,
+    `  Restore the file from Git if you can, then run ${bold('capy')} to re-sync.`,
     '',
   ];
   return lines.join('\n');
@@ -283,10 +282,9 @@ function renderInvalidFormat(error: CapyError): string {
 function renderNoKeepFile(): string {
   const lines = [
     '',
-    `  ${bold('No keep.lock file found')}`,
-    `  ${grey(`This project has not been initialized with ${bold('Capy')} yet.`)}`,
+    `  ${bold('This folder is not set up with Capy yet')}`,
     '',
-    `  Run ${bold('capy')} to initialize.`,
+    `  Run ${bold('capy')} here to set it up.`,
     '',
   ];
   return lines.join('\n');

@@ -207,7 +207,7 @@ describe.each(NO_ORG_SHAPES)('a keep.lock that is %s', (_name, content) => {
 
     expect(result.exit).toBeUndefined();
     expect(result.stderr).not.toContain(ERROR_CODES.REPO_ORG_MISMATCH);
-    expect(result.stdout).toContain('Removed invalid keep.lock');
+    expect(result.stdout).toContain("Removed this folder's damaged Capy project file");
     expect(existsSync(join(dir, 'keep.lock'))).toBe(false);
     expect(existsSync(join(dir, '.capy', 'keep.lock'))).toBe(false);
     expect(f.coDecrypt).toHaveBeenCalledTimes(1);

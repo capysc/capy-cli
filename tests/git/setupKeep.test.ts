@@ -49,7 +49,7 @@ describe('effective tracking for a folder', () => {
     writeFileSync(join(nested, 'keep.lock'), '{}\n');
     git(repo, ['add', '--force', 'backend/keep.lock']);
     expect(tracksKeepLock(repo, 'backend/keep.lock')).toBe(true);
-    expect(() => configureSetupTracking(nested, false)).toThrow('already has a tracked keep.lock');
+    expect(() => configureSetupTracking(nested, false)).toThrow("already has Capy's project file tracked in Git");
   });
 
   test('the first shared commit captures pins updated while linking an existing project', () => {

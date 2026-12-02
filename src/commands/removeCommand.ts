@@ -31,6 +31,7 @@ import {
   withKeepLock,
   type PrFlags,
 } from './keepLockPr';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 export interface RemoveOpts {
   yes?: boolean;
@@ -208,7 +209,7 @@ export class RemoveCommand {
     const branch = pm.deriveActiveBranch();
 
     if (!keep) {
-      refuse(json, new CapyError('No keep.lock found in this directory. Run `capy` to initialize.', ERROR_CODES.NO_KEEP_FILE)); // COPY-FLAG
+      refuse(json, new CapyError(PROJECT_FILE_COPY.notSetUp('`capy`'), ERROR_CODES.NO_KEEP_FILE)); // COPY-FLAG
     }
     if (!branch) {
       refuse(json, new CapyError('No active branch. Run `capy` to select a branch.', ERROR_CODES.NO_ACTIVE_BRANCH)); // COPY-FLAG

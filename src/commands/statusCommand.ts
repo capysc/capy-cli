@@ -11,6 +11,7 @@ import { resolveLocalProjectKey } from '../core/localUnlock';
 import { pinnedHashes, readSnapshot, remoteHashesFrom } from '../sync/commit';
 import { placeholdersOnBranch, placeholderSetCommand } from '../core/placeholder';
 import { isProjectDeletedError } from '../errors/projectDeleted';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -130,7 +131,7 @@ export class StatusCommand {
 
   /** `--json` in a folder with no keep.lock: the coded failure, exit 1 (as `capy remove --json` does). */
   private endNoKeepFile(): never {
-    const err = new CapyError('No keep.lock found in this directory. Run `capy` to initialize.', ERROR_CODES.NO_KEEP_FILE); // COPY-FLAG
+    const err = new CapyError(PROJECT_FILE_COPY.notSetUp('`capy`'), ERROR_CODES.NO_KEEP_FILE); // COPY-FLAG
     console.log(JSON.stringify({ ok: false, code: err.code, error: err.message }, null, 2));
     return process.exit(1);
   }
@@ -264,7 +265,7 @@ export class StatusCommand {
     if (!projectState.initialized) {
       if (this.terse) return;
       if (opts.json) return this.endNoKeepFile();
-      console.log(`No keep.lock found. Run ${B('capy')} to initialize.`);
+      console.log(PROJECT_FILE_COPY.notSetUp(B('capy')));
       return;
     }
 

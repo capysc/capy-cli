@@ -911,7 +911,7 @@ export function createVercelAdapter(deps: VercelAdapterDeps = {}): DeployAdapter
   return {
     id: 'vercel',
     label: 'Vercel',
-    description: 'Pushes plaintext env vars; opens a keep.lock PR Vercel CI deploys on merge',
+    description: 'Pushes plaintext env vars; opens a pull request that Vercel CI deploys on merge',
     // Vercel's env store is consumed at both build and runtime, so we treat it
     // as runtime ("push to Vercel") for picker copy, but pre-select ALL vars via
     // presumeVars below — public-prefixed ones still get inlined by Vercel itself.

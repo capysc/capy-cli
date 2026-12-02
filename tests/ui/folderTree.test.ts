@@ -69,7 +69,7 @@ describe('folder tree on disk', () => {
     const info = diskFolders.info(join(root, 'app'));
     expect(info.markers).toEqual(['.env', 'package.json', 'keep.lock', 'git']);
     const text = rowText({ info, depth: 1, expanded: false, label: 'app/', children: undefined, isStart: false });
-    expect(text).toContain('\x1b[90m.env · package.json · keep.lock · Git\x1b[0m');
+    expect(text).toContain('\x1b[90m.env · package.json · Capy project · Git\x1b[0m');
   });
 
   test('→ opens and loads; → again goes to the first child; ← goes to the parent, then closes', () => {

@@ -35,6 +35,7 @@ import type { ElicitationForm } from '../ui/elicitation';
 import { renameProjectDisplay } from '../ui/elicitationDisplay';
 import { CapyError, ERROR_CODES } from '../types/index';
 import { SETUP_COPY } from '../core/setupCopy';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 export interface RenameProjectOpts {
   json?: boolean;
@@ -185,7 +186,7 @@ async function renameTarget(
   client: RenameClient,
 ): Promise<ProjectRef> {
   if (projectId === undefined) {
-    if (folder === null) throw new CapyError('This folder has no keep.lock.', ERROR_CODES.NO_KEEP_FILE); // COPY-FLAG
+    if (folder === null) throw new CapyError(PROJECT_FILE_COPY.notSetUp('`capy`'), ERROR_CODES.NO_KEEP_FILE); // COPY-FLAG
     return { id: folder.id, name: folder.name };
   }
   const found = (await client.listProjects()).find((p) => p.organization_id === org.id && p.id === projectId);
@@ -310,7 +311,7 @@ function emitRenameOutcome(json: boolean, outcome: RenameOutcome): void {
   if (outcome.kind === 'local-failed') {
     return refuse(json, {
       code: ERROR_CODES.KEEP_LOCK_UPDATE_FAILED,
-      message: 'Renamed the project, but keep.lock could not be updated.', // COPY-FLAG
+      message: 'Renamed the project, but this folder\'s Capy project file could not be updated.', // COPY-FLAG
       exitCode: 1,
       extra: { renamed: true, project: outcome.project, previous_name: outcome.previousName, org: outcome.org },
     });
@@ -355,7 +356,7 @@ export async function renameProjectCommand(name: string | undefined, opts: Renam
   if (project === null && opts.projectId === undefined) {
     return refuse(json, {
       code: ERROR_CODES.NO_KEEP_FILE,
-      message: 'This folder has no keep.lock, so there is no project to rename.', // COPY-FLAG
+      message: 'This folder is not set up with Capy, so there is no project to rename.', // COPY-FLAG
       exitCode: 1,
     });
   }

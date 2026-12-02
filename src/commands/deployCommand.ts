@@ -121,6 +121,7 @@ import {
   upsertTarget,
 } from '../deploy/config';
 import { fillCommandFor } from '../deploy/minimalTarget';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 const DIM = (s: string) => `\x1b[90m${s}\x1b[0m`;
@@ -305,7 +306,7 @@ async function decryptCurrentBranch(
 
   const keep = readKeep(cwd);
   if (!keep) {
-    throw new Error('no keep.lock — run `capy` to sync first.');
+    throw new Error(PROJECT_FILE_COPY.notSetUp('`capy`'));
   }
 
   const { AuthService, silentAuthFailureMessage } = await import('../auth/authService');
@@ -355,7 +356,7 @@ async function mintForDeploy(
   devMode: boolean = false,
 ): Promise<{ secretsBlob: string; deployKey: string; deployId: string; valueHashes: Record<string, string> }> {
   const keep = readKeep(cwd);
-  if (!keep) throw new Error('no keep.lock — run `capy` to sync first.');
+  if (!keep) throw new Error(PROJECT_FILE_COPY.notSetUp('`capy`'));
 
   const { AuthService, silentAuthFailureMessage } = await import('../auth/authService');
   const { ServiceClient } = await import('../service/serviceClient');
@@ -531,13 +532,13 @@ async function pushKeepTransform(
     if (!keep) return { ok: false };
     if (transform(keep) === keep) return { ok: true };
 
-    const fresh = await resolveFreshSnapshot(cwd, branch, devMode, `${label} in keep.lock`, opts.warnCode);
+    const fresh = await resolveFreshSnapshot(cwd, branch, devMode, label, opts.warnCode);
     if (!fresh) return { ok: false };
 
     // The shared keep-only upload (sync/commit.ts): the server's latest keep and blob, `base_keep_hash`, one retry if stale.
     const done = await uploadKeepOnly(fresh.serviceClient, fresh.projectId, branch, transform);
     if (!done.ok) {
-      console.error(`  ${YELLOW('!')} could not ${label} in keep.lock: ${codePrefix}${done.code}`);
+      console.error(`  ${YELLOW('!')} could not ${label}: ${codePrefix}${done.code}`);
       return { ok: false };
     }
 
@@ -546,7 +547,7 @@ async function pushKeepTransform(
     }
     return { ok: true };
   } catch (err: any) {
-    console.error(`  ${YELLOW('!')} could not ${label} in keep.lock: ${codePrefix}${scrubError(err)}`);
+    console.error(`  ${YELLOW('!')} could not ${label}: ${codePrefix}${scrubError(err)}`);
     return { ok: false };
   }
 }
@@ -620,7 +621,7 @@ async function resolveFreshSnapshot(
     const localHash = SyncEngine.computeKeepHash(keep, branch);
     if (latest.keep_hash !== localHash) {
       console.error(
-        `  ${YELLOW('!')} could not ${label} — ${codePrefix}local keep.lock is out of sync with the server for branch "${branch}"; run \`capy\` to sync first.`,
+        `  ${YELLOW('!')} could not ${label} — ${codePrefix}${PROJECT_FILE_COPY.outOfSync} for branch "${branch}"; run \`capy\` to sync first.`,
       );
       return null;
     }
@@ -643,7 +644,7 @@ function warnIfTokenUntracked(result: { ok: boolean }, deployId: string | undefi
   if (result.ok || !deployId) return;
   console.error(
     `  ${RED('✗')} ${ERROR_CODES.DEPLOY_TOKEN_UNTRACKED}: deploy token "${deployId}" for "${targetName}" was minted ` +
-      `but could not be recorded in keep.lock — it is now UNTRACKED. Run \`capy deploy revoke ${deployId}\` to revoke it.`,
+      `but could not be recorded — it is now UNTRACKED. Run \`capy deploy revoke ${deployId}\` to revoke it.`,
   );
 }
 
@@ -723,7 +724,7 @@ async function recordDeployTargetsCi(
   const outcome = await recordCiDeliveryOnServer(cwd, target.branch, [{ delivery, values, deliveredAt }], devMode);
   if (!outcome.ok) {
     console.error(
-      `  ${YELLOW('!')} could not record deploy targets in keep.lock: ${ERROR_CODES.CI_DEPLOY_TARGETS_RECORD_FAILED}: ${outcome.detail}`,
+      `  ${YELLOW('!')} could not record deploy targets: ${ERROR_CODES.CI_DEPLOY_TARGETS_RECORD_FAILED}: ${outcome.detail}`,
     );
   }
   warnIfTokenUntracked(outcome, deployId, target.name);
@@ -1387,8 +1388,8 @@ async function resolveMode(
 ): Promise<DeployMode> {
   if (adapter.ciOnly) return 'ci';
   const ciHelp = adapter.ciOnly
-    ? `commit keep.lock on a branch + open PR; ${adapter.label}'s git CI deploys on merge`
-    : `commit keep.lock on a branch + push secrets + open PR; CI deploys on merge`;
+    ? `commit Capy's project file on a branch + open PR; ${adapter.label}'s git CI deploys on merge`
+    : `commit Capy's project file on a branch + push secrets + open PR; CI deploys on merge`;
   const ans = await inquirer.prompt([
     {
       type: 'list',
@@ -1402,7 +1403,7 @@ async function resolveMode(
           short: 'ci',
         },
         {
-          name: `Deploy directly  ${DIM('— commit keep.lock + push secrets + deploy now')}`,
+          name: `Deploy directly  ${DIM("— commit Capy's project file + push secrets + deploy now")}`,
           value: 'direct',
           short: 'direct',
         },
@@ -1831,7 +1832,7 @@ export async function deployRemove(
           );
           if (!stripResult.ok) {
             console.error(
-              `  ${YELLOW('!')} kept ${deployIds.length} deploy token(s) for "${name}" live — the keep.lock strip ` +
+              `  ${YELLOW('!')} kept ${deployIds.length} deploy token(s) for "${name}" live — removing the targets ` +
                 `did not complete (see the warning above), so revoking them now would leave a stale record. ` +
                 // COPY-FLAG
                 `The target was kept; run \`capy\` to sync, then remove it again.`,
@@ -1842,7 +1843,7 @@ export async function deployRemove(
               const { AuthService } = await import('../auth/authService');
               const { ServiceClient } = await import('../service/serviceClient');
               const projectState = await pm.detectProjectState();
-              if (!projectState.organizationId) throw new Error('no organization id in keep.lock');
+              if (!projectState.organizationId) throw new Error("This folder's Capy project file does not name its organization");
               const authService = new AuthService(undefined, opts.devMode, projectState.userId);
               const serviceClient = new ServiceClient(undefined, opts.devMode);
               serviceClient.setTokenProvider((rejected, refusal) => authService.getValidToken(rejected, refusal));
@@ -1892,7 +1893,7 @@ export async function ensureDeployTarget(cwd: string = process.cwd()): Promise<T
   const keep = readKeep(cwd);
   if (!keep) {
     console.error(
-      `No keep.lock in ${basename(cwd)}. Run ${B('capy')} here first to sync.`,
+      PROJECT_FILE_COPY.folderNotSetUp(basename(cwd)) + ` Run ${B('capy')} here to set it up.`,
     );
     return null;
   }
@@ -2043,7 +2044,7 @@ async function resolveForceRedeploy(
         name: 'force',
         message:
           `No secret changes vs origin/${baseBranch} — force a redeploy ` +
-          `(touch keep.lock to re-trigger CI)?`,
+          `(touch Capy's project file to re-trigger CI)?`,
         default: false,
       },
     ]);
@@ -2551,8 +2552,8 @@ async function confirmOrEdit(
   const summary = !tracksKeepLock(cwd)
     ? `Deliver ${keep.projectName ?? keep.projectId} / ${target.branch} to ${adapter.label} target ${target.name}?`
     : mode === 'ci'
-      ? `Open a deploy PR (commit keep.lock + push secrets, no live deploy)?`
-      : `Deploy now (commit keep.lock + ship from HEAD; your WIP is stashed and restored)?`;
+      ? `Open a deploy PR (commit Capy's project file + push secrets, no live deploy)?`
+      : `Deploy now (commit Capy's project file + ship from HEAD; your WIP is stashed and restored)?`;
   const action = await keypressConfirm({ message: summary });
   if (action === 'confirm') return stepOk(target);
   if (action === 'cancel') {
@@ -2647,7 +2648,7 @@ export async function deployCommand(
   const keep = readKeep(cwd);
   if (!keep) {
     console.error(
-      `No keep.lock in ${basename(cwd)}. Run ${B('capy')} here first to sync.`,
+      PROJECT_FILE_COPY.folderNotSetUp(basename(cwd)) + ` Run ${B('capy')} here to set it up.`,
     );
     return 1;
   }

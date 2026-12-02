@@ -4,6 +4,7 @@ import { ProjectState, KeepFile, SyncState, PendingSetup, CapyError, ERROR_CODES
 import { keepLockTracking } from '../git/keepTracking';
 import { branchesFromKeep, syncedBranchNames } from './branchResolver';
 import { isReservedProjectName } from '../system/reservedProjectName';
+import { PROJECT_FILE_COPY } from './projectFileCopy';
 
 export class ProjectManager {
   private projectRoot: string;
@@ -29,7 +30,7 @@ export class ProjectManager {
         return parsed;
       } catch (error) {
         if (error instanceof CapyError) throw error;
-        throw new CapyError('Invalid keep.lock file format', ERROR_CODES.INVALID_FORMAT, { error, path });
+        throw new CapyError(PROJECT_FILE_COPY.damaged, ERROR_CODES.INVALID_FORMAT, { error, path });
       }
     })();
 
@@ -207,7 +208,7 @@ export class ProjectManager {
         throw error;
       }
       throw new CapyError(
-        'Failed to read keep.lock file',
+        PROJECT_FILE_COPY.damaged,
         ERROR_CODES.INVALID_FORMAT,
         { error, path: keepPath }
       );
@@ -301,14 +302,14 @@ export class ProjectManager {
 
     if (!state.organizationId) {
       throw new CapyError(
-        'Invalid keep.lock file: missing organization ID',
+        "This folder's Capy project file does not name its organization",
         ERROR_CODES.INVALID_FORMAT
       );
     }
 
     if (!state.projectId) {
       throw new CapyError(
-        'Invalid keep.lock file: missing project ID',
+        "This folder's Capy project file does not name its project",
         ERROR_CODES.INVALID_FORMAT
       );
     }

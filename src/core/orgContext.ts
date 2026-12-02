@@ -176,7 +176,7 @@ export async function resolveOrgContext(
   const orgs = first.organizations || [];
   if (folderOrgId && wanted !== undefined && wanted !== folderOrgId && wanted !== orgNameOf(folderOrgId, [first])) {
     throw new CapyError( // COPY-FLAG
-      `This folder's keep.lock is for another organization than "${wanted}". Run the command outside this folder, or without --org.`,
+      `This folder is set up with Capy for another organization than "${wanted}". Run the command outside this folder, or without --org.`,
       ERROR_CODES.ORG_FOLDER_MISMATCH,
       { folder_org: { id: folderOrgId, name: orgNameOf(folderOrgId, [first]) } },
     );

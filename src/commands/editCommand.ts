@@ -21,6 +21,7 @@ import { runPromptedSet } from './addCommand';
 import { DRY_RUN_UNSUPPORTED_MESSAGES, refuseDryRunUnsupported, refuseInvalidName } from './pipedValue';
 import { isValidVarName } from './pipedWrite';
 import { printRepoLinkWarnings, reportRepoLink } from '../core/repoLinkReporter';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -356,7 +357,7 @@ export class EditCommand {
     const projectState = await pm.detectProjectState();
 
     if (!projectState.initialized || !projectState.organizationId || !projectState.projectId) {
-      console.error(`No keep.lock found. Run ${B('capy')} to initialize.`);
+      console.error(PROJECT_FILE_COPY.notSetUp(B('capy')));
       process.exit(1);
     }
     const orgId = projectState.organizationId;
@@ -364,7 +365,7 @@ export class EditCommand {
 
     const keep = pm.readKeepFile();
     if (!keep) {
-      console.error('Could not read keep.lock');
+      console.error(PROJECT_FILE_COPY.damagedNext(B('capy')));
       process.exit(1);
     }
 

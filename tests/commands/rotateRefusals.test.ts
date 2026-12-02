@@ -138,7 +138,7 @@ describe('every early refusal in rotate reaches the terminal and exits 1', () =>
   test('a directory that was never initialised', async () => {
     // No keep.lock at all — the very first thing `execute` checks.
     const r = await refusalInTerminal(() => rotate('ANY', {}));
-    expect(plain(r.output)).toContain('No keep.lock file found');
+    expect(plain(r.output)).toContain('This folder is not set up with Capy yet');
     expect(PRINTED_URL.test(r.output)).toBe(false);
     expect(r.exitCode).toBe(1);
   }, 30_000);

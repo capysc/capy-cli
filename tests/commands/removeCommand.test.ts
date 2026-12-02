@@ -508,6 +508,6 @@ describe('RemoveCommand.execute local refusals', () => {
     process.chdir(TEST_DIR);
     const r = await run(['ANY'], { yes: true });
     expect(r.exitCode).toBe(1);
-    expect(r.stderr).toContain('No keep.lock');
+    expect(r.stderr).toContain('This folder is not set up with Capy yet');
   });
 });
