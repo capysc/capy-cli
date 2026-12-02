@@ -914,7 +914,7 @@ export class CapyCommand {
 
     this.fileManager.writeKeepFile(keep);
 
-    keySpinner.succeed('keep.lock created (0 secrets)');
+    keySpinner.succeed('Project set up (0 secrets)');
 
     // Create the initial branch the person chose above. `POST /projects` no longer auto-creates
     // one. Protection isn't asked here - branches are unprotected
@@ -969,7 +969,7 @@ export class CapyCommand {
     );
 
     if (syncResult.ok) {
-      syncSpinner.succeed(`keep.lock created (pinned to ${initialBranchName}, ${localVarCount} secrets)`);
+      syncSpinner.succeed(`Project set up (on ${initialBranchName}, ${localVarCount} secrets)`);
 
       // Install git hooks
       this.installGitHooks();
@@ -2372,7 +2372,7 @@ export class CapyCommand {
         }
       })();
       if (pushedCount === 'stale') return this.syncProjectValues(projectState, true);
-      this.say(`\n> keep.lock updated (${diffs.length} changes)`);
+      this.say(`\n> Variables updated (${diffs.length} changes)`);
       this.say(
         localMode
           ? `\nStored ${pushedCount} change(s) locally (local-only mode).`
@@ -2410,7 +2410,7 @@ export class CapyCommand {
       keep_hash: setSyncKeepHash(existingSyncState, branch, SyncEngine.computeKeepHash(finalKeep, branch)),
     });
 
-    this.say(`\n> keep.lock updated (${diffs.length} changes)`);
+    this.say(`\n> Variables updated (${diffs.length} changes)`);
 
     // Install hooks on every run (idempotent)
     this.installGitHooks();

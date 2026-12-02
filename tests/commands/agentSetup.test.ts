@@ -1147,7 +1147,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(field.default).toBeUndefined();
     expect(field.options).toEqual([
       { value: 'no', label: 'Set up this folder only', description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.' },
-      { value: 'yes', label: 'Share the setup with your team', description: 'keep.lock is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).' },
+      { value: 'yes', label: 'Share the setup with your team', description: "Capy's setup is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync)." },
     ]);
     expect(out.json!.elicitation.answer.rerun).toBe('capy --folder . --name demo --branch development --protected no --share-setup <share> --encrypt-env yes --choice new --json');
     expect(calls.initializeProject).not.toHaveBeenCalled();

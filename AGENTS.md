@@ -22,3 +22,11 @@ Capy is run by people at a terminal and by coding agents with no terminal. Every
 Secret values are the exception. A variable's value, a system key, a recovery phrase or a passphrase is never asked through an agent. Those go to Keep's screens instead.
 
 The full rule and the list of prompts that still lack an agent path are in the onboarding v2 spec, section 3l (Elicitation parity, CAP-909).
+
+## User-facing copy never names keep.lock
+
+Vincent, 2026-12-02 (spec copy rule 8, CAP-982): "No user facing copy is allowed to mention `keep.lock` and `.env` is used very sparingly."
+
+- Terminal output a person reads, setup questions and choices (terminal, agent forms, Keep), human-readable errors and the `message` of a JSON result never say `keep.lock`. Say what it is for the person: "the project's variable list", "Capy's project files".
+- Name `.env` only where the person needs the file name to act (creating a project from an existing `.env`). Elsewhere say "your variables".
+- Agent-facing text may name files: PR bodies, the AGENTS block, `capy help --json` field docs, JSON field names, codes and logs.

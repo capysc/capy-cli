@@ -962,7 +962,7 @@ async function chooseEnvironment(
     // app uses, so a silent divergence there is worth one line.
     if (match && match.id !== recorded.id) {
       console.log(`\n  ${B(clientIdVar)} points at ${B(environmentLabel(match))}, but`);
-      console.log(`  keep.lock records ${B(environmentLabel(recorded))}. Using the recorded one.\n`);
+      console.log(`  This project records ${B(environmentLabel(recorded))}. Using the recorded one.\n`);
     }
     return recorded;
   }

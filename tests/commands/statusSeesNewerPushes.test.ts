@@ -220,7 +220,7 @@ describe('status in a folder with no keep.lock', () => {
     await withTempDir('capy-status-empty', async (dir) => {
       const w = world();
       const human = await runIn(dir, w.server.getDecryptData, () => new StatusCommand().execute());
-      expect(human.stdout).toContain('No keep.lock found');
+      expect(human.stdout).toContain('This folder is not set up with Capy yet');
       expect(human.exitCodes).toEqual([]);
       const terse = await runIn(dir, w.server.getDecryptData, () => new StatusCommand(true).execute({ json: true }));
       expect(terse.stdout).toBe('');

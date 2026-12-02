@@ -255,7 +255,7 @@ DEBUG=true`;
       spyOn(fs, 'readFileSync').mockReturnValue('invalid json');
 
       expect(() => projectManager.readKeepFile()).toThrow(CapyError);
-      expect(() => projectManager.readKeepFile()).toThrow('Failed to read keep.lock file');
+      expect(() => projectManager.readKeepFile()).toThrow("This folder's Capy project file could not be read.");
     });
 
     test('should handle missing required keep file fields', () => {

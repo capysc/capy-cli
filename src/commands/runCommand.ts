@@ -10,6 +10,7 @@ import { ERROR_CODES } from '../types/index';
 import { DEPLOY_KEY_RUNTIME_PAIR, RUNTIME_PAIR, OLD_RUNTIME_PAIR } from '../deploy/dokployApi';
 import { planComposeForwardDetailed, OVERRIDE_FD, type ComposePlan } from './composeForward';
 import { planSpawnHere } from './windowsSpawn';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 /**
  * Writes `.capy/next-env.js`, a CommonJS module mapping each decrypted env var
@@ -194,7 +195,7 @@ function resolveKeepIds(keepPath: string): Result<{ orgId: string; projectId: st
   })();
 
   if (!parsed.ok) {
-    return { ok: false, message: 'capy run: keep.lock is malformed. Run `capy` to re-sync.' };
+    return { ok: false, message: `capy run: ${PROJECT_FILE_COPY.damagedNext('`capy`')}` };
   }
 
   const orgId: string | undefined = parsed.keep?.org_id;
@@ -202,7 +203,7 @@ function resolveKeepIds(keepPath: string): Result<{ orgId: string; projectId: st
   if (!orgId || !projectId) {
     return {
       ok: false,
-      message: 'capy run: keep.lock missing org_id/project_id. Run `capy` to re-sync.',
+      message: `capy run: ${PROJECT_FILE_COPY.incomplete('`capy`')}`,
     };
   }
 
@@ -545,7 +546,7 @@ export async function runCommand(args: string[], devMode: boolean = false): Prom
   const keepPath = join(process.cwd(), 'keep.lock');
   if (!existsSync(keepPath)) {
     console.error(
-      'capy run: no keep.lock in the current directory. Run `capy` here first to sync.',
+      `capy run: ${PROJECT_FILE_COPY.notSetUp('`capy`')}`,
     );
     return 1;
   }

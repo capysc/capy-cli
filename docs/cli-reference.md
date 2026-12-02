@@ -79,8 +79,8 @@ capy edit [name] [options]
 | `--no-push` | with a name: write .env only; do not push to Capy |  |
 | `--json` | emit machine-readable JSON instead of the human UI (piped value) |  |
 | `--non-tty` | treat stdin as not a terminal; never prompt (agents/CI) |  |
-| `--pr` | create a PR with the keep.lock change (answers the prompt) |  |
-| `--no-pr` | do not create a PR with the keep.lock change |  |
+| `--pr` | open a pull request with the change to Capy's project file (answers the prompt) |  |
+| `--no-pr` | do not open a pull request with the change to Capy's project file |  |
 | `--pr-base <branch>` | base branch for the PR (answers the prompt) |  |
 | `--resolve <NAME=pinned|local|remote|delete>` | choose a source: local or remote for a folder-only setup, also pinned or delete for a Git-tracked lock; NAME@TARGET=local|remote for a platform value (repeatable, needs --conflict) | `[]` |
 | `--conflict <conflict_id>` | the conflict_id a conflict returned: binds --resolve to what was seen |  |
@@ -155,7 +155,7 @@ capy deploy [target] [options]
 | `--target <id>` | adapter id; requires --yes (CI mode) |  |
 | `--yes` | skip all prompts (CI); any difference between the folder and Capy stops the deploy with exit 3 |  |
 | `--dry-run` | preflight + show plan, push nothing (target mode) |  |
-| `--force` | redeploy even when keep.lock is unchanged — bumps keep.lock to trigger CI |  |
+| `--force` | redeploy even when no secret changed: touches Capy's project file to trigger CI |  |
 | `--edit` | re-enter the picker for an existing target |  |
 | `--connect` | force target mode (skip the token+docs path) |  |
 | `--platform <id>` | skip platform picker (token+docs flow; e.g. github-actions, vercel) |  |
@@ -384,7 +384,7 @@ capy invite <email> [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--role <role>` | invitee role: member | project-admin | admin |  |
 | `--project <id|name>` | grant project access (repeatable, comma-ok) | `[]` |
 | `--ttl <duration>` | invite lifetime, max 12h, e.g. 30m, 2h, 12h (or seconds) |  |
@@ -437,7 +437,7 @@ capy pair [options]
 | `--code <code>` | agent mode, with --wait: the one-time code Keep shows the person who approved; ask them for it |  |
 | `--transport` | receive this project's keys from Keep (/transport/pair); once per machine. Without it, pair only signs in a machine that already has its keys (/pair); a machine with no keys asks for them anyway |  |
 | `--signup` | a new project: the approver creates the organization in Keep and this machine gets its first keys |  |
-| `--org <id>` | prefer this organization when your account has several and the folder does not say (no keep.lock); the organization you approve in Keep decides |  |
+| `--org <id>` | prefer this organization when your account has several and the folder does not say (it is not set up with Capy); the organization you approve in Keep decides |  |
 | `--title <text>` | short summary of why you are pairing, shown as the Keep pairing heading (max 120 chars) |  |
 | `--description <text>` | what you will do once paired, shown under it on the Keep pairing page (max 600 chars) |  |
 
@@ -462,9 +462,9 @@ capy setup [options]
 | `--branch <name>` | the first branch of a new project (offered by default: development), or the branch of an existing project to use |  |
 | `--protected [yes|no]` | whether the first branch is protected (invite-only) |  |
 | `--no-protected` | Create it open to the project |  |
-| `--share-setup [yes|no]` | whether keep.lock is committed so copies of the same code point to the same Capy project (asked in a git repository); no sets up this folder only |  |
+| `--share-setup [yes|no]` | whether Capy's setup is committed to Git so copies of the same code point to the same Capy project (asked in a git repository); no sets up this folder only |  |
 | `--no-share-setup` | Set up this folder only |  |
-| `--pr [yes|no]` | whether a shared setup opens a pull request with keep.lock (default yes; in agent mode, no leaves the pull request out of the git action) |  |
+| `--pr [yes|no]` | whether a shared setup opens a pull request with Capy's setup (default yes; in agent mode, no leaves the pull request out of the git action) |  |
 | `--no-pr` | Commit without a pull request |  |
 | `--encrypt-env [yes|no]` | whether a new project encrypts this folder's .env and pushes its secrets (asked when the .env has any); no creates nothing |  |
 | `--no-encrypt-env` | Create nothing and leave the .env as it is |  |
@@ -512,7 +512,7 @@ capy kick <email> [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--yes` | the human's yes to the confirmation. An agent never adds it on its own: run without it to get the question to ask the human |  |
 | `--non-tty` | same as --json: never ask, and answer in JSON (agents/CI) |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
@@ -615,7 +615,7 @@ capy project create [name] [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--branch <name>` | the first branch; a Capy branch works like a git branch (offered by default: development) |  |
 | `--protected <yes|no>` | whether the first branch is protected (invite-only) |  |
 | `--non-tty` | same as --json: never ask, and answer in JSON (agents/CI) |  |
@@ -635,7 +635,7 @@ capy project delete <name-or-id> [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--force` | delete even if the project has live deploy tokens (those deploys stop on their next restart) |  |
 | `--yes` | the human's yes to the confirmation. An agent never adds it on its own: run without it to get the question to ask the human |  |
 | `--non-tty` | same as --json: never ask, and answer in JSON (agents/CI) |  |
@@ -655,7 +655,7 @@ capy project restore <name-or-id> [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--yes` | the human's yes to the confirmation. An agent never adds it on its own: run without it to get the question to ask the human |  |
 | `--non-tty` | same as --json: never ask, and answer in JSON (agents/CI) |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
@@ -702,7 +702,7 @@ capy users [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
 
 JSON support: yes (`--json`)
@@ -717,7 +717,7 @@ capy projects [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--deleted` | also list deleted projects, marked as deleted, with the date (owners and admins only) |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
 
@@ -725,7 +725,7 @@ JSON support: yes (`--json`)
 
 ### `capy projects rename`
 
-Rename a project and update its keep.lock: this folder's project, or the one --project-id names (owners and admins only)
+Rename a project: this folder's project, or the one --project-id names (owners and admins only)
 
 ```
 capy projects rename [new-name] [options]
@@ -733,7 +733,7 @@ capy projects rename [new-name] [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--project-id <id>` | rename the project with this id instead of the one this folder belongs to |  |
 | `--non-tty` | same as --json: never ask, and answer in JSON (agents/CI) |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
@@ -752,7 +752,7 @@ capy secrets [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
 | `--project <name>` | only rows with a location in this project |  |
 | `--project-id <id>` | only rows with a location in the project with this id |  |
@@ -765,7 +765,7 @@ Dry run: yes (`--dry-run`)
 
 ### `capy secrets set`
 
-Set one secret to a new value (read from stdin) in several locations and open keep.lock PRs. Never prompts.
+Set one secret to a new value (read from stdin) in several locations and open a pull request in each. Never prompts.
 
 ```
 capy secrets set <name> [options]
@@ -773,7 +773,7 @@ capy secrets set <name> [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
 | `--row <row_id>` | change this row of that name (repeatable; ids from `capy secrets --name NAME --json`) | `[]` |
 | `--all-rows` | change every row of that name |  |
@@ -791,7 +791,7 @@ Dry run: yes (`--dry-run`)
 
 ### `capy secrets deploy`
 
-Deploy the Dokploy targets of one or more secrets with no project folder, and open one keep.lock PR per target. Never prompts.
+Deploy the Dokploy targets of one or more secrets with no project folder, and open one pull request per target. Never prompts.
 
 ```
 capy secrets deploy <names...> [options]
@@ -799,7 +799,7 @@ capy secrets deploy <names...> [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
 | `--row <row_id>` | deploy this row of a name (repeatable; ids from `capy secrets --name NAME --json`) | `[]` |
 | `--all-rows` | deploy every row of those names |  |
@@ -823,7 +823,7 @@ capy grant-branch <email> <project> <branch> [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 
 JSON support: no
 
@@ -837,7 +837,7 @@ capy revoke-branch <email> <project> <branch> [options]
 
 | Option | Description | Default |
 |---|---|---|
-| `--org <id|name>` | the organization, when your account has several and the folder has no keep.lock |  |
+| `--org <id|name>` | the organization, when your account has several and the folder is not set up with Capy |  |
 
 JSON support: no
 
@@ -891,8 +891,8 @@ capy add <vars...> [options]
 | `-f, --force` | overwrite existing values without prompting |  |
 | `--non-tty` | never prompt; resolve from flags or fail fast (agents/CI) |  |
 | `--json` | emit machine-readable JSON instead of the human UI (piped value) |  |
-| `--pr` | create a PR with the keep.lock change (answers the prompt) |  |
-| `--no-pr` | do not create a PR with the keep.lock change |  |
+| `--pr` | open a pull request with the change to Capy's project file (answers the prompt) |  |
+| `--no-pr` | do not open a pull request with the change to Capy's project file |  |
 | `--pr-base <branch>` | base branch for the PR (answers the prompt) |  |
 | `--resolve <NAME=pinned|local|remote|delete>` | choose a source: local or remote for a folder-only setup, also pinned or delete for a Git-tracked lock; NAME@TARGET=local|remote for a platform value (repeatable, needs --conflict) | `[]` |
 | `--conflict <conflict_id>` | the conflict_id a conflict returned: binds --resolve to what was seen |  |
@@ -914,8 +914,8 @@ capy remove <vars...> [options]
 | `-y, --yes` | the human's yes to the confirmation. An agent never adds it on its own: run without it to get the question to ask the human |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
 | `--non-tty` | never prompt; resolve from flags or fail fast (agents/CI) |  |
-| `--pr` | create a PR with the keep.lock change (answers the prompt) |  |
-| `--no-pr` | do not create a PR with the keep.lock change |  |
+| `--pr` | open a pull request with the change to Capy's project file (answers the prompt) |  |
+| `--no-pr` | do not open a pull request with the change to Capy's project file |  |
 | `--pr-base <branch>` | base branch for the PR (answers the prompt) |  |
 | `--resolve <NAME=pinned|local|remote|delete>` | choose a source: local or remote for a folder-only setup, also pinned or delete for a Git-tracked lock; NAME@TARGET=local|remote for a platform value (repeatable, needs --conflict) | `[]` |
 | `--conflict <conflict_id>` | the conflict_id a conflict returned: binds --resolve to what was seen |  |

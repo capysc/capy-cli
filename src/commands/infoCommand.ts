@@ -153,10 +153,10 @@ export class InfoCommand {
     }
 
     const activeOrgLabel = hasKeep
-      ? `${activeOrgName || '—'} ${DIM}(from keep.lock)${RESET}`
+      ? `${activeOrgName || '—'} ${DIM}(from this folder)${RESET}`
       : activeOrgId
-        ? `${activeOrgName || '—'} ${DIM}(session default — not pinned by keep.lock)${RESET}`
-        : `${YELLOW}none${RESET} ${DIM}(no keep.lock and no scoped session)${RESET}`;
+        ? `${activeOrgName || '—'} ${DIM}(session default: this folder does not pin one)${RESET}`
+        : `${YELLOW}none${RESET} ${DIM}(this folder is not set up with Capy and the session has no organization)${RESET}`;
 
     const rows: [string, string][] = [
       ['User', authResult.user_email || '—'],

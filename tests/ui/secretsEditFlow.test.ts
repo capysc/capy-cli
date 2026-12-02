@@ -257,7 +257,7 @@ describe('the confirmation', () => {
       [
         '✓ ANTHROPIC_API_KEY updated in 6 locations.',
         '',
-        "Pull requests (merge each to update that repo's keep.lock):",
+        "Pull requests (merge each to update that repo's Capy setup):",
         '',
         '  SlideSpeak/slidespeak-monorepo',
         '    https://github.com/SlideSpeak/slidespeak-monorepo/pull/8401',
@@ -286,7 +286,7 @@ describe('the confirmation', () => {
     });
     expect(text).toBe(`✓ ANTHROPIC_API_KEY updated in 6 locations.
 
-Pull requests (merge each to update that repo's keep.lock):
+Pull requests (merge each to update that repo's Capy setup):
 
   SlideSpeak/slidespeak-monorepo
     https://github.com/SlideSpeak/slidespeak-monorepo/pull/8401
@@ -329,7 +329,7 @@ until its PR is merged and pulled.`);
     });
     expect(text).toBe(`✓ ANTHROPIC_API_KEY updated in 6 locations.
 
-Pull requests (merge each to update that repo's keep.lock):
+Pull requests (merge each to update that repo's Capy setup):
 
   SlideSpeak/slidespeak-monorepo
     https://github.com/SlideSpeak/slidespeak-monorepo/pull/8401

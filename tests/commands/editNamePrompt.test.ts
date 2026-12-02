@@ -238,7 +238,7 @@ describe('capy edit with no name still opens the editor', () => {
     const out = await capture(() => new EditCommand().execute({}));
     // The temp folder has no keep.lock: the editor's setup is what answers.
     expect(out.exitCode).toBe(1);
-    expect(out.stderr).toContain('No keep.lock found');
+    expect(out.stderr).toContain('This folder is not set up with Capy yet');
     expect(gateRan.mock.calls.length).toBe(1);
     expect(promptSpy.mock.calls.length).toBe(0);
     expect(contextSpy.mock.calls.length).toBe(0);

@@ -13,6 +13,7 @@ import { conflictFlagsOrExit, type RawConflictFlags } from '../sync/conflicts';
 import { pinnedHashes } from '../sync/commit';
 import { isInteractive } from '../ui/interactive';
 import { SETUP_COPY } from '../core/setupCopy';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -187,7 +188,7 @@ export class CheckoutCommand {
     // Read keep.lock — must be initialized
     const projectState = await this.projectManager.detectProjectState();
     if (!projectState.initialized) {
-      console.error(`No keep.lock file found. Run ${B('capy')} first to initialize the project.`);
+      console.error(PROJECT_FILE_COPY.notSetUp(B('capy')));
       process.exit(1);
     }
 

@@ -15,6 +15,7 @@ import {
   saveRecoverySession,
 } from '../config/globalConfig';
 import { ERROR_CODES } from '../types/index';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -27,7 +28,7 @@ export class DecryptCommand {
       // Require keep.lock
       const keep = pm.readKeepFile();
       if (!keep) {
-        console.error(`\n  No keep.lock file found. Run ${bold('capy')} first to initialize.\n`);
+        console.error(`\n  ${PROJECT_FILE_COPY.notSetUp(bold('capy'))}\n`);
         process.exit(1);
       }
 
@@ -47,7 +48,7 @@ export class DecryptCommand {
         console.error(
           `\n  .env was encrypted for a different organization.` +
           `\n  .env org: ${envMeta.org_id}` +
-          `\n  keep.lock org: ${orgId}` +
+          `\n  This folder's org: ${orgId}` +
           `\n\n  This .env cannot be decrypted in this project.\n`
         );
         process.exit(1);
@@ -56,7 +57,7 @@ export class DecryptCommand {
         console.error(
           `\n  .env was encrypted for a different project.` +
           `\n  .env project: ${envMeta.project_id}` +
-          `\n  keep.lock project: ${projectId}` +
+          `\n  This folder's project: ${projectId}` +
           `\n\n  This .env cannot be decrypted in this project.\n`
         );
         process.exit(1);

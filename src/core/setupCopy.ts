@@ -113,14 +113,14 @@ export const SETUP_COPY = {
   },
   share: {
     question: 'How would you like to set up Capy for this project?',
-    description: 'Whether keep.lock, which names this folder\'s Capy project, is committed to Git.',
+    description: 'Whether this folder\'s Capy setup, which names its Capy project, is committed to Git.',
     folderOnly: {
       label: 'Set up this folder only',
       description: 'When teammates set up their own copy of the app, they’ll need to choose this project in Capy to get its secrets.',
     },
     shared: {
       label: 'Share the setup with your team',
-      description: 'keep.lock is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
+      description: 'Capy\'s setup is committed to Git (and, on GitHub, opened as a pull request), so copies of the same code point to the same Capy project and secret versions (this is useful for keeping larger teams or more complex projects in sync).',
     },
   },
   /**
@@ -129,7 +129,7 @@ export const SETUP_COPY = {
    */
   commitFailed: {
     code: 'SETUP_COMMIT_FAILED',
-    message: (reason: string): string => `The project is set up, but Git could not commit keep.lock${reason === '' ? '' : ` (${reason})`}, so the pull request is not open yet.`,
+    message: (reason: string): string => `The project is set up, but Git could not commit Capy's setup${reason === '' ? '' : ` (${reason})`}, so the pull request is not open yet.`,
     next: 'Run these commands in the project folder, then push the commit and open a pull request on the default branch.',
     nextIdentity: 'Git has no name or email on this machine. Set yours first (Capy never changes Git settings), then run these commands in the project folder, push the commit and open a pull request on the default branch.',
     commitMessage: 'Set up Capy for this project',
@@ -137,29 +137,29 @@ export const SETUP_COPY = {
   /** CAP-954: a shared setup in a GitHub repository opens a pull request through the person's GitHub CLI (gh) sign-in. */
   github: {
     question: 'Sign in to GitHub to open the pull request?',
-    description: 'keep.lock is committed in this folder. Its pull request, with keep.lock and Capy\'s .gitignore lines, is opened through the GitHub CLI (gh), which is not signed in on this machine yet.',
+    description: 'Capy\'s setup is committed in this folder. Its pull request is opened through the GitHub CLI (gh), which is not signed in on this machine yet.',
     signIn: {
       label: 'Sign in to GitHub',
       description: 'GitHub opens in the browser with a one-time code to sign in the GitHub CLI; setup then goes on and opens the pull request.',
     },
     noPr: {
       label: 'Commit without a pull request',
-      description: 'keep.lock is committed in this folder only, and no pull request is opened. Push the commit yourself when you are ready.',
+      description: 'Capy\'s setup is committed in this folder only, and no pull request is opened. Push the commit yourself when you are ready.',
     },
     signInNotFinished: 'The GitHub CLI is not signed in to GitHub, so no pull request was opened.',
     prInvalid: '--pr takes yes or no.',
     prTitle: 'Set up Capy for this project',
     prBody: (...paths: readonly string[]): string =>
       `Shares this folder's Capy setup through Git.\n\n${paths.map((p) => `- \`${p}\``).join('\n')}\n\nkeep.lock names the Capy project and branch this code reads its secrets from, so every copy of the code points to the same project. It holds names and versions only, never a secret value.`,
-    opened: (url: string): string => `Opened a pull request with keep.lock: ${url}`,
+    opened: (url: string): string => `Opened a pull request with Capy's setup: ${url}`,
     notOpened: {
       code: 'PULL_REQUEST_NOT_OPENED',
-      ghMissing: 'keep.lock is committed in this folder, but no pull request was opened: the GitHub CLI (gh) is not installed.',
-      notGithub: 'keep.lock is committed in this folder, but no pull request was opened: this repository\'s origin is not on GitHub.',
-      declined: 'keep.lock is committed in this folder. No pull request was opened, as asked.',
-      failed: (reason: string): string => `keep.lock is committed in this folder, but the pull request could not be opened: ${reason}`,
-      alreadyOnBase: (base: string): string => `keep.lock is committed in this folder. No pull request was needed: ${base} already has the same keep.lock.`,
-      next: 'Push the commit "Set up Capy for this project" and open a pull request, so teammates\' copies get keep.lock.',
+      ghMissing: 'Capy\'s setup is committed in this folder, but no pull request was opened: the GitHub CLI (gh) is not installed.',
+      notGithub: 'Capy\'s setup is committed in this folder, but no pull request was opened: this repository\'s origin is not on GitHub.',
+      declined: 'Capy\'s setup is committed in this folder. No pull request was opened, as asked.',
+      failed: (reason: string): string => `Capy's setup is committed in this folder, but the pull request could not be opened: ${reason}`,
+      alreadyOnBase: (base: string): string => `Capy's setup is committed in this folder. No pull request was needed: ${base} already has the same setup.`,
+      next: 'Push the commit "Set up Capy for this project" and open a pull request, so teammates\' copies get the same setup.',
       nextSignIn: 'Sign in with gh auth login, then push the commit "Set up Capy for this project" and open a pull request.',
       nextGhMissing: 'Install the GitHub CLI (gh) and sign in with gh auth login, or push the commit "Set up Capy for this project" and open a pull request yourself.',
     },

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { FileManager } from '../files/fileManager';
+import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
 
 export type ExportFormat = 'dotenv' | 'json' | 'shell';
 
@@ -32,7 +33,7 @@ async function resolveEnv(devMode: boolean): Promise<ResolvedEnv> {
 
   const keepPath = join(process.cwd(), 'keep.lock');
   if (!existsSync(keepPath)) {
-    throw new Error('no keep.lock in the current directory. Run `capy` here first to sync.');
+    throw new Error(PROJECT_FILE_COPY.notSetUp('`capy`'));
   }
 
   let orgId: string | undefined;
@@ -42,10 +43,10 @@ async function resolveEnv(devMode: boolean): Promise<ResolvedEnv> {
     orgId = keep?.org_id;
     projectId = keep?.project_id;
   } catch {
-    throw new Error('keep.lock is malformed. Run `capy` to re-sync.');
+    throw new Error(PROJECT_FILE_COPY.damagedNext('`capy`'));
   }
   if (!orgId || !projectId) {
-    throw new Error('keep.lock missing org_id/project_id. Run `capy` to re-sync.');
+    throw new Error(PROJECT_FILE_COPY.incomplete('`capy`'));
   }
 
   const { AuthService, silentAuthFailureMessage } = await import('../auth/authService');
