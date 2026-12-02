@@ -237,7 +237,6 @@ function folderField(choices: FolderChoices): ElicitationField {
     type: 'string',
     pattern: FOLDER_PATTERN_SOURCE,
     question: FOLDER_QUESTION,
-    description: SETUP_COPY.folder.description,
     options: [
       { value: '.', label: THIS_FOLDER_CHOICE, description: SETUP_COPY.folder.thisFolderDescription(choices.here) },
       // What each holds, so the human can tell the folder with the .env from one with only a package file (run 17).

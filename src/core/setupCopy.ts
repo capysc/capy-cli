@@ -13,7 +13,6 @@ export type SetupChoiceKey = 'existing' | 'new' | 'import' | 'skip';
 export const SETUP_COPY = {
   folder: {
     question: 'Which folder contains your project?',
-    description: 'Capy sets up the folder you choose: its .env, and keep.lock.',
     thisFolder: 'Use this folder',
     thisFolderDescription: (path: string): string => `The folder Capy is running in: ${path}.`,
     hasEnv: 'Has a .env',
