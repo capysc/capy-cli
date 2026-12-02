@@ -34,8 +34,6 @@ import { timedWait } from '../utils/timingLog';
  */
 export const DEFAULT_WAIT_SECONDS = 280;
 export const MAX_WAIT_SECONDS = 300;
-/** CAP-983 (spec 3o rule 7): how long a wait gives Keep's pairing tab to open the conversation before the link is shown. */
-export const KEEP_OPEN_SECONDS = 45;
 
 export interface ConversationIdentity {
   readonly userId: string;
@@ -271,14 +269,14 @@ export async function openSetupConversation(question: Refusal, deps: Conversatio
 /** The conversation's link, as the agent shows it (CONVERSATION_OPEN, exit 3). */
 function linkRefusal(state: ConversationState, goals: readonly Goal[], deps: ConversationSetupDeps, bin: string, resumed: boolean): ConversationOutcome {
   const fingerprint = conversationFingerprint(state.k);
-  // CAP-983 (spec 3o): the tab that approved pairing is waiting and opens this conversation itself; a resumed one keeps its link.
+  // CAP-983 (spec 3o): the tab that approved pairing is waiting and opens this conversation itself. The link is still shown (Vincent, 2026-12-02).
   const opensInKeep = !resumed && state.opensInKeep === true;
   return refusal({
     code: ERROR_CODES.CONVERSATION_OPEN,
     message: resumed
       ? 'Setup for this folder is already open in Keep, so it carries on there. Show the human the link again, then run `answer.wait` at once and again whenever it exits 3.' // COPY-FLAG
       : opensInKeep
-        ? 'Keep is opening setup by itself in the tab where the human approved pairing. Do not post the link. Tell the human to continue in Keep, then run `answer.wait` at once and again whenever it exits 3.' // COPY-FLAG
+        ? 'Keep is opening setup by itself in the tab where the human approved pairing. Still show the human the link, in case that tab is closed, then run `answer.wait` at once and again whenever it exits 3.' // COPY-FLAG
         : 'Setup continues in Keep. Show the human the link, then run `answer.wait` at once and again whenever it exits 3.', // COPY-FLAG
     exitCode: 3,
     extra: {
@@ -292,7 +290,7 @@ function linkRefusal(state: ConversationState, goals: readonly Goal[], deps: Con
         expires_at: state.openBy,
         opens_in_keep: opensInKeep,
         instructions: opensInKeep
-          ? 'Keep opens this by itself in the tab where the human approved pairing. Show the link only if a wait refuses with CONVERSATION_NOT_OPENED_IN_KEEP.' // COPY-FLAG
+          ? 'Keep opens this by itself in the tab where the human approved pairing. If it does not, open this link to answer the setup questions in Keep. Keep shows the same fingerprint.' // COPY-FLAG
           : 'Open this link to answer the setup questions in Keep. Keep shows the same fingerprint.', // COPY-FLAG
         answer: { wait: waitCommand(bin, state.id, state.folder) },
       },
@@ -522,31 +520,9 @@ async function steps(run: ConversationRun, options: WaitOptions, deps: Conversat
       extra: { flow_id: id, step: last.step, answered_in: 'keep', answers: last.answers, steps: answeredHere, goals: goalList(run.state.goals), answer: { wait: waitCommand(bin, id, run.state.folder) }, ...echo },
     });
   };
-  // CAP-983 (spec 3o rule 7): Keep was to open it in the pairing tab. Give it 45 seconds, then hand the agent the link.
-  const keepOpens = !run.helloDone && run.state.opensInKeep === true;
-  const helloBy = keepOpens ? Math.min(deadline, now() + KEEP_OPEN_SECONDS * 1000) : deadline;
   for (;;) {
     if (!run.helloDone) {
-      const event = await timedWait('wait.conversation', () => run.next(helloBy));
-      if (event.kind === 'timeout' && keepOpens) {
-        // From here on the agent holds the link, so this conversation is like any other.
-        run.update((s) => ({ ...s, opensInKeep: false }));
-        const fingerprint = conversationFingerprint(run.state.k);
-        return refusal({
-          code: ERROR_CODES.CONVERSATION_NOT_OPENED_IN_KEEP,
-          message: 'Keep has not opened setup yet. Show the human this link now, then run `answer.wait` at once and again whenever it exits 3.', // COPY-FLAG
-          exitCode: 3,
-          extra: {
-            flow_id: id,
-            elicitation: {
-              kind: 'link', url: conversationUrl(deps.keepOrigin, run.state), code: fingerprint, fingerprint, purpose: 'conversation', expires_at: run.state.openBy,
-              opens_in_keep: false, instructions: 'Open this link to answer the setup questions in Keep. Keep shows the same fingerprint.', // COPY-FLAG
-              answer: { wait: waitCommand(bin, id, run.state.folder) },
-            },
-            goals: goalList(run.state.goals),
-          },
-        });
-      }
+      const event = await timedWait('wait.conversation', () => run.next(deadline));
       if (event.kind === 'timeout') return waiting({ opened: false, ...(note !== undefined ? { note_sent: false } : {}) });
       if (event.kind === 'ended') return refusal(stopRefusal(new ConversationStop(endedCode(event, event.outcome === 'expired'), true), bin, id, run.state.folder, run.state.about, run.state.answers));
       continue;

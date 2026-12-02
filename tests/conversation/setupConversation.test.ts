@@ -1011,7 +1011,7 @@ describe('CAP-930: each run\'s output goes to Keep, sealed, scrubbed, and before
 describe('CAP-983: the pairing tab opens the conversation itself (spec 3o)', () => {
   beforeEach(() => forgetHandoff());
 
-  test('with this run\'s handoff secret, the conversation is tagged for the tab and the agent is told not to post the link', async () => {
+  test('with this run\'s handoff secret, the conversation is tagged for the tab, and the agent still shows the link', async () => {
     const secret = randomBytes(32);
     rememberHandoff(ORG, USER, secret.toString('base64url'));
     service.tabWaiting(true);
@@ -1022,8 +1022,8 @@ describe('CAP-983: the pairing tab opens the conversation itself (spec 3o)', () 
     // The tag the tab checks: HMAC under its secret over the id and this CLI's key.
     expect(service.flows.get(id)!.handoffTag).toBe(w.b64u(w.handoffTag(secret, id, w.unb64u(state.cliPub))));
     expect(elicitation.opens_in_keep).toBe(true);
-    expect(outcome.refusal.message).toContain('Do not post the link');
-    // The link is still there for the fallback, and the secret is used once: the next conversation has none.
+    expect(outcome.refusal.message).toContain('Still show the human the link');
+    // The link is always shown (Vincent, 2026-12-02), and the secret is used once: the next conversation has none.
     expect(elicitation.url).toBe(`https://keep.example/flow/conversation?f=${id}#k=${state.k}`);
     expect(JSON.stringify(store.load(USER, id))).not.toContain(secret.toString('base64url'));
     await waitSetupConversation({ answers: {}, cancel: true }, deps);
@@ -1046,28 +1046,12 @@ describe('CAP-983: the pairing tab opens the conversation itself (spec 3o)', () 
     }
   });
 
-  test('if Keep does not open it within 45 seconds, the wait hands the agent the link (no silent failure)', async () => {
+  test('a wait does not cut short when Keep opens it: it runs its whole time like any other', async () => {
     rememberHandoff(ORG, USER, randomBytes(32).toString('base64url'));
     service.tabWaiting(true);
-    const state = await open();
-    const started = now;
-    const outcome = await waitSetupConversation({ answers: {} }, deps);
-    if (outcome.kind !== 'refusal') throw new Error('expected the fallback');
-    expect(outcome.refusal.code).toBe('CONVERSATION_NOT_OPENED_IN_KEEP');
-    expect(now - started).toBeLessThan(60_000);
-    const { elicitation } = outcome.refusal.extra as { elicitation: { url: string; fingerprint: string; answer: { wait: string } } };
-    expect(elicitation.url).toBe(`https://keep.example/flow/conversation?f=${state.id}#k=${state.k}`);
-    expect(elicitation.answer.wait).toContain(`--flow ${state.id}`);
-    // Once the agent holds the link, the next wait is an ordinary one.
+    await open();
     expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
   });
 
-  test('when Keep opens it in time, the wait goes on as usual', async () => {
-    rememberHandoff(ORG, USER, randomBytes(32).toString('base64url'));
-    service.tabWaiting(true);
-    const state = await open();
-    fakePage(state, kLocal, service).hello();
-    expect(codeOf(await wait())).not.toBe('CONVERSATION_NOT_OPENED_IN_KEEP');
-  });
 });
 
