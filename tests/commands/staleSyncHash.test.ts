@@ -10,12 +10,14 @@
  * only the network edge is replaced. `mock.module()` is process-wide: this file runs isolated (tests/run-tests.sh).
  */
 import { describe, test, expect, beforeAll, afterAll, afterEach, mock, spyOn } from 'bun:test';
-import { rmSync } from 'fs';
+import { readFileSync, rmSync } from 'fs';
+import { join } from 'path';
 import { getGlobalCapyDir } from '../../src/config/globalConfig';
 import { FIXED_PROJECT_KEY } from '../helpers/deployServer';
 import { fakeCapyServer, seedServer } from '../helpers/fakeCapyServer';
 import { makeFolder, removeFolder, type Folder } from '../helpers/folderWorld';
 import { SyncEngine } from '../../src/sync/syncEngine';
+import { hashValue } from '../../src/sync/compareSecrets';
 import { getSyncKeepHash, setSyncKeepHash, type KeepFile } from '../../src/types/index';
 
 const KEY = FIXED_PROJECT_KEY;
@@ -104,11 +106,11 @@ function stuckFolder() {
   return folder;
 }
 
-async function bareCapy() {
+async function bareCapy(dryRun = false) {
   const log = spyOn(console, 'log').mockImplementation(() => {});
   const err = spyOn(console, 'error').mockImplementation(() => {});
   try {
-    return await new CapyCommand({}).runSync();
+    return await new CapyCommand({ dryRun }).runSync();
   } finally {
     log.mockRestore();
     err.mockRestore();
@@ -159,5 +161,36 @@ describe('a stale saved hash with nothing different anywhere (CAP-834, fault 1)'
       log.mockRestore();
     }
     expect(getSyncKeepHash(folder.pm.readSyncState(), MAIN)).toBe(STALE);
+  });
+});
+
+describe('a value already saved in Keep is missing from the working pins', () => {
+  test('dry run leaves the pins alone; sync removes the false checkout block without pushing', async () => {
+    const branch = 'staging';
+    const values = { ...VALUES, NEW_VALUE: 'already-saved' };
+    const previous = seedServer({ projectKey: KEY, values: { [branch]: VALUES, development: { OTHER: 'keep-me' } } });
+    const latest = seedServer({ projectKey: KEY, values: { [branch]: values, development: { OTHER: 'keep-me' } } });
+    const server = fakeCapyServer({ initial: latest });
+    serverOf.mockReturnValue(server);
+    const folder = makeFolder({ projectKey: KEY, branch, keep: previous.keep!, env: values, client: server.client });
+    made(folder);
+    folder.pm.writeActiveBranch(branch);
+    process.chdir(folder.dir);
+    const tracked = join(folder.dir, 'keep.lock');
+    const before = readFileSync(tracked, 'utf8');
+
+    expect(findDirtyBranchIssue(folder.pm, folder.fileManager, KEY))
+      .toEqual({ code: 'UNCOMMITTED_CHANGES', branch, varName: 'NEW_VALUE' });
+
+    expect(await bareCapy(true)).toBe('up-to-date');
+    expect(folder.pin('NEW_VALUE')).toBeUndefined();
+
+    expect(await bareCapy()).toBe('up-to-date');
+    expect(folder.pin('NEW_VALUE')).toBe(hashValue(values.NEW_VALUE));
+    expect(folder.keep().variables.OTHER).toEqual(previous.keep!.variables.OTHER);
+    expect(folder.env()).toEqual(values);
+    expect(readFileSync(tracked, 'utf8')).toBe(before);
+    expect(server.pushSecrets).not.toHaveBeenCalled();
+    expect(findDirtyBranchIssue(folder.pm, folder.fileManager, KEY)).toBeNull();
   });
 });
