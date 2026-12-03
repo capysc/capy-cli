@@ -15,14 +15,6 @@ mock.module('../../src/auth/authService', () => ({
 mock.module('../../src/service/serviceClient', () => ({
   ServiceClient: mock(() => ({})),
 }));
-mock.module('../../src/sync/syncEngine', () => {
-  const MockSyncEngine = mock(() => ({}));
-  (MockSyncEngine as any).computeKeepHash = mock(() => 'deadbeef'.repeat(8));
-  (MockSyncEngine as any).DEFAULT_BRANCH = 'development';
-  (MockSyncEngine as any).spliceKeepBranch = mock((local: any, server: any) => local ?? server);
-  (MockSyncEngine as any).adoptServerKeep = mock((_json: any, fallback: any) => fallback);
-  return { SyncEngine: MockSyncEngine };
-});
 mock.module('../../src/crypto/keyResolver', () => ({
   resolveProjectKey: mock(async () => 'mock-project-key-hex'),
   wrapAndSaveMasterKey: mock(async () => undefined),
@@ -116,6 +108,7 @@ function baseMocks(opts: {
   const fileManager = {
     readEnvMeta: mock(() => opts.envMeta ?? {}),
     writeKeepFile: mock(() => { callOrder.push('writeKeepFile'); }),
+    writeSyncState: mock(() => undefined),
     writeEncryptedEnvFile: mock(() => { callOrder.push('writeEncryptedEnvFile'); }),
     parseEnvContent: mock(() => ({})),
     decryptValue: mock((v: string) => v),
@@ -273,46 +266,36 @@ describe('CheckoutCommand — torn branch state (CAP-215)', () => {
   });
 
   test('REGRESSION: torn state must not phantom-block checkout — diff .env against its header branch, not stale .capy/branch', async () => {
-    const { fileManager, projectManager, serviceClient } = baseMocks({
-      getDecryptData: mock(() => Promise.resolve({
-        env_content: '',
-        keep_hash: 'h'.repeat(64),
-        keep_file: JSON.stringify({
-          version: '3.0', org_id: 'org-123', project_id: 'proj-123', variables: {},
-        }),
-      })),
-      activeBranch: 'development',                                                   // .capy/branch claims development
-      envMeta: { org_id: 'org-123', project_id: 'proj-123', branch: 'production' },  // .env was encrypted for production
+    const value = 'staging.example.com';
+    const source = mock(async (_projectId: string, branch: string) => ({
+      env_content: `TF_VAR_domain_name=${value}`,
+      keep_file: JSON.stringify({
+        version: '3.0', org_id: 'org-123', project_id: 'proj-123', variables: {
+          TF_VAR_domain_name: [{ resource_id: 'rid-s', branch, value_hash: hashValue(value) }],
+        },
+      }),
+    }));
+    const { fileManager, projectManager } = baseMocks({
+      getDecryptData: source,
+      activeBranch: 'development',
+      envMeta: { org_id: 'org-123', project_id: 'proj-123', branch: 'staging' },
+      listBranches: mock(async () => [{ name: 'staging', is_protected: true }]),
     });
-    // keep.lock pins TF_VAR_domain_name to a DIFFERENT value on each branch.
-    projectManager.readKeepFile = mock(() => ({
+    fileManager.readEncryptedEnvFile.mockReturnValue({ TF_VAR_domain_name: value });
+    fileManager.parseEnvContent.mockReturnValue({ TF_VAR_domain_name: value });
+    projectManager.readKeepFile.mockReturnValue({
       version: '3.0', org_id: 'org-123', project_id: 'proj-123', project_name: 'demo',
       variables: {
-        TF_VAR_domain_name: [
-          { resource_id: 'rid-d', branch: 'development', value_hash: hashValue('dev.example.com') },
-          { resource_id: 'rid-p', branch: 'production', value_hash: hashValue('prod.example.com') },
-        ],
+        TF_VAR_domain_name: [{ resource_id: 'rid-d', branch: 'development', value_hash: hashValue('other-value') }],
       },
-    }));
-    // The on-disk .env decrypts to production's value: CLEAN for production,
-    // "dirty" only when (wrongly) compared against the development pin.
-    fileManager.readEncryptedEnvFile = mock(() => ({ TF_VAR_domain_name: 'prod.example.com' }));
-    serviceClient.listBranches = mock(() => Promise.resolve([
-      { name: 'development', is_protected: false },
-      { name: 'production', is_protected: true },
-    ]));
-
-    // Capture the guard's symptom directly. (Asserting on side-effects like
-    // writeEncryptedEnvFile is unreliable: the dirty guard's process.exit(1)
-    // sits inside a bare try/catch, so under test the mocked exit throws and is
-    // swallowed — execution continues even when the guard fired.)
+    });
     const errSpy = spyOn(console, 'error').mockImplementation(() => {});
-    exitSpy.mockClear(); // process.exit spy is shared across the file; isolate this test's calls
+    exitSpy.mockClear();
 
-    const cmd = new CheckoutCommand(true);
-    // This is the recovery command `capy` prints. It must NOT be blocked by a
-    // phantom "uncommitted changes on development (TF_VAR_domain_name)".
-    await cmd.execute('production').catch(() => { /* assert via spies below */ });
+    await new CheckoutCommand(true).execute('staging');
+
+    expect(source.mock.calls.map(([, branch]) => branch)).toEqual(['staging', 'staging']);
+    expect(projectManager.writeActiveBranch).toHaveBeenCalledWith('staging');
 
     const stderr = errSpy.mock.calls.map(c => c.join(' ')).join('\n');
     errSpy.mockRestore();

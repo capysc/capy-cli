@@ -34,8 +34,9 @@ export function compareSecrets(
   pinned: Record<string, string>, // variable -> value_hash
   local: Record<string, string>, // variable -> value hash of the .env value
   remote: Record<string, string>, // variable -> value hash of the Keep value
-): { diffs: DiffResult[]; showLocal: boolean; showRemote: boolean; hasUnpinnedMatches: boolean } {
-  const hasRemote = Object.keys(remote).length > 0;
+  remoteComplete = false,
+): { diffs: DiffResult[]; showLocal: boolean; showRemote: boolean } {
+  const hasRemote = remoteComplete || Object.keys(remote).length > 0;
 
   const allVars = [...new Set([...Object.keys(pinned), ...Object.keys(local), ...(hasRemote ? Object.keys(remote) : [])])];
 
@@ -48,10 +49,10 @@ export function compareSecrets(
     remoteHash: (hasRemote ? remote[variable] : pinned[variable]) as Hash,
   }));
 
-  // When local and Keep already agree on an unpinned value, there is no choice
-  // to ask for. Sync still has to record the pin before declaring the folder clean.
-  const rows = compared.filter((row) =>
-    !(!row.pinnedHash && row.localHash !== undefined && row.localHash === row.remoteHash),
+  // A complete Keep snapshot can confirm both equal values and equal absence.
+  // The saved baseline helps classify a difference between local and Keep.
+  const rows = compared.filter(({ pinnedHash, localHash, remoteHash }) =>
+    localHash !== remoteHash || (!remoteComplete && (pinnedHash !== undefined || localHash === undefined)),
   );
 
   const diffs: DiffResult[] = rows
@@ -71,7 +72,6 @@ export function compareSecrets(
   // If all remote values match pinned → hide Remote column
   return {
     diffs,
-    hasUnpinnedMatches: compared.length !== rows.length,
     showLocal: rows.some((r) => r.localHash !== r.pinnedHash),
     showRemote: rows.some((r) => r.remoteHash !== r.pinnedHash),
   };

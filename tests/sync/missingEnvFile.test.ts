@@ -3,8 +3,8 @@
  *
  * The rule these tests pin:
  *   - Off a terminal (`--json`, `--non-tty`, an agent), a missing `.env` is "no local copy": the whole file is retrieved in
- *     one run, the way the menu's "Retrieve all pinned values" does it. Nothing is read as deleted, nothing is sent to Capy,
- *     keep.lock is not changed, and no `--resolve` is needed. If the pinned snapshot cannot be fetched, no file is written
+ *     one run from the latest complete Keep snapshot. Nothing is read as deleted, nothing is sent to Capy,
+ *     and no `--resolve` is needed. If the latest snapshot cannot be verified, no file is written
  *     and the run ends with a code.
  *   - At a terminal NOTHING changed: the same menu, byte for byte (the tests tagged [terminal] pin it).
  *   - A file that EXISTS keeps its behaviour, even when it is empty or lost lines (the tests tagged [present] pin it): the
@@ -26,11 +26,10 @@ import { fakeCapyServer, seedServer, serverValues } from '../helpers/fakeCapySer
 import { makeFolder, removeFolder, type Folder } from '../helpers/folderWorld';
 import { removeAndSync, type ResolvedContext } from '../../src/commands/connectors/shared';
 import { ensureInSync, gateFirst, syncFolder } from '../../src/sync/gate';
-import { findDirtyBranchIssue } from '../../src/commands/checkoutCommand';
 import { Encryptor } from '../../src/crypto/encryptor';
 import { deriveResourceId } from '../../src/crypto/resourceId';
 import { SyncEngine } from '../../src/sync/syncEngine';
-import { CapyError, ERROR_CODES, setSyncKeepHash, type KeepFile } from '../../src/types/index';
+import { CapyError, ERROR_CODES, getSyncKeepHash, setSyncKeepHash, type KeepFile } from '../../src/types/index';
 
 const KEY = FIXED_PROJECT_KEY;
 const OTHER_KEY = 'a-different-project-key-this-profile-does-not-hold';
@@ -47,6 +46,7 @@ const pickBranch = mock((): string => DEV);
 const blobGone = mock((): boolean => false);
 /** true: fetching the pinned snapshot fails (the service cannot be reached). */
 const blobFails = mock((): boolean => false);
+const liveFails = mock((): boolean => false);
 /** Branches registered on Capy that hold no variable yet (so no keep.lock entry names them). */
 const emptyBranches = mock((): readonly string[] => []);
 /** The branch Capy answers 403 for when its snapshot is read (a protected branch this member cannot read). */
@@ -83,6 +83,7 @@ mock.module('../../src/service/serviceClient', () => ({
   ServiceClient: class {
     setTokenProvider() {}
     getDecryptData(...args: unknown[]) {
+      if (liveFails()) throw new CapyError('unreachable', ERROR_CODES.NETWORK_ERROR);
       if (args[1] === forbiddenBranch()) throw new CapyError('no access', ERROR_CODES.PERMISSION_DENIED, { status: 403 });
       return serverOf()!.getDecryptData(...(args as [string, string]));
     }
@@ -124,6 +125,9 @@ import { CapyCommand } from '../../src/commands/capyCommand';
 import { CheckoutCommand } from '../../src/commands/checkoutCommand';
 import { PushCommand } from '../../src/commands/pushCommand';
 import { RemoveCommand } from '../../src/commands/removeCommand';
+import { StatusCommand } from '../../src/commands/statusCommand';
+import { pinnedHashes } from '../../src/sync/commit';
+import { hashValue } from '../../src/sync/compareSecrets';
 
 const globalDirName = `.capy-test-missing-env-${process.pid}`;
 const savedGlobalDirName = process.env.CAPY_GLOBAL_DIR_NAME;
@@ -163,6 +167,8 @@ afterEach(() => {
   blobGone.mockImplementation(() => false);
   blobFails.mockReset();
   blobFails.mockImplementation(() => false);
+  liveFails.mockReset();
+  liveFails.mockImplementation(() => false);
   emptyBranches.mockReset();
   emptyBranches.mockImplementation(() => []);
   forbiddenBranch.mockReset();
@@ -371,18 +377,17 @@ describe('A1. `.env` missing, `.capy/branch` set, off a terminal (--json / --non
     expect(w.server.pushSecrets.mock.calls).toHaveLength(0);
   });
 
-  test('a teammate saved since the pin: the file gets the PINNED values, then the normal comparison reports only the rows that really differ (exit 3); nothing is sent', async () => {
-    const OLD = { A: 'a-old', B: 'b-old' } as const;
-    const NEWER = { A: 'a-NEW', B: 'b-old', Z: 'z-new' } as const;
-    const w = world({ env: 'missing', branches: { [DEV]: NEWER, [STAGING]: STAGING_VALUES }, pinned: { [DEV]: OLD, [STAGING]: STAGING_VALUES } });
-    const keepBefore = keepBytes(w.folder);
-    const r = await run(() => ensureInSync({ nonTty: true }));
-    expect(r.exit).toBe(3);
-    expect(w.folder.env()).toEqual(OLD);
-    expect(jsonOf(r.stdout)).toMatchObject({ ok: false, code: ERROR_CODES.SECRETS_CONFLICT });
-    expect(jsonOf(r.stdout).conflicts?.map((c) => c.name)).toEqual(['A', 'Z']);
-    expect(w.server.pushSecrets.mock.calls).toHaveLength(0);
-    expect(keepBytes(w.folder)).toEqual(keepBefore);
+  test('a missing file receives the latest values even when the saved baseline is stale', async () => {
+    const old = { A: 'a-old', B: 'b-old' };
+    const latest = { A: 'a-new', B: 'b-old', Z: 'z-new' };
+    const w = world({ env: 'missing', branches: { [DEV]: latest, [STAGING]: STAGING_VALUES }, pinned: { [DEV]: old, [STAGING]: STAGING_VALUES } });
+    const tracked = keepBytes(w.folder)[0];
+    const result = await run(() => ensureInSync({ nonTty: true }));
+    expect(result.value).toBe('in-sync');
+    expect(w.folder.env()).toEqual(latest);
+    expect(pinnedHashes(w.folder.keep(), DEV)).toEqual({ A: hashValue(latest.A), B: hashValue(latest.B), Z: hashValue(latest.Z) });
+    expect(keepBytes(w.folder)[0]).toBe(tracked);
+    noWrites(w);
   });
 
   test('`--dry-run` still changes nothing: the rows are reported (exit 3) and no file is made', async () => {
@@ -532,28 +537,15 @@ describe('A4. `capy checkout staging` with `.env` missing, `.capy/branch` set', 
     expect(w.folder.env()).toEqual(STAGING_VALUES);
     expect(w.server.pushSecrets.mock.calls).toHaveLength(0);
   });
-
-  test('[BAD] the checkout guard (the one that prints "You have uncommitted changes") reads the missing file as a deleted variable, naming the first one; it is only skipped today because the first step stops the command earlier', () => {
-    const w = world({ env: 'missing' });
-    expect(existsSync(envPath(w.folder))).toBe(false);
-    expect(findDirtyBranchIssue(w.folder.pm, w.folder.fileManager, KEY)).toEqual({ code: 'UNCOMMITTED_CHANGES', branch: DEV, varName: 'A' });
-  });
 });
 
 describe('A5. `.env` missing, `.capy/branch` set, and Capy holds values this key cannot decrypt', () => {
-  test('[BAD] in a terminal the menu now DOES offer "Commit and push all local values" (there is nothing readable on Capy, so it is not read as a fresh copy)', async () => {
+  test('in a terminal, unreadable Keep values stop before offering destructive choices', async () => {
     const w = world({ env: 'missing', serverKey: OTHER_KEY });
-    const r = await run(() => new CapyCommand().runSync(), { terminal: true });
-    expect(r.value).toBe('stopped');
-    expect(menuChoices()).toContain('commit_local');
-    noWrites(w);
-  });
-
-  test('[OK] and choosing it sends NOTHING (no write call; Capy\'s unreadable values and keep stay exactly as they were): the push has no change to make', async () => {
-    const w = world({ env: 'missing', serverKey: OTHER_KEY });
-    answer.mockImplementation(() => ({ action: 'commit_local' }));
-    const r = await run(() => new CapyCommand().runSync(), { terminal: true });
-    expect(r.value).toBe('changed');
+    const result = await run(() => new CapyCommand().runSync(), { terminal: true });
+    expect(result.error?.code).toBe(ERROR_CODES.DECRYPT_KEY_MISMATCH);
+    expect(menuChoices()).toEqual([]);
+    expect(existsSync(envPath(w.folder))).toBe(false);
     noWrites(w);
   });
 
@@ -666,9 +658,13 @@ describe('C. `.env` present (header kept) but every variable line deleted', () =
     noWrites(w);
   });
 
-  test('[OK] the checkout guard on it reads a deleted variable (unchanged today)', () => {
+  test('checkout reports real local deletions before switching', async () => {
     const w = world({ env: 'present', local: {} });
-    expect(findDirtyBranchIssue(w.folder.pm, w.folder.fileManager, KEY)).toMatchObject({ code: 'UNCOMMITTED_CHANGES', branch: DEV });
+    const r = await run(() => new CheckoutCommand().execute(STAGING, { json: true }));
+    expect(r.exit).toBe(3);
+    expect(jsonOf(r.stdout).conflicts?.map((row) => row.name)).toEqual(['A', 'B', 'C']);
+    expect(w.folder.pm.readActiveBranch()).toBe(DEV);
+    noWrites(w);
   });
 });
 
@@ -744,45 +740,27 @@ describe('F. what "Retrieve" writes when `.env` is missing (the same menu choice
     expect(w.server.pushSecrets.mock.calls).toHaveLength(0);
   });
 
-  test('[BAD] if the pinned snapshot cannot be fetched, "Retrieve all pinned values" still writes a file: an EMPTY one with the header (no variables), and reports success', async () => {
+  test('an explicitly selected historical restore refuses a missing snapshot without writing .env', async () => {
     const w = world({ env: 'missing' });
     blobGone.mockImplementation(() => true);
     answer.mockImplementation(() => ({ action: 'retrieve_pinned' }));
-    const r = await run(() => new CapyCommand().runSync(), { terminal: true });
-    expect(r.value).toBe('changed');
-    expect(existsSync(envPath(w.folder))).toBe(true);
-    expect(w.folder.env()).toEqual({});
-    expect(w.folder.fileManager.readEnvMeta().branch).toBe(DEV);
-    // ...and from then on the file is PRESENT and empty, so the next run offers the deliberate-delete path.
-    answer.mockImplementation(() => ({ action: 'skip' }));
-    asked.mockClear();
-    await run(() => new CapyCommand().runSync(), { terminal: true });
-    expect(menuChoices()).toContain('commit_local');
+    const result = await run(() => new CapyCommand().runSync(), { terminal: true });
+    expect(result.error?.code).toBe(ERROR_CODES.SNAPSHOT_NOT_FOUND);
+    expect(existsSync(envPath(w.folder))).toBe(false);
+    noWrites(w);
   });
 });
 
-// ── G. Off a terminal, the pinned snapshot cannot be fetched: no file, a code ────────────────────────────
-
-describe('G. off a terminal, `.env` missing and the pinned snapshot cannot be fetched', () => {
-  test('Capy has no such snapshot: NO file is written, the run ends (exit 1) with SNAPSHOT_NOT_FOUND on stderr, nothing is sent, keep.lock byte for byte', async () => {
+describe('G. retrieving a missing environment from the latest snapshot', () => {
+  test('an unavailable latest snapshot leaves the file absent and the baseline intact', async () => {
     const w = world({ env: 'missing' });
     const keepBefore = keepBytes(w.folder);
-    blobGone.mockImplementation(() => true);
-    const r = await run(() => new PushCommand().execute({ nonTty: true }));
-    expect(r.exit).toBe(1);
-    expect(r.stderr).toContain(ERROR_CODES.SNAPSHOT_NOT_FOUND);
+    liveFails.mockImplementation(() => true);
+    const result = await run(() => gateFirst({ nonTty: true, json: true }));
+    expect(result.exit).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, code: ERROR_CODES.NETWORK_ERROR });
     expect(existsSync(envPath(w.folder))).toBe(false);
-    noWrites(w);
     expect(keepBytes(w.folder)).toEqual(keepBefore);
-  });
-
-  test('`--json`: the code is on stdout as JSON { ok: false, code, error }, exit 1, no file', async () => {
-    const w = world({ env: 'missing' });
-    blobGone.mockImplementation(() => true);
-    const r = await run(() => gateFirst({ nonTty: true, json: true }));
-    expect(r.exit).toBe(1);
-    expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, code: ERROR_CODES.SNAPSHOT_NOT_FOUND });
-    expect(existsSync(envPath(w.folder))).toBe(false);
     noWrites(w);
   });
 
@@ -797,14 +775,12 @@ describe('G. off a terminal, `.env` missing and the pinned snapshot cannot be fe
     noWrites(w);
   });
 
-  test('the snapshot holds a name keep.lock does NOT pin (D): NO file is written (it would gain a pin), keep.lock is byte for byte, nothing is sent, the same code ends the run (exit 1)', async () => {
+  test('a verified value absent from the old pins is restored and recorded', async () => {
     const w = world({ env: 'missing', unpinned: { D: 'd-1' } });
-    const keepBefore = keepBytes(w.folder);
-    const r = await run(() => new PushCommand().execute({ nonTty: true }));
-    expect(r.exit).toBe(1);
-    expect(r.stderr).toContain(ERROR_CODES.DECRYPT_KEY_MISMATCH);
-    expect(existsSync(envPath(w.folder))).toBe(false);
-    expect(keepBytes(w.folder)).toEqual(keepBefore);
+    const result = await run(() => ensureInSync({ nonTty: true }));
+    expect(result.value).toBe('in-sync');
+    expect(w.folder.env()).toEqual({ ...VALUES, D: 'd-1' });
+    expect(w.folder.pin('D')).toBe(hashValue('d-1'));
     noWrites(w);
   });
 
@@ -816,25 +792,6 @@ describe('G. off a terminal, `.env` missing and the pinned snapshot cannot be fe
     expect(r.exit).toBeUndefined();
     expect(r.error).toBeUndefined();
     expectRetrieved(w, VALUES, keepBefore);
-  });
-
-  test('the service cannot be reached: the failure keeps its own code (NETWORK_ERROR), exit 1, no file', async () => {
-    const w = world({ env: 'missing' });
-    blobFails.mockImplementation(() => true);
-    const r = await run(() => new PushCommand().execute({ nonTty: true }));
-    expect(r.exit).toBe(1);
-    expect(r.stderr).toContain(ERROR_CODES.NETWORK_ERROR);
-    expect(existsSync(envPath(w.folder))).toBe(false);
-    noWrites(w);
-  });
-
-  test('[terminal] unchanged: the menu\'s retrieve still writes the empty file in this case (filed separately, not changed here)', async () => {
-    const w = world({ env: 'missing' });
-    blobGone.mockImplementation(() => true);
-    answer.mockImplementation(() => ({ action: 'retrieve_pinned' }));
-    await run(() => new CapyCommand().runSync(), { terminal: true });
-    expect(existsSync(envPath(w.folder))).toBe(true);
-    expect(w.folder.env()).toEqual({});
   });
 });
 
@@ -976,7 +933,7 @@ describe('H. `capy checkout <existing branch>` in a fresh clone (keep.lock only;
 
   test('a hinted checkout that fails before `.env` exists leaves the folder as found: the snapshot cannot be fetched (NETWORK_ERROR, exit 1) and no `.capy/branch` is left', async () => {
     const w = fresh();
-    blobFails.mockImplementation(() => true);
+    liveFails.mockImplementation(() => true);
     const r = await run(() => new CheckoutCommand().execute(STAGING, { nonTty: true }));
     expect(r.exit).toBe(1);
     expect(r.stderr).toContain(ERROR_CODES.NETWORK_ERROR);
@@ -1010,16 +967,17 @@ describe('H. `capy checkout <existing branch>` in a fresh clone (keep.lock only;
     expect(w.folder.pm.readActiveBranch()).toBe(DEV);
   });
 
-  test('the protocol stop for a decision keeps today\'s behaviour: exit 3 (SECRETS_CONFLICT) with a conflict id, and the recorded branch stays for the rerun', async () => {
-    const OLD = { A: 'a-old', B: 'b-old' } as const;
-    const NEWER = { A: 'a-NEW', B: 'b-old', Z: 'z-new' } as const;
-    const w = world({ env: 'missing', branchFile: false, branches: { [DEV]: NEWER, [STAGING]: STAGING_VALUES }, pinned: { [DEV]: OLD, [STAGING]: STAGING_VALUES } });
-    const r = await run(() => new CheckoutCommand().execute(DEV, { nonTty: true }));
-    expect(r.exit).toBe(3);
-    expect(jsonOf(r.stdout)).toMatchObject({ ok: false, code: ERROR_CODES.SECRETS_CONFLICT });
-    expect(jsonOf(r.stdout).conflict_id).toMatch(/^c_[0-9a-f]{12}$/);
-    expect(w.folder.pm.readActiveBranch()).toBe(DEV);
-    expect(w.server.pushSecrets.mock.calls).toHaveLength(0);
+  test('with no local file, a named checkout retrieves verified values even when the previous baseline was empty', async () => {
+    const w = world({ env: 'missing', branchFile: false, pinned: { [DEV]: VALUES } });
+    const result = await run(() => new CheckoutCommand().execute(STAGING, { json: true }));
+    expect(result.exit).toBeUndefined();
+    expect(result.error).toBeUndefined();
+    expect(w.folder.pm.readActiveBranch()).toBe(STAGING);
+    expect(w.folder.env()).toEqual(STAGING_VALUES);
+    expect(pinnedHashes(w.folder.keep(), STAGING)).toEqual({
+      A: hashValue(STAGING_VALUES.A), S: hashValue(STAGING_VALUES.S),
+    });
+    noWrites(w);
   });
 
   test('[terminal] choosing "Continue working" at the first step\'s menu: exit 1 (the switch did not happen, CAP-834), the named branch stays recorded, no `.env`', async () => {
@@ -1071,10 +1029,7 @@ describe('I. `capy checkout <existing branch>` from a folder whose saved hash is
     return w;
   };
 
-  test('starting point: the guard reads the stale hash as unpushed changes', () => {
-    const w = stuck();
-    expect(findDirtyBranchIssue(w.folder.pm, w.folder.fileManager, KEY)?.code).toBe('UNPUSHED_CHANGES');
-  });
+
 
   for (const [label, options] of [['`--non-tty`', { nonTty: true }], ['`--json`', { json: true }]] as const) {
     test(`${label}: the switch happens (the gate records the hash), and nothing is sent to Capy`, async () => {
@@ -1091,7 +1046,78 @@ describe('I. `capy checkout <existing branch>` from a folder whose saved hash is
   test('`capy push`, the remedy the old refusal named, now clears it too', async () => {
     const w = stuck();
     await run(() => new PushCommand().execute({}));
-    expect(findDirtyBranchIssue(w.folder.pm, w.folder.fileManager, KEY)).toBeNull();
+    expect(w.folder.pm.readSyncState()?.keep_hash).toMatchObject({ [DEV]: SyncEngine.computeKeepHash(w.folder.keep(), DEV) });
     expect(w.server.pushSecrets.mock.calls).toHaveLength(0);
+  });
+});
+
+describe('checkout and status use latest Keep, with pins only for direction', () => {
+  test('an old, missing, or deleted pin is refreshed after agreement and cannot block a switch', async () => {
+    const old = { A: 'old-pin', DELETED: 'old-deleted' };
+    const latest = { A: 'current', NEW: 'already-on-Keep' };
+    const w = world({ env: 'present', local: latest, pinned: { [DEV]: old }, branches: { [DEV]: latest, [STAGING]: STAGING_VALUES } });
+    const tracked = keepBytes(w.folder)[0];
+    const status = await run(() => new StatusCommand().execute({ json: true }));
+    expect(JSON.parse(status.stdout)).toMatchObject({
+      inSync: true, localMatchesPinned: false, remoteMatchesPinned: false, diffs: [],
+    });
+    expect(pinnedHashes(w.folder.keep(), DEV)).toEqual({ A: hashValue(old.A), DELETED: hashValue(old.DELETED) });
+
+    const result = await run(() => new CheckoutCommand().execute(STAGING, { json: true }));
+    expect(result.exit).toBeUndefined();
+    expect(result.error).toBeUndefined();
+    expect(w.folder.pm.readActiveBranch()).toBe(STAGING);
+    expect(w.folder.env()).toEqual(STAGING_VALUES);
+    expect(getSyncKeepHash(w.folder.pm.readSyncState(), STAGING)).toBe(SyncEngine.computeKeepHash(w.folder.keep(), STAGING));
+    expect(pinnedHashes(w.folder.keep(), DEV)).toEqual({ A: hashValue(latest.A), NEW: hashValue(latest.NEW) });
+    expect(keepBytes(w.folder)[0]).toBe(tracked);
+    noWrites(w);
+  });
+
+  test('a confirmed empty branch clears old pins when the local file is also empty', async () => {
+    const w = world({ env: 'present', local: {}, pinned: { [DEV]: VALUES }, branches: { [DEV]: {}, [STAGING]: STAGING_VALUES } });
+    const result = await run(() => new CapyCommand({ protocol: true }).runSync());
+    expect(result.value).toBe('up-to-date');
+    expect(pinnedHashes(w.folder.keep(), DEV)).toEqual({});
+    expect(w.folder.env()).toEqual({});
+    noWrites(w);
+  });
+
+  test('a confirmed empty Keep branch does not silently discard local values', async () => {
+    const w = world({ env: 'present', local: VALUES, pinned: { [DEV]: VALUES }, branches: { [DEV]: {}, [STAGING]: STAGING_VALUES } });
+    const result = await run(() => new CheckoutCommand().execute(STAGING, { json: true }));
+    expect(result.exit).toBe(3);
+    expect(jsonOf(result.stdout).conflicts?.map((row) => row.name)).toEqual(['A', 'B', 'C']);
+    expect(w.folder.pm.readActiveBranch()).toBe(DEV);
+    expect(w.folder.env()).toEqual(VALUES);
+    noWrites(w);
+  });
+
+  test.each(['local', 'remote'] as const)('records the %s value after explicit conflict resolution', async (choice) => {
+    const local = { A: 'local-edit' };
+    const latest = { A: 'remote-edit' };
+    const w = world({ env: 'present', local, pinned: { [DEV]: { A: 'old-pin' } }, branches: { [DEV]: latest, [STAGING]: STAGING_VALUES } });
+    const conflict = await run(() => new CheckoutCommand().execute(STAGING, { json: true }));
+    expect(conflict.exit).toBe(3);
+    const result = await run(() => new CheckoutCommand().execute(STAGING, {
+      json: true,
+      conflictFlags: { conflict: jsonOf(conflict.stdout).conflict_id, resolve: [`A=${choice}`] },
+    }));
+    const selected = choice === 'local' ? local : latest;
+    expect(result.exit).toBeUndefined();
+    expect(result.error).toBeUndefined();
+    expect(serverValues(w.server.state(), DEV, KEY)).toEqual(selected);
+    expect(pinnedHashes(w.folder.keep(), DEV)).toEqual({ A: hashValue(selected.A) });
+    expect(w.folder.env()).toEqual(STAGING_VALUES);
+    expect(w.server.pushSecrets).toHaveBeenCalledTimes(choice === 'local' ? 1 : 0);
+  });
+
+  test('an unreadable target does not replace the current environment', async () => {
+    const w = world({ env: 'present', unreadable: ['S'] });
+    const result = await run(() => new CheckoutCommand().execute(STAGING, { json: true }));
+    expect(result.exit).toBe(1);
+    expect(w.folder.pm.readActiveBranch()).toBe(DEV);
+    expect(w.folder.env()).toEqual(VALUES);
+    noWrites(w);
   });
 });
