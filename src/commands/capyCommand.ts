@@ -1638,7 +1638,7 @@ export class CapyCommand {
       localKeys: Object.keys(localHashes),
       remoteKeys: Object.keys(remoteHashes),
     });
-    const { diffs, showLocal, showRemote } = compareSecrets(
+    const { diffs, showLocal, showRemote, hasUnpinnedMatches } = compareSecrets(
       pinned,
       localHashes,
       networkAvailable ? remoteHashes : {}, // If offline, pass empty so compareSecrets treats as matching pinned
@@ -1654,7 +1654,12 @@ export class CapyCommand {
       if (this.options.quiet !== true) this.say('Everything is up to date!');
       // Always re-encrypt local .env (a dry run changes nothing, not even that)
       if (this.options.dryRun !== true) {
-        const finalKeep = this.projectManager.readKeepFile();
+        const workingKeep = this.projectManager.readKeepFile();
+        const reconcile = workingKeep !== null && hasUnpinnedMatches;
+        const finalKeep = reconcile ? keepForEnv(workingKeep, branch, localPlaintext) : workingKeep;
+        // Values that already match Keep need no push, but checkout still reads
+        // the working pins. Persist the confirmed values before recording sync.
+        if (reconcile && finalKeep) this.fileManager.writeKeepFile(finalKeep);
         this.fileManager.writeEncryptedEnvFile(localPlaintext, encryptionKey, undefined, finalKeep, branch);
         // Nothing differs and Capy was reached: keep.lock's pins for this branch are what Capy holds, so record that
         // as the last sync. Without it a stale saved hash (from an earlier release) could never be cleared, and

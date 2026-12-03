@@ -34,28 +34,25 @@ export function compareSecrets(
   pinned: Record<string, string>, // variable -> value_hash
   local: Record<string, string>, // variable -> value hash of the .env value
   remote: Record<string, string>, // variable -> value hash of the Keep value
-): { diffs: DiffResult[]; showLocal: boolean; showRemote: boolean } {
+): { diffs: DiffResult[]; showLocal: boolean; showRemote: boolean; hasUnpinnedMatches: boolean } {
   const hasRemote = Object.keys(remote).length > 0;
 
   const allVars = [...new Set([...Object.keys(pinned), ...Object.keys(local), ...(hasRemote ? Object.keys(remote) : [])])];
 
   // If remote has no data at all, treat each variable as matching pinned.
   // If remote has data but this variable is missing, it's a real absence.
-  const rows = allVars
-    .map((variable) => ({
-      variable,
-      pinnedHash: pinned[variable] as Hash,
-      localHash: local[variable] as Hash,
-      remoteHash: (hasRemote ? remote[variable] : pinned[variable]) as Hash,
-    }))
-    // Silent reconcile (CAP-307): no pinned baseline yet, but local and remote
-    // already agree. There is nothing to push (remote already holds this exact
-    // value) and nothing to pull — so don't report a diff and don't let this
-    // variable flip the showLocal/showRemote direction hints. The pin is adopted
-    // naturally via the "Everything is up to date!" path when no other variable
-    // differs. Scoped tightly: only when pinned is absent AND local === remote
-    // (both present); genuine divergence (local !== remote) still surfaces.
-    .filter((r) => !(!r.pinnedHash && r.localHash !== undefined && r.localHash === r.remoteHash));
+  const compared = allVars.map((variable) => ({
+    variable,
+    pinnedHash: pinned[variable] as Hash,
+    localHash: local[variable] as Hash,
+    remoteHash: (hasRemote ? remote[variable] : pinned[variable]) as Hash,
+  }));
+
+  // When local and Keep already agree on an unpinned value, there is no choice
+  // to ask for. Sync still has to record the pin before declaring the folder clean.
+  const rows = compared.filter((row) =>
+    !(!row.pinnedHash && row.localHash !== undefined && row.localHash === row.remoteHash),
+  );
 
   const diffs: DiffResult[] = rows
     // Only report rows with mismatches
@@ -74,6 +71,7 @@ export function compareSecrets(
   // If all remote values match pinned → hide Remote column
   return {
     diffs,
+    hasUnpinnedMatches: compared.length !== rows.length,
     showLocal: rows.some((r) => r.localHash !== r.pinnedHash),
     showRemote: rows.some((r) => r.remoteHash !== r.pinnedHash),
   };
