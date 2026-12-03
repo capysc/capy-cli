@@ -569,6 +569,7 @@ export class ServiceClient {
 
       return {
         env_content: data.env_file || '',
+        snapshot_complete: typeof data.env_file === 'string',
         decrypt_key: '', // Key is managed client-side via keyResolver
         expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
         keep_hash: data.keep_hash,
@@ -581,6 +582,7 @@ export class ServiceClient {
       if (error instanceof CapyError && error.details?.status === 404 && error.code === ERROR_CODES.NO_SECRETS) {
         return {
           env_content: '',
+          snapshot_complete: true,
           decrypt_key: '', // Key is managed client-side via keyResolver
           expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
         };

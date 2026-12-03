@@ -3,7 +3,7 @@
  *
  * State from the report: `.capy/sync-state` holds a `keep_hash` for the branch that differs from keep.lock's, while
  * every value is equal everywhere (folder, keep.lock pins, Capy). `capy checkout` refused with "unpushed changes"
- * (`findDirtyBranchIssue`, check B), and the remedy it named (`capy push`, bare `capy`) printed "Everything is up to
+ * (the former pin guard), and the remedy it named (`capy push`, bare `capy`) printed "Everything is up to
  * date!" without recording anything, so the folder could never leave its branch.
  *
  * Bare `capy`'s sync runs for real (`CapyCommand.runSync`) over a real folder on disk and an in-memory Capy server;
@@ -67,7 +67,6 @@ mock.module('../../src/crypto/keyResolver', () => ({
 }));
 
 import { CapyCommand } from '../../src/commands/capyCommand';
-import { findDirtyBranchIssue } from '../../src/commands/checkoutCommand';
 
 const globalDirName = `.capy-test-stale-hash-${process.pid}`;
 const savedGlobalDirName = process.env.CAPY_GLOBAL_DIR_NAME;
@@ -118,11 +117,6 @@ async function bareCapy(dryRun = false) {
 }
 
 describe('a stale saved hash with nothing different anywhere (CAP-834, fault 1)', () => {
-  test('starting point: checkout refuses with UNPUSHED_CHANGES', () => {
-    const folder = stuckFolder();
-    expect(findDirtyBranchIssue(folder.pm, folder.fileManager, KEY)).toEqual({ code: 'UNPUSHED_CHANGES', branch: MAIN });
-  });
-
   test('bare capy is up to date AND records the current hash, so checkout may switch', async () => {
     const folder = stuckFolder();
 
@@ -130,7 +124,6 @@ describe('a stale saved hash with nothing different anywhere (CAP-834, fault 1)'
 
     const expected = SyncEngine.computeKeepHash(folder.keep(), MAIN);
     expect(getSyncKeepHash(folder.pm.readSyncState(), MAIN)).toBe(expected);
-    expect(findDirtyBranchIssue(folder.pm, folder.fileManager, KEY)).toBeNull();
   });
 
   test('other branches\' saved hashes are kept', async () => {
@@ -179,9 +172,6 @@ describe('a value already saved in Keep is missing from the working pins', () =>
     const tracked = join(folder.dir, 'keep.lock');
     const before = readFileSync(tracked, 'utf8');
 
-    expect(findDirtyBranchIssue(folder.pm, folder.fileManager, KEY))
-      .toEqual({ code: 'UNCOMMITTED_CHANGES', branch, varName: 'NEW_VALUE' });
-
     expect(await bareCapy(true)).toBe('up-to-date');
     expect(folder.pin('NEW_VALUE')).toBeUndefined();
 
@@ -191,6 +181,5 @@ describe('a value already saved in Keep is missing from the working pins', () =>
     expect(folder.env()).toEqual(values);
     expect(readFileSync(tracked, 'utf8')).toBe(before);
     expect(server.pushSecrets).not.toHaveBeenCalled();
-    expect(findDirtyBranchIssue(folder.pm, folder.fileManager, KEY)).toBeNull();
   });
 });

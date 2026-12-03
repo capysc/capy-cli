@@ -5,10 +5,10 @@ import { ServiceClient } from '../service/serviceClient';
 import { SyncEngine } from '../sync/syncEngine';
 import { compareSecrets, hashValue, type DiffResult } from '../sync/compareSecrets';
 import { CapyError, ERROR_CODES, KeepFile } from '../types/index';
-import { fetchSecretsWithCache, readSecretsLocal } from '../config/globalConfig';
+import { readSecretsLocal } from '../config/globalConfig';
 import { isLocalOnly } from '../config/profileConfig';
 import { resolveLocalProjectKey } from '../core/localUnlock';
-import { pinnedHashes } from '../sync/commit';
+import { snapshotFrom, verifiedSnapshotHashes, pinnedHashes } from '../sync/commit';
 import { placeholdersOnBranch, placeholderSetCommand } from '../core/placeholder';
 import { isProjectDeletedError } from '../errors/projectDeleted';
 
@@ -174,7 +174,7 @@ export class StatusCommand {
     }
   }
 
-  /** Hashes of the remote (Keep) values for the pinned keep, or why there are none to show. */
+  /** Hashes from the current Keep snapshot, or why it could not be read. */
   private async fetchRemoteHashes(args: {
     keep: KeepFile;
     branch: string;
@@ -183,19 +183,23 @@ export class StatusCommand {
     organizationId: string;
     projectId: string;
     localMode: boolean;
-  }): Promise<{ remoteHashes: Record<string, string>; skip: RemoteSkip | undefined }> {
+  }): Promise<{ remoteHashes: Record<string, string>; complete: boolean; skip: RemoteSkip | undefined }> {
     const { keep, branch, pinned, encryptionKey, organizationId, projectId, localMode } = args;
     try {
-      const hasVariables = Object.keys(pinned).length > 0;
-      if (!hasVariables) return { remoteHashes: {}, skip: undefined };
+      if (!localMode) {
+        const latest = await this.serviceClient.getDecryptData(projectId, branch, undefined, true);
+        const hashes = verifiedSnapshotHashes(snapshotFrom(latest, branch, encryptionKey, this.fileManager), branch);
+        return hashes
+          ? { remoteHashes: hashes, complete: true, skip: undefined }
+          : { remoteHashes: {}, complete: false, skip: { reason: 'Could not verify the latest Keep values', kind: 'no_data' } };
+      }
+      if (Object.keys(pinned).length === 0) return { remoteHashes: {}, complete: false, skip: undefined };
       const keepHash = SyncEngine.computeKeepHash(keep, branch);
-      const blob = localMode
-        ? readSecretsLocal(organizationId, projectId, keepHash)
-        : await fetchSecretsWithCache(this.serviceClient, organizationId, projectId, keepHash);
+      const blob = readSecretsLocal(organizationId, projectId, keepHash);
       if (!blob?.env_file) {
         // Known here, so recorded here. Nothing downstream re-reads the
         // sentence to work out what this line already knew.
-        return { remoteHashes: {}, skip: { reason: 'no data at this keep_hash', kind: 'no_data' } };
+        return { remoteHashes: {}, complete: false, skip: { reason: 'no local snapshot', kind: 'no_data' } };
       }
       const encrypted = this.fileManager.parseEnvContent(blob.env_file);
       const remoteHashes = Object.fromEntries(
@@ -207,10 +211,10 @@ export class StatusCommand {
           }
         }),
       );
-      return { remoteHashes, skip: undefined };
+      return { remoteHashes, complete: false, skip: undefined };
     } catch (err: any) {
       if (isProjectDeletedError(err)) throw err;
-      return { remoteHashes: {}, skip: { reason: err?.message || 'network error', kind: classifyRemoteFailure(err) } };
+      return { remoteHashes: {}, complete: false, skip: { reason: err?.message || 'network error', kind: classifyRemoteFailure(err) } };
     }
   }
 
@@ -225,7 +229,7 @@ export class StatusCommand {
     const keep = this.projectManager.readKeepFile();
     if (!keep) return;
 
-    const branch = projectState.activeBranch;
+    const branch = this.fileManager.readEnvMeta().branch || projectState.activeBranch;
     if (!branch) {
       // Runs from git hooks — report and bail rather than guessing a branch.
       if (!this.terse) console.log(`No active branch. Run ${B('capy')} to select a branch.`);
@@ -256,29 +260,32 @@ export class StatusCommand {
           projectId: projectState.projectId!,
           localMode,
         })
-      : { remoteHashes: {} as Record<string, string>, skip: undefined };
+      : { remoteHashes: {} as Record<string, string>, complete: false, skip: undefined };
     const { remoteHashes } = remote;
     // The remote step's skip, when it has one, is the later write and wins.
     const skip = remote.skip ?? local.skip;
     const remoteSkipReason = skip?.reason;
 
-    const hasRemote = Object.keys(remoteHashes).length > 0;
+    const hasRemote = remote.complete || Object.keys(remoteHashes).length > 0;
     const remoteFailure: RemoteFailure | undefined =
       !hasRemote && remoteSkipReason ? (skip?.kind ?? 'network_error') : undefined;
-    const { diffs, showLocal, showRemote } = compareSecrets(pinned, localHashes, remoteHashes);
+    const { diffs, showLocal, showRemote } = compareSecrets(pinned, localHashes, remoteHashes, remote.complete);
+    const matchesPinned = (hashes: Record<string, string>): boolean =>
+      Object.keys(pinned).length === Object.keys(hashes).length &&
+      Object.entries(pinned).every(([name, hash]) => hashes[name] === hash);
 
     // ONE report object, rendered two ways. `--json` prints it, and the TTY
     // draws the same numbers below — so what a person reads and what a script
     // parses cannot describe different states. diffs carry value HASHES only
     // (sha256 prefix), never plaintext.
-    const totalSecrets = new Set([...Object.keys(pinned), ...Object.keys(localHashes)]).size;
+    const totalSecrets = new Set([...Object.keys(pinned), ...Object.keys(localHashes), ...Object.keys(remoteHashes)]).size;
     const report = {
       projectName: keep.project_name,
       branch,
       totalSecrets,
-      inSync: diffs.length === 0,
-      localMatchesPinned: !showLocal,
-      remoteMatchesPinned: !showRemote,
+      inSync: diffs.length === 0 && (localMode || remote.complete),
+      localMatchesPinned: matchesPinned(localHashes),
+      remoteMatchesPinned: remote.complete && matchesPinned(remoteHashes),
       remoteFailure: remoteFailure ?? null,
       diffs,
       // Names with no value yet (see `capy list`); they are not differences.
@@ -309,7 +316,8 @@ export class StatusCommand {
     }
 
     if (diffs.length === 0) {
-      console.log(`> ${totalSecrets} secret${totalSecrets !== 1 ? 's' : ''} match pinned branch.`);
+      const source = remote.complete ? 'Keep' : 'the local baseline';
+      console.log(`> Local values match ${source}.`);
       if (!hasRemote) {
         if (remoteSkipReason) {
           console.log(`! Could not reach remote: ${remoteSkipReason}`);

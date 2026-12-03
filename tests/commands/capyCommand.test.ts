@@ -884,7 +884,7 @@ describe('CapyCommand', () => {
 
       // syncProject tries authenticateSilent first
       expect(mockAuthService.authenticateSilent).toHaveBeenCalledWith('org-123');
-      expect(consoleSpy).toHaveBeenCalledWith('Everything is up to date!');
+      expect(consoleSpy).toHaveBeenCalledWith('Local values match the saved baseline. Keep could not be verified.');
 
       consoleSpy.mockRestore();
     });
@@ -976,7 +976,7 @@ describe('CapyCommand', () => {
       await (capyCommand as any).syncProject(mockProjectState);
 
       // Should still complete (no changes with empty env and empty keep)
-      expect(consoleSpy).toHaveBeenCalledWith('Everything is up to date!');
+      expect(consoleSpy).toHaveBeenCalledWith('Local values match the saved baseline. Keep could not be verified.');
 
       consoleSpy.mockRestore();
     });

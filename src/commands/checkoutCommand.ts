@@ -4,113 +4,14 @@ import { FileManager } from '../files/fileManager';
 import { AuthService } from '../auth/authService';
 import { ServiceClient } from '../service/serviceClient';
 import inquirer from 'inquirer';
-import { CapyError, ERROR_CODES, getSyncKeepHash, KeepFile } from '../types/index';
+import { CapyError, ERROR_CODES, KeepFile, setSyncKeepHash } from '../types/index';
 import { resolveProjectKey, KeyServiceOps } from '../crypto/keyResolver';
 import { SyncEngine } from '../sync/syncEngine';
-import { hashValue } from './statusCommand';
 import { gateFirst, type GateOptions } from '../sync/gate';
 import { conflictFlagsOrExit, type RawConflictFlags } from '../sync/conflicts';
-import { pinnedHashes } from '../sync/commit';
+import { baselineForSnapshot, findLiveFolderDrift, snapshotFrom, verifiedSnapshotHashes, type Snapshot } from '../sync/commit';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
-
-/**
- * Pure dirty-check behind the checkout guard: does the decrypted .env differ
- * from what keep.lock pins for `branch`? Returns the first offending variable
- * name, or null when the working tree is clean.
- *
- * A variable is uncommitted when it is missing from .env (deletion), its hash
- * differs from the pin (edit), or it exists in .env without a pin (addition).
- * Presence is `=== undefined` deliberately: '' is a legitimate committed value
- * (its hash pins as e3b0c44298fc1c14), and a falsy check misreads every
- * empty-valued variable as a deletion — permanently blocking branch switches
- * on any branch that pins empty values.
- *
- * What counts as pinned is `pinnedHashes`, the same reading `capy`, `capy
- * status` and `capy edit` use. A placeholder (a name an import could not read
- * a value for) pins no value: its clean state is no line in .env, and a value
- * typed into .env for it is an uncommitted addition, exactly as `capy` sees it.
- */
-export function findUncommittedEnvChange(
-  localPlaintext: Readonly<Record<string, string>>,
-  variables: KeepFile['variables'],
-  branch: string,
-): string | null {
-  const pinned = pinnedHashes({ variables }, branch);
-  const changed = Object.entries(pinned).find(([varName, hash]) => {
-    const localValue = localPlaintext[varName];
-    return localValue === undefined || hashValue(localValue) !== hash; // uncommitted deletion or edit
-  });
-  if (changed) return changed[0];
-  return Object.keys(localPlaintext).find((varName) => !Object.hasOwn(pinned, varName)) ?? null; // uncommitted addition
-}
-
-export interface DirtyBranchIssue {
-  code: 'UNCOMMITTED_CHANGES' | 'UNPUSHED_CHANGES';
-  branch: string;
-  /** `UNCOMMITTED_CHANGES` only — the offending variable name. */
-  varName?: string;
-}
-
-/**
- * The two guards `capy checkout` enforces before switching away from the
- * current branch — extracted (pure, no `process.exit`) so a caller that
- * isn't this command can run the SAME checks and decide for itself how to
- * report a dirty result, rather than a second copy of this logic. `capy
- * connect dokploy --discover` is exactly that caller: before its first
- * checkout in a folder, it needs to abort just THAT folder on a dirty
- * result, never the whole process (CAP-657 follow-up).
- *
- * Skipped entirely by the caller for `-b` (branch creation) — nothing on a
- * brand-new branch to lose yet.
- */
-export function findDirtyBranchIssue(
-  pm: ProjectManager,
-  fm: FileManager,
-  encryptionKey: string,
-): DirtyBranchIssue | null {
-  const keep = pm.readKeepFile();
-  const currentBranch = pm.readActiveBranch();
-
-  // The decrypted .env belongs to the branch recorded in its own header,
-  // which can diverge from .capy/branch after an interrupted checkout
-  // (CAP-215). Diff the uncommitted-changes check against the branch the
-  // ciphertext was actually encrypted for — otherwise a value that simply
-  // differs across branches reads as a phantom "uncommitted change",
-  // deadlocking the very `capy checkout` the inconsistency error tells the
-  // user to run. Fall back to the active branch only when there is no
-  // header yet (first run); when the two agree, the header equals it anyway.
-  const envHeaderBranch = fm.readEnvMeta().branch;
-  const dirtyBranch = envHeaderBranch || currentBranch;
-  if (!keep || !dirtyBranch) return null;
-
-  // Check A: uncommitted changes (.env differs from keep.lock). An
-  // unreadable/missing .env means there is nothing to compare — no
-  // uncommitted change to worry about, same as the original inline guard.
-  const tryReadLocalPlaintext = (): Record<string, string> | null => {
-    try {
-      return fm.readEncryptedEnvFile(encryptionKey);
-    } catch {
-      return null;
-    }
-  };
-  const localPlaintext = tryReadLocalPlaintext();
-  if (localPlaintext) {
-    const uncommitted = findUncommittedEnvChange(localPlaintext, keep.variables, dirtyBranch);
-    if (uncommitted != null) {
-      return { code: 'UNCOMMITTED_CHANGES', branch: dirtyBranch, varName: uncommitted };
-    }
-  }
-
-  // Check B: unpushed changes (keep.lock differs from last sync).
-  const syncState = pm.readSyncState();
-  const savedHash = getSyncKeepHash(syncState, dirtyBranch);
-  const currentKeepHash = SyncEngine.computeKeepHash(keep, dirtyBranch);
-  if (savedHash != null && savedHash !== currentKeepHash) {
-    return { code: 'UNPUSHED_CHANGES', branch: dirtyBranch };
-  }
-  return null;
-}
 
 export interface CheckoutOptions {
   create?: boolean;
@@ -214,29 +115,6 @@ export class CheckoutCommand {
     };
     const encryptionKey = await resolveProjectKey(orgId, projectId, authResult.user_id!, keyOps);
 
-    // Guard: block checkout if working tree is dirty (skip for branch creation)
-    if (!options.create) {
-      const issue = findDirtyBranchIssue(this.projectManager, this.fileManager, encryptionKey);
-      // Under --json the refusal is a coded result on stdout, so a script can branch on it.
-      if (issue !== null && options.json === true) {
-        const error = issue.code === 'UNCOMMITTED_CHANGES'
-          ? `You have uncommitted changes on "${issue.branch}" (${issue.varName}). Run capy to commit before switching branches.` // COPY-FLAG
-          : `You have unpushed changes on "${issue.branch}". Run capy push before switching branches.`; // COPY-FLAG
-        console.log(JSON.stringify({ ok: false, code: issue.code, branch: issue.branch, ...(issue.varName !== undefined ? { variable: issue.varName } : {}), error }, null, 2));
-        process.exit(1);
-      }
-      if (issue !== null && issue.code === 'UNCOMMITTED_CHANGES') {
-        console.error(`You have uncommitted changes on "${issue.branch}" (${issue.varName}).`);
-        console.error(`Run ${B('capy')} to commit before switching branches.`);
-        process.exit(1);
-      }
-      if (issue !== null && issue.code === 'UNPUSHED_CHANGES') {
-        console.error(`You have unpushed changes on "${issue.branch}".`);
-        console.error(`Run ${B('capy push')} before switching branches.`);
-        process.exit(1);
-      }
-    }
-
     if (options.create) {
       const created = await this.createBranch(projectId, branchName, options.protected);
       if (!created) {
@@ -269,13 +147,38 @@ export class CheckoutCommand {
     const syncSpinner = ora(`Syncing secrets for ${branchName}...`).start();
 
     const decryptData = await this.fetchBranchSnapshot(projectId, branchName, syncSpinner);
+    const target = snapshotFrom(decryptData, branchName, encryptionKey, this.fileManager);
+    if (verifiedSnapshotHashes(target, branchName) === null) {
+      syncSpinner.stop();
+      throw new CapyError(`Cannot verify the target values in Keep for "${branchName}".`, ERROR_CODES.DECRYPT_KEY_MISMATCH);
+    }
+
+    // Keep is the authority. Recheck the source after fetching the target so
+    // a change that landed since the resolver ran cannot be overwritten.
+    if (!options.create) {
+      const issue = await findLiveFolderDrift(this.projectManager, this.fileManager, this.serviceClient, projectId, encryptionKey)
+        .catch((error: unknown) => {
+          syncSpinner.stop();
+          throw error;
+        });
+      if (issue) {
+        syncSpinner.stop();
+        const error = `Values changed on "${issue.branch}" after sync (${issue.variable}). Retry checkout to review the difference.`;
+        if (options.json === true) {
+          console.log(JSON.stringify({ ok: false, code: ERROR_CODES.SECRETS_CONFLICT_STALE, ...issue, error }, null, 2));
+        } else {
+          console.error(error);
+        }
+        process.exit(1);
+      }
+    }
 
     // Checkout is an explicit sync of the TARGET branch, so update that
     // branch's pins from the server — but only that branch's (CAP-303).
     // keep.lock holds all branches' metadata and is git-owned; the server's
     // copy is whatever the last pusher had and must not rewrite branches this
     // checkout didn't touch.
-    const keepForWrite = this.adoptServerBranchPins(decryptData, branchName);
+    const keepForWrite = this.adoptServerBranchPins(target, branchName);
 
     // Write .env BEFORE switching .capy/branch. The .env header records which
     // branch its contents belong to, so if we fail between these writes we must
@@ -291,6 +194,16 @@ export class CheckoutCommand {
       branchName,
     );
 
+    if (!options.create) {
+      const syncState = this.projectManager.readSyncState();
+      this.fileManager.writeSyncState({
+        ...syncState,
+        last_sync: new Date().toISOString(),
+        synced_variables: Object.keys(target.entries),
+        user_id: authResult.user_id,
+        keep_hash: setSyncKeepHash(syncState, branchName, SyncEngine.computeKeepHash(keepForWrite, branchName)),
+      });
+    }
     this.projectManager.writeActiveBranch(branchName);
     syncSpinner.stop();
 
@@ -305,7 +218,7 @@ export class CheckoutCommand {
     console.log(`\nNow on branch: ${branchName}`);
   }
 
-  /** The branch's latest snapshot. A 403 and any other failure exit 1; a 404 is an empty branch. */
+  /** The branch's latest snapshot. The service client handles confirmed empty branches. */
   private async fetchBranchSnapshot(
     projectId: string,
     branchName: string,
@@ -326,23 +239,19 @@ export class CheckoutCommand {
         console.error(`Protected branches are invite-only — ask a project admin to grant access.`);
         process.exit(1);
       }
-      if (status === 404) {
-        // No snapshot yet for this branch — treat as empty and proceed to switch.
-        return { env_content: '', decrypt_key: '', expires_at: new Date().toISOString() };
-      }
       console.error(`Failed to sync secrets: ${error.message}`);
       process.exit(1);
     }
   }
 
-  /** Splices the server's pins for `branchName` into keep.lock (writing it) when the server sent a copy. */
-  private adoptServerBranchPins(decryptData: DecryptData, branchName: string): KeepFile {
+  /** Record the target branch's confirmed baseline without changing other branches. */
+  private adoptServerBranchPins(target: Snapshot, branchName: string): KeepFile {
     const localKeep = this.projectManager.readKeepFile()!;
-    if (!decryptData.keep_file) return localKeep;
-    const serverKeep = JSON.parse(decryptData.keep_file) as KeepFile;
-    const spliced = SyncEngine.spliceKeepBranch(localKeep, serverKeep, branchName);
-    this.fileManager.writeKeepFile(spliced);
-    return spliced;
+    const baseline = baselineForSnapshot(localKeep, target, branchName);
+    if (JSON.stringify(baseline.variables) !== JSON.stringify(localKeep.variables)) {
+      this.fileManager.writeKeepFile(baseline);
+    }
+    return baseline;
   }
 
   /** The current .env's plaintext, or `{}` when it cannot be read. */

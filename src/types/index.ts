@@ -358,6 +358,8 @@ export interface AuthResult {
 }
 
 export interface DecryptResponse {
+  /** Whether the server supplied an environment blob or explicitly confirmed it is empty. */
+  snapshot_complete?: boolean;
   env_content: string;
   decrypt_key: string;
   expires_at: string;
