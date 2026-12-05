@@ -39,6 +39,10 @@ const ALLOWED_DEPS = [
   // used to resolve only by accident, via a devDependency's hoisted copy, so
   // declaring it shrinks the real tree rather than growing it.
   'undici',
+  // Not a screens dependency: `capy pair` envelope v2 (CAP-1027) needs
+  // ML-KEM-1024, which node:crypto lacks before Node 24. Pure JS, no
+  // dependencies of its own beyond @noble/hashes and @noble/curves.
+  '@noble/post-quantum',
 ];
 
 const URL_ALLOWLIST = [
