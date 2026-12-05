@@ -6,9 +6,9 @@
  * and opens with `openPairEnvelope` — the actual CLI code path.
  */
 import { describe, test, expect } from 'bun:test';
-import { webcrypto } from 'crypto';
 import { generatePairKeyPair, openPairEnvelope, parsePairEnvelope, PAIR_AAD, type PairEnvelope } from '../../src/crypto/pairCrypto';
 import type { PairingPayload } from '../../src/crypto/pairingPayload';
+import { sealPairV2AsBrowser } from '../helpers/sealPairV2';
 
 const PAYLOAD: PairingPayload = {
   v: 1,
@@ -28,37 +28,8 @@ const PAYLOAD: PairingPayload = {
   ],
 };
 
-/** Seals `payload` to `recipientPublicKeyRaw` the way Keep's browser JS does: ephemeral P-256 ECDH → HKDF-SHA256 → AES-256-GCM. */
-async function sealAsBrowser(payload: PairingPayload, recipientPublicKeyRaw: Buffer): Promise<PairEnvelope> {
-  const recipientKey = await webcrypto.subtle.importKey('raw', recipientPublicKeyRaw, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
-  const ephemeral = await webcrypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-  const epkRaw = Buffer.from(await webcrypto.subtle.exportKey('raw', ephemeral.publicKey));
-
-  const sharedBits = await webcrypto.subtle.deriveBits({ name: 'ECDH', public: recipientKey }, ephemeral.privateKey, 256);
-  const hkdfKeyMaterial = await webcrypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
-  const aesKey = await webcrypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('capy:pair:v1') },
-    hkdfKeyMaterial,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt'],
-  );
-
-  const iv = webcrypto.getRandomValues(new Uint8Array(12));
-  const plaintextBytes = new TextEncoder().encode(JSON.stringify(payload));
-  const ctBuf = Buffer.from(await webcrypto.subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: PAIR_AAD, tagLength: 128 },
-    aesKey,
-    plaintextBytes,
-  ));
-
-  return {
-    v: 1,
-    epk: epkRaw.toString('base64url'),
-    iv: Buffer.from(iv).toString('base64url'),
-    ct: ctBuf.toString('base64url'),
-  };
-}
+/** Seals the way Keep's browser JS does for envelope v2. */
+const sealAsBrowser = sealPairV2AsBrowser;
 
 describe('openPairEnvelope', () => {
   test('known-answer: opens a WebCrypto-sealed envelope (browser seals, CLI opens — the real production direction)', async () => {
@@ -101,14 +72,14 @@ describe('openPairEnvelope', () => {
     const publicKeyRaw = Buffer.from(keyPair.publicKey, 'base64url');
     const envelope = await sealAsBrowser(PAYLOAD, publicKeyRaw);
 
-    const otherEphemeral = generatePairKeyPair();
-    const tampered: PairEnvelope = { ...envelope, epk: otherEphemeral.publicKey };
+    const otherSeal = await sealAsBrowser(PAYLOAD, publicKeyRaw);
+    const tampered: PairEnvelope = { ...envelope, epk: otherSeal.epk };
     expect(() => openPairEnvelope(tampered, keyPair)).toThrow();
   });
 
-  test('rejects an unsupported envelope version', () => {
+  test('rejects a v1 (P-256 only) envelope: no downgrade', () => {
     const keyPair = generatePairKeyPair();
-    const bogus = { v: 2 as any, epk: 'x', iv: 'x', ct: 'x' } as PairEnvelope;
+    const bogus = { v: 1 as any, epk: 'x', iv: 'x', ct: 'x' } as PairEnvelope;
     try {
       openPairEnvelope(bogus, keyPair);
       throw new Error('should have thrown');
@@ -141,7 +112,7 @@ describe('parsePairEnvelope', () => {
 
   test('refuses valid JSON with the wrong shape (missing fields)', () => {
     try {
-      parsePairEnvelope(JSON.stringify({ v: 1, epk: 'x' }));
+      parsePairEnvelope(JSON.stringify({ v: 2, epk: 'x' }));
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err.code).toBe('INVALID_FORMAT');
@@ -157,9 +128,9 @@ describe('parsePairEnvelope', () => {
     }
   });
 
-  test('refuses the wrong version number', () => {
+  test('refuses a v1 (P-256 only) envelope: no downgrade', () => {
     try {
-      parsePairEnvelope(JSON.stringify({ v: 2, epk: 'x', iv: 'y', ct: 'z' }));
+      parsePairEnvelope(JSON.stringify({ v: 1, epk: 'x', iv: 'y', ct: 'z' }));
       throw new Error('should have thrown');
     } catch (err: any) {
       expect(err.code).toBe('INVALID_FORMAT');
