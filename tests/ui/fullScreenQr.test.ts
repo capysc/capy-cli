@@ -194,7 +194,9 @@ describe('startFullScreenQrView — key handling', () => {
     view.stop();
   });
 
-  test('c calls the injected copy() and appends a confirmation line WITHOUT a second full redraw', async () => {
+  // The link block is at the top of the screen (Vince, 2026-12-06), so the copy result is
+  // drawn under the key hint, where it is always visible, instead of appended at the bottom.
+  test('c calls the injected copy() and redraws once with the result under the key hint', async () => {
     const opts = baseOpts();
     const view = startFullScreenQrView(opts);
     const clearCountBefore = opts.stdout.text().split(CLEAR_AND_HOME).length - 1;
@@ -206,9 +208,27 @@ describe('startFullScreenQrView — key handling', () => {
     expect(opts.copy).toHaveBeenCalledTimes(1);
     expect(opts.copy).toHaveBeenCalledWith(FULL_URL);
     const written = opts.stdout.text();
-    expect(written).toContain('Copied to clipboard');
-    const clearCountAfter = written.split(CLEAR_AND_HOME).length - 1;
-    expect(clearCountAfter).toBe(clearCountBefore);
+    const lastFrame = written.slice(written.lastIndexOf(CLEAR_AND_HOME));
+    expect(written.split(CLEAR_AND_HOME).length - 1).toBe(clearCountBefore + 1);
+    expect(lastFrame.indexOf('Copied to clipboard')).toBeGreaterThan(lastFrame.indexOf(MASKED_URL));
+    expect(lastFrame.indexOf('Copied to clipboard')).toBeLessThan(lastFrame.indexOf('BB'));
+    expect((opts.stdin as unknown as EventEmitter).listenerCount('data')).toBe(1);
+    view.stop();
+  });
+
+  test('the link, its keys and its detail lines are drawn above the QR code, and paragraphs below it', () => {
+    const opts = baseOpts({ linkDetailLines: ['Expires soon'], paragraphLines: ['A paragraph.'] });
+    const view = startFullScreenQrView(opts);
+
+    const frame = opts.stdout.text();
+    const link = frame.indexOf(MASKED_URL);
+    const detail = frame.indexOf('Expires soon');
+    const qr = frame.indexOf('BB');
+    const paragraph = frame.indexOf('A paragraph.');
+    expect(link).toBeGreaterThanOrEqual(0);
+    expect(detail).toBeGreaterThan(link);
+    expect(qr).toBeGreaterThan(detail);
+    expect(paragraph).toBeGreaterThan(qr);
     view.stop();
   });
 
