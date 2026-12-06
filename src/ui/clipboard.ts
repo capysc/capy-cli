@@ -23,6 +23,27 @@ function spawnCopy(cmd: string, args: string[], text: string): Promise<boolean> 
   });
 }
 
+/**
+ * The OSC 52 sequence that asks the TERMINAL to put `text` on its own clipboard.
+ * A local clipboard helper (pbcopy, xclip) copies on the machine the CLI runs on,
+ * which is the wrong machine over SSH, in a container or in a VM. OSC 52 travels
+ * down the terminal connection instead, so the copy lands where the person is.
+ * The terminal does not answer, so sending it is not proof that it copied.
+ */
+export function osc52Copy(text: string): string {
+  return `\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`;
+}
+
+/**
+ * Writes the OSC 52 copy request when `out` is a real terminal. Returns whether it was sent.
+ * A pipe or a file gets nothing, so the sequence (which carries the text) never lands in a log.
+ */
+export function sendTerminalCopy(out: { write(text: string): unknown; readonly isTTY?: boolean }, text: string): boolean {
+  if (out.isTTY !== true) return false;
+  out.write(osc52Copy(text));
+  return true;
+}
+
 /** Exported for `maskedLinkPrompt.ts`'s `c`-to-copy handler, which manages its own raw-mode prompt and calls this directly rather than going through `promptCopyToClipboard`'s own prompt-and-wait loop. */
 export async function copyToClipboard(text: string): Promise<boolean> {
   const platform = process.platform;

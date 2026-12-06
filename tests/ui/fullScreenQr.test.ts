@@ -166,6 +166,34 @@ describe('startFullScreenQrView — key handling', () => {
     view.stop();
   });
 
+  test('c on a real terminal also sends the OSC 52 copy request, and reports copied even when the local helper fails', async () => {
+    const write = mock((_text: string) => {});
+    const stdout = { write, isTTY: true, text: () => write.mock.calls.map((c) => c[0] as string).join('') };
+    const opts = baseOpts({ stdout, copy: mock(async () => false) } as unknown as Partial<FullScreenQrOptions>);
+    const view = startFullScreenQrView(opts);
+
+    opts.stdin.emit('data', 'c');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const written = stdout.text();
+    expect(written).toContain(`\x1b]52;c;${Buffer.from(FULL_URL, 'utf8').toString('base64')}\x07`);
+    expect(written).toContain('Copied to clipboard');
+    view.stop();
+  });
+
+  test('c on a pipe sends no OSC 52 request, so the link never lands in a log', async () => {
+    const opts = baseOpts({ copy: mock(async () => false) });
+    const view = startFullScreenQrView(opts);
+
+    opts.stdin.emit('data', 'c');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(opts.stdout.text()).not.toContain('\x1b]52;');
+    view.stop();
+  });
+
   test('c calls the injected copy() and appends a confirmation line WITHOUT a second full redraw', async () => {
     const opts = baseOpts();
     const view = startFullScreenQrView(opts);
