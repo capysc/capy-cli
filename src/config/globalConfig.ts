@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { KeepFile, SyncState } from '../types/index';
@@ -154,6 +154,48 @@ export function readMasterKey(orgId: string, userId?: string): string | null {
 
 export function hasOrgKey(orgId: string, userId?: string): boolean {
   return existsSync(getOrgKeyPath(orgId, userId));
+}
+
+/**
+ * Whether both key files of this org+user are on this machine and shaped like what `capy pair` and `capy transport`
+ * write: `local.key` decodes to a 32-byte K_local, and `key.enc` is JSON with a non-empty `encrypted_master_key`. A
+ * missing, truncated or corrupt file is not usable. This is a shape check only: it cannot tell a stale key from a
+ * current one, which needs the service.
+ */
+export function hasUsableOrgKeys(orgId: string, userId?: string): boolean {
+  if (readLocalRoot(orgId, userId) === null) return false;
+  const raw = readOrgKeyFileRaw(orgId, userId);
+  if (raw === null) return false;
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (typeof data !== 'object' || data === null) return false;
+    const blob = (data as { readonly encrypted_master_key?: unknown }).encrypted_master_key;
+    return typeof blob === 'string' && blob !== '';
+  } catch {
+    return false;
+  }
+}
+
+/** Names of the sub-directories of `dir`, or none when it does not exist or cannot be read. */
+function listDirectoryNames(dir: string): readonly string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Whether this machine already holds at least one usable local organization key: for some organization, under the
+ * layout this module owns (`orgs/<orgId>/` and `orgs/<orgId>/users/<userId>/`), both `local.key` and `key.enc` are
+ * present and usable ({@link hasUsableOrgKeys}). It lists what is on disk and answers from the files alone, so it needs
+ * no session and no network.
+ */
+export function hasAnyUsableOrgKeys(): boolean {
+  const orgsDir = join(getGlobalCapyDir(), 'orgs');
+  return listDirectoryNames(orgsDir).some((orgId) =>
+    hasUsableOrgKeys(orgId)
+    || listDirectoryNames(join(orgsDir, orgId, 'users')).some((userId) => hasUsableOrgKeys(orgId, userId)));
 }
 
 /**

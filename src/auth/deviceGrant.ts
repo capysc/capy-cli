@@ -31,6 +31,23 @@
 import type { ErrorCode, Organization } from '../types/index';
 import { CapyError, ERROR_CODES } from '../types/index';
 
+/**
+ * Which device-grant endpoints a call talks to. `Keys` is the original `capy pair` flow (the approval happens in Keep
+ * and sealed keys are picked up afterwards); `Session` is the sign-in-only flow for a machine that already holds its
+ * keys (the approval happens on the identity provider's own device page, and nothing is transferred). Both flows answer
+ * with the same shapes, so the authorize call, the single poll and the polling loop below are shared and only the
+ * path differs.
+ */
+export enum DeviceGrantFlow {
+  Keys = 'keys',
+  Session = 'session',
+}
+
+const DEVICE_GRANT_PATHS: Readonly<Record<DeviceGrantFlow, { readonly authorize: string; readonly token: string }>> = {
+  [DeviceGrantFlow.Keys]: { authorize: '/auth/device/authorize', token: '/auth/device/token' },
+  [DeviceGrantFlow.Session]: { authorize: '/auth/device/session/authorize', token: '/auth/device/session/token' },
+};
+
 export interface DeviceAuthorizeResult {
   device_code: string;
   user_code: string;
@@ -65,13 +82,32 @@ const KNOWN_DEVICE_GRANT_CODES: ReadonlyMap<unknown, ErrorCode> = new Map([
   [ERROR_CODES.AUTH_FAILED, ERROR_CODES.AUTH_FAILED],
 ]);
 
+const HTTP_NOT_FOUND = 404;
+
 function deviceGrantErrorCode(code: unknown): ErrorCode {
   return KNOWN_DEVICE_GRANT_CODES.get(code) ?? ERROR_CODES.AUTH_FAILED;
 }
 
-/** `POST /auth/device/authorize {public_key}` — step 1 of `capy pair`. */
-export async function authorizeDevice(apiUrl: string, publicKey: string): Promise<DeviceAuthorizeResult> {
-  const { ok, status, data } = await postJson<DeviceAuthorizeResult>(`${apiUrl}/auth/device/authorize`, { public_key: publicKey });
+/**
+ * Step 1 of `capy pair`.
+ *
+ * Keys flow: `POST /auth/device/authorize {public_key}`.
+ * Session flow: `POST /auth/device/session/authorize {}` — no public key, nothing to seal to. A service without that
+ * endpoint answers HTTP 404, which is surfaced as `PAIR_SESSION_UNSUPPORTED` (keyed off the status alone, never off
+ * the body or message) so the caller can refuse rather than quietly start the Keep flow instead.
+ */
+export async function authorizeDevice(apiUrl: string, publicKey: string): Promise<DeviceAuthorizeResult>;
+export async function authorizeDevice(apiUrl: string, publicKey: null, flow: DeviceGrantFlow.Session): Promise<DeviceAuthorizeResult>;
+export async function authorizeDevice(apiUrl: string, publicKey: string | null, flow: DeviceGrantFlow = DeviceGrantFlow.Keys): Promise<DeviceAuthorizeResult> {
+  const body = flow === DeviceGrantFlow.Session ? {} : { public_key: publicKey };
+  const { ok, status, data } = await postJson<DeviceAuthorizeResult>(`${apiUrl}${DEVICE_GRANT_PATHS[flow].authorize}`, body);
+  if (!ok && flow === DeviceGrantFlow.Session && status === HTTP_NOT_FOUND) {
+    throw new CapyError(
+      'This Capy service does not support signing in with `capy pair` on a machine that already has its keys.', // COPY-FLAG
+      ERROR_CODES.PAIR_SESSION_UNSUPPORTED,
+      { status },
+    );
+  }
   if (!ok) {
     throw new CapyError(
       typeof data.error === 'string' ? data.error : 'Failed to start device pairing',
@@ -128,9 +164,9 @@ interface DeviceTokenResponseBody {
   organizations?: Organization[];
 }
 
-/** One `POST /auth/device/token` attempt. Never throws for the four expected polling states. */
-export async function pollDeviceTokenOnce(apiUrl: string, deviceCode: string): Promise<DeviceTokenPoll> {
-  const { status: httpStatus, data } = await postJson<DeviceTokenResponseBody>(`${apiUrl}/auth/device/token`, { device_code: deviceCode });
+/** One `POST /auth/device/token` (or `/auth/device/session/token`) attempt. Never throws for the four expected polling states. */
+export async function pollDeviceTokenOnce(apiUrl: string, deviceCode: string, flow: DeviceGrantFlow = DeviceGrantFlow.Keys): Promise<DeviceTokenPoll> {
+  const { status: httpStatus, data } = await postJson<DeviceTokenResponseBody>(`${apiUrl}${DEVICE_GRANT_PATHS[flow].token}`, { device_code: deviceCode });
 
   // Success is a STRUCTURAL fact, never inferred from the HTTP status alone
   // (pending is ALSO 200): no `status` field, and a token actually arrived.
@@ -159,18 +195,21 @@ export interface DevicePollOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Injectable for tests — defaults to `Date.now`. */
   now?: () => number;
+  /** Which endpoints to poll — defaults to the original keys flow. */
+  flow?: DeviceGrantFlow;
 }
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Polls `/auth/device/token` until success, expiry, or denial. Recursive
+ * Polls the flow's token endpoint until success, expiry, or denial. Recursive
  * rather than a mutated loop counter — each tick is a fresh call with the
  * (possibly slow-down-bumped) interval, never a reassigned variable.
  */
 export async function pollDeviceToken(apiUrl: string, deviceCode: string, opts: DevicePollOptions): Promise<DeviceTokenExchange> {
   const sleep = opts.sleep ?? defaultSleep;
   const now = opts.now ?? Date.now;
+  const flow = opts.flow ?? DeviceGrantFlow.Keys;
   const deadline = now() + opts.timeoutMs;
 
   const tick = async (intervalMs: number): Promise<DeviceTokenExchange> => {
@@ -178,7 +217,7 @@ export async function pollDeviceToken(apiUrl: string, deviceCode: string, opts: 
       throw new CapyError('Device pairing expired before it was approved', ERROR_CODES.AUTH_FAILED, { reason: Rfc8628Error.Expired });
     }
     await sleep(intervalMs);
-    const result = await pollDeviceTokenOnce(apiUrl, deviceCode);
+    const result = await pollDeviceTokenOnce(apiUrl, deviceCode, flow);
     switch (result.status) {
       case DeviceTokenPollStatus.Success:
         return result;

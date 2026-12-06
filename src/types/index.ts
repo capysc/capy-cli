@@ -683,6 +683,8 @@ export const ERROR_CODES = {
   PAIR_NO_KEYS: 'PAIR_NO_KEYS',
   /** `capy pair`: an entry's `local.key` already exists on this machine with a DIFFERENT value — refused unless `--force`. */
   PAIR_LOCAL_KEY_CONFLICT: 'PAIR_LOCAL_KEY_CONFLICT',
+  /** `capy pair` on a machine that already has its keys: the service has no session sign-in endpoint (HTTP 404 on `POST /auth/device/session/authorize`). Refused rather than falling back to the Keep flow. */
+  PAIR_SESSION_UNSUPPORTED: 'PAIR_SESSION_UNSUPPORTED',
   // --- capy remove (CAP-686) ---
   /** `capy remove NAME...`: one or more names given are not on the active branch. */
   VAR_NOT_FOUND: 'VAR_NOT_FOUND',

@@ -98,6 +98,8 @@ ISOLATED_FILES=(
   tests/commands/agentsCommand.test.ts
   tests/commands/transportCommand.test.ts
   tests/commands/pairCommand.test.ts
+  tests/commands/pairSessionOnly.test.ts
+  tests/config/hasAnyUsableOrgKeys.test.ts
   tests/commands/deployVercelApiMode.test.ts
   tests/deploy/vercelApiModeTokenStore.test.ts
   tests/commands/systemSetKeyHelp.test.ts
