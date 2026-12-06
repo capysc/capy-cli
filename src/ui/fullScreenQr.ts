@@ -140,7 +140,8 @@ interface ScreenState {
 
 function buildFooterLines(opts: FullScreenQrOptions, state: ScreenState, size: TerminalSize): readonly string[] {
   const maskedLine = `${opts.label} ${oscHyperlink(opts.fullUrl, opts.maskedUrl)}`;
-  const base: readonly string[] = [maskedLine, HINT_LINE, ...(opts.extraFooterLines ?? [])];
+  // Extra lines may be a paragraph, so they wrap like the header does.
+  const base: readonly string[] = [maskedLine, HINT_LINE, ...wrapHeader(opts.extraFooterLines ?? [], size.cols)];
   if (!state.revealed) return base;
   return [...base, '', ...wrapToWidth(opts.fullUrl, size.cols)];
 }
