@@ -132,11 +132,12 @@ function buildTransportIntro(): string {
   return [
     `  Transport works with ${bold('capy pair')} to let you use Capy anywhere: your other devices, sandboxes, and cloud AI sessions.`,
     '',
-    `  Open or scan this link to activate your transport key and keep it in a browser you can always reach. We recommend your phone's browser. Sign in with the same account as this capy session, or activation won't work.`,
-    '',
     `  Why we do this: https://capy.sc/zero-trust`,
   ].join('\n');
 }
+
+/** The instruction for the link. Printed last, below the QR code and the link it talks about. */
+const TRANSPORT_LINK_INSTRUCTION = `  Open or scan this link to activate your transport key and keep it in a browser you can always reach. We recommend your phone's browser. Sign in with the same account as this capy session, or activation won't work.`;
 
 const LINK_LABEL = 'Open on your other device:'; // COPY-FLAG
 
@@ -216,7 +217,7 @@ export class TransportCommand {
           qr,
           // The alternate screen hides the intro printed above, so show it inside the view too.
           headerLines: buildTransportIntro().split('\n'),
-          extraFooterLines: [`Expires ${expires_at}`], // COPY-FLAG (same text as the non-full-screen path below)
+          extraFooterLines: [`Expires ${expires_at}`, '', TRANSPORT_LINK_INSTRUCTION], // COPY-FLAG (same text as the non-full-screen path below)
         });
         const watch = await watchForRedemption({ serviceClient, id, expiresAt: expires_at, handle: view, awaitStop: true });
         if (watch !== TransportWatchOutcome.QuitByUser) return; // redeemed (printed) or expired (thrown) above.
@@ -224,7 +225,7 @@ export class TransportCommand {
           fullUrl: url,
           maskedUrl: masked,
           label: LINK_LABEL,
-          extraLines: [`Expires ${expires_at}`], // COPY-FLAG (same text as the non-full-screen path below)
+          extraLines: [`Expires ${expires_at}`, '', TRANSPORT_LINK_INSTRUCTION.trim()], // COPY-FLAG (same text as the non-full-screen path below)
         });
         return;
       }
@@ -235,6 +236,8 @@ export class TransportCommand {
       }
       const prompt = printMaskedLinkBlock({ fullUrl: url, kind: 'fragment', label: LINK_LABEL });
       console.log(`  Expires ${expires_at}`); // COPY-FLAG
+      console.log('');
+      console.log(TRANSPORT_LINK_INSTRUCTION);
       console.log('');
       // Only set when both ends are a real TTY (see printMaskedLinkBlock) —
       // watches for redemption concurrently with the key listener (q/Enter/Esc);
