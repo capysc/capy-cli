@@ -41,7 +41,7 @@ import {
   type MaskedLinkAction,
 } from './maskedLinkPrompt';
 import { oscHyperlink } from './osc8';
-import { copyToClipboard } from './clipboard';
+import { copyToClipboard, sendTerminalCopy } from './clipboard';
 import { layoutQrScreen, visibleWidth, type TerminalSize } from './qrScreenLayout';
 import type { RenderedTerminalQr } from './terminalQr';
 
@@ -226,8 +226,11 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
       if (action.kind === 'copy') {
         // Fire-and-forget, same as the non-full-screen prompt — never
         // awaited, never redraws (just appends a line below).
+        // Ask the terminal too (OSC 52): the local helper copies on this machine,
+        // which is the wrong one in a VM, a container or over SSH.
+        const sent = sendTerminalCopy(out, opts.fullUrl);
         void copy(opts.fullUrl).then((ok) => {
-          out.write(`\n${ok ? COPIED_LINE : COPY_FAILED_LINE}`);
+          out.write(`\n${ok || sent ? COPIED_LINE : COPY_FAILED_LINE}`);
         });
         return;
       }
