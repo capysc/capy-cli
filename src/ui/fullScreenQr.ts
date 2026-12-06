@@ -16,11 +16,11 @@
  * expiry centered directly under it (via `qrScreenLayout.ts`). `c`/`r`/`q`
  * reuse the exact same reducer `maskedLinkPrompt.ts` uses
  * (`attachMaskedLinkKeyListener`/`handleMaskedLinkKey`) — no duplicated
- * state machine. `r` (reveal) redraws with the full link wrapped to the
- * terminal width underneath (pushing layout, which is fine); `c` (copy)
+ * state machine. `r` (reveal) leaves the alternate screen and prints the
+ * full link on the ordinary screen as one unbroken line; `c` (copy)
  * just appends a confirmation line, same as the non-full-screen prompt.
- * Resize (`SIGWINCH` / stdout `'resize'`) redraws at the new size, same
- * `revealed` state.
+ * Resize (`SIGWINCH` / stdout `'resize'`) redraws at the new size until the
+ * link is revealed; after that nothing is redrawn.
  *
  * On q/Enter/Esc/Ctrl-C, on `stop()`, or on an error during the initial
  * draw, ALWAYS restores (`\x1b[?25h` show cursor, `\x1b[?1049l` leave the
@@ -140,11 +140,6 @@ function buildFooterLines(opts: FullScreenQrOptions, size: TerminalSize): readon
   return base;
 }
 
-/** Rows the revealed link takes when the terminal wraps it by itself. */
-function revealedLinkRows(url: string, cols: number): number {
-  return Math.ceil(url.length / Math.max(1, cols));
-}
-
 /**
  * Opens the full-screen view. Entering the alternate screen and the first
  * draw are wrapped in try/finally so a failure anywhere in that sequence
@@ -179,28 +174,35 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
     doneEmitter.emit('done');
   };
 
-  function draw(state: ScreenState): void {
+  function draw(): void {
     const size = getSize();
     const qrLines = opts.qr.text.split('\n').filter((l) => l.length > 0);
     const footer = opts.qr.hint ? [opts.qr.hint, ...buildFooterLines(opts, size)] : buildFooterLines(opts, size);
     const header = opts.headerLines && opts.headerLines.length > 0 ? [...wrapHeader(opts.headerLines, size.cols), ''] : [];
-    // The revealed link is written as ONE unbroken line from column 0 and the
-    // terminal wraps it. Breaking it into rows here (or centering it) puts
-    // line breaks and padding inside the link when it is selected and copied.
-    const linkRows = state.revealed ? revealedLinkRows(opts.fullUrl, size.cols) + 1 : 0;
-    const room: TerminalSize = { cols: size.cols, rows: Math.max(1, size.rows - linkRows) };
-    const layout = layoutQrScreen(room, [...header, ...qrLines], footer);
+    const layout = layoutQrScreen(size, [...header, ...qrLines], footer);
     // Never write more rows than the screen has: extra rows scroll the
     // alternate screen and smear the next redraw.
-    const visible = layout.fits ? layout.lines : layout.lines.slice(0, room.rows);
+    const visible = layout.fits ? layout.lines : layout.lines.slice(0, Math.max(1, size.rows));
     out.write(CLEAR_AND_HOME);
     out.write(visible.join('\n'));
-    if (state.revealed) out.write(`\n\n${opts.fullUrl}`);
+  }
+
+  /**
+   * Reveal leaves the alternate screen and prints the link on the ordinary
+   * screen: one unbroken line from column 0, in normal scrollback, where a
+   * terminal can select it, copy it and detect it as a link. Inside the
+   * alternate screen it had to be cut into rows, which put line breaks and
+   * padding inside the copied link. Keys stay live (copy, done) and the caller
+   * keeps waiting; nothing is redrawn after this.
+   */
+  function showRevealed(): void {
+    restore();
+    out.write(`\n${opts.fullUrl}\n\n${HINT_LINE}\n`);
   }
 
   /** One "generation": draws at `state`, attaches its own key + resize listeners, and tears itself down (removing both, plus its `stop` listener) before any transition — reveal, resize, or close. */
   function run(state: ScreenState): void {
-    draw(state);
+    if (!state.revealed) draw();
 
     // Ends this generation exactly once; any late callback from it (a
     // resize or key event already queued) is ignored.
@@ -230,7 +232,9 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
         return;
       }
       if (action.kind === 'reveal') {
+        if (state.revealed) return;
         teardownGen();
+        showRevealed();
         run({ ...state, revealed: true });
         return;
       }
@@ -248,7 +252,8 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
 
     const keyListener = attachMaskedLinkKeyListener(stdin, handleAction);
     const unsubResize = onResize(() => {
-      if (generation.signal.aborted) return;
+      // Once revealed the view is plain scrollback: a resize redraws nothing.
+      if (generation.signal.aborted || state.revealed) return;
       teardownGen();
       run(state);
     });
