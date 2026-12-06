@@ -129,21 +129,20 @@ function wrapHeader(lines: readonly string[], cols: number): readonly string[] {
   return lines.flatMap((l) => wordWrap(l, width));
 }
 
-function wrapToWidth(text: string, width: number): readonly string[] {
-  const w = Math.max(1, width);
-  return Array.from({ length: Math.ceil(text.length / w) }, (_, i) => text.slice(i * w, (i + 1) * w));
-}
-
 interface ScreenState {
   readonly revealed: boolean;
 }
 
-function buildFooterLines(opts: FullScreenQrOptions, state: ScreenState, size: TerminalSize): readonly string[] {
+function buildFooterLines(opts: FullScreenQrOptions, size: TerminalSize): readonly string[] {
   const maskedLine = `${opts.label} ${oscHyperlink(opts.fullUrl, opts.maskedUrl)}`;
   // Extra lines may be a paragraph, so they wrap like the header does.
   const base: readonly string[] = [maskedLine, HINT_LINE, ...wrapHeader(opts.extraFooterLines ?? [], size.cols)];
-  if (!state.revealed) return base;
-  return [...base, '', ...wrapToWidth(opts.fullUrl, size.cols)];
+  return base;
+}
+
+/** Rows the revealed link takes when the terminal wraps it by itself. */
+function revealedLinkRows(url: string, cols: number): number {
+  return Math.ceil(url.length / Math.max(1, cols));
 }
 
 /**
@@ -183,14 +182,20 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
   function draw(state: ScreenState): void {
     const size = getSize();
     const qrLines = opts.qr.text.split('\n').filter((l) => l.length > 0);
-    const footer = opts.qr.hint ? [opts.qr.hint, ...buildFooterLines(opts, state, size)] : buildFooterLines(opts, state, size);
+    const footer = opts.qr.hint ? [opts.qr.hint, ...buildFooterLines(opts, size)] : buildFooterLines(opts, size);
     const header = opts.headerLines && opts.headerLines.length > 0 ? [...wrapHeader(opts.headerLines, size.cols), ''] : [];
-    const layout = layoutQrScreen(size, [...header, ...qrLines], footer);
+    // The revealed link is written as ONE unbroken line from column 0 and the
+    // terminal wraps it. Breaking it into rows here (or centering it) puts
+    // line breaks and padding inside the link when it is selected and copied.
+    const linkRows = state.revealed ? revealedLinkRows(opts.fullUrl, size.cols) + 1 : 0;
+    const room: TerminalSize = { cols: size.cols, rows: Math.max(1, size.rows - linkRows) };
+    const layout = layoutQrScreen(room, [...header, ...qrLines], footer);
     // Never write more rows than the screen has: extra rows scroll the
     // alternate screen and smear the next redraw.
-    const visible = layout.fits ? layout.lines : layout.lines.slice(0, Math.max(1, size.rows));
+    const visible = layout.fits ? layout.lines : layout.lines.slice(0, room.rows);
     out.write(CLEAR_AND_HOME);
     out.write(visible.join('\n'));
+    if (state.revealed) out.write(`\n\n${opts.fullUrl}`);
   }
 
   /** One "generation": draws at `state`, attaches its own key + resize listeners, and tears itself down (removing both, plus its `stop` listener) before any transition — reveal, resize, or close. */
