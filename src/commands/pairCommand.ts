@@ -93,7 +93,7 @@ function printHumanPairBlock(deviceLink: string, qr: RenderedTerminalQr | null, 
       maskedUrl: masked,
       label: PAIR_LINK_LABEL,
       qr,
-      extraFooterLines: [`Code: ${userCode}`], // COPY-FLAG (same text as the non-full-screen path below)
+      linkDetailLines: [`Code: ${userCode}`], // COPY-FLAG (same text as the non-full-screen path below)
     });
     // Whenever the view closes — the user pressed q, or the surrounding
     // poll's `finally { prompt?.stop() }` closed it for them — the masked
@@ -110,14 +110,16 @@ function printHumanPairBlock(deviceLink: string, qr: RenderedTerminalQr | null, 
     return view;
   }
 
+  // The link goes first: on a phone the QR code fills the screen and a link under it scrolls out of view.
+  console.log('');
+  const prompt = printMaskedLinkBlock({ fullUrl: deviceLink, kind: 'query', label: PAIR_LINK_LABEL });
+  console.log(`  Code: ${userCode}`); // COPY-FLAG
   console.log('');
   if (qr) {
     console.log(qr.text);
     if (qr.hint) console.log(qr.hint);
+    console.log('');
   }
-  const prompt = printMaskedLinkBlock({ fullUrl: deviceLink, kind: 'query', label: PAIR_LINK_LABEL });
-  console.log(`  Code: ${userCode}`); // COPY-FLAG
-  console.log('');
   return prompt;
 }
 

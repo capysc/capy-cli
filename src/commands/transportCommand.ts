@@ -128,16 +128,19 @@ function bold(s: string): string {
  * so it re-reads `NO_COLOR` at print time, same as the rest of this file.
  */
 // COPY-FLAG (approved verbatim — see CAP-684 follow-up)
-function buildTransportIntro(): string {
+/** The instruction for the link. */
+const TRANSPORT_LINK_INSTRUCTION = `  Open or scan this link to activate your transport key and keep it in a browser you can always reach. We recommend your phone's browser. Sign in with the same account as this capy session, or activation won't work.`;
+
+/** The paragraphs shown BELOW the QR code, in order. The link itself is printed first, above the QR. */
+function buildTransportParagraphs(): readonly string[] {
   return [
     `  Transport works with ${bold('capy pair')} to let you use Capy anywhere: your other devices, sandboxes, and cloud AI sessions.`,
     '',
+    TRANSPORT_LINK_INSTRUCTION,
+    '',
     `  Why we do this: https://capy.sc/zero-trust`,
-  ].join('\n');
+  ];
 }
-
-/** The instruction for the link. Printed last, below the QR code and the link it talks about. */
-const TRANSPORT_LINK_INSTRUCTION = `  Open or scan this link to activate your transport key and keep it in a browser you can always reach. We recommend your phone's browser. Sign in with the same account as this capy session, or activation won't work.`;
 
 const LINK_LABEL = 'Open on your other device:'; // COPY-FLAG
 
@@ -195,9 +198,6 @@ export class TransportCommand {
         return;
       }
 
-      console.log('');
-      console.log(buildTransportIntro());
-
       // The QR always encodes the FULL url (it has to — scanning it on a
       // phone is how the other device gets the key material) even though
       // the text link is masked; only the printed text is masked.
@@ -215,9 +215,8 @@ export class TransportCommand {
           maskedUrl: masked,
           label: LINK_LABEL,
           qr,
-          // The alternate screen hides the intro printed above, so show it inside the view too.
-          headerLines: buildTransportIntro().split('\n'),
-          extraFooterLines: [`Expires ${expires_at}`, '', TRANSPORT_LINK_INSTRUCTION], // COPY-FLAG (same text as the non-full-screen path below)
+          linkDetailLines: [`Expires ${expires_at}`], // COPY-FLAG (same text as the non-full-screen path below)
+          paragraphLines: buildTransportParagraphs(),
         });
         const watch = await watchForRedemption({ serviceClient, id, expiresAt: expires_at, handle: view, awaitStop: true });
         if (watch !== TransportWatchOutcome.QuitByUser) return; // redeemed (printed) or expired (thrown) above.
@@ -230,14 +229,17 @@ export class TransportCommand {
         return;
       }
 
-      if (qr) {
-        console.log(qr.text);
-        if (qr.hint) console.log(qr.hint);
-      }
+      // The link goes first: on a phone the QR code fills the screen and a link under it scrolls out of view.
+      console.log('');
       const prompt = printMaskedLinkBlock({ fullUrl: url, kind: 'fragment', label: LINK_LABEL });
       console.log(`  Expires ${expires_at}`); // COPY-FLAG
       console.log('');
-      console.log(TRANSPORT_LINK_INSTRUCTION);
+      if (qr) {
+        console.log(qr.text);
+        if (qr.hint) console.log(qr.hint);
+        console.log('');
+      }
+      console.log(buildTransportParagraphs().join('\n'));
       console.log('');
       // Only set when both ends are a real TTY (see printMaskedLinkBlock) —
       // watches for redemption concurrently with the key listener (q/Enter/Esc);
