@@ -166,6 +166,47 @@ describe('startFullScreenQrView — key handling', () => {
     view.stop();
   });
 
+  test('after r, q leaves the alternate screen only once, so nothing overwrites the revealed link', async () => {
+    const opts = baseOpts();
+    const view = startFullScreenQrView(opts);
+
+    opts.stdin.emit('data', 'r');
+    opts.stdin.emit('data', 'q');
+    await view.done;
+
+    const written = opts.stdout.text();
+    // A second leave restores the cursor saved on entry, which puts the next
+    // output on top of the revealed link.
+    expect(written.split(LEAVE_ALT_SCREEN).length - 1).toBe(1);
+    expect(written.lastIndexOf(LEAVE_ALT_SCREEN)).toBeLessThan(written.lastIndexOf(`\n${FULL_URL}\n`));
+    expect(written.lastIndexOf(SHOW_CURSOR)).toBeGreaterThan(written.lastIndexOf(`\n${FULL_URL}\n`));
+  });
+
+  test('after r, stop() also leaves the alternate screen only once', async () => {
+    const opts = baseOpts();
+    const view = startFullScreenQrView(opts);
+
+    opts.stdin.emit('data', 'r');
+    view.stop();
+    await view.done;
+
+    expect(opts.stdout.text().split(LEAVE_ALT_SCREEN).length - 1).toBe(1);
+  });
+
+  test('after r, process exit leaves the alternate screen only once', () => {
+    const opts = baseOpts();
+    const exitListenersBefore = process.listeners('exit');
+    const view = startFullScreenQrView(opts);
+
+    opts.stdin.emit('data', 'r');
+    const added = process.listeners('exit').filter((l) => !exitListenersBefore.includes(l));
+    expect(added.length).toBe(1);
+    added.forEach((l) => (l as () => void)());
+
+    expect(opts.stdout.text().split(LEAVE_ALT_SCREEN).length - 1).toBe(1);
+    view.stop();
+  });
+
   test('c on a real terminal also sends the OSC 52 copy request, and reports copied even when the local helper fails', async () => {
     const write = mock((_text: string) => {});
     const stdout = { write, isTTY: true, text: () => write.mock.calls.map((c) => c[0] as string).join('') };

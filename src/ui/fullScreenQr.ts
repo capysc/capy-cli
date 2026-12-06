@@ -165,17 +165,24 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
   // `maskedLinkPrompt.ts` already relies on for `done`.
   const controlEmitter = new EventEmitter();
 
-  const restore = (): void => {
+  // Leaving the alternate screen twice is not harmless: the second
+  // `ESC[?1049l` restores the cursor saved on entry, so whatever is printed
+  // next overwrites the scrollback above it (the revealed link). Once the
+  // link is revealed the view is on the normal screen, and only the cursor
+  // is restored from then on.
+  const restore = (onAltScreen: boolean): void => {
     out.write(SHOW_CURSOR);
-    out.write(LEAVE_ALT_SCREEN);
+    if (onAltScreen) out.write(LEAVE_ALT_SCREEN);
   };
 
-  const onProcessExit = (): void => restore();
-  process.once('exit', onProcessExit);
+  const onExitFromAltScreen = (): void => restore(true);
+  const onExitAfterReveal = (): void => restore(false);
+  process.once('exit', onExitFromAltScreen);
 
-  const finish = (): void => {
-    process.removeListener('exit', onProcessExit);
-    restore();
+  const finish = (onAltScreen: boolean): void => {
+    process.removeListener('exit', onExitFromAltScreen);
+    process.removeListener('exit', onExitAfterReveal);
+    restore(onAltScreen);
     doneEmitter.emit('done');
   };
 
@@ -201,7 +208,9 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
    * keeps waiting; nothing is redrawn after this.
    */
   function showRevealed(): void {
-    restore();
+    process.removeListener('exit', onExitFromAltScreen);
+    process.once('exit', onExitAfterReveal);
+    restore(true);
     out.write(`\n${opts.fullUrl}\n\n${HINT_LINE}\n`);
   }
 
@@ -237,7 +246,7 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
 
     const onStop = (): void => {
       teardownGen();
-      finish();
+      finish(!state.revealed);
     };
 
     const handleAction = (action: MaskedLinkAction): void => {
@@ -261,12 +270,12 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
       }
       if (action.kind === 'done') {
         teardownGen();
-        finish();
+        finish(!state.revealed);
         return;
       }
       if (action.kind === 'exit') {
         teardownGen();
-        restore();
+        restore(!state.revealed);
         process.exit(130);
       }
     };
@@ -287,7 +296,7 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
     out.write(ENTER_ALT_SCREEN);
     run({ revealed: false });
   } catch (err) {
-    restore();
+    restore(true);
     throw err;
   }
 
