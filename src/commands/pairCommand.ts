@@ -3,7 +3,7 @@
  * org by pulling `local.key` + `key.enc` from a browser already signed into
  * Keep, via a WorkOS RFC 8628 device-grant login.
  *
- * 1. Mint a one-time P-256 ECDH key pair and `POST /auth/device/authorize`.
+ * 1. Mint a one-time P-384 + ML-KEM-1024 key pair and `POST /auth/device/authorize`.
  * 2. Print a QR code + link, then poll `/auth/device/token` (RFC 8628).
  * 3. Once approved, require confirmation of the returned account before
  *    installing the session the same way `capy` login does
