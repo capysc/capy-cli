@@ -135,7 +135,7 @@ describe('startFullScreenQrView — enter/leave sequence and restore', () => {
 });
 
 describe('startFullScreenQrView — key handling', () => {
-  test('r redraws with the full link wrapped to the terminal width beneath, without leaking a second stdin listener', () => {
+  test('r shows the full link without leaking a second stdin listener', () => {
     const wideUrl = `https://keep.capy.sc/transport#${'X'.repeat(100)}`;
     const opts = baseOpts({ fullUrl: wideUrl });
     const view = startFullScreenQrView(opts);
@@ -149,7 +149,7 @@ describe('startFullScreenQrView — key handling', () => {
     view.stop();
   });
 
-  test('r writes the full link as one unbroken line from column 0, so a selection copies it whole', () => {
+  test('r leaves the alternate screen and prints the full link once, as one unbroken line from column 0', () => {
     const wideUrl = `https://keep.capy.sc/transport#${'X'.repeat(100)}`;
     const opts = baseOpts({ fullUrl: wideUrl });
     const view = startFullScreenQrView(opts);
@@ -157,9 +157,12 @@ describe('startFullScreenQrView — key handling', () => {
     opts.stdin.emit('data', 'r');
 
     const written = opts.stdout.text();
-    // No line break and no padding inside the link, and nothing before it on its line.
-    expect(written).toContain(`\n${wideUrl}`);
-    expect(written.endsWith(wideUrl)).toBe(true);
+    // The link is printed after leaving the alternate screen, alone on its line:
+    // no line break or padding inside it and nothing before it.
+    expect(written).toContain(`\n${wideUrl}\n`);
+    expect(written.lastIndexOf(`\n${wideUrl}\n`)).toBeGreaterThan(written.indexOf(LEAVE_ALT_SCREEN));
+    // Never cut into terminal-width rows.
+    expect(written).not.toContain(`${'X'.repeat(SIZE.cols)}\n${'X'.repeat(10)}`);
     view.stop();
   });
 
