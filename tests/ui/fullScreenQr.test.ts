@@ -149,6 +149,20 @@ describe('startFullScreenQrView — key handling', () => {
     view.stop();
   });
 
+  test('r writes the full link as one unbroken line from column 0, so a selection copies it whole', () => {
+    const wideUrl = `https://keep.capy.sc/transport#${'X'.repeat(100)}`;
+    const opts = baseOpts({ fullUrl: wideUrl });
+    const view = startFullScreenQrView(opts);
+
+    opts.stdin.emit('data', 'r');
+
+    const written = opts.stdout.text();
+    // No line break and no padding inside the link, and nothing before it on its line.
+    expect(written).toContain(`\n${wideUrl}`);
+    expect(written.endsWith(wideUrl)).toBe(true);
+    view.stop();
+  });
+
   test('c calls the injected copy() and appends a confirmation line WITHOUT a second full redraw', async () => {
     const opts = baseOpts();
     const view = startFullScreenQrView(opts);

@@ -193,7 +193,8 @@ export function startMaskedLinkPrompt(opts: MaskedLinkPromptOptions): MaskedLink
       return;
     }
     if (action.kind === 'reveal') {
-      out.write(`${indent}${opts.fullUrl}\n`);
+      // No indent: the link starts at column 0 so a selection copies it clean.
+      out.write(`${opts.fullUrl}\n`);
       return;
     }
     if (action.kind === 'done') {
