@@ -78,14 +78,14 @@ const PAIR_LINK_LABEL = 'Approve on your other device:'; // COPY-FLAG
  * `stop()` once the poll settles whether or not the user ever pressed a
  * key — same contract `startMaskedLinkPrompt` has always had.
  */
-function printHumanPairBlock(deviceLink: string, qr: RenderedTerminalQr | null, userCode: string): MaskedLinkPromptHandle | null {
+function printHumanPairBlock(deviceLink: string, qr: RenderedTerminalQr | null, userCode: string, label: string): MaskedLinkPromptHandle | null {
   const masked = maskLink(deviceLink, 'query');
 
   if (isFullScreenQrEligible(false) && qr) {
     const view = startFullScreenQrView({
       fullUrl: deviceLink,
       maskedUrl: masked,
-      label: PAIR_LINK_LABEL,
+      label,
       qr,
       linkDetailLines: [`Code: ${userCode}`], // COPY-FLAG (same text as the non-full-screen path below)
     });
@@ -97,7 +97,7 @@ function printHumanPairBlock(deviceLink: string, qr: RenderedTerminalQr | null, 
       printMaskedLinkFooter(process.stdout, {
         fullUrl: deviceLink,
         maskedUrl: masked,
-        label: PAIR_LINK_LABEL,
+        label,
         extraLines: [`Code: ${userCode}`], // COPY-FLAG (same text as the non-full-screen path below)
       });
     });
@@ -106,7 +106,7 @@ function printHumanPairBlock(deviceLink: string, qr: RenderedTerminalQr | null, 
 
   // The link goes first: on a phone the QR code fills the screen and a link under it scrolls out of view.
   console.log('');
-  const prompt = printMaskedLinkBlock({ fullUrl: deviceLink, kind: 'query', label: PAIR_LINK_LABEL });
+  const prompt = printMaskedLinkBlock({ fullUrl: deviceLink, kind: 'query', label });
   console.log(`  Code: ${userCode}`); // COPY-FLAG
   console.log('');
   if (qr) {
@@ -122,6 +122,8 @@ export interface DeviceApproval {
   readonly authorize: DeviceAuthorizeResult;
   /** The link shown to the human and encoded in the QR. */
   readonly deviceLink: string;
+  /** The line shown in front of the link on a terminal. */
+  readonly linkLabel: string;
   readonly requestedAtMs: number;
   readonly flow: DeviceGrantFlow;
   readonly json: boolean;
@@ -138,11 +140,11 @@ export interface DeviceApproval {
  * (success OR failure), restoring raw mode and detaching the listener even if the user never pressed a key.
  */
 export async function presentAndAwaitApproval(approval: DeviceApproval): Promise<DeviceTokenExchange> {
-  const { apiUrl, authorize, deviceLink, requestedAtMs, flow, json } = approval;
+  const { apiUrl, authorize, deviceLink, linkLabel, requestedAtMs, flow, json } = approval;
   const qr = json ? null : renderTerminalQr(deviceLink);
 
   // JSON callers receive a self-contained handoff before polling begins.
-  const prompt = json ? null : printHumanPairBlock(deviceLink, qr, authorize.user_code);
+  const prompt = json ? null : printHumanPairBlock(deviceLink, qr, authorize.user_code, linkLabel);
   const handoff = json ? await createPairingHandoff({
     approvalUrl: deviceLink,
     userCode: authorize.user_code,
@@ -198,6 +200,7 @@ async function pairWithKeys(apiUrl: string, options: PairOptions): Promise<void>
     apiUrl,
     authorize,
     deviceLink: `${resolveKeepOrigin()}/device?code=${encodeURIComponent(authorize.user_code)}`,
+    linkLabel: PAIR_LINK_LABEL,
     requestedAtMs,
     flow: DeviceGrantFlow.Keys,
     json,
