@@ -2,7 +2,7 @@
 
 # capy CLI reference
 
-Version `0.9.21`. Generated from `capy help --json`.
+Version `0.9.22`. Generated from `capy help --json`.
 
 ## Commands
 
