@@ -14,6 +14,9 @@ import { resolveActiveUrl } from '../config/profileConfig';
 import { confirmAndInstallSession, presentAndAwaitApproval } from './pairCommand';
 import { refuseError } from './pairingRefusal';
 
+/** Shown in front of the link, above the code. */
+const REMOTE_LINK_LABEL = 'Sign in from another device and confirm the following code below:';
+
 export interface RemoteSignInOptions {
   readonly apiUrl?: string;
   readonly devMode?: boolean;
@@ -30,6 +33,7 @@ export async function remoteSignInCommand(options: RemoteSignInOptions = {}): Pr
       apiUrl,
       authorize,
       deviceLink: authorize.verification_uri_complete ?? authorize.verification_uri,
+      linkLabel: REMOTE_LINK_LABEL,
       requestedAtMs,
       flow: DeviceGrantFlow.Session,
       json: false,

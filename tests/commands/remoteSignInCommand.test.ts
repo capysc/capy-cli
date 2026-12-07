@@ -170,6 +170,12 @@ describe('capy --remote', () => {
     expect(mockRenderTerminalQr).toHaveBeenCalledWith('https://idp.example/device?user_code=WXYZ-1234');
   });
 
+  test('the link line reads as a sign-in, not as a pairing approval', async () => {
+    const remote = await capture(() => remoteSignInCommand({ apiUrl: API_URL }));
+    expect(remote.stdout).toContain('Sign in from another device and confirm the following code below: https://idp.example/device?…');
+    expect(remote.stdout).not.toContain('Approve on your other device:');
+  });
+
   test('uses verification_uri when the service sends no complete link', async () => {
     mockAuthorizeDevice.mockResolvedValue({ ...SESSION_AUTHORIZE, verification_uri_complete: undefined });
     await capture(() => remoteSignInCommand({ apiUrl: API_URL }));
