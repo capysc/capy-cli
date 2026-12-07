@@ -25,7 +25,7 @@
  */
 import { EventEmitter, once } from 'node:events';
 import { oscHyperlink } from './osc8';
-import { copyToClipboard } from './clipboard';
+import { copyToClipboard, sendTerminalCopy } from './clipboard';
 
 export type MaskedLinkKind = 'fragment' | 'query';
 
@@ -92,6 +92,8 @@ export interface KeyStdin {
 
 export interface WritableOut {
   write(text: string): void;
+  /** True for a real terminal. Only then is the OSC 52 copy request sent. */
+  readonly isTTY?: boolean;
 }
 
 export interface MaskedLinkPromptOptions {
@@ -187,13 +189,17 @@ export function startMaskedLinkPrompt(opts: MaskedLinkPromptOptions): MaskedLink
       // Fire-and-forget: never awaited here, so a slow/hanging clipboard
       // helper can never stall the listener (or, for `capy pair`, the
       // concurrent poll it must never block).
+      // Ask the terminal too (OSC 52): the local helper copies on this machine,
+      // which is the wrong one in a VM, a container or over SSH.
+      const sent = sendTerminalCopy(out, opts.fullUrl);
       void copy(opts.fullUrl).then((ok) => {
-        out.write(`${indent}${ok ? COPIED_LINE : COPY_FAILED_LINE}\n`);
+        out.write(`${indent}${ok || sent ? COPIED_LINE : COPY_FAILED_LINE}\n`);
       });
       return;
     }
     if (action.kind === 'reveal') {
-      out.write(`${indent}${opts.fullUrl}\n`);
+      // No indent: the link starts at column 0 so a selection copies it clean.
+      out.write(`${opts.fullUrl}\n`);
       return;
     }
     if (action.kind === 'done') {

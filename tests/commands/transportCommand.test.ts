@@ -268,7 +268,8 @@ describe('TransportCommand', () => {
   // CAP-684 follow-up (2026-09-30): the Vince-approved intro copy explaining
   // what `capy transport` is for, printed ahead of the QR/link.
   describe('intro copy', () => {
-    test('prints all three paragraphs, in order, before the link label', async () => {
+    // The link is printed first, above the QR code, and the paragraphs follow it (Vince, 2026-12-06).
+    test('prints the link label first, then the three paragraphs in order', async () => {
       const { stdout } = await withCapturedIo(() => new TransportCommand().execute({}));
       const paragraph1 = 'Transport works with';
       const paragraph2 = 'Open or scan this link to activate your transport key';
@@ -286,12 +287,13 @@ describe('TransportCommand', () => {
       const idx2 = stdout.indexOf(paragraph2);
       const idx4 = stdout.indexOf(paragraph4);
       const idxLabel = stdout.indexOf(label);
-      expect(idx1).toBeGreaterThanOrEqual(0);
+      expect(idxLabel).toBeGreaterThanOrEqual(0);
+      expect(stdout.indexOf('Expires ')).toBeGreaterThan(idxLabel);
+      expect(idx1).toBeGreaterThan(stdout.indexOf('Expires '));
       expect(idx2).toBeGreaterThan(idx1);
       expect(idx4).toBeGreaterThan(idx2);
       // The lost-device paragraph was removed (Vince, 2026-10-01).
       expect(stdout).not.toContain('If you lose the device');
-      expect(idxLabel).toBeGreaterThan(idx4);
     });
 
     test('--json stdout stays pure JSON with only url and expires_at — no intro copy leaks in', async () => {
