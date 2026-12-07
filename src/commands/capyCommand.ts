@@ -48,7 +48,7 @@ import { isProjectDeletedError } from '../errors/projectDeleted';
 import { cleanupOrgData } from '../cleanup/orgCleanup';
 import { formatSnippet } from './statusCommand';
 import { compareSecrets, hashValue, type DiffResult } from '../sync/compareSecrets';
-import { baseHashOf, changesToMatch, commitFolder, envBlobOf, isStaleBase, keepForEnv, pinnedHashes, snapshotFrom, type Snapshot } from '../sync/commit';
+import { baseHashOf, baselineForSnapshot, changesToMatch, commitFolder, envBlobOf, isStaleBase, keepForEnv, pinnedHashes, snapshotFrom, verifiedSnapshotHashes, type Snapshot } from '../sync/commit';
 import {
   conflictFlagsOrExit,
   conflictRefusalFor,
@@ -1289,16 +1289,9 @@ export class CapyCommand {
     console.log('');
   }
 
-  /**
-   * Off a terminal (`--json`, `--non-tty`, an agent), whether this run retrieves the whole `.env` by itself: the file does
-   * not exist (the file's existence is the signal, never its text), keep.lock pins something for the branch to retrieve,
-   * nobody is answering rows with `--resolve`, there is no `--env-path`, and it is not a `--dry-run` (which changes nothing). A file that exists,
-   * even an empty one, is never retrieved this way: its differences are reported as always. At a terminal the menu is unchanged.
-   */
-  private retrievesMissingEnvByProtocol(pinnedCount: number, hasKeep: boolean): boolean {
-    if (!this.protocol || this.options.dryRun === true || !hasKeep || pinnedCount === 0) return false;
-    // `--env-path` reads another file than the one the retrieve writes (the default `.env`): that case is left as it was.
-    if (this.options.envPath !== undefined) return false;
+  /** An absent .env has no local input to resolve. In protocol mode, retrieve the verified Keep values. */
+  private retrievesMissingEnvByProtocol(): boolean {
+    if (!this.protocol || this.options.dryRun === true || this.options.envPath !== undefined) return false;
     if (hasConflictFlags(parseConflictFlags(this.options.conflictFlags ?? {}))) return false;
     return !existsSync(this.projectManager.getEnvPath());
   }
@@ -1516,15 +1509,16 @@ export class CapyCommand {
     // file at all — see the comment above `initialKeep`) rather than
     // reassigning it, and `networkAvailable`/`remotePlaintext`/`remoteHashes`
     // likewise, in place of the `let`s and in-loop mutation this used to be.
-    const { currentKeep, networkAvailable, remotePlaintext, remoteHashes, seenSnapshot } = await (async (): Promise<{
+    const { currentKeep, networkAvailable, remotePlaintext, remoteHashes, seenSnapshot, verifiedRemote } = await (async (): Promise<{
       currentKeep: KeepFile | null;
       networkAvailable: boolean;
       remotePlaintext: Record<string, string>;
       remoteHashes: Record<string, string>;
       /** The server read the user is shown (and decides against); the commit is planned against it. */
       seenSnapshot: Snapshot | undefined;
+      verifiedRemote: Record<string, string> | null;
     }> => {
-      const noRemote = { remotePlaintext: {}, remoteHashes: {}, seenSnapshot: undefined };
+      const noRemote = { remotePlaintext: {}, remoteHashes: {}, seenSnapshot: undefined, verifiedRemote: null };
       if (localMode) {
         return { currentKeep: initialKeep, networkAvailable: false, ...noRemote };
       }
@@ -1570,11 +1564,14 @@ export class CapyCommand {
           if (!decryptData.keep_file || initialKeep) return initialKeep;
           const serverKeep = JSON.parse(decryptData.keep_file) as KeepFile;
           this.debug('bootstrap: no local keep.lock, reconstructing from server');
-          this.fileManager.writeKeepFile(serverKeep);
+          if (this.options.dryRun !== true) this.fileManager.writeKeepFile(serverKeep);
           return serverKeep;
         })();
         fetchSpinner.stop();
-        return { currentKeep: bootstrappedKeep, networkAvailable: true, remotePlaintext, remoteHashes, seenSnapshot: snapshot };
+        return {
+          currentKeep: bootstrappedKeep, networkAvailable: true, remotePlaintext, remoteHashes, seenSnapshot: snapshot,
+          verifiedRemote: verifiedSnapshotHashes(snapshot, branch),
+        };
       } catch (err: any) {
         this.debugError('remote fetch failed', err);
         // CAP-729: a deleted project is not "offline". Stop here: the error screen names it and says how to restore it.
@@ -1629,8 +1626,15 @@ export class CapyCommand {
       }
     })();
 
+    if (networkAvailable && verifiedRemote === null) {
+      throw new CapyError(
+        `Cannot verify all current values in Keep for "${branch}". No values were applied.`,
+        ERROR_CODES.DECRYPT_KEY_MISMATCH,
+      );
+    }
+
     // 3-way comparison
-    const hasRemote = Object.keys(remotePlaintext).length > 0;
+    const hasRemote = verifiedRemote !== null || Object.keys(remotePlaintext).length > 0;
     this.debug('compareSecrets inputs', {
       networkAvailable,
       hasRemote,
@@ -1641,7 +1645,8 @@ export class CapyCommand {
     const { diffs, showLocal, showRemote } = compareSecrets(
       pinned,
       localHashes,
-      networkAvailable ? remoteHashes : {}, // If offline, pass empty so compareSecrets treats as matching pinned
+      verifiedRemote ?? remoteHashes,
+      verifiedRemote !== null,
     );
     this.debug('compareSecrets result', {
       diffCount: diffs.length,
@@ -1651,22 +1656,32 @@ export class CapyCommand {
     });
 
     if (diffs.length === 0) {
-      if (this.options.quiet !== true) this.say('Everything is up to date!');
+      if (this.options.quiet !== true) {
+        this.say(localMode || verifiedRemote !== null
+          ? 'Everything is up to date!'
+          : 'Local values match the saved baseline. Keep could not be verified.');
+      }
       // Always re-encrypt local .env (a dry run changes nothing, not even that)
-      if (this.options.dryRun !== true) {
-        const finalKeep = this.projectManager.readKeepFile();
+      if (this.options.dryRun !== true && (localMode || verifiedRemote !== null)) {
+        const workingKeep = this.projectManager.readKeepFile();
+        const finalKeep = verifiedRemote !== null && seenSnapshot && workingKeep
+          ? baselineForSnapshot(workingKeep, seenSnapshot, branch)
+          : workingKeep;
+        if (finalKeep && JSON.stringify(finalKeep.variables) !== JSON.stringify(workingKeep?.variables)) {
+          this.fileManager.writeKeepFile(finalKeep);
+        }
         this.fileManager.writeEncryptedEnvFile(localPlaintext, encryptionKey, undefined, finalKeep, branch);
         // Nothing differs and Capy was reached: keep.lock's pins for this branch are what Capy holds, so record that
         // as the last sync. Without it a stale saved hash (from an earlier release) could never be cleared, and
         // `capy checkout` kept refusing with "unpushed changes" that `capy push` reported as up to date.
-        if (networkAvailable && finalKeep) {
+        if (verifiedRemote !== null && finalKeep) {
           const syncState = this.projectManager.readSyncState();
           const keepHash = SyncEngine.computeKeepHash(finalKeep, branch);
           if (getSyncKeepHash(syncState, branch) !== keepHash) {
             this.fileManager.writeSyncState({
+              ...syncState,
               last_sync: new Date().toISOString(),
               synced_variables: Object.keys(localPlaintext),
-              ...syncState,
               keep_hash: setSyncKeepHash(syncState, branch, keepHash),
             });
           }
@@ -1674,6 +1689,9 @@ export class CapyCommand {
         this.installGitHooks();
       }
       return 'up-to-date';
+    }
+    if (!localMode && !networkAvailable) {
+      throw new CapyError('Keep could not be reached. Reconnect before resolving these differences.', ERROR_CODES.NETWORK_ERROR);
     }
 
     // Onboarding detection: local .env is empty (or belongs to a different project)
@@ -1847,10 +1865,9 @@ export class CapyCommand {
     const menuChoices: MenuChoice[] = [...stateMenuChoices, { name: 'Continue working', value: 'skip' }].map((c) =>
       localMode && c.value === 'commit_local' ? { ...c, name: 'Commit all local values' } : c,
     );
-    // Off a terminal, a folder with no `.env` file at all has no local copy: nothing here can be read as deleted, so
-    // the whole file is retrieved in one run, exactly as the menu's "Retrieve all pinned values" does it.
-    const retrievesMissingEnv = this.retrievesMissingEnvByProtocol(Object.keys(pinned).length, currentKeep !== null);
-    const protocolAction = retrievesMissingEnv ? 'retrieve_pinned' : PROTOCOL_ACTION;
+    const protocolAction = verifiedRemote !== null && this.retrievesMissingEnvByProtocol()
+      ? 'retrieve_remote'
+      : PROTOCOL_ACTION;
     const { action } = this.protocol
       ? { action: protocolAction }
       : await inquirer.prompt([{
@@ -1886,9 +1903,7 @@ export class CapyCommand {
                 keepHash,
               );
           if (!blob?.env_file) {
-            // No `.env` to begin with and no snapshot to fill it from: write nothing, end with a code.
-            if (retrievesMissingEnv) throw new CapyError(PINNED_FETCH_FAILED_MESSAGE, ERROR_CODES.SNAPSHOT_NOT_FOUND);
-            return { kind: 'proceed', finalEnv: { ...localPlaintext } };
+            throw new CapyError(PINNED_FETCH_FAILED_MESSAGE, ERROR_CODES.SNAPSHOT_NOT_FOUND);
           }
           const encrypted = this.fileManager.parseEnvContent(blob.env_file);
           const fetchedEnv = Object.fromEntries(
@@ -1901,22 +1916,16 @@ export class CapyCommand {
               }
             }),
           );
-          // No `.env` to begin with: unless the names read from the snapshot are EXACTLY the pinned names (`pinned` leaves
-          // placeholders out, and a snapshot holds no line for one), write nothing (and keep.lock stays as it is), end with a
-          // code. A name missing would lose its pin; a name keep.lock does not pin would gain one.
           const pinnedNames = Object.keys(pinned);
-          const sameNames = pinnedNames.length === Object.keys(fetchedEnv).length && pinnedNames.every((name) => Object.hasOwn(fetchedEnv, name));
-          if (retrievesMissingEnv && !sameNames) {
+          const matchesPins = pinnedNames.length === Object.keys(fetchedEnv).length &&
+            pinnedNames.every((name) => Object.hasOwn(fetchedEnv, name) && hashValue(fetchedEnv[name]) === pinned[name]);
+          if (!matchesPins) {
             throw new CapyError(PINNED_FETCH_FAILED_MESSAGE, ERROR_CODES.DECRYPT_KEY_MISMATCH);
           }
           return { kind: 'proceed', finalEnv: fetchedEnv };
         } catch (err) {
           this.debugError('retrieve_pinned fetch failed', err);
-          if (isProjectDeletedError(err)) throw err;
-          // No `.env` to begin with: nothing is written and the run ends with the failure's own code.
-          if (retrievesMissingEnv) throw err instanceof CapyError ? err : new CapyError(PINNED_FETCH_FAILED_MESSAGE, ERROR_CODES.SERVICE_ERROR);
-          console.log(PINNED_FETCH_FAILED_MESSAGE);
-          return { kind: 'abort' };
+          throw err instanceof CapyError ? err : new CapyError(PINNED_FETCH_FAILED_MESSAGE, ERROR_CODES.SERVICE_ERROR);
         }
       }
       if (action === 'retrieve_remote') {
@@ -2002,7 +2011,9 @@ export class CapyCommand {
 
     // Retrieving (pinned or remote values) or resolving row by row only moves this folder:
     // keep.lock's pins and `.env` follow the chosen values, and nothing is pushed.
-    const finalKeep = keepForEnv(keep, branch, finalEnv);
+    const finalKeep = action === 'retrieve_remote' && verifiedRemote !== null && seenSnapshot
+      ? baselineForSnapshot(keep, seenSnapshot, branch)
+      : keepForEnv(keep, branch, finalEnv);
     this.fileManager.writeKeepFile(finalKeep);
 
     // Build the encrypted env blob (the local cache).

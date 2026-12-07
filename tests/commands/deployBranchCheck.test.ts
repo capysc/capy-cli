@@ -19,8 +19,9 @@ import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
-import { withHarness, ORG_ID, PROJECT_ID, type Harness } from '../helpers/pipedHarness';
+import { withHarness, seedBranchSnapshot, ORG_ID, PROJECT_ID, type Harness } from '../helpers/pipedHarness';
 import { hashValue } from '../../src/sync/compareSecrets';
+import type { KeepVariableEntry } from '../../src/types/index';
 
 const CLI = join(__dirname, '../../dist/index.js');
 const ROOT = join(tmpdir(), `capy-deploy-branch-${process.pid}-${Date.now()}`);
@@ -123,7 +124,9 @@ function syncedProject(h: Harness, opts: { header?: string; branches?: string[];
   const variables = {
     DATABASE_URL: branches.map((b) => ({ resource_id: 'rid' + b[0], branch: b, value_hash: hashValue('x') })),
   };
-  writeFileSync(join(h.project, 'keep.lock'), JSON.stringify({ version: '3.0', org_id: ORG_ID, project_id: PROJECT_ID, project_name: 'test', variables }, null, 2));
+  const keep = { version: '3.0', org_id: ORG_ID, project_id: PROJECT_ID, project_name: 'test', variables };
+  writeFileSync(join(h.project, 'keep.lock'), JSON.stringify(keep, null, 2));
+  for (const branch of branches) seedBranchSnapshot(h, keep, branch, { DATABASE_URL: 'x' });
   writeDeployConfig(h.project, [dokployTarget('production')]);
   writeFileSync(join(h.project, '.env'), `${opts.header === undefined ? '' : `${opts.header}\n`}DATABASE_URL=x\n`);
   if (opts.branchFile === null) rmSync(join(h.project, '.capy', 'branch'), { force: true });
@@ -190,7 +193,7 @@ const TWO_BRANCHES = [
  * A project in `h` for `capy deploy targets-remove`: every branch pins the hash of `x` (what `.env` holds, so bare capy,
  * which runs first, finds the folder in sync) and `production`'s entry carries the deploy record of `dokploy-target`.
  */
-function targetsProject(h: Harness, opts: { header?: string; branchFile?: string | null; branches?: readonly string[]; targetsEl: Record<string, unknown> }): void {
+function targetsProject(h: Harness, opts: { header?: string; branchFile?: string | null; branches?: readonly string[]; targetsEl: NonNullable<KeepVariableEntry['targets']>[number] }): void {
   const branches = opts.branches ?? ['development', 'production'];
   const variables = {
     DATABASE_URL: branches.map((b) => ({
@@ -200,7 +203,9 @@ function targetsProject(h: Harness, opts: { header?: string; branchFile?: string
       ...(b === 'production' ? { targets: [opts.targetsEl] } : {}),
     })),
   };
-  writeFileSync(join(h.project, 'keep.lock'), JSON.stringify({ version: '3.0', org_id: ORG_ID, project_id: PROJECT_ID, project_name: 'test', variables }, null, 2));
+  const keep = { version: '3.0', org_id: ORG_ID, project_id: PROJECT_ID, project_name: 'test', variables };
+  writeFileSync(join(h.project, 'keep.lock'), JSON.stringify(keep, null, 2));
+  for (const branch of branches) seedBranchSnapshot(h, keep, branch, { DATABASE_URL: 'x' });
   writeDeployConfig(h.project, [dokployTarget('production')]);
   writeFileSync(join(h.project, '.env'), `${opts.header === undefined ? '' : `${opts.header}\n`}DATABASE_URL=x\n`);
   if (opts.branchFile === null) rmSync(join(h.project, '.capy', 'branch'), { force: true });
@@ -212,7 +217,7 @@ const DOKPLOY_RECORD = {
   target: 'dokploy-target',
   deployed_value_hash: 'hhh',
   deployed_at: '2026-09-01T00:00:00.000Z',
-};
+} as const;
 
 describe('capy deploy targets-remove — bare capy runs first, then never pushes a wrong-branch env blob (CAP-679)', () => {
   test('active branch differs from target.branch → refuses the keep.lock push, leaves targets untouched', async () => {

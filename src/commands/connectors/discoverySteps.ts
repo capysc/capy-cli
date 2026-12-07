@@ -18,13 +18,12 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { CapyError, ERROR_CODES, KeepFile } from '../../types/index';
-import { isStaleBase } from '../../sync/commit';
+import { baselineForSnapshot, findLiveFolderDrift, isStaleBase, snapshotFrom, verifiedSnapshotHashes } from '../../sync/commit';
 import { ProjectManager } from '../../core/projectManager';
 import { FileManager } from '../../files/fileManager';
 import { resolveProjectKey } from '../../crypto/keyResolver';
 import { SyncEngine } from '../../sync/syncEngine';
 import { assertProjectNameAllowed, isReservedProjectName, PROJECT_NAME_RESERVED_MESSAGE } from '../../system/reservedProjectName';
-import { findDirtyBranchIssue } from '../checkoutCommand';
 import { listOrgProjectsOrUnavailable } from '../capyCommand';
 import { commitDiscoveryChanges, isValidDiscoveryCommitBranchName } from '../../git/discoveryCommit';
 import type { FolderSync, GateOptions } from '../../sync/gate';
@@ -553,7 +552,7 @@ async function bootstrapExistingProjectSafe(
 
 /**
  * The SAME dirty-working-tree guard `capy checkout` enforces
- * (`checkoutCommand.ts#findDirtyBranchIssue`), run ONCE per folder before
+ * against live Keep, run once per folder before
  * its FIRST checkout — never per environment, and never for a folder whose
  * project was just created this run (nothing to be dirty about yet). A
  * dirty folder aborts with zero writes; every later checkout in the SAME
@@ -586,14 +585,21 @@ async function checkFolderDirtySafe(
   if (!keyResult.ok) {
     return { ok: false, code: codes.keyResolutionFailed, message: keyResult.message };
   }
-  const issue = findDirtyBranchIssue(pm, fm, keyResult.value);
-  if (!issue) return { ok: true };
-  const detail = issue.code === 'UNCOMMITTED_CHANGES' ? `an uncommitted change (${issue.varName})` : 'unpushed changes';
-  return {
-    ok: false,
-    code: codes.folderDirty,
-    message: `${folder || '.'} has ${detail} on "${issue.branch}". Run \`capy\` there to push, or discard the change, then re-run discovery.`,
-  };
+  try {
+    const issue = await findLiveFolderDrift(pm, fm, ctx.serviceClient, projectId, keyResult.value);
+    if (!issue) return { ok: true };
+    return {
+      ok: false,
+      code: codes.folderDirty,
+      message: `${folder || '.'} differs from Keep on "${issue.branch}" (${issue.variable}). Run capy there to review the difference, then re-run discovery.`,
+    };
+  } catch {
+    return {
+      ok: false,
+      code: codes.folderDirty,
+      message: `Cannot verify that ${folder || '.'} matches Keep. Resolve the connection or key problem before switching branches.`,
+    };
+  }
 }
 
 /**
@@ -644,9 +650,6 @@ async function checkoutBranchSafe(
         return { ok: true, data: await ctx.serviceClient.getDecryptData(projectId, branchName, undefined, true) };
       } catch (err) {
         const status = (err as { details?: { status?: number } })?.details?.status;
-        if (status === 404) {
-          return { ok: true, data: { env_content: '', keep_file: '', decrypt_key: '', expires_at: new Date().toISOString() } };
-        }
         if (status === 403) {
           return { ok: false, code: codes.branchProtected, message: `"${branchName}" is a protected branch — access is invite-only.` };
         }
@@ -655,6 +658,10 @@ async function checkoutBranchSafe(
     })();
     if (!decryptResult.ok) return decryptResult;
     const decryptData = decryptResult.data;
+    const target = snapshotFrom(decryptData, branchName, encryptionKey, fm);
+    if (verifiedSnapshotHashes(target, branchName) === null) {
+      return { ok: false, code: codes.checkoutFailed, message: `Cannot verify the target values in Keep for "${branchName}".` };
+    }
 
     const existingKeep = pm.readKeepFile();
     if (!existingKeep) {
@@ -663,10 +670,8 @@ async function checkoutBranchSafe(
     // Splice in only THIS branch's server pins — keep.lock holds every
     // branch's metadata and is git-owned; a sibling branch's pins must not
     // move just because this one was checked out.
-    const keepForWrite: KeepFile = decryptData.keep_file
-      ? SyncEngine.spliceKeepBranch(existingKeep, JSON.parse(decryptData.keep_file) as KeepFile, branchName)
-      : existingKeep;
-    if (keepForWrite !== existingKeep) fm.writeKeepFile(keepForWrite);
+    const keepForWrite = baselineForSnapshot(existingKeep, target, branchName);
+    if (JSON.stringify(keepForWrite.variables) !== JSON.stringify(existingKeep.variables)) fm.writeKeepFile(keepForWrite);
 
     if (decryptData.env_content) {
       const decrypted = decryptableEntries(fm, fm.parseEnvContent(decryptData.env_content), encryptionKey);
