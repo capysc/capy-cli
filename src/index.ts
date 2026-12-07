@@ -11,6 +11,7 @@ import { assertNotLocalOnly } from './core/localGate';
 import { version as CLI_VERSION } from '../package.json';
 import { refuseWebMode } from './core/webModeRemoved';
 import { commandPath, dryRunRefusal } from './core/dryRunGuard';
+import { REMOTE_OPTION_DESCRIPTION, refuseMisplacedRemoteFlag } from './core/remoteFlag';
 import { refuseDryRunUnsupported } from './commands/pipedValue';
 import { ACCENT } from './ui/colors';
 import { SYNC_HOOK_MARKER, withoutSyncHookBlock } from './git/syncHooks';
@@ -80,6 +81,7 @@ program
   .option('-d, --dry-run', 'preview changes without applying; a command that cannot preview refuses and changes nothing')
   .addOption(resolveOption())
   .addOption(conflictOption())
+  .option('--remote', REMOTE_OPTION_DESCRIPTION)
   // Hidden: `--web` was removed. It still parses so the hook below can refuse it (WEB_MODE_REMOVED).
   .addOption(new Option('--web').hideHelp())
   // Root help only (Commander scopes addHelpText to the command it's called
@@ -91,6 +93,7 @@ program
   .hook('preAction', (_thisCommand, actionCommand) => {
     const opts = actionCommand.optsWithGlobals();
     if (opts.web === true) refuseWebMode(opts.json === true);
+    if (opts.remote === true) refuseMisplacedRemoteFlag(commandPath(actionCommand), opts);
     // `--dry-run` never runs a command for real: one that cannot preview refuses here, before it starts.
     if (opts.dryRun === true) {
       const refusal = dryRunRefusal(commandPath(actionCommand), opts);
@@ -102,6 +105,14 @@ program
       const { unknownCommandText } = await import('./core/availableCommands');
       console.log(unknownCommandText(program, cmd.args[0]));
       process.exit(1);
+    }
+
+    // `capy --remote` only signs in (by link and code); it does not go on to sync.
+    if (options.remote === true) {
+      assertNotLocalOnly('--remote');
+      const { remoteSignInCommand } = await import('./commands/remoteSignInCommand');
+      await remoteSignInCommand();
+      return;
     }
 
     const cliOptions: CliOptions = {
