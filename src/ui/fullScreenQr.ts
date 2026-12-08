@@ -16,11 +16,11 @@
  * expiry centered directly under it (via `qrScreenLayout.ts`). `c`/`r`/`q`
  * reuse the exact same reducer `maskedLinkPrompt.ts` uses
  * (`attachMaskedLinkKeyListener`/`handleMaskedLinkKey`) — no duplicated
- * state machine. `r` (reveal) redraws with the full link wrapped to the
- * terminal width underneath (pushing layout, which is fine); `c` (copy)
+ * state machine. `r` (reveal) leaves the alternate screen and prints the
+ * full link on the ordinary screen as one unbroken line; `c` (copy)
  * just appends a confirmation line, same as the non-full-screen prompt.
- * Resize (`SIGWINCH` / stdout `'resize'`) redraws at the new size, same
- * `revealed` state.
+ * Resize (`SIGWINCH` / stdout `'resize'`) redraws at the new size until the
+ * link is revealed; after that nothing is redrawn.
  *
  * On q/Enter/Esc/Ctrl-C, on `stop()`, or on an error during the initial
  * draw, ALWAYS restores (`\x1b[?25h` show cursor, `\x1b[?1049l` leave the
@@ -41,7 +41,7 @@ import {
   type MaskedLinkAction,
 } from './maskedLinkPrompt';
 import { oscHyperlink } from './osc8';
-import { copyToClipboard } from './clipboard';
+import { copyToClipboard, sendTerminalCopy } from './clipboard';
 import { layoutQrScreen, visibleWidth, type TerminalSize } from './qrScreenLayout';
 import type { RenderedTerminalQr } from './terminalQr';
 
@@ -60,10 +60,10 @@ export interface FullScreenQrOptions {
   readonly label: string;
   /** The already-rendered half-block QR (see `terminalQr.ts`). */
   readonly qr: RenderedTerminalQr;
-  /** Copy shown above the QR inside the full-screen view (word-wrapped to the terminal width). The alternate screen hides anything printed before it, so callers pass their intro here as well. */
-  readonly headerLines?: readonly string[];
-  /** Extra lines centered under the key hint, e.g. `["Code: ABCD-EFGH"]` or `["Expires 2026-…"]`. Printed verbatim — callers own their own COPY-FLAGs. */
-  readonly extraFooterLines?: readonly string[];
+  /** Lines directly under the link and its key hint, ABOVE the QR, e.g. `["Code: ABCD-EFGH"]` or `["Expires 2026-…"]`. Callers own their own COPY-FLAGs. */
+  readonly linkDetailLines?: readonly string[];
+  /** Paragraphs shown BELOW the QR (word-wrapped to the terminal width). The alternate screen hides anything printed before it, so callers pass their intro here. */
+  readonly paragraphLines?: readonly string[];
   readonly stdin?: KeyStdin;
   readonly stdout?: WritableOut;
   readonly copy?: (text: string) => Promise<boolean>;
@@ -129,20 +129,20 @@ function wrapHeader(lines: readonly string[], cols: number): readonly string[] {
   return lines.flatMap((l) => wordWrap(l, width));
 }
 
-function wrapToWidth(text: string, width: number): readonly string[] {
-  const w = Math.max(1, width);
-  return Array.from({ length: Math.ceil(text.length / w) }, (_, i) => text.slice(i * w, (i + 1) * w));
-}
-
 interface ScreenState {
   readonly revealed: boolean;
+  /** The result of the last copy, shown under the key hint. */
+  readonly notice?: string;
 }
 
-function buildFooterLines(opts: FullScreenQrOptions, state: ScreenState, size: TerminalSize): readonly string[] {
+/**
+ * The link comes FIRST: label, masked link, key hint, the copy result and the
+ * caller's detail lines. On a narrow or short terminal (a phone) the QR code
+ * fills the screen, and a link drawn under it is pushed out of view.
+ */
+function buildLinkLines(opts: FullScreenQrOptions, state: ScreenState, size: TerminalSize): readonly string[] {
   const maskedLine = `${opts.label} ${oscHyperlink(opts.fullUrl, opts.maskedUrl)}`;
-  const base: readonly string[] = [maskedLine, HINT_LINE, ...(opts.extraFooterLines ?? [])];
-  if (!state.revealed) return base;
-  return [...base, '', ...wrapToWidth(opts.fullUrl, size.cols)];
+  return [maskedLine, HINT_LINE, ...(state.notice ? [state.notice] : []), ...wrapHeader(opts.linkDetailLines ?? [], size.cols)];
 }
 
 /**
@@ -165,26 +165,33 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
   // `maskedLinkPrompt.ts` already relies on for `done`.
   const controlEmitter = new EventEmitter();
 
-  const restore = (): void => {
+  // Leaving the alternate screen twice is not harmless: the second
+  // `ESC[?1049l` restores the cursor saved on entry, so whatever is printed
+  // next overwrites the scrollback above it (the revealed link). Once the
+  // link is revealed the view is on the normal screen, and only the cursor
+  // is restored from then on.
+  const restore = (onAltScreen: boolean): void => {
     out.write(SHOW_CURSOR);
-    out.write(LEAVE_ALT_SCREEN);
+    if (onAltScreen) out.write(LEAVE_ALT_SCREEN);
   };
 
-  const onProcessExit = (): void => restore();
-  process.once('exit', onProcessExit);
+  const onExitFromAltScreen = (): void => restore(true);
+  const onExitAfterReveal = (): void => restore(false);
+  process.once('exit', onExitFromAltScreen);
 
-  const finish = (): void => {
-    process.removeListener('exit', onProcessExit);
-    restore();
+  const finish = (onAltScreen: boolean): void => {
+    process.removeListener('exit', onExitFromAltScreen);
+    process.removeListener('exit', onExitAfterReveal);
+    restore(onAltScreen);
     doneEmitter.emit('done');
   };
 
   function draw(state: ScreenState): void {
     const size = getSize();
     const qrLines = opts.qr.text.split('\n').filter((l) => l.length > 0);
-    const footer = opts.qr.hint ? [opts.qr.hint, ...buildFooterLines(opts, state, size)] : buildFooterLines(opts, state, size);
-    const header = opts.headerLines && opts.headerLines.length > 0 ? [...wrapHeader(opts.headerLines, size.cols), ''] : [];
-    const layout = layoutQrScreen(size, [...header, ...qrLines], footer);
+    const paragraphs = opts.paragraphLines && opts.paragraphLines.length > 0 ? ['', ...wrapHeader(opts.paragraphLines, size.cols)] : [];
+    const below = [...qrLines, ...(opts.qr.hint ? [opts.qr.hint] : []), ...paragraphs];
+    const layout = layoutQrScreen(size, buildLinkLines(opts, state, size), below);
     // Never write more rows than the screen has: extra rows scroll the
     // alternate screen and smear the next redraw.
     const visible = layout.fits ? layout.lines : layout.lines.slice(0, Math.max(1, size.rows));
@@ -192,9 +199,24 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
     out.write(visible.join('\n'));
   }
 
+  /**
+   * Reveal leaves the alternate screen and prints the link on the ordinary
+   * screen: one unbroken line from column 0, in normal scrollback, where a
+   * terminal can select it, copy it and detect it as a link. Inside the
+   * alternate screen it had to be cut into rows, which put line breaks and
+   * padding inside the copied link. Keys stay live (copy, done) and the caller
+   * keeps waiting; nothing is redrawn after this.
+   */
+  function showRevealed(): void {
+    process.removeListener('exit', onExitFromAltScreen);
+    process.once('exit', onExitAfterReveal);
+    restore(true);
+    out.write(`\n${opts.fullUrl}\n\n${HINT_LINE}\n`);
+  }
+
   /** One "generation": draws at `state`, attaches its own key + resize listeners, and tears itself down (removing both, plus its `stop` listener) before any transition — reveal, resize, or close. */
   function run(state: ScreenState): void {
-    draw(state);
+    if (!state.revealed) draw(state);
 
     // Ends this generation exactly once; any late callback from it (a
     // resize or key event already queued) is ignored.
@@ -206,47 +228,67 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
       keyListener.stop();
       unsubResize();
       controlEmitter.removeListener('stop', onStop);
+      controlEmitter.removeListener('notice', onNotice);
+    };
+
+    // The copy result arrives later, possibly after a resize started a newer
+    // generation, so it is delivered to whichever generation is live. Under
+    // the link it is always on screen; once revealed it is a plain line.
+    const onNotice = (line: string): void => {
+      if (generation.signal.aborted) return;
+      if (state.revealed) {
+        out.write(`${line}\n`);
+        return;
+      }
+      teardownGen();
+      run({ ...state, notice: line });
     };
 
     const onStop = (): void => {
       teardownGen();
-      finish();
+      finish(!state.revealed);
     };
 
     const handleAction = (action: MaskedLinkAction): void => {
       if (generation.signal.aborted) return;
       if (action.kind === 'copy') {
-        // Fire-and-forget, same as the non-full-screen prompt — never
-        // awaited, never redraws (just appends a line below).
+        // Fire-and-forget, same as the non-full-screen prompt: never awaited.
+        // Ask the terminal too (OSC 52): the local helper copies on this machine,
+        // which is the wrong one in a VM, a container or over SSH.
+        const sent = sendTerminalCopy(out, opts.fullUrl);
         void copy(opts.fullUrl).then((ok) => {
-          out.write(`\n${ok ? COPIED_LINE : COPY_FAILED_LINE}`);
+          controlEmitter.emit('notice', ok || sent ? COPIED_LINE : COPY_FAILED_LINE);
         });
         return;
       }
       if (action.kind === 'reveal') {
+        if (state.revealed) return;
         teardownGen();
+        showRevealed();
         run({ ...state, revealed: true });
         return;
       }
       if (action.kind === 'done') {
         teardownGen();
-        finish();
+        finish(!state.revealed);
         return;
       }
       if (action.kind === 'exit') {
         teardownGen();
-        restore();
+        restore(!state.revealed);
         process.exit(130);
       }
     };
 
     const keyListener = attachMaskedLinkKeyListener(stdin, handleAction);
     const unsubResize = onResize(() => {
-      if (generation.signal.aborted) return;
+      // Once revealed the view is plain scrollback: a resize redraws nothing.
+      if (generation.signal.aborted || state.revealed) return;
       teardownGen();
       run(state);
     });
     controlEmitter.once('stop', onStop);
+    controlEmitter.on('notice', onNotice);
   }
 
   try {
@@ -254,7 +296,7 @@ export function startFullScreenQrView(opts: FullScreenQrOptions): FullScreenQrHa
     out.write(ENTER_ALT_SCREEN);
     run({ revealed: false });
   } catch (err) {
-    restore();
+    restore(true);
     throw err;
   }
 
