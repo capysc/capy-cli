@@ -12,10 +12,9 @@ import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
-import { webcrypto } from 'crypto';
 import { CapyError, ERROR_CODES } from '../../src/types/index';
 import { PAIR_LINK_INSTRUCTIONS } from '../../src/ui/pairingPresentation';
-import { PAIR_AAD, type PairEnvelope } from '../../src/crypto/pairCrypto';
+import { sealPairV2AsBrowser } from '../helpers/sealPairV2';
 import type { PairingPayload } from '../../src/crypto/pairingPayload';
 
 const tempHome = mkdtempSync(join(require('os').tmpdir(), 'capy-pair-agent-'));
@@ -149,22 +148,7 @@ async function run(options: Parameters<typeof pairAgentCommand>[0], deps: Parame
 }
 
 async function sealAsBrowser(payload: PairingPayload, recipientPublicKeyRaw: Buffer): Promise<string> {
-  const recipientKey = await webcrypto.subtle.importKey('raw', recipientPublicKeyRaw, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
-  const ephemeral = await webcrypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-  const epkRaw = Buffer.from(await webcrypto.subtle.exportKey('raw', ephemeral.publicKey));
-  const sharedBits = await webcrypto.subtle.deriveBits({ name: 'ECDH', public: recipientKey }, ephemeral.privateKey, 256);
-  const material = await webcrypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
-  const aesKey = await webcrypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('capy:pair:v1') },
-    material,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt'],
-  );
-  const iv = webcrypto.getRandomValues(new Uint8Array(12));
-  const ct = Buffer.from(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: PAIR_AAD, tagLength: 128 }, aesKey, new TextEncoder().encode(JSON.stringify(payload))));
-  const envelope: PairEnvelope = { v: 1, epk: epkRaw.toString('base64url'), iv: Buffer.from(iv).toString('base64url'), ct: ct.toString('base64url') };
-  return JSON.stringify(envelope);
+  return JSON.stringify(await sealPairV2AsBrowser(payload, recipientPublicKeyRaw));
 }
 
 const PAYLOAD: PairingPayload = {
@@ -1175,7 +1159,7 @@ describe('capy pair, agent mode', () => {
     test('a start run response holds no device code, private key or token', async () => {
       const { ran } = await started();
       const file = JSON.parse(pendingRaw());
-      [file.device_code, file.pair_private_key, 'jwt-secret', 'rt-secret'].forEach((secret) => expect(ran.stdout).not.toContain(secret));
+      [file.device_code, file.pair_private_key, file.pair_kem_secret_key, 'jwt-secret', 'rt-secret'].forEach((secret) => expect(ran.stdout).not.toContain(secret));
     });
 
     test('still-waiting carries the text QR and the PNG file path: no data URI, no device code or key', async () => {
@@ -1188,7 +1172,7 @@ describe('capy pair, agent mode', () => {
       expect(ran.json.elicitation.qr.image).not.toHaveProperty('data_uri');
       expect(ran.stdout).not.toContain('data:image');
       const pending = JSON.parse(pendingRaw());
-      [pending.device_code, pending.pair_private_key].forEach((secret) => expect(ran.stdout).not.toContain(secret));
+      [pending.device_code, pending.pair_private_key, pending.pair_kem_secret_key].forEach((secret) => expect(ran.stdout).not.toContain(secret));
       expect(existsSync(file)).toBe(true);
     });
 
@@ -1709,6 +1693,22 @@ describe('capy pair, agent mode', () => {
 
 
 describe('the pair key pair in the pending file', () => {
+  test('an ML-KEM secret key that does not belong to the stored public key is refused with a code', () => {
+    const a = exportPairKeyPair(generatePairKeyPair());
+    const b = exportPairKeyPair(generatePairKeyPair());
+    try {
+      importPairKeyPair({ ...a, kemSecretKey: b.kemSecretKey });
+      throw new Error('should have thrown');
+    } catch (error) {
+      expect((error as CapyError).code).toBe(ERROR_CODES.INVALID_FORMAT);
+    }
+  });
+
+  test('a pending file without the ML-KEM secret key (written before envelope v2) is treated as no pending pairing', () => {
+    const a = exportPairKeyPair(generatePairKeyPair());
+    expect(() => importPairKeyPair({ ...a, kemSecretKey: '' })).toThrow(CapyError);
+  });
+
   test('survives export and import: the restored key opens what the original public key received', async () => {
     const original = generatePairKeyPair();
     const restored = importPairKeyPair(exportPairKeyPair(original));
@@ -1721,9 +1721,9 @@ describe('the pair key pair in the pending file', () => {
   test('a private key that does not belong to the stored public key is refused with a code', () => {
     const a = exportPairKeyPair(generatePairKeyPair());
     const b = exportPairKeyPair(generatePairKeyPair());
-    expect(() => importPairKeyPair({ privateKey: a.privateKey, publicKey: b.publicKey })).toThrow(CapyError);
+    expect(() => importPairKeyPair({ ...a, publicKey: b.publicKey })).toThrow(CapyError);
     try {
-      importPairKeyPair({ privateKey: a.privateKey, publicKey: b.publicKey });
+      importPairKeyPair({ ...a, publicKey: b.publicKey });
     } catch (error) {
       expect((error as CapyError).code).toBe(ERROR_CODES.INVALID_FORMAT);
     }

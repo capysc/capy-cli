@@ -15,7 +15,7 @@
  * the session only to the account that approved in Keep (else
  * PAIR_ACCESS_DENIED), and says which org it was bound to.
  *
- * 1. Mint a one-time P-256 ECDH key pair and `POST /auth/device/authorize`.
+ * 1. Mint a one-time P-384 + ML-KEM-1024 key pair and `POST /auth/device/authorize`.
  * 2. Print a QR code + link, then poll `/auth/device/token` (RFC 8628).
  * 3. Once approved, require confirmation of the returned account before
  *    installing the session the same way `capy` login does

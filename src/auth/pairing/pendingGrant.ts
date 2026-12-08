@@ -100,6 +100,7 @@ function parsePending(raw: string): PendingPairGrant | null {
   if (!data || data.v !== FILE_VERSION) return null;
   const deviceCode = str(data.device_code);
   const privateKey = str(data.pair_private_key);
+  const kemSecretKey = str(data.pair_kem_secret_key);
   const publicKey = str(data.pair_public_key);
   const userCode = str(data.user_code);
   const deviceLink = str(data.device_link);
@@ -112,12 +113,12 @@ function parsePending(raw: string): PendingPairGrant | null {
   const mode: PairMode = data.mode === 'session' ? 'session' : 'transport';
   const renew = parseRenew(data.renew, mode);
   const renewals = typeof data.renewals === 'number' && Number.isInteger(data.renewals) && data.renewals > 0 ? data.renewals : undefined;
-  if (!deviceCode || !privateKey || !publicKey || !userCode || !deviceLink || !apiUrl || !purpose || !expiresAt) return null;
+  if (!deviceCode || !privateKey || !kemSecretKey || !publicKey || !userCode || !deviceLink || !apiUrl || !purpose || !expiresAt) return null;
   if (typeof interval !== 'number' || !Number.isFinite(interval) || interval <= 0) return null;
   if (Number.isNaN(Date.parse(expiresAt))) return null;
   const keyPair = (() => {
     try {
-      return importPairKeyPair({ privateKey, publicKey });
+      return importPairKeyPair({ privateKey, kemSecretKey, publicKey });
     } catch {
       return null;
     }
@@ -148,6 +149,7 @@ export function savePendingPairGrant(grant: PendingPairGrant): void {
     v: FILE_VERSION,
     device_code: grant.deviceCode,
     pair_private_key: key.privateKey,
+    pair_kem_secret_key: key.kemSecretKey,
     pair_public_key: key.publicKey,
     user_code: grant.userCode,
     device_link: grant.deviceLink,
