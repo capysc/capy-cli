@@ -78,7 +78,7 @@ export interface SerializedPairKeyPair {
 /** ML-KEM-1024 secret key layout (FIPS 203): dk_pke (1536 bytes) || ek (1568) || H(ek) (32) || z (32). */
 const ML_KEM_1024_DK_PKE_BYTES = 1536;
 const ML_KEM_1024_EK_BYTES = 1568;
-const ML_KEM_1024_SECRET_KEY_BYTES = ML_KEM_1024_DK_PKE_BYTES + ML_KEM_1024_EK_BYTES + 32 + 32;
+const ML_KEM_1024_DK_BYTES = ML_KEM_1024_DK_PKE_BYTES + ML_KEM_1024_EK_BYTES + 32 + 32;
 
 export function exportPairKeyPair(keyPair: PairKeyPair): SerializedPairKeyPair {
   return {
@@ -100,7 +100,7 @@ export function importPairKeyPair(serialized: SerializedPairKeyPair): PairKeyPai
     }
   })();
   const kemSecretKey = Buffer.from(serialized.kemSecretKey, 'base64url');
-  if (kemSecretKey.length !== ML_KEM_1024_SECRET_KEY_BYTES) {
+  if (kemSecretKey.length !== ML_KEM_1024_DK_BYTES) {
     throw new CapyError('The pair key is malformed', ERROR_CODES.INVALID_FORMAT); // COPY-FLAG
   }
   // The ML-KEM secret key embeds its own encapsulation key, so the stored public key can be checked against both halves.
