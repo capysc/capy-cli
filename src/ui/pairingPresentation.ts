@@ -43,11 +43,11 @@ export const PAIR_END_TURN_RULE =
 
 /** CAP-987: what the agent runs once the human replies to a link. */
 export const PAIR_REPLY_RULE =
-  'When the human replies with the 4-character one-time code, not the 8-character code in the link, run `answer.wait` with `--code <code>`, even if the link has expired since. If they say stop, run `capy pair --cancel --json`. When they reply with anything else (approved, done, the link expired), run `answer.wait` in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. It exits 3 with PAIR_CODE_REQUIRED once they have approved (ask them for the code), with PAIR_LINK_RENEWED and a new link if the old one expired, or with PAIR_STILL_WAITING if nothing changed. Show any link it returns the same way and end your turn again.'; // COPY-FLAG
+  'When the human replies with the 4-character one-time code, not the 8-character code in the link, run `answer.wait` with `--code <code>`, even if the link has expired since. If they say stop, run `capy pair --cancel --json` (`capy login --cancel --json` for a sign-in link). When they reply with anything else (approved, done, the link expired), run `answer.wait` in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. It exits 3 with PAIR_CODE_REQUIRED once they have approved (ask them for the code), with PAIR_LINK_RENEWED and a new link if the old one expired, or with PAIR_STILL_WAITING if nothing changed. Show any link it returns the same way and end your turn again.'; // COPY-FLAG
 
 /** CAP-913: the renewal cap, unchanged by CAP-987. */
 export const PAIR_RENEWAL_CAP_RULE =
-  'The CLI renews a link at most 4 times; when the last one expires it exits 3 with PAIR_EXPIRED and a confirm: only then ask the human whether to start again, and run `answer.yes` if they say yes. Never start a new `capy pair` for an expired link any other way, and never fill in the one-time code yourself.'; // COPY-FLAG
+  'The CLI renews a link at most 4 times; when the last one expires it exits 3 with PAIR_EXPIRED and a confirm: only then ask the human whether to start again, and run `answer.yes` if they say yes. Never start a new pairing or sign-in for an expired link any other way, and never fill in the one-time code yourself.'; // COPY-FLAG
 
 /**
  * CAP-897: what every `link` elicitation says to do next, in its own `instructions` field. An agent in a fresh folder
@@ -68,7 +68,7 @@ export const PAIRING_PRESENTATION = {
   version: 1,
   command: 'capy pair --title <title> --description <description> --json',
   instructions: [
-    'Run `capy pair --title "<what you are doing and why>" --description "<what you will do once approved>" --json`, in your own words, without asking the human anything first, and add no other flags. Keep shows the title and description to the human on the unlock request. It gives one approval link: Keep signs the human in or up and decides whether this machine gets their organization keys or a new organization.', // COPY-FLAG
+    'To sign in, run `capy login --title "<what you are doing and why>" --description "<what you will do once signed in>" --json`; to bring this project\'s keys to a machine that has none, run `capy pair` with the same flags. Use your own words, without asking the human anything first, and add no other flags. Keep shows the title and description to the human on the unlock request. Each gives one approval link: Keep signs the human in or up (for `capy pair`, it also decides whether this machine gets their organization keys or a new organization), and each ends with the one-time code Keep shows the human. When the keys turn out to be here already, `capy pair` only signs in (`"keys": "already_present"`).', // COPY-FLAG (CAP-1035)
     'The refusal PAIR_APPROVAL_PENDING carries an elicitation of kind "link". Always show the human its `url`, `code`, `fingerprint` and `expires_at`.', // COPY-FLAG
     PAIR_LINK_TEXT_RULE, // CAP-900: the same sentence as the link instructions, the AGENTS block and the README
     PAIRING_QR_IMAGE_RULE, // CAP-888: the same sentence as the AGENTS block and the README
@@ -79,7 +79,7 @@ export const PAIRING_PRESENTATION = {
     'A wait response has no `qr.image.data_uri`: read `qr.image.file` to show its QR inline. A PAIR_LINK_RENEWED carries a new link with its full QR.', // COPY-FLAG
     PAIR_RENEWAL_CAP_RULE, // CAP-913
     'After a wrong code, the wait returns PAIR_CODE_MISMATCH with the code form again. Never fill in the code yourself; only the person who approved can see it.', // COPY-FLAG
-    'When the keys are already on this machine, the pairing only signs in: the result says `"keys": "already_present"`.', // COPY-FLAG
+    '`capy login` sends no keys: its result says `"keys": "not_sent"`.', // COPY-FLAG (CAP-1035)
   ],
 } as const;
 

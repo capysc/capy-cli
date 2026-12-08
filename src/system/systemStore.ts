@@ -247,7 +247,7 @@ async function authenticateOrThrow(authService: AuthService, orgId: string): Pro
   const silent = await authService.authenticateSilent(orgId);
   const result = silent.success ? silent : await authService.authenticate(orgId);
   if (!result.success || !result.user_id) {
-    throw new CapyError('Authentication failed.', ERROR_CODES.AUTH_FAILED, { orgId });
+    throw new CapyError(result.error || 'Authentication failed.', ERROR_CODES.AUTH_FAILED, { orgId });
   }
   return result.user_id;
 }

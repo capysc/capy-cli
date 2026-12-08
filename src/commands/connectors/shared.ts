@@ -111,7 +111,7 @@ export async function resolveContext(
     // sentence they have always had.
     return refuse(
       ERROR_CODES.AUTH_FAILED,
-      opts.interactive === false ? silentAuthFailureMessage(authResult) : 'Authentication failed',
+      opts.interactive === false ? silentAuthFailureMessage(authResult) : authResult.error || 'Authentication failed',
     );
   }
   const userId = authResult.user_id;

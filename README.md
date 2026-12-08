@@ -224,9 +224,17 @@ Good when you want to see drift across the whole branch, edit one variable witho
 | [`capy logout`](https://docs.capy.sc/cli/logout) | Clear local session. |
 | [`capy cleanup`](https://docs.capy.sc/cli/cleanup) | Remove git hooks and local state. |
 
-### Pairing from an agent
+### Signing in and pairing from an agent
 
-Run `capy pair --title "<what you are doing and why>" --description "<what you
+To sign in, run `capy login --title "<what you are doing and why>" --description
+"<what you will do once signed in>" --json`. It works exactly like `capy pair`
+below, through Keep and the one-time code, but sends no keys: its result says
+`"keys": "not_sent"`, and its answers are `capy login --wait`. A command that is
+not signed in, with nobody at a terminal, never opens a browser: it refuses and
+says to run `capy login`. At a terminal, the browser sign-in screen offers **r**
+to sign in from another device the same way.
+
+To bring this project's keys to a machine, run `capy pair --title "<what you are doing and why>" --description "<what you
 will do once approved>" --json`, in your own words, without asking the human
 anything first, and add no other flags. Keep shows the title and description to
 the human on the unlock request; `capy setup` takes the same two flags and
@@ -248,10 +256,11 @@ Show the QR in this order:
 
 Never use an external QR service.
 
-Then ask the human to approve the link and paste back the 4-character one-time code Keep shows them, and end your turn: run no command, `answer.wait` included, until the human replies. A link that is only in your thinking or in a tool result never reaches them. When the human replies with the 4-character one-time code, not the 8-character code in the link, run `answer.wait` with `--code <code>`, even if the link has expired since. If they say stop, run `capy pair --cancel --json`. When they reply with anything else (approved, done, the link expired), run `answer.wait` in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. It exits 3 with PAIR_CODE_REQUIRED once they have approved (ask them for the code), with PAIR_LINK_RENEWED and a new link if the old one expired, or with PAIR_STILL_WAITING if nothing changed. Show any link it returns the same way and end your turn again. A wait response repeats the link with `qr.text` and the PNG's file path, but no `qr.image.data_uri`. The CLI renews a link at most 4 times; when the last one expires it exits 3 with PAIR_EXPIRED and a confirm: only then ask the human whether to start again, and run `answer.yes` if they say yes. Never start a new `capy pair` for an expired link any other way, and never fill in the one-time code yourself. After the
+Then ask the human to approve the link and paste back the 4-character one-time code Keep shows them, and end your turn: run no command, `answer.wait` included, until the human replies. A link that is only in your thinking or in a tool result never reaches them. When the human replies with the 4-character one-time code, not the 8-character code in the link, run `answer.wait` with `--code <code>`, even if the link has expired since. If they say stop, run `capy pair --cancel --json` (`capy login --cancel --json` for a sign-in link). When they reply with anything else (approved, done, the link expired), run `answer.wait` in the foreground. It can take up to 9 minutes, because it returns only when something changes, so give it a tool timeout of at least 10 minutes. It exits 3 with PAIR_CODE_REQUIRED once they have approved (ask them for the code), with PAIR_LINK_RENEWED and a new link if the old one expired, or with PAIR_STILL_WAITING if nothing changed. Show any link it returns the same way and end your turn again. A wait response repeats the link with `qr.text` and the PNG's file path, but no `qr.image.data_uri`. The CLI renews a link at most 4 times; when the last one expires it exits 3 with PAIR_EXPIRED and a confirm: only then ask the human whether to start again, and run `answer.yes` if they say yes. Never start a new pairing or sign-in for an expired link any other way, and never fill in the one-time code yourself. After the
 human approves, Keep shows them a one-time code, and the wait exits 3 with
 `PAIR_CODE_REQUIRED` and a form with one `code` field. Ask the human for the code
-and run `capy pair --wait --code <code> --json`; a wrong code returns
+and run the form's `answer.rerun` (`capy pair --wait --code <code> --json`, or
+`capy login --wait --code <code> --json` for a sign-in); a wrong code returns
 `PAIR_CODE_MISMATCH` with the form again, and five wrong codes cancel the
 pairing (`PAIR_CODE_FAILED`). Never fill in the code yourself: only the person
 who approved can see it, which is what stops someone else's approval from

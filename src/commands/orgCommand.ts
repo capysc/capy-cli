@@ -86,7 +86,7 @@ export class OrgCommand {
     }
     const authResult = await resolveAuthResultWithFallback(this.authService, currentOrgId);
     if (!authResult.success) {
-      console.error('Authentication failed. Run `capy` to re-authenticate.');
+      console.error(authResult.error || 'Authentication failed. Run `capy` to re-authenticate.');
       process.exit(1);
     }
 

@@ -4,8 +4,30 @@ import { URL } from 'url';
 import { CapyError, ERROR_CODES } from '../types/index';
 import { openScreen } from '../ui/openScreen';
 import { renderScreen, screenHeaders } from '../ui/screens/serve';
+import { attachMaskedLinkKeyListener, type KeyListenerHandle, type KeyStdin } from '../ui/maskedLinkPrompt';
 
 const CALLBACK_PORTS = [19420, 19421, 19422, 19423, 19424];
+
+/** CAP-1035 (spec 3t): the browser sign-in screen's one key. COPY-FLAG */
+export const REMOTE_SIGN_IN_HINT = 'Press r to sign in from another device instead.';
+
+/**
+ * The person pressed r on the browser sign-in screen (CAP-1035): the callback server is closed and the caller signs
+ * in with the device grant instead. Branch on the class, never on the message.
+ */
+export class RemoteSignInRequested extends Error {
+  constructor() {
+    super('Sign-in moved to another device');
+    this.name = 'RemoteSignInRequested';
+  }
+}
+
+export interface AuthFlowOptions {
+  /** Show REMOTE_SIGN_IN_HINT and listen for r. Only for a person at a terminal. */
+  readonly offerRemote?: boolean;
+  /** Injectable for tests. Defaults to `process.stdin`. */
+  readonly stdin?: KeyStdin;
+}
 
 /**
  * Generate a PKCE code verifier and S256 code challenge.
@@ -25,6 +47,7 @@ export class OAuthServer {
   private connections: Set<any> = new Set();
   private authorizationCode: string | null = null;
   private error: string | null = null;
+  private remoteRequested = false;
   private pkce: { codeVerifier: string; codeChallenge: string };
 
   constructor() {
@@ -94,7 +117,7 @@ export class OAuthServer {
     );
   }
 
-  async startAuthFlow(authUrl: string): Promise<string> {
+  async startAuthFlow(authUrl: string, options: AuthFlowOptions = {}): Promise<string> {
     return new Promise((resolve, reject) => {
       console.log(`🔐 Starting OAuth authentication...`);
 
@@ -120,6 +143,25 @@ export class OAuthServer {
         if (result.opened) console.log(`✓ Opened browser for authentication`);
       });
 
+      // CAP-1035: r leaves the browser sign-in for the device grant. The listener is event-driven, so the callback
+      // server keeps waiting while it listens; it is detached however the server closes.
+      let keys: KeyListenerHandle | null = null;
+      if (options.offerRemote === true) {
+        console.log(`  ${REMOTE_SIGN_IN_HINT}`);
+        console.log('');
+        keys = attachMaskedLinkKeyListener(options.stdin ?? (process.stdin as unknown as KeyStdin), (action) => {
+          if (action.kind === 'reveal') {
+            this.remoteRequested = true;
+            this.cleanup();
+            return;
+          }
+          if (action.kind === 'exit') {
+            keys?.stop();
+            process.exit(130);
+          }
+        });
+      }
+
       const timeout = setTimeout(() => {
         this.cleanup();
         reject(new CapyError(
@@ -130,8 +172,11 @@ export class OAuthServer {
 
       this.server.on('close', () => {
         clearTimeout(timeout);
+        keys?.stop();
 
-        if (this.error) {
+        if (this.remoteRequested) {
+          reject(new RemoteSignInRequested());
+        } else if (this.error) {
           reject(new CapyError(
             `Authentication failed: ${this.error}`,
             ERROR_CODES.AUTH_FAILED

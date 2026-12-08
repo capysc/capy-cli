@@ -600,11 +600,11 @@ describe('a failed project lookup', () => {
 });
 
 describe('no session', () => {
-  test('refuses with the not-signed-in code and names `capy pair` as the next command; no browser, no calls', async () => {
+  test('refuses with the not-signed-in code and names `capy login` as the next command; no browser, no calls', async () => {
     const calls = fakeWorld({ signedIn: false });
     const out = await run(ALL_ANSWERS);
     expect(out.exitCode).toBe(1);
-    expect(out.json).toMatchObject({ ok: false, code: 'AUTH_FAILED', reason: 'no_session', next_command: 'capy pair' });
+    expect(out.json).toMatchObject({ ok: false, code: 'AUTH_FAILED', reason: 'no_session', next_command: 'capy login' });
     expect(calls.authenticate).not.toHaveBeenCalled();
     expect(calls.listProjects).not.toHaveBeenCalled();
     expect(calls.initializeProject).not.toHaveBeenCalled();

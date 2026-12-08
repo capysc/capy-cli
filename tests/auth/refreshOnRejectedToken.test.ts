@@ -376,8 +376,8 @@ describe('a session the service did not hand out (SESSION_NOT_RECOGNIZED)', () =
     expect(error).toBeInstanceOf(CapyError);
     expect((error as CapyError).code).toBe(ERROR_CODES.AUTH_FAILED);
     expect((error as CapyError).details?.code).toBe('SESSION_NOT_RECOGNIZED');
-    expect((error as CapyError).details?.next_command).toBe('capy pair');
-    expect((error as CapyError).message).toContain('sign in again');
+    expect((error as CapyError).details?.next_command).toBe('capy login');
+    expect((error as CapyError).message).toContain('capy login');
     expect(bearersSent(spy)).toEqual([bearer(REJECTED)]);
     expect(refreshBodies(spy)).toHaveLength(0);
     expect(existsSync(sessionFile)).toBe(false);

@@ -1,14 +1,12 @@
 /**
- * `capy pair` (CAP-684, docs/basic-pair.md) — signs this machine in through
- * Keep, via a WorkOS RFC 8628 device-grant login. Two modes
- * (`auth/pairing/pairScope.ts`):
+ * The terminal device-grant flow (CAP-684, docs/basic-pair.md): signs this machine in through Keep, via a WorkOS
+ * RFC 8628 device-grant login. Two modes (`auth/pairing/pairScope.ts`), both ending in the paste-back code (spec 3t:
+ * never skipped):
  *
- *  - `capy pair`: sign-in only, Keep `/pair`, for a machine that already has
- *    its keys. Nothing is picked up; a machine without usable keys for the org
- *    is refused before anything is installed (PAIR_TRANSPORT_REQUIRED).
- *  - `capy pair --transport` (or `--signup` for a fresh project): Keep
- *    `/transport/pair` seals `local.key` + `key.enc` to this run's key, and they
- *    are picked up as described below. Meant to happen once per runtime.
+ *  - Sign-in (`capy login`, and the r key on the browser sign-in screen, CAP-1035): Keep `/pair`. No keys move, and
+ *    none need to be here.
+ *  - Key handover (`capy pair`, or `--signup` for a fresh project): Keep `/transport/pair` seals `local.key` +
+ *    `key.enc` to this run's key, and they are picked up as described below. Meant to happen once per runtime.
  *
  * The approver's Keep session decides the org (checked against their WorkOS
  * membership); this folder's keep.lock org is only a hint. The service hands
@@ -51,8 +49,8 @@ export interface PairOptions {
   readonly force?: boolean;
   readonly apiUrl?: string;
   readonly devMode?: boolean;
-  /** `--transport`: hand keys over to this machine (Keep `/transport/pair`), for the project in this folder. */
-  readonly transport?: boolean;
+  /** `capy login` (CAP-1035): sign in only, through Keep `/pair`. No keys move, and none need to be here. */
+  readonly signIn?: boolean;
   /** `--signup`: a fresh project; the approver creates the org in Keep. */
   readonly signup?: boolean;
   /** `--org <id>`: an org hint for a multi-org account, when this folder does not give one. */
@@ -108,7 +106,7 @@ export function pairPurpose(scope: { readonly mode: 'session' | 'transport'; rea
   if (intent.description ?? intent.title) return (intent.description ?? intent.title)!;
   if (scope.signup) return PAIR_DEFAULT_PURPOSE;
   return scope.mode === 'session'
-    ? 'Sign this machine in with Keep. Its keys are already here; none are sent.' // COPY-FLAG
+    ? 'Sign this machine in with Keep. No keys are sent.' // COPY-FLAG
     : 'Send this project\'s keys to this machine from Keep, and sign it in.'; // COPY-FLAG
 }
 
@@ -171,8 +169,11 @@ function printHumanPairBlock(deviceLink: string, qr: RenderedTerminalQr | null, 
   return prompt;
 }
 
-/** What `finishPairing` did with the keys: `picked_up` (fetched and written) or `already_present` (the machine already had them). */
-export type PairKeys = 'picked_up' | 'already_present';
+/**
+ * What `finishPairing` did with the keys: `picked_up` (fetched and written), `already_present` (a key handover found
+ * them already here), or `not_sent` (a sign-in, CAP-1035: no keys move).
+ */
+export type PairKeys = 'picked_up' | 'already_present' | 'not_sent';
 
 export interface PairResult {
   /** The organizations whose keys were written. Empty when `keys` is `already_present`. */
@@ -273,22 +274,8 @@ function keysAlreadyHere(session: InstalledPairSession, exchange: DeviceTokenExc
 }
 
 /**
- * Sign-in only: the machine must already hold usable keys of the approving account for the org Keep bound the pairing
- * to (the approver's session org, as the service reports it). Checked before anything is installed, so a refusal
- * leaves the machine exactly as it was.
- */
-function requireKeysForSignIn(exchange: DeviceTokenExchange): void {
-  const userId = typeof exchange.user.id === 'string' && exchange.user.id !== '' ? exchange.user.id : null;
-  if (exchange.pairedOrgId && userId && hasUsableOrgKeys(exchange.pairedOrgId, userId)) return;
-  throw new CapyError(
-    'This machine has no keys for that organization yet. Run capy pair --transport in the project to receive them. Nothing was installed.', // COPY-FLAG
-    ERROR_CODES.PAIR_TRANSPORT_REQUIRED,
-  );
-}
-
-/**
- * Everything after the approving account is accepted. Sign-in only (`session`): check the keys are here, then install
- * the session and stop. Key handover (`transport`): install the device-grant session, then either stop there (the
+ * Everything after the approving account is accepted. Sign-in only (`session`): install the session and stop. No key is
+ * read or written, and none needs to be here (CAP-1035). Key handover (`transport`): install the device-grant session, then either stop there (the
  * keys are already here) or pick up and write the keys. Shared by the terminal flow below and by `capy pair --wait`
  * (`pairAgentCommand.ts`); behaviour is the same in both.
  */
@@ -300,9 +287,8 @@ export async function finishPairing(
   scope: Pick<PairScope, 'mode'>,
 ): Promise<PairResult> {
   if (scope.mode === 'session') {
-    requireKeysForSignIn(exchange);
     await installPairSession(exchange, options);
-    return { paired: [], keys: 'already_present' };
+    return { paired: [], keys: 'not_sent' };
   }
   const session = await installPairSession(exchange, options);
   if (keysAlreadyHere(session, exchange, options.force === true)) {
@@ -313,64 +299,83 @@ export async function finishPairing(
 }
 
 /** The one line the terminal flow prints when pairing ends. */
-function pairedSummary(paired: readonly PairedOrg[], keys: PairKeys): string {
+function pairedSummary(paired: readonly PairedOrg[], keys: Exclude<PairKeys, 'not_sent'>): string {
   if (keys === 'already_present') return '  This location is signed in. Its keys were already here.'; // COPY-FLAG
   return `  Paired ${paired.length} organization${paired.length === 1 ? '' : 's'} to this machine.`; // COPY-FLAG
 }
 
-export async function pairCommand(options: PairOptions = {}): Promise<void> {
+/** What the terminal flow ends with: the account that approved, and what happened to the keys. */
+export interface TerminalPairingResult extends PairResult {
+  readonly exchange: DeviceTokenExchange;
+}
+
+/**
+ * The terminal flow up to an installed session, for `capy pair`, `capy login` and the r key on the browser sign-in
+ * screen (CAP-1035). Prints the link, code, fingerprint and QR, waits for the approval, asks for the paste-back code,
+ * then installs. Throws every refusal (coded); prints nothing after the wait.
+ */
+export async function runTerminalPairing(options: PairOptions = {}): Promise<TerminalPairingResult> {
   const json = options.json === true;
   const devMode = options.devMode === true;
+  // Same precedence ServiceClient's constructor uses: explicit override
+  // wins, otherwise the profile chain (CAPY_API_URL → profile → default).
+  const apiUrl = options.apiUrl || resolveActiveUrl(devMode);
+
+  const scope = resolvePairScope(options);
+  const keyPair = generatePairKeyPair();
+  const authorize = await authorizeDevice(apiUrl, keyPair.publicKey, scope, pairIntent(options));
+
+  // The QR always encodes the FULL deviceLink (fragment/query and all) —
+  // only the TEXT link below is ever masked.
+  const deviceLink = pairApprovalLink(scope, authorize.user_code);
+  const qr = json ? null : renderTerminalQr(deviceLink);
+
+  const prompt = json ? null : printHumanPairBlock(deviceLink, qr, authorize.user_code, pairKeyFingerprint(keyPair.publicKey));
+
+  // The poll and the masked-link key listener (`c`/`r`/`q`) run
+  // CONCURRENTLY — the listener is event-driven (stdin 'data'), never a
+  // blocking read, so it can never delay this. `prompt.stop()` always
+  // runs once the poll settles (success OR failure), restoring raw mode
+  // and detaching the listener even if the user never pressed a key.
+  const exchange = await (async () => {
+    try {
+      // Waiting for the person to approve in Keep and type the code (CAP-953 timing).
+      return await timedWait('wait.approval', () => pollDeviceToken(apiUrl, authorize.device_code, {
+        intervalMs: authorize.interval * 1000,
+        timeoutMs: authorize.expires_in * 1000,
+        // Keep shows the approver a one-time code (CAP-877): the masked-link key listener lets go of the terminal
+        // first, so the question gets every keystroke.
+        askConfirmationCode: async (state) => {
+          prompt?.stop();
+          return askConfirmationCode(state, json);
+        },
+      }));
+    } finally {
+      prompt?.stop();
+    }
+  })();
+
+  const { paired, keys } = await finishPairing(exchange, keyPair, authorize.device_code, options, scope);
+  return { exchange, paired, keys };
+}
+
+/** The lines the terminal flow prints when pairing ends. */
+export function printPairedSummary(result: TerminalPairingResult): void {
+  console.log('');
+  console.log(`  Signed in as ${result.exchange.user.email}.`); // COPY-FLAG
+  if (result.keys !== 'not_sent') console.log(pairedSummary(result.paired, result.keys));
+  console.log('');
+}
+
+export async function pairCommand(options: PairOptions = {}): Promise<void> {
+  const json = options.json === true;
   try {
-    // Same precedence ServiceClient's constructor uses: explicit override
-    // wins, otherwise the profile chain (CAPY_API_URL → profile → default).
-    const apiUrl = options.apiUrl || resolveActiveUrl(devMode);
-
-    const scope = resolvePairScope(options);
-    const keyPair = generatePairKeyPair();
-    const authorize = await authorizeDevice(apiUrl, keyPair.publicKey, scope, pairIntent(options));
-
-    // The QR always encodes the FULL deviceLink (fragment/query and all) —
-    // only the TEXT link below is ever masked.
-    const deviceLink = pairApprovalLink(scope, authorize.user_code);
-    const qr = json ? null : renderTerminalQr(deviceLink);
-
-    const prompt = json ? null : printHumanPairBlock(deviceLink, qr, authorize.user_code, pairKeyFingerprint(keyPair.publicKey));
-
-    // The poll and the masked-link key listener (`c`/`r`/`q`) run
-    // CONCURRENTLY — the listener is event-driven (stdin 'data'), never a
-    // blocking read, so it can never delay this. `prompt.stop()` always
-    // runs once the poll settles (success OR failure), restoring raw mode
-    // and detaching the listener even if the user never pressed a key.
-    const exchange = await (async () => {
-      try {
-        // Waiting for the person to approve in Keep and type the code (CAP-953 timing).
-        return await timedWait('wait.approval', () => pollDeviceToken(apiUrl, authorize.device_code, {
-          intervalMs: authorize.interval * 1000,
-          timeoutMs: authorize.expires_in * 1000,
-          // Keep shows the approver a one-time code (CAP-877): the masked-link key listener lets go of the terminal
-          // first, so the question gets every keystroke.
-          askConfirmationCode: async (state) => {
-            prompt?.stop();
-            return askConfirmationCode(state, json);
-          },
-        }));
-      } finally {
-        prompt?.stop();
-      }
-    })();
-
-    const { paired, keys } = await finishPairing(exchange, keyPair, authorize.device_code, options, scope);
-
+    const result = await runTerminalPairing(options);
     if (json) {
-      console.log(JSON.stringify({ ok: true, user_id: exchange.user.id, paired, keys }, null, 2));
+      console.log(JSON.stringify({ ok: true, user_id: result.exchange.user.id, paired: result.paired, keys: result.keys }, null, 2));
       return;
     }
-
-    console.log('');
-    console.log(`  Signed in as ${exchange.user.email}.`); // COPY-FLAG
-    console.log(pairedSummary(paired, keys));
-    console.log('');
+    printPairedSummary(result);
   } catch (err) {
     refuseError(err, json);
   }

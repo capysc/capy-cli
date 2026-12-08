@@ -60,7 +60,7 @@ export function notSignedInRefusal(failed: AuthResult, bin: string): Record<stri
     code: ERROR_CODES.AUTH_FAILED,
     error: 'Not signed in.',
     reason: failed.error_code ?? 'no_session',
-    next_command: `${bin} pair`,
+    next_command: `${bin} login`,
   };
 }
 

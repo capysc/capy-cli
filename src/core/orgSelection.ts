@@ -1,3 +1,4 @@
+import { noTerminalTyped } from './requestedOrg';
 import { CapyError, ERROR_CODES } from '../types/index';
 
 /**
@@ -31,8 +32,13 @@ const ORG_REFUSALS: readonly string[] = [ERROR_CODES.ORG_SELECTION_REQUIRED, ERR
  * same coded JSON on stdout, never a stack trace. Returns false for anything else.
  */
 export function exitIfOrgRefusal(err: unknown): boolean {
-  if (!(err instanceof CapyError) || !ORG_REFUSALS.includes(err.code)) return false;
+  if (!(err instanceof CapyError) || !(ORG_REFUSALS.includes(err.code) || isAgentSignInRefusal(err))) return false;
   if (err.code === ERROR_CODES.ORG_SELECTION_REQUIRED) return exitOrgSelectionRequired(err);
   console.log(JSON.stringify({ ok: false, code: err.code, message: err.message, ...(err.details ?? {}) }, null, 2));
   return process.exit(1);
+}
+
+/** CAP-1035: a sign-in refusal (AUTH_FAILED naming its next command) in a run given --json or --non-tty: coded JSON too. */
+function isAgentSignInRefusal(err: CapyError): boolean {
+  return err.code === ERROR_CODES.AUTH_FAILED && typeof err.details?.next_command === 'string' && noTerminalTyped();
 }

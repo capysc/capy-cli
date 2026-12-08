@@ -4,7 +4,7 @@
  * Enables mock authentication for local testing.
  * This file is NOT included in production builds or npm packages.
  */
-import { setCommandShape, setRequestedOrg } from './core/requestedOrg';
+import { setCommandShape, setRequestedOrg, setTypedNoTerminal } from './core/requestedOrg';
 import { exitIfOrgRefusal } from './core/orgSelection';
 import { config } from 'dotenv';
 import { join, resolve } from 'path';
@@ -125,6 +125,7 @@ program
     // `--org` on a command that works on an organization (spec 3l): picks among the account's own organizations.
     const takes = (flag: string): boolean => actionCommand.options.some((o: { long?: string }) => o.long === flag);
     setCommandShape({ org: takes('--org'), json: takes('--json'), nonTty: takes('--non-tty') });
+    setTypedNoTerminal(opts.json === true || opts.nonTty === true);
     if (typeof opts.org === 'string' && takes('--org')) setRequestedOrg(opts.org);
     // `--dry-run` never runs a command for real: one that cannot preview refuses here, before it starts.
     if (opts.dryRun === true) {
@@ -186,7 +187,7 @@ program
     serviceClient.setTokenProvider((rejected, refusal) => authService.getValidToken(rejected, refusal));
     const authResult = await authService.authenticate(projectState.organizationId);
     if (!authResult.success) {
-      console.error('Authentication failed');
+      console.error(authResult.error || 'Authentication failed');
       process.exit(1);
     }
 
@@ -523,13 +524,12 @@ program
 
 program
   .command('pair')
-  .description('Pair this device via Keep; nothing is installed until the one-time code Keep shows the approver is entered here (in agent mode the approving account must also match --email)') // COPY-FLAG
+  .description('Receive this project\'s keys from Keep and sign in, once per machine. Nothing is installed until the one-time code Keep shows the approver is entered here. To sign in only, use capy login') // COPY-FLAG
   .option('--json', 'emit machine-readable JSON instead of the human UI')
-  .option('--force', 'overwrite a different local key already on this machine')
+  .option('--force', 'receive the keys again when this machine already has them, and overwrite a different local key already on this machine')
   .option('--wait', 'agent mode: wait for the pending pairing to be approved (returns only when something changes, up to 9 minutes: exits 3 with PAIR_CODE_REQUIRED once approved, PAIR_LINK_RENEWED with a new link when the old one expired, PAIR_STILL_WAITING at the 9-minute cap, or PAIR_EXPIRED with a question to start again once 5 links expired unapproved; give it a tool timeout of at least 10 minutes; when it returns a link, show it and end your turn)') // COPY-FLAG
   .option('--cancel', 'agent mode: drop the pending pairing') // COPY-FLAG
   .option('--code <code>', 'agent mode, with --wait: the one-time code Keep shows the person who approved; ask them for it') // COPY-FLAG
-  .option('--transport', 'receive this project\'s keys from Keep (/transport/pair); once per machine. Without it, pair only signs in a machine that already has its keys (/pair); a machine with no keys asks for them anyway') // COPY-FLAG
   .option('--signup', 'a new project: the approver creates the organization in Keep and this machine gets its first keys') // COPY-FLAG
   .option('--org <id>', 'prefer this organization when your account has several and the folder does not say (it is not set up with Capy); the organization you approve in Keep decides') // COPY-FLAG
   .option('--title <text>', 'short summary of why you are pairing, shown as the Keep pairing heading (max 120 chars)') // COPY-FLAG
@@ -539,7 +539,23 @@ program
     const { pairEntry } = await import('./commands/pairEntry');
     // Read from the merged view: the program's `-f/--force` takes that flag before this command sees it.
     const merged = command.optsWithGlobals();
-    await pairEntry({ json: options.json === true, force: merged.force === true, wait: options.wait === true, cancel: options.cancel === true, code: options.code, transport: options.transport === true, signup: options.signup === true, org: options.org, title: options.title, description: options.description, apiUrl: process.env.CAPY_API_URL, devMode: true });
+    await pairEntry({ json: options.json === true, force: merged.force === true, wait: options.wait === true, cancel: options.cancel === true, code: options.code, signup: options.signup === true, org: options.org, title: options.title, description: options.description, apiUrl: process.env.CAPY_API_URL, devMode: true });
+  });
+
+program
+  .command('login')
+  .description('Sign this machine in from any device: approve in Keep, then enter the one-time code Keep shows. No keys are sent') // COPY-FLAG
+  .option('--json', 'emit machine-readable JSON instead of the human UI')
+  .option('--wait', 'agent mode: wait for the pending sign-in to be approved (returns only when something changes, up to 9 minutes: exits 3 with PAIR_CODE_REQUIRED once approved, PAIR_LINK_RENEWED with a new link when the old one expired, PAIR_STILL_WAITING at the 9-minute cap, or PAIR_EXPIRED with a question to start again once 5 links expired unapproved; give it a tool timeout of at least 10 minutes; when it returns a link, show it and end your turn)') // COPY-FLAG
+  .option('--cancel', 'agent mode: drop the pending sign-in') // COPY-FLAG
+  .option('--code <code>', 'agent mode, with --wait: the one-time code Keep shows the person who approved; ask them for it') // COPY-FLAG
+  .option('--org <id>', 'prefer this organization when your account has several and the folder does not say (it is not set up with Capy); the organization you approve in Keep decides') // COPY-FLAG
+  .option('--title <text>', 'short summary of why you are signing in, shown as the Keep heading (max 120 chars)') // COPY-FLAG
+  .option('--description <text>', 'what you will do once signed in, shown under it in Keep (max 600 chars)') // COPY-FLAG
+  .addHelpText('after', '\nIn a terminal, after you approve in Keep: Enter the code shown in Keep.\nAgents: run `capy login --title "<what you are doing and why>" --description "<what you will do once signed in>" --json`, in your own words, without asking anything first, write the url as a clickable link, with the code, fingerprint and expires_at, as plain text (the QR is only an addition), and end your turn. When the human replies with the code Keep shows, run `capy login --wait --code <code> --json`; otherwise run `capy login --wait --json` and show any link it returns (PAIR_LINK_RENEWED or PAIR_STILL_WAITING) the same way and end your turn again. Never fill in the code yourself.\n') // COPY-FLAG
+  .action(async (options) => {
+    const { pairEntry } = await import('./commands/pairEntry');
+    await pairEntry({ signIn: true, json: options.json === true, wait: options.wait === true, cancel: options.cancel === true, code: options.code, org: options.org, title: options.title, description: options.description, apiUrl: process.env.CAPY_API_URL, devMode: true });
   });
 
 program

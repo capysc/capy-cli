@@ -18,6 +18,7 @@
  * Every refusal is coded and every decision keys on a code, a status or a typed field, never on message text. JSON goes
  * to stdout and prose to stderr. No value from the `.env` is ever written to either: names and counts only.
  */
+import { signInCommand, signInRemedy } from '../auth/signInCopy';
 import { GITIGNORE_NOT_COMMITTED, type InitialKeepCommit } from '../git/setupKeep';
 import type { AgentGitAction } from '../git/setupPullRequest';
 import { spawnSync } from 'child_process';
@@ -155,19 +156,20 @@ function isTransientAuthFailure(auth: AuthResult): boolean {
 }
 
 /**
- * Nobody to sign in: never a browser. Pairing is the way to get a session, so the refusal says that command is next.
+ * Nobody to sign in: never a browser. `capy login` is the way to get a session (CAP-1035), so the refusal says that
+ * command is next.
  * A failure the browser could not fix anyway (offline, a failing service) keeps the existing sentence and names none.
  */
-function notSignedIn(auth: AuthResult): Refusal {
+function notSignedIn(auth: AuthResult, devMode: boolean | undefined): Refusal {
   const reason = auth.error_code ?? 'no_session';
   if (isTransientAuthFailure(auth)) {
-    return { code: ERROR_CODES.AUTH_FAILED, message: silentAuthFailureMessage(auth), exitCode: 1, extra: { reason } };
+    return { code: ERROR_CODES.AUTH_FAILED, message: silentAuthFailureMessage(auth, devMode === true), exitCode: 1, extra: { reason } };
   }
   return {
     code: ERROR_CODES.AUTH_FAILED,
-    message: `${auth.error || 'Not authenticated'}. Run \`capy pair\` to sign in.`, // COPY-FLAG
+    message: `${auth.error || 'Not authenticated'}. ${signInRemedy(devMode === true)}`, // COPY-FLAG
     exitCode: 1,
-    extra: { reason, next_command: 'capy pair' },
+    extra: { reason, next_command: signInCommand(devMode === true) },
   };
 }
 
@@ -182,7 +184,7 @@ async function signIn(deps: AgentSetupDeps, orgId: string | undefined): Promise<
     return scoped.success || orgId === undefined ? scoped : deps.authService.authenticateSilent();
   });
   if (!attempt.ok) return { ok: false, refusal: refusalFor(attempt.error) };
-  if (!attempt.value.success) return { ok: false, refusal: notSignedIn(attempt.value) };
+  if (!attempt.value.success) return { ok: false, refusal: notSignedIn(attempt.value, deps.devMode) };
   return { ok: true, auth: attempt.value };
 }
 
@@ -200,7 +202,7 @@ async function scopeToOrg(deps: AgentSetupDeps, org: OrgRef): Promise<SignedIn> 
   if (attempt.value.error_code === 'org_not_found') {
     return { ok: false, refusal: { code: ERROR_CODES.ORG_NOT_FOUND, message: `No organization ${org.name} is available to this account. Run the same command without --org to choose one of yours.`, exitCode: 1, extra: { org } } }; // COPY-FLAG
   }
-  return { ok: false, refusal: notSignedIn(attempt.value) };
+  return { ok: false, refusal: notSignedIn(attempt.value, deps.devMode) };
 }
 
 const orgRefsOf = (auth: AuthResult): readonly OrgRef[] => (auth.organizations ?? []).map((o) => ({ id: o.id, name: o.name }));
@@ -730,7 +732,7 @@ async function withOrg(deps: AgentSetupDeps, setup: SetupOptions, env: EnvFacts,
   const scoped = await scopeToOrg(deps, org);
   if (!scoped.ok) return refusalOutcome(scoped.refusal);
   const userId = scoped.auth.user_id;
-  if (userId === undefined) return refusalOutcome(notSignedIn({ success: false, error: 'No user', error_code: 'no_session' }));
+  if (userId === undefined) return refusalOutcome(notSignedIn({ success: false, error: 'No user', error_code: 'no_session' }, deps.devMode));
   // A teammate invited to this organization has no key on this device until they redeem the invite.
   if (!hasOrgKey(org.id, userId)) {
     return refusalOutcome({ code: ERROR_CODES.AUTH_FAILED, message: orgKeyMissingMessage(org.name), exitCode: 1, extra: { org } });
@@ -1003,7 +1005,7 @@ async function resumeSetup(deps: AgentSetupDeps, setup: SetupOptions, pending: P
   const scoped = await scopeToOrg(deps, org);
   if (!scoped.ok) return refusalOutcome(scoped.refusal);
   const userId = scoped.auth.user_id;
-  if (userId === undefined) return refusalOutcome(notSignedIn({ success: false, error: 'No user', error_code: 'no_session' }));
+  if (userId === undefined) return refusalOutcome(notSignedIn({ success: false, error: 'No user', error_code: 'no_session' }, deps.devMode));
 
   const plan: NewProject = { name: projectName, branch: pending.branch, isProtected: pending.protected };
   const branches = await settle(() => deps.serviceClient.listBranches(pending.project_id));

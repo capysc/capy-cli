@@ -100,15 +100,23 @@ const CODE_DESCRIPTION = 'Keep shows a one-time code once you approve. Paste it 
  */
 const CODE_PATTERN = '^[0-9A-Za-z][0-9A-Za-z -]{2,10}[0-9A-Za-z]$';
 
+/**
+ * The command a pending grant is answered with (CAP-1035): `capy login` for a sign-in (`session`), `capy pair` for a
+ * key handover. Both end in the paste-back code.
+ */
+export function pairVerb(mode: PendingPairGrant['mode']): 'login' | 'pair' {
+  return mode === 'session' ? 'login' : 'pair';
+}
+
 /** The form that asks for the one-time code. The rerun is the same wait, with the code. */
-function codeForm(bin: string, attemptsLeft: number | null): ElicitationForm {
+function codeForm(bin: string, verb: 'login' | 'pair', attemptsLeft: number | null): ElicitationForm {
   return {
     kind: 'form',
     question: CODE_QUESTION,
     details: attemptsLeft === null ? {} : { attempts_left: attemptsLeft },
     display: pairCodeDisplay(attemptsLeft),
     fields: [{ name: 'code', type: 'string', pattern: CODE_PATTERN, question: CODE_QUESTION, description: CODE_DESCRIPTION }],
-    answer: { rerun: `${bin} pair --wait --code <code> --json` },
+    answer: { rerun: `${bin} ${verb} --wait --code <code> --json` },
   };
 }
 
@@ -122,7 +130,7 @@ function linkElicitation(grant: PendingPairGrant, bin: string, qr: ElicitationLi
     expires_at: grant.expiresAt,
     ...(qr ? { qr } : {}),
     instructions: PAIR_LINK_INSTRUCTIONS,
-    answer: { wait: `${bin} pair --wait --json` },
+    answer: { wait: `${bin} ${pairVerb(grant.mode)} --wait --json` },
   };
 }
 
@@ -291,7 +299,7 @@ async function renewExpired(grant: PendingPairGrant, options: PairAgentOptions, 
     throw new CapyError('Device pairing expired before it was approved', ERROR_CODES.PAIR_EXPIRED); // COPY-FLAG
   }
   const renewals = grant.renewals ?? 0;
-  if (renewals >= PAIR_MAX_RENEWALS) return renewalsUsedUp(options);
+  if (renewals >= PAIR_MAX_RENEWALS) return renewalsUsedUp(options, grant.mode);
   const { grant: fresh, qr } = await issueGrant({
     apiUrl: grant.apiUrl,
     scope: grant.renew.scope,
@@ -312,7 +320,7 @@ async function renewExpired(grant: PendingPairGrant, options: PairAgentOptions, 
  * CAP-913: the last allowed link expired too. The pairing is dropped, and the agent asks the human whether to start
  * again: `answer.yes` starts a fresh pairing with a new count. Nothing was installed.
  */
-function renewalsUsedUp(options: PairAgentOptions): Outcome {
+function renewalsUsedUp(options: PairAgentOptions, mode: PendingPairGrant['mode']): Outcome {
   removePendingPairGrant();
   const bin = binName(options.devMode === true);
   const links = PAIR_MAX_RENEWALS + 1;
@@ -322,7 +330,7 @@ function renewalsUsedUp(options: PairAgentOptions): Outcome {
     question,
     details: { links_shown: links },
     display: pairExpiredDisplay(links),
-    answer: { yes: `${bin} pair --json` },
+    answer: { yes: `${bin} ${pairVerb(mode)} --json` },
   };
   return {
     kind: 'refusal',
@@ -482,6 +490,11 @@ async function waitRun(options: PairAgentOptions, deps: PairAgentDeps): Promise<
   if (!grant) {
     throw new CapyError('No pairing is waiting. Start a new one.', ERROR_CODES.PAIR_NOT_PENDING); // COPY-FLAG
   }
+  // A key handover is finished only by `capy pair`, a sign-in only by `capy login`: the command never does more than it says.
+  if (options.setup !== true && (options.signIn === true) !== (grant.mode === 'session')) {
+    const other = `${binName(options.devMode === true)} ${pairVerb(grant.mode)} --wait --json`;
+    throw new CapyError(`A different pairing is waiting. Run ${other} to finish it.`, ERROR_CODES.PAIR_OTHER_COMMAND); // COPY-FLAG
+  }
   const now = deps.now ?? Date.now;
   const code = options.code?.trim() || undefined;
   const poll = (): Promise<WaitStep> => pollUntil(grant, deps.ceilingMs ?? PAIR_WAIT_CEILING_MS, deps.pollTimeoutMs ?? PAIR_POLL_TIMEOUT_MS, { sleep: deps.sleep ?? defaultSleep, now }, code, (intervalMs, nextPollAt) => savePendingPairGrant({ ...grant, intervalSeconds: intervalMs / 1000, nextPollAt }));
@@ -513,7 +526,7 @@ async function waitRun(options: PairAgentOptions, deps: PairAgentDeps): Promise<
           code: step.mismatch ? ERROR_CODES.PAIR_CODE_MISMATCH : ERROR_CODES.PAIR_CODE_REQUIRED,
           message: step.mismatch ? 'That code did not match the one Keep shows. Nothing was installed.' : 'Approved in Keep. The code Keep shows is needed before anything is installed.', // COPY-FLAG
           exitCode: EXIT_NEEDS_INPUT,
-          extra: { elicitation: codeForm(binName(options.devMode === true), step.attemptsLeft) },
+          extra: { elicitation: codeForm(binName(options.devMode === true), pairVerb(grant.mode), step.attemptsLeft) },
         },
       };
     case 'waiting': {

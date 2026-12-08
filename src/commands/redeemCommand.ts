@@ -126,7 +126,7 @@ export class RedeemCommand {
     // No cached session — need interactive auth
     const interactive = await authService.authenticate(targetOrgId);
     if (!interactive.success) {
-      console.error(`Authentication failed. You need a ${B('Capy')} account to redeem an invite.`);
+      console.error(interactive.error ?? `Authentication failed. You need a ${B('Capy')} account to redeem an invite.`);
       return process.exit(1);
     }
     return interactive;
@@ -145,7 +145,7 @@ export class RedeemCommand {
     // Silent refresh failed — try full OAuth scoped to the target org
     const oauthResult = await authService.authenticate(targetOrgId);
     if (!oauthResult.success) {
-      console.error('Failed to authenticate for the invited organization. You may not have access.');
+      console.error(oauthResult.error ?? 'Failed to authenticate for the invited organization. You may not have access.');
       return process.exit(1);
     }
     return { orgId: oauthResult.organization_id!, userId: oauthResult.user_id! };

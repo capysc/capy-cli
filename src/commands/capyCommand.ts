@@ -805,7 +805,7 @@ export class CapyCommand {
 
     // Authenticate — pass org hint so session scopes to the right org
     const spinner = ora('Logging in...').start();
-    const authResult = await this.authService.authenticate(orgHint);
+    const authResult = await this.authService.authenticate(orgHint, { beforeSignIn: () => spinner.stop() });
     this.debug('init authResult', {
       success: authResult.success,
       user_id: authResult.user_id,

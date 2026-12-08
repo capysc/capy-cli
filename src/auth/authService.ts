@@ -2,7 +2,10 @@ import { unlinkSync, existsSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { lockSync, unlockSync } from 'proper-lockfile';
 import { AuthResult, Organization, ServiceToken, SessionStore, CapyError, ERROR_CODES, SilentAuthFailureCode } from '../types/index';
-import { OAuthServer } from './oauthServer';
+import { OAuthServer, RemoteSignInRequested } from './oauthServer';
+import { signInRemedy, signInWithLogin } from './signInCopy';
+import { noTerminalTyped } from '../core/requestedOrg';
+import { isInteractive } from '../ui/interactive';
 import { saveAuthSession, readAuthSession, getAuthSessionPath, getGlobalCapyDir, consumeForceLoginMarker } from '../config/globalConfig';
 import { resolveActiveUrl } from '../config/profileConfig';
 import { debug } from '../ui/debug';
@@ -69,14 +72,14 @@ function classifyRefreshFailure(error: any): RefreshFailure {
  * following it just replaces a clear failure with a hung sign-in. The remedy
  * is chosen from `error_code`, never from the message text.
  */
-export function silentAuthFailureMessage(result: AuthResult): string {
+export function silentAuthFailureMessage(result: AuthResult, devMode: boolean = false): string {
   const cause = result.error || 'Not authenticated';
   switch (result.error_code) {
     case 'network':
     case 'server_error':
       return `${cause}. Check your connection and try again.`;
     default:
-      return `${cause}. Run \`capy\` to sign in.`;
+      return `${cause}. ${signInRemedy(devMode)}`;
   }
 }
 
@@ -277,7 +280,11 @@ export class AuthService {
     this.loadSession(); // Reload from the user-scoped file
   }
 
-  async authenticate(organizationId?: string): Promise<AuthResult> {
+  /**
+   * A stored session first, else a sign-in. `beforeSignIn` runs just before a sign-in starts on the terminal (the
+   * browser, or the device grant after r), so a caller's spinner stops before the link and the code question.
+   */
+  async authenticate(organizationId?: string, options: { beforeSignIn?: () => void } = {}): Promise<AuthResult> {
     try {
       // If we have a session and a specific org is requested, try to use/refresh it
       if (this.session && organizationId) {
@@ -318,7 +325,7 @@ export class AuthService {
       if (pwResult) return pwResult;
 
       // Full OAuth flow
-      return await this.startOAuthFlow(organizationId);
+      return await this.startOAuthFlow(organizationId, options.beforeSignIn);
     } catch (error: any) {
       return {
         success: false,
@@ -400,7 +407,14 @@ export class AuthService {
     }
   }
 
-  private async startOAuthFlow(organizationId?: string): Promise<AuthResult> {
+  private async startOAuthFlow(organizationId?: string, beforeSignIn?: () => void): Promise<AuthResult> {
+    // CAP-1035 (spec 3t): with nobody at a terminal (an agent, CI, or a run given --json or --non-tty) no browser sign-in
+    // is started. Sign-in is the device grant, with the paste-back code: `capy login --json`. Only stdin decides, so a
+    // person who pipes the output (`capy status | less`) still signs in in the browser.
+    if (!isInteractive(noTerminalTyped())) {
+      return { success: false, error: signInWithLogin(this.devMode), error_code: 'no_session' };
+    }
+    beforeSignIn?.();
     const oauthServer = new OAuthServer();
     await oauthServer.bind();
     const redirectUri = oauthServer.getRedirectUri();
@@ -424,7 +438,13 @@ export class AuthService {
       },
     );
 
-    const code = await oauthServer.startAuthFlow(auth_url);
+    let code: string;
+    try {
+      code = await oauthServer.startAuthFlow(auth_url, { offerRemote: true });
+    } catch (error) {
+      if (error instanceof RemoteSignInRequested) return this.signInFromAnotherDevice(organizationId);
+      throw error;
+    }
 
     const response = await postJson<{
       token: { access_token: string | null; refresh_token: string; expires_in: number };
@@ -436,6 +456,26 @@ export class AuthService {
     });
 
     return this.processExchangeResponse(response.token, response.user, response.organizations, organizationId);
+  }
+
+  /**
+   * The r key on the browser sign-in screen (CAP-1035, spec 3t): the same sign-in `capy login` runs, through Keep `/pair`
+   * and the paste-back code, then this service picks up the session it installed. A refusal ends the run with its own
+   * message and next step, as `capy login` does.
+   */
+  private async signInFromAnotherDevice(organizationId?: string): Promise<AuthResult> {
+    const { runTerminalPairing, printPairedSummary } = await import('../commands/pairCommand');
+    const { refuseError } = await import('../commands/pairingRefusal');
+    let result;
+    try {
+      result = await runTerminalPairing({ signIn: true, apiUrl: this.serviceApiUrl, devMode: this.devMode, ...(organizationId ? { org: organizationId } : {}) });
+    } catch (error) {
+      return refuseError(error, false);
+    }
+    printPairedSummary(result);
+    this.setSessionUserId(result.exchange.user.id);
+    this.loadSession();
+    return this.authenticateSilent(organizationId);
   }
 
   /**
