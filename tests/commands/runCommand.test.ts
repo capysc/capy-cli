@@ -356,6 +356,20 @@ describe('capy run (deployed mode)', () => {
     expect(result.stdout.trim()).toBe('Acme|Acme web');
   });
 
+  test('a reference to the runtime key or blob is never filled in', async () => {
+    const envVars = { PUBLIC_A: '${PROJECT_KEY}', PUBLIC_B: '${SECRETS_BLOB}', PUBLIC_C: '${_PROJECT_KEY}${_SECRETS_BLOB}' };
+    const { pk, secretsBlob, serviceKeyHex } = buildDeployedFixture(envVars);
+    fake = await startFakeService(serviceKeyHex);
+
+    const result = await capy(
+      ['--', 'node', '-e', 'console.log([process.env.PUBLIC_A, process.env.PUBLIC_B, process.env.PUBLIC_C].join("|"))'],
+      { env: { SECRETS_BLOB: secretsBlob, PROJECT_KEY: pk.toString('hex'), CAPY_API_URL: fake.url } },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe('${PROJECT_KEY}|${SECRETS_BLOB}|${_PROJECT_KEY}${_SECRETS_BLOB}');
+  });
+
   test('shell-set env overrides decrypted value (dotenv precedence)', async () => {
     const envVars = { OVERRIDDEN: 'from-secrets-blob' };
     const { pk, secretsBlob, serviceKeyHex } = buildDeployedFixture(envVars);

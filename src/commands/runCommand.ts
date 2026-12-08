@@ -345,6 +345,9 @@ function resolveNewRuntimePair(rawBlob: string, rawKey: string): NewRuntimePairR
   return { ok: true, secretsBlob: blob.value, projectKey: key.value };
 }
 
+/** The variables deployed mode reads its key and blob from, in both spellings. */
+const RUNTIME_PAIR_NAMES: readonly string[] = ['_SECRETS_BLOB', '_PROJECT_KEY', 'SECRETS_BLOB', 'PROJECT_KEY'];
+
 export async function runCommand(args: string[], devMode: boolean = false): Promise<number> {
   if (args.length === 0) {
     console.error('Usage: capy run -- <command> [args...]');
@@ -445,9 +448,10 @@ export async function runCommand(args: string[], devMode: boolean = false): Prom
     // process.env either way, so they reach the child exactly as today.
     const shellEnv = { ...process.env, ...getShellPinnedEnv() };
     const childEnv = useNewPair ? { ...shellEnv, ...envMap } : { ...envMap, ...shellEnv };
-    // `${NAME}` references are filled in only inside the values the blob supplied (see envReferences.ts).
+    // `${NAME}` references are filled in only inside the values the blob supplied (see envReferences.ts). A reference
+    // to Capy's own runtime pair is never filled in: no app variable may be made to carry the key or the blob.
     const fromBlob = Object.keys(envMap).filter((name) => useNewPair || !(name in shellEnv));
-    return spawnChild(args, expandEnvReferences(childEnv, fromBlob));
+    return spawnChild(args, expandEnvReferences(childEnv, { rewritableNames: fromBlob, protectedNames: RUNTIME_PAIR_NAMES }));
   }
 
   // Local mode: read .env from CWD, then resolve the project key via the
@@ -474,7 +478,7 @@ export async function runCommand(args: string[], devMode: boolean = false): Prom
 
   if (toDecrypt.length === 0) {
     // Pure plaintext .env — no key required.
-    return spawnChild(args, expandEnvReferences(env, plaintextFromFile));
+    return spawnChild(args, expandEnvReferences(env, { rewritableNames: plaintextFromFile }));
   }
 
   const keepPath = join(process.cwd(), 'keep.lock');
@@ -538,7 +542,7 @@ export async function runCommand(args: string[], devMode: boolean = false): Prom
   if (compose) debug(`capy run: compose override → ${compose.args.join(' ')}`);
   try {
     // `${NAME}` references are filled in inside the `.env`'s own values, decrypted ones included (see envReferences.ts).
-    const childEnv = expandEnvReferences({ ...env, ...decryptedEnv }, [...plaintextFromFile, ...Object.keys(decryptedEnv)]);
+    const childEnv = expandEnvReferences({ ...env, ...decryptedEnv }, { rewritableNames: [...plaintextFromFile, ...Object.keys(decryptedEnv)] });
     return await runChildThenSettle(compose?.args ?? args, childEnv, projectKeyResult.reported, compose?.pipe);
   } finally {
     compose?.cleanup();
