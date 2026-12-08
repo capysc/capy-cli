@@ -105,7 +105,9 @@ export function importPairKeyPair(serialized: SerializedPairKeyPair): PairKeyPai
     throw new CapyError('The pair key is malformed', ERROR_CODES.INVALID_FORMAT); // COPY-FLAG
   }
   // The ML-KEM secret key embeds its own encapsulation key, so the stored public key can be checked against both halves.
-  const kemPublicKey = kemSecretKey.subarray(ML_KEM_1024_PKE_DECRYPTION_KEY_BYTE_LENGTH, ML_KEM_1024_PKE_DECRYPTION_KEY_BYTE_LENGTH + ML_KEM_1024_ENCAPSULATION_KEY_BYTE_LENGTH);
+  const kemPublicKey = kemSecretKey
+    .subarray(ML_KEM_1024_PKE_DECRYPTION_KEY_BYTE_LENGTH)
+    .subarray(0, ML_KEM_1024_ENCAPSULATION_KEY_BYTE_LENGTH);
   const restored = Buffer.concat([ecdhPublicKey, kemPublicKey]).toString('base64url');
   if (restored !== serialized.publicKey) {
     throw new CapyError('The pair key is malformed', ERROR_CODES.INVALID_FORMAT); // COPY-FLAG
