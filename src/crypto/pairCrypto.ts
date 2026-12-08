@@ -40,7 +40,7 @@ export interface PairEnvelope {
 
 const CURVE = 'secp384r1'; // P-384
 const P384_POINT_BYTES = 97;
-const ML_KEM_1024_CIPHERTEXT_BYTES = 1568;
+const ML_KEM_1024_CIPHERTEXT_BYTE_LENGTH = 1568;
 const IV_LENGTH = 12;
 const AES_ALGORITHM = 'aes-256-gcm';
 const AUTH_TAG_LENGTH = 16;
@@ -76,9 +76,10 @@ export interface SerializedPairKeyPair {
 }
 
 /** ML-KEM-1024 secret key layout (FIPS 203): dk_pke (1536 bytes) || ek (1568) || H(ek) (32) || z (32). */
-const ML_KEM_1024_DK_PKE_BYTES = 1536;
-const ML_KEM_1024_EK_BYTES = 1568;
-const ML_KEM_1024_DK_BYTES = ML_KEM_1024_DK_PKE_BYTES + ML_KEM_1024_EK_BYTES + 32 + 32;
+const ML_KEM_1024_PKE_DECRYPTION_KEY_BYTE_LENGTH = 1536;
+const ML_KEM_1024_ENCAPSULATION_KEY_BYTE_LENGTH = 1568;
+/** dk_pke + ek + H(ek) + z = 1536 + 1568 + 32 + 32. */
+const ML_KEM_1024_DECAPSULATION_KEY_BYTE_LENGTH = 3168;
 
 export function exportPairKeyPair(keyPair: PairKeyPair): SerializedPairKeyPair {
   return {
@@ -100,11 +101,11 @@ export function importPairKeyPair(serialized: SerializedPairKeyPair): PairKeyPai
     }
   })();
   const kemSecretKey = Buffer.from(serialized.kemSecretKey, 'base64url');
-  if (kemSecretKey.length !== ML_KEM_1024_DK_BYTES) {
+  if (kemSecretKey.length !== ML_KEM_1024_DECAPSULATION_KEY_BYTE_LENGTH) {
     throw new CapyError('The pair key is malformed', ERROR_CODES.INVALID_FORMAT); // COPY-FLAG
   }
   // The ML-KEM secret key embeds its own encapsulation key, so the stored public key can be checked against both halves.
-  const kemPublicKey = kemSecretKey.subarray(ML_KEM_1024_DK_PKE_BYTES, ML_KEM_1024_DK_PKE_BYTES + ML_KEM_1024_EK_BYTES);
+  const kemPublicKey = kemSecretKey.subarray(ML_KEM_1024_PKE_DECRYPTION_KEY_BYTE_LENGTH, ML_KEM_1024_PKE_DECRYPTION_KEY_BYTE_LENGTH + ML_KEM_1024_ENCAPSULATION_KEY_BYTE_LENGTH);
   const restored = Buffer.concat([ecdhPublicKey, kemPublicKey]).toString('base64url');
   if (restored !== serialized.publicKey) {
     throw new CapyError('The pair key is malformed', ERROR_CODES.INVALID_FORMAT); // COPY-FLAG
@@ -169,7 +170,7 @@ export function openPairEnvelope(envelope: PairEnvelope, keyPair: PairKeyPair): 
   const epk = Buffer.from(envelope.epk, 'base64url');
   const iv = Buffer.from(envelope.iv, 'base64url');
   const combined = Buffer.from(envelope.ct, 'base64url');
-  if (epk.length !== P384_POINT_BYTES + ML_KEM_1024_CIPHERTEXT_BYTES || epk[0] !== 0x04) {
+  if (epk.length !== P384_POINT_BYTES + ML_KEM_1024_CIPHERTEXT_BYTE_LENGTH || epk[0] !== 0x04) {
     throw new CapyError('Pair envelope epk has the wrong length or format', ERROR_CODES.INVALID_FORMAT);
   }
   if (iv.length !== IV_LENGTH) {
