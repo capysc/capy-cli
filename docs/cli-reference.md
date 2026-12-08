@@ -2,7 +2,7 @@
 
 # capy CLI reference
 
-Version `0.9.20`. Generated from `capy help --json`.
+Version `0.9.22`. Generated from `capy help --json`.
 
 ## Commands
 
@@ -1077,6 +1077,8 @@ Every refusal carries a stable `code` — branch on it, never on message text.
 - `PAIRING_NOT_READY`
 - `PAIR_NO_KEYS`
 - `PAIR_LOCAL_KEY_CONFLICT`
+- `REMOTE_SIGN_IN_UNSUPPORTED`
+- `REMOTE_FLAG_BARE_ONLY`
 - `VAR_NOT_FOUND`
 - `REMOVE_NEEDS_TTY`
 - `SECRETS_STALE_BASE`

@@ -38,6 +38,7 @@ import { text } from 'node:stream/consumers';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deriveProjectKey, encryptMasterKey, masterKeyAAD } from '../../src/crypto/keyManager';
+import { Encryptor } from '../../src/crypto/encryptor';
 import { deriveLocalInnerKey } from '../../src/crypto/localKeyRoot';
 import { FileManager } from '../../src/files/fileManager';
 import { SyncEngine } from '../../src/sync/syncEngine';
@@ -100,6 +101,21 @@ export interface Harness {
   /** Every file under the throwaway HOME and project directory, as [path, bytes]. */
   allFiles(): readonly (readonly [string, Buffer])[];
   dispose(): Promise<void>;
+}
+
+/** Give a real CLI fixture a readable Keep snapshot without simulating an upload. */
+export function seedBranchSnapshot(h: Harness, keep: KeepFile, branch: string, values: Readonly<Record<string, string>>): void {
+  const envFile = Object.entries(values).map(([name, value]) => {
+    const pin = keep.variables[name]?.find((entry) => entry.branch === branch);
+    if (!pin) throw new Error(`Missing fixture pin for ${name} on ${branch}`);
+    return `${name}=capy:${pin.resource_id}:${Encryptor.encrypt(value, h.projectKey)}`;
+  }).join('\n');
+  h.setBranchData(keep.project_id, branch, {
+    env_file: envFile,
+    permissions: ['*'],
+    keep_hash: SyncEngine.computeKeepHash(keep, branch),
+    keep_file: JSON.stringify(keep),
+  });
 }
 
 function base64Url(value: string): string {

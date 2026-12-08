@@ -35,6 +35,7 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { wrapAndSaveMasterKey, resolveProjectKey } from '../../src/crypto/keyResolver';
+import { Encryptor } from '../../src/crypto/encryptor';
 import { FileManager } from '../../src/files/fileManager';
 import { hashValue } from '../../src/commands/statusCommand';
 import {
@@ -2740,7 +2741,17 @@ describe('connector.discover — auto-overwrite for branches created this run', 
           // held at that moment (the git-model copy).
           listBranches: async () => [],
           createBranch: async (pid: string, name: string) => ({ id: 'b', name, project_id: pid, is_protected: false }),
-          getDecryptData: async () => ({ env_content: '', keep_file: '', decrypt_key: '', expires_at: new Date().toISOString() }),
+          getDecryptData: async (_pid: string, branch: string) => ({
+            env_content: branch === 'main'
+              ? [
+                  `SHARED=capy:r1:${Encryptor.encrypt('old-shared', projectKey)}`,
+                  `OLD_ONLY=capy:r2:${Encryptor.encrypt('stale-leftover', projectKey)}`,
+                ].join('\n')
+              : '',
+            keep_file: JSON.stringify(keep),
+            decrypt_key: '',
+            expires_at: new Date().toISOString(),
+          }),
           pushSecrets: async () => {
             throw new Error('must not be called — --no-push');
           },
@@ -3055,12 +3066,12 @@ describe('connector.discover — auto-overwrite for branches created this run', 
 
 // ── An unpushed local edit aborts the folder (defect fix) ───────────────────
 //
-// Drives the REAL `checkFolderDirtySafe` → `findDirtyBranchIssue` wiring
+// Drives the REAL `checkFolderDirtySafe` → `findLiveFolderDrift` wiring
 // (not an injected `checkFolderDirty` dep — the sequence-level tests above
 // already cover that contract) through `connector.discover()` end to end.
 
 describe('connector.discover — an unpushed local edit aborts the folder DOKPLOY_FOLDER_DIRTY', () => {
-  test('a local .env value that no longer matches keep.lock\'s pin: DOKPLOY_FOLDER_DIRTY, .env untouched, no checkout, no import', async () => {
+  test('a local .env value that no longer matches the latest value in Keep: DOKPLOY_FOLDER_DIRTY, .env untouched, no checkout, no import', async () => {
     const ROOT = realpathSync(mkdtempSync(join(tmpdir(), 'capy-discover-dirty-')));
     const globalDirName = `.capy-test-dirty-${process.pid}-${Date.now()}`;
     const savedDirName = process.env.CAPY_GLOBAL_DIR_NAME;
@@ -3098,10 +3109,11 @@ describe('connector.discover — an unpushed local edit aborts the folder DOKPLO
       const envBefore = readFileSync(join(ROOT, '.env'), 'utf-8');
 
       // `listBranches` is ALSO called during plan-building, for the plan's
-      // own `branchExists` preview (see `buildDiscoveryPlan`) — so it alone
-      // isn't a "checkout ran" signal. `createBranch`/`getDecryptData` are
-      // not: both are ONLY ever reached from inside `checkoutBranchSafe`.
-      const checkoutCalls: true[] = [];
+      // own `branchExists` preview. Only the live source check may read secrets.
+      const reads = mock(async () => ({
+        env_content: `FOO=capy:r1:${Encryptor.encrypt('correct-value', encryptionKey)}`,
+        keep_file: JSON.stringify(keep),
+      }));
       const ctx: DiscoveryContext = {
         orgId,
         userId,
@@ -3110,14 +3122,8 @@ describe('connector.discover — an unpushed local edit aborts the folder DOKPLO
           coDecrypt: async (_oid: string, ct: string) => ({ plaintext: ct }),
           wrapOuterLayer: async (_oid: string, pt: string) => ({ ciphertext: pt }),
           listBranches: async () => [],
-          createBranch: async () => {
-            checkoutCalls.push(true);
-            return { id: 'b1', name: 'production', project_id: projectId, is_protected: false };
-          },
-          getDecryptData: async () => {
-            checkoutCalls.push(true);
-            throw new Error('must not be called — checkout never ran');
-          },
+          createBranch: async () => { throw new Error('must not create a branch'); },
+          getDecryptData: reads,
           pushSecrets: async () => {
             throw new Error('must not be called — the folder is dirty, nothing should be written');
           },
@@ -3169,9 +3175,8 @@ describe('connector.discover — an unpushed local edit aborts the folder DOKPLO
       expect(folderResult.code).toBe('DOKPLOY_FOLDER_DIRTY');
       expect(folderResult.message).toContain('production');
 
-      // No CHECKOUT ever ran: `createBranch`/`getDecryptData` were never
-      // called, and `pushSecrets` throws if it's ever reached at all.
-      expect(checkoutCalls.length).toBe(0);
+      // Exactly one live read checked the source; there was no target read.
+      expect(reads.mock.calls).toHaveLength(1);
 
       // .env is byte-for-byte untouched.
       expect(readFileSync(join(ROOT, '.env'), 'utf-8')).toBe(envBefore);

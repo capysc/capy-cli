@@ -12,7 +12,7 @@
 import { describe, test, expect } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { withHarness, ORG_ID, PROJECT_ID, type Harness } from '../helpers/pipedHarness';
+import { withHarness, seedBranchSnapshot, ORG_ID, PROJECT_ID, type Harness } from '../helpers/pipedHarness';
 import { hashValue } from '../../src/sync/compareSecrets';
 import { describeVarSetProblem, varSetProblem } from '../../src/deploy/keepGate';
 
@@ -67,10 +67,9 @@ function writeDeployConfig(cwd: string, vars: readonly string[]): void {
  */
 function syncedProject(h: Harness, targetVars: readonly string[]): void {
   const variables = { DATABASE_URL: [{ resource_id: 'ridp', branch: 'production', value_hash: hashValue('x') }] };
-  writeFileSync(
-    join(h.project, 'keep.lock'),
-    JSON.stringify({ version: '3.0', org_id: ORG_ID, project_id: PROJECT_ID, project_name: 'test', variables }, null, 2),
-  );
+  const keep = { version: '3.0', org_id: ORG_ID, project_id: PROJECT_ID, project_name: 'test', variables };
+  writeFileSync(join(h.project, 'keep.lock'), JSON.stringify(keep, null, 2));
+  seedBranchSnapshot(h, keep, 'production', { DATABASE_URL: 'x' });
   writeDeployConfig(h.project, targetVars);
   writeFileSync(join(h.project, '.env'), '# capy:branch=production\nDATABASE_URL=x\n');
   writeFileSync(join(h.project, '.capy', 'branch'), 'production');

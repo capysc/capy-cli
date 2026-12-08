@@ -51,6 +51,7 @@ export interface LatestEntry {
 
 /** The server's latest for one branch: its (project-wide) keep file and the branch's blob. */
 export interface Snapshot {
+  readonly complete?: boolean;
   /** `undefined` when the server holds no keep for the project yet. */
   readonly keep: KeepFile | undefined;
   /** In blob order. */
@@ -180,13 +181,14 @@ function tryDecrypt(fm: Pick<FileManager, 'decryptValue'>, line: string, project
 
 /** What a `getDecryptData` answer says the branch holds. Lines this key cannot decrypt are kept, undecrypted. */
 export function snapshotFrom(
-  data: { readonly env_content?: string | null; readonly keep_file?: string },
+  data: { readonly env_content?: string | null; readonly keep_file?: string; readonly snapshot_complete?: boolean },
   branch: string,
   projectKey: string,
   fm: Pick<FileManager, 'parseEnvContent' | 'decryptValue'> = new FileManager(),
 ): Snapshot {
   const keep = parseKeep(data.keep_file);
   return {
+    complete: data.snapshot_complete ?? typeof data.env_content === 'string',
     keep,
     entries: Object.fromEntries(
       Object.entries(data.env_content ? fm.parseEnvContent(data.env_content) : {}).map(([name, line]) => {
@@ -196,6 +198,47 @@ export function snapshotFrom(
       }),
     ),
   };
+}
+
+/** Current value hashes from a complete server response, or null when its values could not all be verified. */
+export function verifiedSnapshotHashes(snapshot: Snapshot, branch: string): Record<string, string> | null {
+  const entries = Object.entries(snapshot.entries);
+  if (snapshot.complete === false || entries.some(([, entry]) => entry.plaintext === undefined)) return null;
+  const hashes = Object.fromEntries(entries.map(([name, entry]) => [name, entry.hash]));
+  const pins = pinnedHashes(snapshot.keep, branch);
+  if (Object.entries(pins).some(([name, hash]) => !Object.hasOwn(hashes, name) || hashes[name] !== hash)) return null;
+  return hashes;
+}
+
+/** Compare fresh folder contents with the latest readable Keep snapshot before replacing .env. */
+export async function findLiveFolderDrift(
+  pm: Pick<ProjectManager, 'readActiveBranch'>,
+  fm: Pick<FileManager, 'readEnvMeta' | 'readEncryptedEnvFile' | 'parseEnvContent' | 'decryptValue'>,
+  client: Pick<ServiceClient, 'getDecryptData'>,
+  projectId: string,
+  projectKey: string,
+): Promise<{ readonly branch: string; readonly variable: string } | null> {
+  const currentBranch = () => fm.readEnvMeta().branch || pm.readActiveBranch();
+  const branch = currentBranch();
+  if (!branch) {
+    if (Object.keys(fm.readEncryptedEnvFile(projectKey)).length === 0) return null;
+    throw new CapyError('Cannot verify which branch owns the current .env.', ERROR_CODES.BRANCH_STATE_INCONSISTENT);
+  }
+  const data = await client.getDecryptData(projectId, branch, undefined, true);
+  const hashes = verifiedSnapshotHashes(snapshotFrom(data, branch, projectKey, fm), branch);
+  if (!hashes) {
+    throw new CapyError(`Cannot verify the current values in Keep for "${branch}".`, ERROR_CODES.DECRYPT_KEY_MISMATCH);
+  }
+  if (currentBranch() !== branch) {
+    throw new CapyError('The current branch changed while reading Keep. Retry the command.', ERROR_CODES.SECRETS_CONFLICT_STALE);
+  }
+  const local = fm.readEncryptedEnvFile(projectKey);
+  const names = [...new Set([...Object.keys(local), ...Object.keys(hashes)])];
+  const variable = names.find((name) =>
+    (Object.hasOwn(local, name) ? hashValue(local[name]) : undefined) !==
+    (Object.hasOwn(hashes, name) ? hashes[name] : undefined),
+  );
+  return variable === undefined ? null : { branch, variable };
 }
 
 export type CommitClient = Pick<ServiceClient, 'getDecryptData' | 'pushSecrets'>;
@@ -265,6 +308,22 @@ function removedPlaceholders(keep: KeepFile, branch: string, changes: Changes): 
 export function keepForEnv(keep: KeepFile, branch: string, env: Readonly<Record<string, string>>): KeepFile {
   const stale = Object.keys(pinnedHashes(keep, branch)).filter((name) => !has(env, name));
   return keepWithChanges(keep, branch, env, stale, (name) => deriveResourceId(branch, name));
+}
+
+/** Record a verified Keep snapshot as a comparison baseline, preserving other branches and server entry metadata. */
+export function baselineForSnapshot(local: KeepFile, snapshot: Snapshot, branch: string): KeepFile {
+  const base = snapshot.keep
+    ? SyncEngine.spliceKeepBranch(local, snapshot.keep, branch)
+    : keepForEnv(local, branch, {});
+  const pins = pinnedHashes(base, branch);
+  const extra = Object.fromEntries(
+    Object.entries(snapshot.entries).flatMap(([name, entry]) => {
+      if (Object.hasOwn(pins, name)) return [];
+      const resourceId = entry.line.startsWith('capy:') ? entry.line.split(':')[1] : undefined;
+      return [[name, { resource_id: resourceId || deriveResourceId(branch, name), value_hash: entry.hash }]];
+    }),
+  );
+  return Object.keys(extra).length === 0 ? base : new SyncEngine().mergeWithKeep(base, extra, branch);
 }
 
 // ── Uploading ───────────────────────────────────────────────────────────────
