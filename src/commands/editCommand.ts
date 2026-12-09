@@ -260,7 +260,7 @@ export class EditCommand {
     const silent = forOrg.success ? forOrg : await authService.authenticateSilent();
     const authResult = silent.success ? silent : await authService.authenticate(orgId);
     if (!authResult.success || !authResult.user_id) {
-      console.error('Authentication failed');
+      console.error(authResult.error || 'Authentication failed');
       process.exit(1);
     }
     return { serviceClient, userId: authResult.user_id };

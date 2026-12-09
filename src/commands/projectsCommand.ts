@@ -1,4 +1,6 @@
 import { ServiceClient, type ListedBranch, type ListedProject, type ListedRepo, type OrgRepoLink } from '../service/serviceClient';
+import { nextStepOf } from './refusal';
+import { startAgentSignInForError } from '../auth/agentSignIn';
 import type { ProjectItem, ProjectsData } from '../ui/projectsScreen';
 import { resolveOrgContext } from '../core/orgContext';
 import { exitOrgSelectionRequired, isOrgSelectionRequired } from '../core/orgSelection';
@@ -345,9 +347,10 @@ export class ProjectsCommand {
 
   /** Coded JSON on stdout under --json, prose on stderr otherwise. Never exposes secret values (there are none in this response). */
   private exitWithError(err: unknown, json: boolean): never {
+    startAgentSignInForError(json, err);
     const { code, message } = this.describeError(err);
     if (json) {
-      console.log(JSON.stringify({ ok: false, code, error: message }, null, 2));
+      console.log(JSON.stringify({ ok: false, code, error: message, ...nextStepOf(err) }, null, 2));
     } else {
       console.error(`  ${message}`);
     }

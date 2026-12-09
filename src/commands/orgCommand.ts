@@ -1,5 +1,7 @@
 import ora from '../ui/spinner';
+import { signInRequired } from '../auth/agentSignIn';
 import inquirer from 'inquirer';
+import { orgKeyMissingMessage, orgKeyMissingNextCommand } from '../core/orgKeyMissing';
 import { ProjectManager } from '../core/projectManager';
 import { FileManager } from '../files/fileManager';
 import { AuthService } from '../auth/authService';
@@ -86,7 +88,7 @@ export class OrgCommand {
     }
     const authResult = await resolveAuthResultWithFallback(this.authService, currentOrgId);
     if (!authResult.success) {
-      console.error('Authentication failed. Run `capy` to re-authenticate.');
+      console.error(authResult.error || 'Authentication failed. Run `capy` to re-authenticate.');
       process.exit(1);
     }
 
@@ -150,10 +152,7 @@ export class OrgCommand {
         authResult.user_id,
       );
       if (!scopedAuth.success) {
-        throw new CapyError(
-          scopedAuth.error || 'Organization switch failed',
-          ERROR_CODES.AUTH_FAILED,
-        );
+        throw signInRequired(scopedAuth.error || 'Organization switch failed', { reason: scopedAuth.error_code });
       }
       return org;
     };
@@ -168,10 +167,7 @@ export class OrgCommand {
       );
       if (!scopedAuth.success) {
         orgSpinner.fail('Failed to switch organization');
-        throw new CapyError(
-          scopedAuth.error || 'Organization switch failed',
-          ERROR_CODES.AUTH_FAILED,
-        );
+        throw signInRequired(scopedAuth.error || 'Organization switch failed', { reason: scopedAuth.error_code });
       }
       orgSpinner.succeed(`Organization: ${org.name}`);
       return org;
@@ -181,13 +177,7 @@ export class OrgCommand {
 
     // Check for org master key
     if (!hasOrgKey(selectedOrg.id, authResult.user_id!)) {
-      throw new CapyError(
-        `You have access to "${selectedOrg.name}" but no encryption key on this device.\n\n` +
-        '  Ask your org owner for an invite code, then run:\n\n' +
-        '    capy redeem <code>\n\n' +
-        '  This will securely transfer the shared encryption key to your device.',
-        ERROR_CODES.AUTH_FAILED
-      );
+      throw new CapyError(orgKeyMissingMessage(selectedOrg.name, this.devMode), ERROR_CODES.ORG_KEYS_MISSING, { next_command: orgKeyMissingNextCommand(this.devMode) });
     }
 
     // List projects in the new org. Belt-and-braces filter (CAP-664): the

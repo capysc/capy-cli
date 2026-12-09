@@ -237,8 +237,8 @@ describe('a 401 for a token our clock still calls fresh', () => {
 
     expect(error).toBeInstanceOf(CapyError);
     expect((error as CapyError).code).toBe(ERROR_CODES.AUTH_FAILED);
-    expect((error as CapyError).details).toEqual({ status: 401, detail: 'Token expired' });
-    expect((error as CapyError).message).toBe('Authentication failed: Token expired');
+    expect((error as CapyError).details).toEqual({ status: 401, detail: 'Token expired', reason: 'session_ended', next_command: 'capy --remote' });
+    expect((error as CapyError).message).toContain('Authentication failed: Token expired');
     expect(bearersSent(spy)).toEqual([bearer(REJECTED)]);
     expect(refreshBodies(spy)).toHaveLength(1);
   });
@@ -269,7 +269,7 @@ describe('a 401 for a token our clock still calls fresh', () => {
     const error = await failureOf(client.listProjects());
 
     expect((error as CapyError).code).toBe(ERROR_CODES.AUTH_FAILED);
-    expect((error as CapyError).details).toEqual({ status: 401, detail: 'Token expired' });
+    expect((error as CapyError).details).toEqual({ status: 401, detail: 'Token expired', reason: 'session_ended', next_command: 'capy --remote' });
     expect(bearersSent(spy)).toEqual([bearer(REJECTED), bearer(FRESH)]);
     expect(refreshBodies(spy)).toHaveLength(1);
   });
@@ -376,8 +376,8 @@ describe('a session the service did not hand out (SESSION_NOT_RECOGNIZED)', () =
     expect(error).toBeInstanceOf(CapyError);
     expect((error as CapyError).code).toBe(ERROR_CODES.AUTH_FAILED);
     expect((error as CapyError).details?.code).toBe('SESSION_NOT_RECOGNIZED');
-    expect((error as CapyError).details?.next_command).toBe('capy pair');
-    expect((error as CapyError).message).toContain('sign in again');
+    expect((error as CapyError).details?.next_command).toBe('capy --remote');
+    expect((error as CapyError).message).toContain('capy --remote');
     expect(bearersSent(spy)).toEqual([bearer(REJECTED)]);
     expect(refreshBodies(spy)).toHaveLength(0);
     expect(existsSync(sessionFile)).toBe(false);

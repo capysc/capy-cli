@@ -27,6 +27,7 @@
  *
  * Output never carries the value or any part or hash of it. Failures are codes.
  */
+import { startAgentSignInInstead } from '../auth/agentSignIn';
 import { createHash } from 'crypto';
 import { AuthService, silentAuthFailureMessage } from '../auth/authService';
 import { ProjectManager } from '../core/projectManager';
@@ -158,6 +159,8 @@ const CODE_EXIT: Readonly<Record<string, number>> = {
 
 /** Refuses and exits: pure JSON on stdout under `--json`, the sentence on stderr otherwise. Never carries a value. */
 export function refuse(json: boolean, code: string, error: string, extra: object = {}): never {
+  // CAP-1039: a missing sign-in in an agent run starts the sign-in instead of stopping.
+  startAgentSignInInstead(json, code, (extra as { readonly reason?: unknown }).reason);
   if (json) console.log(JSON.stringify({ ok: false, code, error, ...extra }, null, 2));
   else console.error(error);
   return process.exit(CODE_EXIT[code] ?? exitCodeForRefusal(code));
@@ -675,7 +678,7 @@ export interface SilentContext {
 
 export type SilentContextResult =
   | { readonly ok: true; readonly context: SilentContext }
-  | { readonly ok: false; readonly code: string; readonly message: string };
+  | { readonly ok: false; readonly code: string; readonly message: string; readonly reason?: string };
 
 /**
  * Silent auth only: never a prompt, never a browser. The org is the cwd keep.lock's, else the session's.
@@ -690,7 +693,7 @@ export async function resolveSilentContext(devMode: boolean): Promise<SilentCont
   const forOrg = await authService.authenticateSilent(state?.organizationId);
   const auth = forOrg.success ? forOrg : await authService.authenticateSilent();
   if (!auth.success || !auth.user_id) {
-    return { ok: false, code: ERROR_CODES.AUTH_FAILED, message: silentAuthFailureMessage(auth) };
+    return { ok: false, code: ERROR_CODES.AUTH_FAILED, message: silentAuthFailureMessage(auth), reason: auth.error_code };
   }
   const orgs = auth.organizations ?? [];
   const orgId = state?.organizationId ?? auth.organization_id ?? (orgs.length === 1 ? orgs[0].id : undefined);
@@ -706,7 +709,7 @@ export async function resolveSilentContext(devMode: boolean): Promise<SilentCont
 
 export async function silentContext(devMode: boolean, json: boolean): Promise<SilentContext> {
   const resolved = await resolveSilentContext(devMode);
-  return resolved.ok ? resolved.context : refuse(json, resolved.code, resolved.message);
+  return resolved.ok ? resolved.context : refuse(json, resolved.code, resolved.message, resolved.reason === undefined ? {} : { reason: resolved.reason });
 }
 
 /**

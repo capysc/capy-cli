@@ -588,7 +588,7 @@ export class DeployCommand {
       serviceClient.setTokenProvider((rejected, refusal) => authService.getValidToken(rejected, refusal));
       const authResult = await authenticateOrgFirst(authService, orgId);
       if (!authResult.success) {
-        console.error('Authentication failed');
+        console.error(authResult.error || 'Authentication failed');
         process.exit(1);
       }
 
@@ -700,7 +700,7 @@ export class DeployRevokeCommand {
       serviceClient.setTokenProvider((rejected, refusal) => authService.getValidToken(rejected, refusal));
       const authResult = await authenticateOrgFirst(authService, orgId);
       if (!authResult.success) {
-        console.error('Authentication failed');
+        console.error(authResult.error || 'Authentication failed');
         process.exit(1);
       }
 
@@ -791,7 +791,7 @@ export class DeployListCommand {
       serviceClient.setTokenProvider((rejected, refusal) => authService.getValidToken(rejected, refusal));
       const authResult = await authenticateOrgFirst(authService, orgId);
       if (!authResult.success) {
-        console.error('Authentication failed');
+        console.error(authResult.error || 'Authentication failed');
         process.exit(1);
       }
 

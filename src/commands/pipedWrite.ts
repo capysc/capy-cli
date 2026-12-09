@@ -13,6 +13,7 @@
  * placed in `process.env`, not written to a temp file, and not part of any
  * error this file raises.
  */
+import { nextStepOf } from './refusal';
 import { CapyError, ERROR_CODES } from '../types/index';
 import { hashValue } from './statusCommand';
 import { resolveContext, writeAndSync, type ResolvedContext } from './connectors/shared';
@@ -116,7 +117,7 @@ export async function runPipedWrite(name: string, value: string, opts: PipedWrit
     ...opts.gate,
     refuse: (err) => {
       const failure = describeFailure(err);
-      return refusePiped(opts.json, failure.code, failure.error);
+      return refusePiped(opts.json, failure.code, failure.error, nextStepOf(err));
     },
   });
 

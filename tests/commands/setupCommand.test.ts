@@ -14,7 +14,7 @@ import { CapyError, ERROR_CODES } from '../../src/types/index';
 const INTENT = { title: 'Set up Capy for the web app', description: 'Encrypt its .env and link it to a Capy project.' } as const;
 const OPTIONS: SetupCommandOptions = { answers: {}, intent: INTENT };
 
-const NOT_SIGNED_IN: Refusal = { code: ERROR_CODES.AUTH_FAILED, message: 'Not authenticated. Run `capy pair` to sign in.', exitCode: 1, extra: { reason: 'no_session', next_command: 'capy pair' } };
+const NOT_SIGNED_IN: Refusal = { code: ERROR_CODES.AUTH_FAILED, message: 'Not authenticated. Run `capy --remote` to sign in from another device.', exitCode: 1, extra: { reason: 'no_session', next_command: 'capy --remote' } };
 
 const LINK: Refusal = {
   code: ERROR_CODES.PAIR_APPROVAL_PENDING,
@@ -182,6 +182,10 @@ describe('asSetupCommand', () => {
     expect(asSetupCommand('capy pair --wait --code <code>', 'capy')).toBe('capy setup --code <code> --json');
     // CAP-913: starting again after the last link expired is setup again.
     expect(asSetupCommand('capy pair --json', 'capy')).toBe('capy setup --json');
+    // CAP-1039: a sign-in grant's answers name capy --remote; setup answers them the same way.
+    expect(asSetupCommand('capy --remote --wait --json', 'capy')).toBe('capy setup --json');
+    expect(asSetupCommand('capy --remote --wait --code <code> --json', 'capy')).toBe('capy setup --code <code> --json');
+    expect(asSetupCommand('capy --remote --json', 'capy')).toBe('capy setup --json');
     expect(asSetupCommand('capy --org org_1 --project <project> --json', 'capy')).toBe('capy setup --org org_1 --project <project> --json');
     expect(asSetupCommand('capy-staging --env-path apps/web/.env --name <name> --json', 'capy-staging')).toBe('capy-staging setup --env-path apps/web/.env --name <name> --json');
   });

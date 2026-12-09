@@ -29,3 +29,17 @@ export function setCommandShape(next: CommandShape): void {
 export function commandShape(): CommandShape {
   return shape;
 }
+
+/**
+ * CAP-1035: whether this run was given `--json` or `--non-tty`, recorded by the entry point from the parsed options.
+ * Such a run never starts a browser sign-in, even inside a terminal: an agent run that needs a sign-in starts the device grant itself (CAP-1039).
+ */
+let typedNoTerminal = false;
+
+export function setTypedNoTerminal(next: boolean): void {
+  typedNoTerminal = next;
+}
+
+export function noTerminalTyped(): boolean {
+  return typedNoTerminal;
+}

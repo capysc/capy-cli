@@ -1,4 +1,6 @@
 import { randomBytes } from 'crypto';
+import { orgKeyMissingMessage, orgKeyMissingNextCommand } from '../core/orgKeyMissing';
+import { isDevBuild } from '../config/prodPins';
 import {
   deriveProjectKey,
   deriveWrappingKey,
@@ -112,12 +114,8 @@ export async function unwrapMasterKey(
 ): Promise<Buffer> {
   const encryptedBlob = readMasterKey(orgId, userId);
   if (!encryptedBlob) {
-    throw new CapyError(
-      'You do not have access to this project\'s secrets.\n\n' +
-      'Ask the project owner to invite you, or run capy in a different directory to create your own project.',
-      ERROR_CODES.PERMISSION_DENIED,
-      { orgId },
-    );
+    // CAP-1039: signed in, but this device holds no key for the organization: bring it with `capy pair`, never a sign-in.
+    throw new CapyError(orgKeyMissingMessage(undefined, isDevBuild()), ERROR_CODES.ORG_KEYS_MISSING, { orgId, next_command: orgKeyMissingNextCommand(isDevBuild()) });
   }
 
   const legacyInnerKey = deriveWrappingKey(userId, orgId);

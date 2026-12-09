@@ -16,8 +16,24 @@ mock.module('proper-lockfile', () => ({
 }));
 
 const mockOAuthServerConstructor = mock(() => ({}));
+class MockRemoteSignInRequested extends Error {}
 mock.module('../../src/auth/oauthServer', () => ({
   OAuthServer: mockOAuthServerConstructor,
+  RemoteSignInRequested: MockRemoteSignInRequested,
+}));
+
+// CAP-1035: the browser sign-in only starts with a person at a terminal. Tests are not one, so they say so here.
+let atTerminal = true;
+mock.module('../../src/ui/interactive', () => ({
+  isInteractive: (nonTty?: boolean) => !nonTty && atTerminal,
+}));
+import { setTypedNoTerminal } from '../../src/core/requestedOrg';
+
+const mockRunTerminalPairing = mock(async () => ({ exchange: { user: { id: 'user-456', email: 'test@example.com' } }, paired: [], keys: 'not_sent' }));
+const mockPrintPairedSummary = mock(() => undefined);
+mock.module('../../src/commands/pairCommand', () => ({
+  runTerminalPairing: mockRunTerminalPairing,
+  printPairedSummary: mockPrintPairedSummary,
 }));
 
 const mockReadAuthSession = mock(() => null);
@@ -777,3 +793,90 @@ describe('AuthService', () => {
     });
   });
 });
+
+describe('AuthService sign-in through the device grant (CAP-1035, spec 3t)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockReadAuthSession.mockReturnValue(null);
+    atTerminal = true;
+  });
+  afterEach(() => { atTerminal = true; setTypedNoTerminal(false); });
+
+  test('nobody at a terminal: no browser sign-in starts, and the failure says to run capy --remote', async () => {
+    atTerminal = false;
+    const result = await new AuthService().authenticate('org-123');
+    expect(result.success).toBe(false);
+    expect(result.error_code).toBe('no_session');
+    expect(result.error).toContain('capy --remote');
+    expect(MockOAuthServer).not.toHaveBeenCalled();
+    expect(mockRunTerminalPairing).not.toHaveBeenCalled();
+  });
+
+  test('a run given --json or --non-tty never starts a browser sign-in, even at a terminal', async () => {
+    setTypedNoTerminal(true);
+    const result = await new AuthService().authenticate('org-123');
+    expect(result.success).toBe(false);
+    expect(result.error_code).toBe('no_session');
+    expect(result.error).toContain('capy --remote');
+    expect(MockOAuthServer).not.toHaveBeenCalled();
+  });
+
+  test('the dev build names its own binary in the refusal', async () => {
+    atTerminal = false;
+    const result = await new AuthService(undefined, true).authenticate('org-123');
+    expect(result.error).toContain('`capy-dev --remote`');
+  });
+
+  test('a caller is told just before the sign-in starts, so its spinner stops first', async () => {
+    const order: string[] = [];
+    (MockOAuthServer as any).mockImplementation(() => {
+      order.push('sign-in');
+      return {
+        bind: mock(() => Promise.resolve(undefined)),
+        getState: mock(() => 'mock-state'),
+        getRedirectUri: mock(() => 'http://localhost:19420/callback'),
+        getCodeChallenge: mock(() => 'mock-code-challenge'),
+        getCodeVerifier: mock(() => 'mock-code-verifier'),
+        startAuthFlow: mock(() => Promise.reject(new MockRemoteSignInRequested())),
+      };
+    });
+    mockFetch.mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }));
+    await new AuthService().authenticate('org-123', { beforeSignIn: () => order.push('stop spinner') });
+    expect(order).toEqual(['stop spinner', 'sign-in']);
+  });
+
+  test('the browser screen offers r', async () => {
+    const startAuthFlow = mock(() => Promise.resolve('auth-code-123'));
+    (MockOAuthServer as any).mockImplementation(() => ({
+      bind: mock(() => Promise.resolve(undefined)),
+      getState: mock(() => 'mock-state'),
+      getRedirectUri: mock(() => 'http://localhost:19420/callback'),
+      getCodeChallenge: mock(() => 'mock-code-challenge'),
+      getCodeVerifier: mock(() => 'mock-code-verifier'),
+      startAuthFlow,
+    }));
+    mockFetch
+      .mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }))
+      .mockResolvedValueOnce(mockFetchResponse({ error: 'stop here' }, false, 401));
+    await new AuthService().authenticate('org-123');
+    expect(startAuthFlow).toHaveBeenCalledWith('https://workos.com/auth', { offerRemote: true });
+  });
+
+  test('r on the browser screen runs the same sign-in as capy --remote, for the asked org', async () => {
+    (MockOAuthServer as any).mockImplementation(() => ({
+      bind: mock(() => Promise.resolve(undefined)),
+      getState: mock(() => 'mock-state'),
+      getRedirectUri: mock(() => 'http://localhost:19420/callback'),
+      getCodeChallenge: mock(() => 'mock-code-challenge'),
+      getCodeVerifier: mock(() => 'mock-code-verifier'),
+      startAuthFlow: mock(() => Promise.reject(new MockRemoteSignInRequested())),
+    }));
+    mockFetch.mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }));
+    await new AuthService('https://api.example').authenticate('org-123');
+    expect(mockRunTerminalPairing).toHaveBeenCalledTimes(1);
+    const [options] = mockRunTerminalPairing.mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(options).toMatchObject({ signIn: true, apiUrl: 'https://api.example', org: 'org-123' });
+    expect(mockPrintPairedSummary).toHaveBeenCalledTimes(1);
+  });
+});
+

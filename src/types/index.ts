@@ -779,6 +779,12 @@ export const ERROR_CODES = {
   PAIR_STILL_WAITING: 'PAIR_STILL_WAITING',
   /** `capy pair --wait`: there is no pending pairing (never started, finished, cancelled or unreadable). Start again. */
   PAIR_NOT_PENDING: 'PAIR_NOT_PENDING',
+  /** `capy --remote --wait` found a key handover waiting, or `capy pair --wait` found a sign-in: the other command finishes it. */
+  PAIR_OTHER_COMMAND: 'PAIR_OTHER_COMMAND',
+  /** `--remote` (or the sign-in flags `--wait`, `--code`, `--cancel`) was given with a subcommand. It only works as `capy --remote`. */
+  REMOTE_FLAG_BARE_ONLY: 'REMOTE_FLAG_BARE_ONLY',
+  /** Signed in, but this machine has no key for the organization (CAP-1039): bring it with `capy pair` (or redeem an invite). Not a sign-in problem. */
+  ORG_KEYS_MISSING: 'ORG_KEYS_MISSING',
   /** `capy pair --wait`: the grant expired before it was approved (and could not be renewed: a grant from an earlier build). */
   PAIR_EXPIRED: 'PAIR_EXPIRED',
   /** `capy pair --wait`: the grant expired before it was approved, so the wait started a fresh one (CAP-885); the refusal carries the new `link` elicitation to show the human. */
@@ -787,9 +793,7 @@ export const ERROR_CODES = {
   PAIR_DENIED: 'PAIR_DENIED',
   /** `capy pair`: the approving account is not a member of the org (or project) this pairing is for. No session was handed over. */
   PAIR_ACCESS_DENIED: 'PAIR_ACCESS_DENIED',
-  /** `capy pair` (sign-in only): this machine has no usable keys for the org, so it needs `capy pair --transport` first. Nothing was installed. */
-  PAIR_TRANSPORT_REQUIRED: 'PAIR_TRANSPORT_REQUIRED',
-  /** `capy pair`: the org (sign-in) or project (`--transport`) to pair into is not known here: run it in a project, pass `--org`, or use `--signup`. */
+  /** `capy pair --signup` inside a folder that already belongs to a Capy project. */
   PAIR_SCOPE_REQUIRED: 'PAIR_SCOPE_REQUIRED',
   /** `capy pair`: approved in Keep; the one-time code Keep shows the approver is needed before anything is installed (agent mode: the refusal carries a form with a `code` field). */
   PAIR_CODE_REQUIRED: 'PAIR_CODE_REQUIRED',

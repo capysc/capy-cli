@@ -147,9 +147,9 @@ export function exitCodeForRefusal(code: string): number {
  * Refuses and exits. `--json`: `{ ok:false, code, error }` as pure JSON on
  * stdout. Otherwise the sentence on stderr. Never carries a value.
  */
-export function refusePiped(json: boolean, code: string, error: string): never {
+export function refusePiped(json: boolean, code: string, error: string, extra: Readonly<Record<string, unknown>> = {}): never {
   if (json) {
-    console.log(JSON.stringify({ ok: false, code, error }, null, 2));
+    console.log(JSON.stringify({ ok: false, code, error, ...extra }, null, 2));
   } else {
     console.error(error);
   }

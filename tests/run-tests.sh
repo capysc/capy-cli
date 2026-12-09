@@ -15,6 +15,9 @@ export CAPY_NO_AUTOCOMMIT=1
 # (the sign-in callback, the deploy page), where the flag is not theirs to pass.
 export CAPY_WEB_NO_OPEN=1
 
+# CAP-1039: no test may start a real sign-in for a refusal (see tests/preload.ts).
+export CAPY_TEST_NO_AGENT_SIGN_IN=1
+
 # No test may report this checkout's repo as a project link (CAP-697); tests that exercise reporting opt back in.
 export CAPY_NO_REPO_LINK=1
 

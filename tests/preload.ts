@@ -18,3 +18,10 @@ process.env.CAPY_WEB_NO_OPEN = '1';
  * a child process pointed at a mock service.
  */
 process.env.CAPY_NO_REPO_LINK = '1';
+
+/**
+ * CAP-1039: an agent run that stops for a missing sign-in starts the device grant by running this CLI again as
+ * `--remote --json`. Tests assert the refusal itself, so it stays off here; the tests of that start switch it back on
+ * (`CAPY_TEST_NO_AGENT_SIGN_IN=''`) and pass their own starter.
+ */
+process.env.CAPY_TEST_NO_AGENT_SIGN_IN = '1';

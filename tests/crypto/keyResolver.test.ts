@@ -103,9 +103,10 @@ describe('KeyResolver', () => {
   });
 
   describe('resolveProjectKey', () => {
-    it('should throw when no org key exists', async () => {
-      await expect(resolveProjectKey('org_missing', 'proj_1', userId, mockKeyServiceOps()))
-        .rejects.toThrow('You do not have access');
+    it('no org key on this device is ORG_KEYS_MISSING, pointing at capy pair (CAP-1039)', async () => {
+      const err = await resolveProjectKey('org_missing', 'proj_1', userId, mockKeyServiceOps()).then(() => null, (e: unknown) => e);
+      expect(err).toMatchObject({ code: 'ORG_KEYS_MISSING', details: { orgId: 'org_missing', next_command: 'capy pair --json' } });
+      expect((err as Error).message).toContain('capy pair');
     });
 
     it('should derive project key from M via legacy migration', async () => {
@@ -130,9 +131,9 @@ describe('KeyResolver', () => {
       expect(key).toBe(expected);
     });
 
-    it('should fail with wrong userId', async () => {
+    it('should fail with wrong userId: this device holds no key for that account', async () => {
       await expect(resolveProjectKey(orgId, 'proj_new', 'wrong-user', mockKeyServiceOps()))
-        .rejects.toThrow('You do not have access');
+        .rejects.toMatchObject({ code: 'ORG_KEYS_MISSING' });
     });
 
     it('should re-throw 403 instead of falling through to legacy', async () => {
