@@ -4,6 +4,8 @@
  * The behaviour lives in `./command.ts`, which takes all of it as injectable
  * seams; this file only plugs the real ones in and prints.
  */
+import { startAgentSignInInstead } from '../../auth/agentSignIn';
+import { noTerminalTyped } from '../../core/requestedOrg';
 import { readFileSync } from 'node:fs';
 import { createDokployClient } from '../../deploy/dokployApi';
 import { realBaseUrlStoreOpener, savedDokployTargetUrl } from '../../deploy/dokployBaseUrl';
@@ -26,6 +28,8 @@ export async function realDeployDiscoverIo(devMode: boolean, cwd: string = proce
     readFile: (path) => readFileSync(path, 'utf-8'),
     context: async () => {
       const resolved = await resolveSilentContext(devMode);
+      // CAP-1039: a missing sign-in in an agent run starts the sign-in instead of stopping.
+      if (!resolved.ok) startAgentSignInInstead(noTerminalTyped(), resolved.code, resolved.reason);
       return resolved.ok
         ? { ok: true, orgId: resolved.context.orgId, client: resolved.context.client }
         : { ok: false, code: resolved.code, message: resolved.message };
@@ -62,6 +66,8 @@ export async function realVercelDiscoverIo(devMode: boolean): Promise<DeployVerc
     readFile: (path) => readFileSync(path, 'utf-8'),
     context: async () => {
       const resolved = await resolveSilentContext(devMode);
+      // CAP-1039: a missing sign-in in an agent run starts the sign-in instead of stopping.
+      if (!resolved.ok) startAgentSignInInstead(noTerminalTyped(), resolved.code, resolved.reason);
       return resolved.ok
         ? { ok: true, orgId: resolved.context.orgId, client: resolved.context.client }
         : { ok: false, code: resolved.code, message: resolved.message };

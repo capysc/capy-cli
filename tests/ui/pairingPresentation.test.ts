@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
-import { PAIRING_PRESENTATION, PAIRING_QR_IMAGE_RULE, PAIR_END_TURN_RULE, PAIR_LINK_INSTRUCTIONS, PAIR_LINK_TEXT_RULE, PAIR_QR_TEXT_RULE, PAIR_RENEWAL_CAP_RULE, PAIR_REPLY_RULE, createPairingQrImage, removePairingQrImage } from '../../src/ui/pairingPresentation';
+import { PAIRING_PRESENTATION, PAIRING_QR_IMAGE_RULE, PAIR_END_TURN_RULE, PAIR_LINK_INSTRUCTIONS, PAIR_LINK_TEXT_RULE, PAIR_QR_TEXT_RULE, PAIR_RENEWAL_CAP_RULE, PAIR_REPLY_RULE, SIGN_IN_OR_PAIR_RULE, createPairingQrImage, removePairingQrImage } from '../../src/ui/pairingPresentation';
 import { ELICITATION_HELP } from '../../src/ui/elicitation';
 import { AGENTS_BLOCK } from '../../src/core/agentsBlockPlan';
 
@@ -194,7 +194,7 @@ describe('pairing contract', () => {
 
   test('says the same thing as the agents block, the elicitation help and the README: no email is asked, show url, code and expires_at, how the wait is repeated, the mismatch, the sign-in-only result', () => {
     const readme = readFileSync(path.join(import.meta.dir, '../../README.md'), 'utf8');
-    const readmeSection = readme.slice(readme.indexOf('### Pairing from an agent'), readme.indexOf('## Syncing'));
+    const readmeSection = readme.slice(readme.indexOf('### Signing in and pairing from an agent'), readme.indexOf('## Syncing'));
     expect(text).toContain('without asking the human anything first');
     expect(text).not.toMatch(/email/i);
     expect(text).toContain('Always show the human its `url`, `code`, `fingerprint` and `expires_at`.');
@@ -236,8 +236,18 @@ describe('pairing contract', () => {
     expect(waitHelp).toContain('up to 9 minutes');
     expect(waitHelp).toContain('tool timeout of at least 10 minutes');
     expect(text).toContain('"keys": "already_present"');
-    expect(AGENTS_BLOCK).toContain('run `capy pair --title "<what you are doing and why>" --description "<what you will do once approved>" --json`, in your own words');
-    expect(AGENTS_BLOCK).toContain('Do not ask the human anything first, and add no other flags.');
+    // CAP-1039: one sentence tells every agent when to sign in and when to pair.
+    for (const source of [text, AGENTS_BLOCK, ELICITATION_HELP]) expect(source).not.toContain('capy login');
+    expect(readmeSection).not.toContain('capy login');
+    expect(text).toContain(SIGN_IN_OR_PAIR_RULE);
+    expect(AGENTS_BLOCK).toContain(SIGN_IN_OR_PAIR_RULE);
+    expect(SIGN_IN_OR_PAIR_RULE).toContain('You never run a sign-in command');
+    expect(SIGN_IN_OR_PAIR_RULE).toContain('ORG_KEYS_MISSING');
+    expect(SIGN_IN_OR_PAIR_RULE).toContain('run `rerun`');
+    expect(AGENTS_BLOCK).toContain('run `capy pair --title "<what you are doing and why>" --description "<what you will do once signed in>" --json` in your own words');
+    // CAP-1035: every source says signing in sends no keys.
+    for (const source of [text, AGENTS_BLOCK, readmeSection]) expect(source).toContain('"keys": "not_sent"');
+    expect(AGENTS_BLOCK).toContain('without asking the human anything first and with no other flags');
     expect(AGENTS_BLOCK).not.toContain('--signup');
     expect(text).not.toContain('--signup');
     expect(AGENTS_BLOCK).toContain('show the human its `url`, `code`, `fingerprint` and `expires_at`');
@@ -260,7 +270,7 @@ describe('pairing contract', () => {
   // while the AGENTS block said to show the image inline. The three texts must carry one rule, word for word.
   test('the AGENTS block, conventions.pairing and the README all say to show the QR inline as an image, and none says to attach the file', () => {
     const readme = readFileSync(path.join(import.meta.dir, '../../README.md'), 'utf8');
-    const readmeSection = readme.slice(readme.indexOf('### Pairing from an agent'), readme.indexOf('## Syncing'));
+    const readmeSection = readme.slice(readme.indexOf('### Signing in and pairing from an agent'), readme.indexOf('## Syncing'));
     const flat = (s: string): string => s.replace(/\s+/g, ' ');
     expect(PAIRING_QR_IMAGE_RULE).toContain('show the PNG inline with `qr.image.data_uri` as the image source');
     expect(PAIRING_QR_IMAGE_RULE).toContain('An attached file, a download link or a file path is not showing the QR.');

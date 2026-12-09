@@ -1,4 +1,6 @@
 import { SecretIndexRow, SecretIndexSkipped } from '../service/serviceClient';
+import { nextStepOf } from './refusal';
+import { startAgentSignInForError } from '../auth/agentSignIn';
 import { resolveOrgContext } from '../core/orgContext';
 import { exitOrgSelectionRequired, isOrgSelectionRequired } from '../core/orgSelection';
 import { Spinner } from '../ui/spinner';
@@ -171,9 +173,10 @@ export class SecretsCommand {
 
   /** Coded JSON on stdout when `emitJson` (explicit --json OR the automatic non-TTY fallback), prose on stderr otherwise (a real interactive terminal). Never exposes a secret value — there are none in this response. */
   private exitWithError(err: unknown, emitJson: boolean): never {
+    startAgentSignInForError(emitJson, err);
     const { code, message } = this.describeError(err);
     if (emitJson) {
-      console.log(JSON.stringify({ ok: false, code, error: message }, null, 2));
+      console.log(JSON.stringify({ ok: false, code, error: message, ...nextStepOf(err) }, null, 2));
     } else {
       console.error(`  ${message}`);
     }

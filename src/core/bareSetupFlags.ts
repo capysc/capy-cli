@@ -10,6 +10,7 @@ import { Option, type Command } from 'commander';
 import { isInteractive } from '../ui/interactive';
 import type { SetupOptions } from '../types/index';
 import { SETUP_COPY } from './setupCopy';
+import { bareSignInOptions } from './remoteFlag';
 
 /** The flags, as commander options. `capy help --json` lists the same ones. */
 export function bareSetupOptions(): readonly Option[] {
@@ -66,14 +67,14 @@ function operandsOf(args: readonly string[], valueFlags: readonly ValueFlag[]): 
 
 /** Whether `argv` (as `process.argv`) is bare `capy`: no subcommand and no stray word. */
 export function isBareInvocation(program: Command, argv: readonly string[]): boolean {
-  const valueFlags = valueFlagsOf([...program.options, ...bareSetupOptions()]);
+  const valueFlags = valueFlagsOf([...program.options, ...bareSetupOptions(), ...bareSignInOptions()]);
   return operandsOf(argv.slice(2), valueFlags).length === 0;
 }
 
 /** Puts the setup flags on the root when this is bare `capy`; leaves the program alone otherwise. */
 export function registerBareSetupOptions(program: Command, argv: readonly string[]): void {
   if (!isBareInvocation(program, argv)) return;
-  bareSetupOptions().forEach((option) => program.addOption(option));
+  [...bareSetupOptions(), ...bareSignInOptions()].forEach((option) => program.addOption(option));
 }
 
 /** A yes/no flag as the answer it stands for: bare `--flag` and `yes` are yes, `--no-flag` and `no` are no. */

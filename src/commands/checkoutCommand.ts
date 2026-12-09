@@ -1,4 +1,5 @@
 import ora from '../ui/spinner';
+import { signInRequired } from '../auth/agentSignIn';
 import { ProjectManager } from '../core/projectManager';
 import { FileManager } from '../files/fileManager';
 import { AuthService } from '../auth/authService';
@@ -176,12 +177,12 @@ export class CheckoutCommand {
   }
 
   /** Org-scoped silent session, then a plain silent one, then interactive: the last attempt's result. */
-  private async authenticate(orgId: string | undefined) {
+  private async authenticate(orgId: string | undefined, beforeSignIn?: () => void) {
     const scoped = await this.authService.authenticateSilent(orgId);
     if (scoped.success) return scoped;
     const plain = await this.authService.authenticateSilent();
     if (plain.success) return plain;
-    return this.authService.authenticate(orgId);
+    return this.authService.authenticate(orgId, { beforeSignIn });
   }
 
   private async _execute(branchName: string, options: CheckoutOptions): Promise<void> {
@@ -199,10 +200,10 @@ export class CheckoutCommand {
 
     // Authenticate
     const spinner = ora('Authenticating...').start();
-    const authResult = await this.authenticate(projectState.organizationId);
+    const authResult = await this.authenticate(projectState.organizationId, () => spinner.stop());
     if (!authResult.success) {
       spinner.fail('Authentication failed');
-      throw new CapyError(authResult.error || 'Authentication failed', ERROR_CODES.AUTH_FAILED);
+      throw signInRequired(authResult.error || 'Authentication failed', { reason: authResult.error_code });
     }
 
     spinner.stop();

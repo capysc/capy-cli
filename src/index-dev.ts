@@ -4,7 +4,9 @@
  * Enables mock authentication for local testing.
  * This file is NOT included in production builds or npm packages.
  */
-import { setCommandShape, setRequestedOrg } from './core/requestedOrg';
+import { setCommandShape, setRequestedOrg, setTypedNoTerminal } from './core/requestedOrg';
+
+// CAP-1039: commands this build prints (a sign-in's rerun) name its own binary.
 import { exitIfOrgRefusal } from './core/orgSelection';
 import { config } from 'dotenv';
 import { join, resolve } from 'path';
@@ -20,6 +22,7 @@ import { registerBareSetupOptions, setupOptionsFrom } from './core/bareSetupFlag
 import { enterFolder } from './core/folderFlag';
 import { refuseWebMode } from './core/webModeRemoved';
 import { commandPath, dryRunRefusal } from './core/dryRunGuard';
+import { REMOTE_OPTION_DESCRIPTION, refuseMisplacedRemoteFlag, refuseSignInFlagsWithoutRemote } from './core/remoteFlag';
 import { refuseDryRunUnsupported } from './commands/pipedValue';
 import { ACCENT } from './ui/colors';
 import { SETUP_COPY } from './core/setupCopy';
@@ -109,6 +112,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   // Hidden: `--web` was removed. It still parses so the hook below can refuse it (WEB_MODE_REMOVED).
+  .option('--remote', REMOTE_OPTION_DESCRIPTION)
   .addOption(new Option('--web').hideHelp())
   // Root help only (Commander scopes addHelpText to the command it's called
   // on) — points an agent at `capy help --json` for the full, drift-proof
@@ -121,10 +125,12 @@ program
     setTimingCommand(actionCommand);
     const opts = actionCommand.optsWithGlobals();
     if (opts.web === true) refuseWebMode(opts.json === true);
+    if (opts.remote === true) refuseMisplacedRemoteFlag(commandPath(actionCommand), opts);
     if (opts.folder !== undefined) enterFolder(opts.folder, opts);
     // `--org` on a command that works on an organization (spec 3l): picks among the account's own organizations.
     const takes = (flag: string): boolean => actionCommand.options.some((o: { long?: string }) => o.long === flag);
     setCommandShape({ org: takes('--org'), json: takes('--json'), nonTty: takes('--non-tty') });
+    setTypedNoTerminal(opts.json === true || opts.nonTty === true);
     if (typeof opts.org === 'string' && takes('--org')) setRequestedOrg(opts.org);
     // `--dry-run` never runs a command for real: one that cannot preview refuses here, before it starts.
     if (opts.dryRun === true) {
@@ -138,6 +144,15 @@ program
       console.log(unknownCommandText(program, cmd.args[0]));
       process.exit(1);
     }
+
+    // CAP-1039 (spec 3t): `capy --remote` only signs in, through the device grant with the paste-back code; it does not
+    // go on to sync. `--wait`, `--code` and `--cancel` answer that sign-in, as `capy pair`'s do for a key handover.
+    if (options.remote === true) {
+      const { pairEntry } = await import('./commands/pairEntry');
+      await pairEntry({ signIn: true, json: options.json === true || options.nonTty === true, wait: options.wait === true, cancel: options.cancel === true, code: options.code, org: options.org, title: options.title, description: options.description, apiUrl: process.env.CAPY_API_URL, devMode: true });
+      return;
+    }
+    refuseSignInFlagsWithoutRemote(options);
 
     // The flags that answer the setup questions of a folder that is not a project yet (only bare `capy` has them).
     const setup = setupOptionsFrom(options);
@@ -186,7 +201,7 @@ program
     serviceClient.setTokenProvider((rejected, refusal) => authService.getValidToken(rejected, refusal));
     const authResult = await authService.authenticate(projectState.organizationId);
     if (!authResult.success) {
-      console.error('Authentication failed');
+      console.error(authResult.error || 'Authentication failed');
       process.exit(1);
     }
 
@@ -523,13 +538,12 @@ program
 
 program
   .command('pair')
-  .description('Pair this device via Keep; nothing is installed until the one-time code Keep shows the approver is entered here (in agent mode the approving account must also match --email)') // COPY-FLAG
+  .description('Receive this project\'s keys from Keep and sign in, once per machine. Nothing is installed until the one-time code Keep shows the approver is entered here. Signing in alone sends no keys: commands sign in by themselves, or run capy --remote') // COPY-FLAG
   .option('--json', 'emit machine-readable JSON instead of the human UI')
-  .option('--force', 'overwrite a different local key already on this machine')
+  .option('--force', 'receive the keys again when this machine already has them, and overwrite a different local key already on this machine')
   .option('--wait', 'agent mode: wait for the pending pairing to be approved (returns only when something changes, up to 9 minutes: exits 3 with PAIR_CODE_REQUIRED once approved, PAIR_LINK_RENEWED with a new link when the old one expired, PAIR_STILL_WAITING at the 9-minute cap, or PAIR_EXPIRED with a question to start again once 5 links expired unapproved; give it a tool timeout of at least 10 minutes; when it returns a link, show it and end your turn)') // COPY-FLAG
   .option('--cancel', 'agent mode: drop the pending pairing') // COPY-FLAG
   .option('--code <code>', 'agent mode, with --wait: the one-time code Keep shows the person who approved; ask them for it') // COPY-FLAG
-  .option('--transport', 'receive this project\'s keys from Keep (/transport/pair); once per machine. Without it, pair only signs in a machine that already has its keys (/pair); a machine with no keys asks for them anyway') // COPY-FLAG
   .option('--signup', 'a new project: the approver creates the organization in Keep and this machine gets its first keys') // COPY-FLAG
   .option('--org <id>', 'prefer this organization when your account has several and the folder does not say (it is not set up with Capy); the organization you approve in Keep decides') // COPY-FLAG
   .option('--title <text>', 'short summary of why you are pairing, shown as the Keep pairing heading (max 120 chars)') // COPY-FLAG
@@ -539,8 +553,9 @@ program
     const { pairEntry } = await import('./commands/pairEntry');
     // Read from the merged view: the program's `-f/--force` takes that flag before this command sees it.
     const merged = command.optsWithGlobals();
-    await pairEntry({ json: options.json === true, force: merged.force === true, wait: options.wait === true, cancel: options.cancel === true, code: options.code, transport: options.transport === true, signup: options.signup === true, org: options.org, title: options.title, description: options.description, apiUrl: process.env.CAPY_API_URL, devMode: true });
+    await pairEntry({ json: options.json === true, force: merged.force === true, wait: options.wait === true, cancel: options.cancel === true, code: options.code, signup: options.signup === true, org: options.org, title: options.title, description: options.description, apiUrl: process.env.CAPY_API_URL, devMode: true });
   });
+
 
 program
   .command('setup')

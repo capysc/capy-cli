@@ -1,3 +1,5 @@
+import { startAgentSignInInstead } from '../../auth/agentSignIn';
+import { noTerminalTyped } from '../../core/requestedOrg';
 import { ProjectManager } from '../../core/projectManager';
 import { FileManager } from '../../files/fileManager';
 import { AuthService, silentAuthFailureMessage } from '../../auth/authService';
@@ -106,12 +108,14 @@ export async function resolveContext(
 
   const authResult = await authenticateForOrg(authService, orgId, opts.interactive !== false);
   if (!authResult.success || !authResult.user_id) {
+    // CAP-1039: a missing sign-in in an agent run starts the sign-in instead of stopping.
+    startAgentSignInInstead(noTerminalTyped(), ERROR_CODES.AUTH_FAILED, authResult.error_code);
     // A silent-only caller gets the reason and the remedy (chosen from the
     // failure's code inside `silentAuthFailureMessage`); everyone else keeps the
     // sentence they have always had.
     return refuse(
       ERROR_CODES.AUTH_FAILED,
-      opts.interactive === false ? silentAuthFailureMessage(authResult) : 'Authentication failed',
+      opts.interactive === false ? silentAuthFailureMessage(authResult) : authResult.error || 'Authentication failed',
     );
   }
   const userId = authResult.user_id;

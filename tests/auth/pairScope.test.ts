@@ -9,45 +9,43 @@ const keys = () => true;
 const noKeys = () => false;
 
 describe('resolvePairScope: keep.lock and --org are hints, never required', () => {
-  test('plain capy pair on a machine with keys is sign-in only, hinting the keep.lock org', () => {
-    expect(resolvePairScope({}, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: keys }))
-      .toEqual({ mode: 'session', orgId: 'org_1', projectId: null, signup: false });
+  test('capy --remote is sign-in only, hinting the keep.lock org, with or without keys here (CAP-1035)', () => {
+    for (const hasKeys of [keys, noKeys]) {
+      expect(resolvePairScope({ signIn: true }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys }))
+        .toEqual({ mode: 'session', orgId: 'org_1', projectId: null, signup: false });
+    }
   });
 
-  test('outside a project with no --org, nothing is hinted: the Keep session org decides', () => {
-    expect(resolvePairScope({}, '/x', { readProject: none, hasKeys: keys }))
+  test('capy --remote outside a project with no --org hints nothing: the Keep session org decides', () => {
+    expect(resolvePairScope({ signIn: true }, '/x', { readProject: none, hasKeys: noKeys }))
       .toEqual({ mode: 'session', orgId: null, projectId: null, signup: false });
   });
 
-  test('plain capy pair on a machine with no keys asks for them, never for a choice: an unhinted key handover outside a project', () => {
+  test('capy pair is always a key handover, keys here or not (CAP-1035): sign-in only is capy --remote', () => {
+    for (const hasKeys of [keys, noKeys]) {
+      expect(resolvePairScope({}, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys }))
+        .toEqual({ mode: 'transport', orgId: 'org_1', projectId: 'proj_1', signup: false });
+    }
+  });
+
+  test('capy pair on a machine with no keys is an unhinted key handover outside a project', () => {
     expect(resolvePairScope({}, '/x', { readProject: none, hasKeys: noKeys }))
       .toEqual({ mode: 'transport', orgId: null, projectId: null, signup: false });
   });
 
-  test('plain capy pair with no keys inside a project hints its org and project', () => {
+  test('capy setup asks whether this machine has keys for the hinted org', () => {
     const seen: (string | null)[] = [];
-    expect(resolvePairScope({}, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: (org) => { seen.push(org); return false; } }))
-      .toEqual({ mode: 'transport', orgId: 'org_1', projectId: 'proj_1', signup: false });
+    resolvePairScope({ setup: true }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: (org) => { seen.push(org); return false; } });
     expect(seen).toEqual(['org_1']);
   });
 
   test('--org wins over keep.lock', () => {
-    expect(resolvePairScope({ org: ' org_2 ' }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: keys }).orgId).toBe('org_2');
+    expect(resolvePairScope({ signIn: true, org: ' org_2 ' }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: keys }).orgId).toBe('org_2');
   });
 
-  test('--transport hints the keep.lock org and project', () => {
-    expect(resolvePairScope({ transport: true }, '/x', { readProject: lock('org_1', 'proj_1') }))
-      .toEqual({ mode: 'transport', orgId: 'org_1', projectId: 'proj_1', signup: false });
-  });
-
-  test('--transport with --org naming another org drops the project hint (it belongs to keep.lock\'s org)', () => {
-    expect(resolvePairScope({ transport: true, org: 'org_2' }, '/x', { readProject: lock('org_1', 'proj_1') }))
+  test('capy pair with --org naming another org drops the project hint (it belongs to keep.lock\'s org)', () => {
+    expect(resolvePairScope({ org: 'org_2' }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: noKeys }))
       .toEqual({ mode: 'transport', orgId: 'org_2', projectId: null, signup: false });
-  });
-
-  test('--transport outside a project is allowed, unhinted', () => {
-    expect(resolvePairScope({ transport: true }, '/x', { readProject: none }))
-      .toEqual({ mode: 'transport', orgId: null, projectId: null, signup: false });
   });
 
   test('--signup is an unhinted transport pairing, refused inside a project', () => {
@@ -90,7 +88,7 @@ describe('setup pairings (CAP-935, user flow Step 5): keep.lock decides', () => 
   });
 
   test('capy pair and every other pairing is never a setup pairing, even with no keep.lock', () => {
-    for (const options of [{}, { transport: true }, { signup: true }]) {
+    for (const options of [{}, { signIn: true }, { signup: true }]) {
       const scope = resolvePairScope(options, '/x', { readProject: none, hasKeys: noKeys });
       expect(scope.setup).toBeUndefined();
       expect(pairApprovalLink(scope, 'ABCD')).not.toContain('setup=');

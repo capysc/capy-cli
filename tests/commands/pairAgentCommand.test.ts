@@ -132,7 +132,7 @@ async function run(options: Parameters<typeof pairAgentCommand>[0], deps: Parame
   const err = spyOn(console, 'error').mockImplementation((() => {}) as any);
   try {
     // These tests predate the sign-in-only mode: they run a key handover unless they say otherwise.
-    const exit = await pairAgentCommand({ transport: true, ...options }, deps).then(
+    const exit = await pairAgentCommand({ ...options }, deps).then(
       () => 0,
       (error: unknown) => {
         if (error instanceof ExitSignal) return error.exitCode;
@@ -273,7 +273,7 @@ describe('capy pair, agent mode', () => {
       const ran = await run({ email: 'a@b.co' });
       expect(ran.json.elicitation.purpose).toBe(pairPurpose({ mode: 'transport', signup: false }));
       expect(pairPurpose({ mode: 'transport', signup: true })).toBe(PAIR_DEFAULT_PURPOSE);
-      expect(pairPurpose({ mode: 'session', signup: false })).toContain('none are sent');
+      expect(pairPurpose({ mode: 'session', signup: false })).toContain('No keys are sent');
     });
 
     test('a start run while a pending file exists replaces it', async () => {
@@ -634,7 +634,7 @@ describe('capy pair, agent mode', () => {
       const renewed = await run({ wait: true }, fakeClock(Date.now() + 10_000_000));
       expect(renewed.json.code).toBe(ERROR_CODES.PAIR_LINK_RENEWED);
       expect(renewed.json.elicitation.instructions).toBe(PAIR_LINK_INSTRUCTIONS);
-      for (const phrase of ['end your turn', 'PAIR_STILL_WAITING', 'PAIR_LINK_RENEWED', 'Never start a new `capy pair`', 'never fill in the one-time code']) {
+      for (const phrase of ['end your turn', 'PAIR_STILL_WAITING', 'PAIR_LINK_RENEWED', 'Never start a new pairing or sign-in', 'never fill in the one-time code']) {
         expect(PAIR_LINK_INSTRUCTIONS).toContain(phrase);
       }
     });
@@ -860,7 +860,7 @@ describe('capy pair, agent mode', () => {
 
     test('a machine with no keys asks nothing: one key-handover link, and Keep decides after sign-in', async () => {
       const fetchMock = stubFetch([PENDING]);
-      const ran = await run({ transport: false, title: 'Ship it' });
+      const ran = await run({ title: 'Ship it' });
       expect(ran.exit).toBe(3);
       expect(ran.json.code).toBe(ERROR_CODES.PAIR_APPROVAL_PENDING);
       expect(ran.json.elicitation.kind).toBe('link');
@@ -873,20 +873,84 @@ describe('capy pair, agent mode', () => {
       expect(JSON.parse(pendingRaw()).mode).toBe('transport');
     });
 
-    test('sign-in only: the link is Keep /pair, the rerun carries no --transport, and keys of an org other than the bound one are not enough', async () => {
-      // Keys of some org are here, so sign-in only goes ahead (the bound org is only known after approval).
-      placeKeysFor('someone-else');
+    test('capy --remote (CAP-1035): the link is Keep /pair, every answer is capy --remote, and no key is needed or moved', async () => {
       stubFetch([PENDING]);
-      const started = await run({ json: true, transport: false });
+      const started = await run({ json: true, signIn: true });
+      expect(started.json.code).toBe(ERROR_CODES.PAIR_APPROVAL_PENDING);
       expect(started.json.elicitation.url).toContain('/pair?code=ABCD-EFGH');
       expect(started.json.elicitation.url).not.toContain('/transport/');
-      // APPROVED reports no paired_org_id: nothing to check keys against, so nothing is installed.
+      expect(started.json.elicitation.answer).toEqual({ wait: `${BIN} --remote --wait --json` });
+      expect(JSON.parse(pendingRaw()).mode).toBe('session');
+      // No keys on this machine at all, and the sign-in still goes through once the code is in.
       stubFetch([APPROVED]);
-      const ran = await run({ wait: true }, fakeClock(Date.now() + 5000));
-      expect(ran.exit).toBe(1);
-      expect(ran.json.code).toBe(ERROR_CODES.PAIR_TRANSPORT_REQUIRED);
-      expect(mockInstallDeviceGrantSession).not.toHaveBeenCalled();
+      const ran = await run({ wait: true, code: 'WXYZ', signIn: true }, fakeClock(Date.now() + 5000));
+      expect(ran.exit).toBe(0);
+      expect(ran.json).toMatchObject({ ok: true, keys: 'not_sent', paired: [] });
+      expect(mockInstallDeviceGrantSession).toHaveBeenCalledTimes(1);
       expect(mockPickupDevicePairing).not.toHaveBeenCalled();
+    });
+
+    // Spec 3t invariant (Vincent 2026-12-08): the paste-back code is never skipped, sign-in included.
+    test('capy --remote: approved without the code gets PAIR_CODE_REQUIRED, a capy --remote rerun, and nothing installed', async () => {
+      stubFetch([PENDING]);
+      await run({ json: true, signIn: true });
+      stubFetch([CONFIRM_REQUIRED]);
+      const ran = await run({ wait: true, signIn: true }, fakeClock(Date.now() + 5000));
+      expect(ran.exit).toBe(3);
+      expect(ran.json.code).toBe(ERROR_CODES.PAIR_CODE_REQUIRED);
+      expect(ran.json.elicitation.answer.rerun).toBe(`${BIN} --remote --wait --code <code> --json`);
+      expect(mockInstallDeviceGrantSession).not.toHaveBeenCalled();
+      expect(pendingExists()).toBe(true);
+    });
+
+    test('a sign-in an agent command starts by itself hands back the waiting link instead of replacing it (CAP-1039)', async () => {
+      const saved = process.env.CAPY_AGENT_SIGN_IN_CHILD;
+      process.env.CAPY_AGENT_SIGN_IN_CHILD = '1';
+      try {
+        const fetchMock = stubFetch([PENDING]);
+        const first = await run({ json: true, signIn: true });
+        const again = await run({ json: true, signIn: true });
+        expect(again.json.code).toBe(ERROR_CODES.PAIR_APPROVAL_PENDING);
+        expect(again.json.elicitation.url).toBe(first.json.elicitation.url);
+        expect(again.json.elicitation.code).toBe(first.json.elicitation.code);
+        expect(callsTo(fetchMock, '/auth/device/authorize')).toHaveLength(1);
+        expect(JSON.parse(pendingRaw()).mode).toBe('session');
+        await run({ cancel: true });
+
+        // A waiting key handover is left alone: it signs this machine in too, so the agent finishes it.
+        stubFetch([PENDING]);
+        await run({ json: true });
+        const fetchMock2 = stubFetch([PENDING]);
+        const blocked = await run({ json: true, signIn: true });
+        expect(blocked.json).toMatchObject({ code: ERROR_CODES.PAIR_OTHER_COMMAND, next_command: `${BIN} pair --wait --json` });
+        expect(callsTo(fetchMock2, '/auth/device/authorize')).toHaveLength(0);
+        expect(JSON.parse(pendingRaw()).mode).toBe('transport');
+      } finally {
+        if (saved === undefined) delete process.env.CAPY_AGENT_SIGN_IN_CHILD;
+        else process.env.CAPY_AGENT_SIGN_IN_CHILD = saved;
+      }
+    });
+
+    test('capy pair --wait does not finish a waiting sign-in, and capy --remote --wait does not finish a key handover', async () => {
+      stubFetch([PENDING]);
+      await run({ json: true, signIn: true });
+      const fetchMock = stubFetch([APPROVED]);
+      const wrongVerb = await run({ wait: true, code: 'WXYZ' }, fakeClock(Date.now() + 5000));
+      expect(wrongVerb.exit).toBe(1);
+      expect(wrongVerb.json.code).toBe(ERROR_CODES.PAIR_OTHER_COMMAND);
+      expect(wrongVerb.json.error).toContain(`${BIN} --remote --wait --json`);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(pendingExists()).toBe(true);
+      await run({ cancel: true });
+
+      stubFetch([PENDING]);
+      await run({ json: true });
+      const fetchMock2 = stubFetch([APPROVED]);
+      const wrongLogin = await run({ wait: true, code: 'WXYZ', signIn: true }, fakeClock(Date.now() + 5000));
+      expect(wrongLogin.json.code).toBe(ERROR_CODES.PAIR_OTHER_COMMAND);
+      expect(wrongLogin.json.error).toContain(`${BIN} pair --wait --json`);
+      expect(fetchMock2).not.toHaveBeenCalled();
+      expect(mockInstallDeviceGrantSession).not.toHaveBeenCalled();
     });
 
     test('--title/--description are sent as the pairing intent and shown as the purpose', async () => {
@@ -1522,7 +1586,7 @@ describe('capy pair, agent mode', () => {
       const log = spyOn(console, 'log').mockImplementation((() => {}) as any);
       const err = spyOn(console, 'error').mockImplementation((() => {}) as any);
       try {
-        const exit = await pairCommand({ transport: true, ...options }).then(
+        const exit = await pairCommand({ ...options }).then(
           () => 0,
           (error: unknown) => {
             if (error instanceof ExitSignal) return error.exitCode;

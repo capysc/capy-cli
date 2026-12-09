@@ -1,4 +1,6 @@
 import { CapyError, ERROR_CODES } from '../types/index';
+import { startAgentSignInForError } from '../auth/agentSignIn';
+import { noTerminalTyped } from '../core/requestedOrg';
 import { scrub } from '../utils/scrub';
 import { isMembershipRevokedError } from '../errors/membershipRevoked';
 import { keepLockProject } from '../errors/projectDeleted';
@@ -95,6 +97,8 @@ export async function displayErrorAndExit(
   if (error?.name === 'ExitPromptError') {
     process.exit(0);
   }
+  // CAP-1039: an agent run that ends on a missing sign-in starts the sign-in instead.
+  startAgentSignInForError(noTerminalTyped(), error);
 
   // CAP-980: no plaintext in an error. The message may be one Capy did not write (an API, a platform CLI, JSON.parse).
   const output = renderError(error, context);

@@ -9,16 +9,16 @@
  * the orgs a multi-org user belongs to: Keep asks the approver to switch org
  * when the hint names another of theirs, and nobody else sees the request.
  *
- *  - Sign-in only (`capy pair` on a machine that already has keys for the
- *    org): approval goes through Keep `/pair`.
- *  - `capy pair` on a machine with no keys asks nothing and becomes a key
- *    handover: one link, and Keep decides after sign-in. An existing user
- *    approves the handover of their org's keys; a new user with no org is sent
- *    through signup, which creates the org, and comes back to approve.
- *  - Key handover (`capy pair --transport`): Keep `/transport/pair` seals the
- *    session org's keys to this run.
- *  - Fresh project (`capy pair --signup`): nothing exists yet; the approver
- *    creates the org in Keep and this machine receives its first keys.
+ *  - Sign-in (`capy --remote`, and the r key on the browser sign-in screen, CAP-1035 / spec 3t): approval goes through
+ *    Keep `/pair`, then the paste-back code. No keys move, and none need to be here.
+ *  - `capy pair` is only a key handover (CAP-1035): Keep `/transport/pair` seals the session org's keys to this run,
+ *    then the paste-back code. When the approving account's keys turn out to be here already, nothing is picked up
+ *    and the pairing only signs in (`already_present`, decided after approval, when the account is known).
+ *    An existing user approves the handover of their org's keys; a new user with no org is sent through signup, which
+ *    creates the org, and comes back to approve.
+ *  - Fresh project (`capy pair --signup`): nothing exists yet; the approver creates the org in Keep and this machine
+ *    receives its first keys.
+ *  - `capy setup` decides for itself: sign-in when the keys are here, a key handover when they are not.
  */
 import { resolveKeepOrigin } from '../../config/keepOrigin';
 import { readKeep } from '../../commands/deployCommand';
@@ -41,7 +41,8 @@ export interface PairScope {
 }
 
 export interface PairScopeOptions {
-  readonly transport?: boolean;
+  /** `capy --remote` (CAP-1035, CAP-1039): sign this machine in only. No keys move, and none need to be here. */
+  readonly signIn?: boolean;
   readonly signup?: boolean;
   /** An org hint for a multi-org account, when this folder does not give one. */
   readonly org?: string;
@@ -63,17 +64,19 @@ export function resolvePairScope(options: PairScopeOptions, cwd: string = proces
   // keep.lock decides (Step 5): with one here, keepless included, there is nothing to set up after the code.
   const setup = options.setup === true && !project ? { setup: true } : {};
   if (options.signup === true) {
-    if (project) throw scopeRequired('This folder already belongs to a Capy project. Run capy pair --transport here instead of --signup.'); // COPY-FLAG
+    if (project) throw scopeRequired('This folder already belongs to a Capy project. Run capy pair here instead of --signup.'); // COPY-FLAG
     return { mode: 'transport', orgId: null, projectId: null, signup: true, ...setup };
   }
   const org = options.org?.trim() || project?.orgId || null;
-  // No keys here: signing in alone would be refused after approval, so ask for the keys instead. Nobody is asked to choose.
-  if (options.transport === true || !(deps.hasKeys ?? hasAnyUsableOrgKeys)(org)) {
-    // The project hint only holds when it is in the hinted org.
-    const projectId = project && project.orgId === org ? project.projectId : null;
-    return { mode: 'transport', orgId: org, projectId, signup: false, ...setup };
+  // Sign-in only (CAP-1035): keys are neither sent nor needed.
+  if (options.signIn === true) return { mode: 'session', orgId: org, projectId: null, signup: false, ...setup };
+  // capy setup signs in when the keys are here, and asks for them when they are not. capy pair only hands keys over.
+  if (options.setup === true && (deps.hasKeys ?? hasAnyUsableOrgKeys)(org)) {
+    return { mode: 'session', orgId: org, projectId: null, signup: false, ...setup };
   }
-  return { mode: 'session', orgId: org, projectId: null, signup: false, ...setup };
+  // The project hint only holds when it is in the hinted org.
+  const projectId = project && project.orgId === org ? project.projectId : null;
+  return { mode: 'transport', orgId: org, projectId, signup: false, ...setup };
 }
 
 /** Whether this folder belongs to a Capy project (has a readable keep.lock). `--signup` is offered only outside one. */

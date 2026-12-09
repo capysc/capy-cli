@@ -1,4 +1,5 @@
 import { AuthService } from '../auth/authService';
+import { startAgentSignInInstead } from '../auth/agentSignIn';
 import { ProjectManager } from '../core/projectManager';
 import { ServiceClient } from '../service/serviceClient';
 import { isProjectDeletedError } from '../errors/projectDeleted';
@@ -60,7 +61,7 @@ export function notSignedInRefusal(failed: AuthResult, bin: string): Record<stri
     code: ERROR_CODES.AUTH_FAILED,
     error: 'Not signed in.',
     reason: failed.error_code ?? 'no_session',
-    next_command: `${bin} pair`,
+    next_command: `${bin} --remote --json`,
   };
 }
 
@@ -105,6 +106,8 @@ export class InfoCommand {
     const authResult = await authenticateForInfo(authService, projectState.organizationId, hasKeep, hasTerminal);
     if (!authResult.success) {
       // No terminal to sign in on (container, CI, agent): answer in the shape a caller can parse.
+      // CAP-1039: in an agent run a missing sign-in starts the sign-in instead.
+      startAgentSignInInstead(opts.json === true, ERROR_CODES.AUTH_FAILED, authResult.error_code ?? 'no_session');
       if (opts.json && hasKeep && !hasTerminal) {
         console.log(JSON.stringify(notSignedInRefusal(authResult, this.devMode ? 'capy-dev' : 'capy'), null, 2));
       } else if (opts.json) {

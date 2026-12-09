@@ -1,4 +1,6 @@
 import { AuthService } from '../auth/authService';
+import { noTerminalTyped } from '../core/requestedOrg';
+import { isInteractive } from '../ui/interactive';
 import { ServiceClient } from '../service/serviceClient';
 import { ProjectManager } from '../core/projectManager';
 import { FileManager } from '../files/fileManager';
@@ -199,7 +201,8 @@ export class RecoverCommand {
   private async signIn(authService: AuthService) {
     const silent = await authService.authenticateSilent();
     if (silent.success) return silent;
-    console.log(`\n  No active session. Launching browser to sign in...\n`);
+    // CAP-1035: only a run with someone at the terminal gets a browser sign-in; any other run starts the device grant itself (CAP-1039).
+    if (isInteractive(noTerminalTyped())) console.log(`\n  No active session. Launching browser to sign in...\n`);
     return authService.authenticate();
   }
 
@@ -216,7 +219,7 @@ export class RecoverCommand {
 
     const authResult = await this.signIn(authService);
     if (!authResult.success) {
-      console.error(`\n  Sign-in failed: ${authResult.error || 'unknown error'}. Re-run ${B('capy recover')} after authenticating.\n`);
+      console.error(`\n  Sign-in failed: ${(authResult.error || 'Unknown error').replace(/\.?$/, '.')} Re-run ${B('capy recover')} after signing in.\n`);
       process.exit(1);
     }
 

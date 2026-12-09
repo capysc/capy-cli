@@ -13,12 +13,12 @@ function fail(code: AuthResult['error_code'], error: string): AuthResult {
 describe('silentAuthFailureMessage', () => {
   test('an ended session sends you to sign in', () => {
     const msg = silentAuthFailureMessage(fail('session_ended', 'Session expired — sign-in required'));
-    expect(msg).toBe('Session expired — sign-in required. Run `capy` to sign in.');
+    expect(msg).toBe('Session expired — sign-in required. Run `capy --remote` to sign in from another device.');
   });
 
   test('nothing cached sends you to sign in', () => {
     const msg = silentAuthFailureMessage(fail('no_session', 'No valid session available'));
-    expect(msg).toBe('No valid session available. Run `capy` to sign in.');
+    expect(msg).toBe('No valid session available. Run `capy --remote` to sign in from another device.');
   });
 
   // The point of the whole change: these two are NOT fixed by signing in, and
@@ -47,7 +47,7 @@ describe('silentAuthFailureMessage', () => {
   });
 
   test('a result with no code still gets a usable sentence', () => {
-    expect(silentAuthFailureMessage({ success: false })).toBe('Not authenticated. Run `capy` to sign in.');
+    expect(silentAuthFailureMessage({ success: false })).toBe('Not authenticated. Run `capy --remote` to sign in from another device.');
   });
 });
 

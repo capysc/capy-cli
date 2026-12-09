@@ -22,6 +22,7 @@
  * admin-only restriction is enforced by the server on those same routes, not
  * by anything special about how this module calls them.
  */
+import { signInRequired } from '../auth/agentSignIn';
 import inquirer from 'inquirer';
 import { AuthService } from '../auth/authService';
 import { ServiceClient } from '../service/serviceClient';
@@ -247,7 +248,7 @@ async function authenticateOrThrow(authService: AuthService, orgId: string): Pro
   const silent = await authService.authenticateSilent(orgId);
   const result = silent.success ? silent : await authService.authenticate(orgId);
   if (!result.success || !result.user_id) {
-    throw new CapyError('Authentication failed.', ERROR_CODES.AUTH_FAILED, { orgId });
+    throw signInRequired(result.error || 'Authentication failed.', { orgId, reason: result.error_code });
   }
   return result.user_id;
 }

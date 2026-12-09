@@ -1,12 +1,14 @@
 import inquirer from 'inquirer';
+import { signInRequired } from '../auth/agentSignIn';
 import { AuthService } from '../auth/authService';
+import { signInCommand, signInRemedy } from '../auth/signInCopy';
 import { ServiceClient } from '../service/serviceClient';
 import { ProjectManager } from './projectManager';
 import { CapyError, ERROR_CODES } from '../types/index';
 import type { AuthResult, Organization } from '../types/index';
 import { ASK_FOR_CHOICE, formElicitation, rerunAdding, SHELL_SAFE_PATTERN } from '../commands/agentConfirm';
 import { isInteractive } from '../ui/interactive';
-import { commandShape, requestedOrg } from './requestedOrg';
+import { commandShape, noTerminalTyped, requestedOrg } from './requestedOrg';
 
 /** The terminal's question, shared with the form that asks it with nobody at a terminal (spec 3l). */
 export const ORG_QUESTION = 'Select organization:';
@@ -84,9 +86,9 @@ async function authenticateForOrg(authService: AuthService, orgId: string, agent
 }
 
 /** Exits with a message when the sign-in failed (throws it, coded, when `coded`); otherwise returns the result. */
-function succeededOrExit(result: AuthResult, message: string, coded: boolean): AuthResult {
+function succeededOrExit(result: AuthResult, message: string, coded: boolean, nextCommand?: string): AuthResult {
   if (result.success) return result;
-  if (coded) throw new CapyError(message, ERROR_CODES.AUTH_FAILED);
+  if (coded) throw signInRequired(message, { reason: result.error_code, ...(nextCommand === undefined ? {} : { next_command: nextCommand }) });
   console.error(message);
   return process.exit(1);
 }
@@ -164,11 +166,13 @@ export async function resolveOrgContext(
   serviceClient.setTokenProvider((rejected, refusal) => authService.getValidToken(rejected, refusal));
 
   const folderOrgId = projectState.organizationId;
-  const coded = options.agentMode === true;
+  // CAP-1035: a run given --json or --non-tty is an agent's too: coded refusals, and never a browser sign-in.
+  const coded = options.agentMode === true || noTerminalTyped();
   const first = succeededOrExit(
     await authenticateScoped(authService, folderOrgId, coded),
-    'Authentication failed. Run `capy` to sign in.',
+    `Authentication failed. ${signInRemedy(devMode)}`,
     coded,
+    signInCommand(devMode),
   );
 
   // The folder's own org wins (`--org` naming another is refused); with none, `--org`, the only org, or the pick.

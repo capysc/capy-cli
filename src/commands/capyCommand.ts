@@ -1,4 +1,5 @@
 import ora from '../ui/spinner';
+import { signInRequired } from '../auth/agentSignIn';
 import { ProjectManager } from '../core/projectManager';
 import { FileManager } from '../files/fileManager';
 import { AuthService, silentAuthFailureMessage } from '../auth/authService';
@@ -79,7 +80,7 @@ import { initProjectQuestion, orgProjectQuestion } from '../ui/projectQuestions'
 import { setUpScreen, type SetUpScreenInput } from '../ui/setupScreen';
 import { NOT_NOW_MESSAGE, choiceFitProblem, fittingChoices, offeredChoices, typedSetUp, type SetUpAnswer } from '../core/setupChoice';
 import { reportRepoLinkForCommand } from '../core/repoLinkReporter';
-import { orgKeyMissingMessage } from '../core/orgKeyMissing';
+import { orgKeyMissingMessage, orgKeyMissingNextCommand } from '../core/orgKeyMissing';
 import { pendingSetupOf, withoutPendingSetup } from '../core/pendingSetup';
 import { NEW_PROJECT, answerProblem, chooseOrg, chooseProject, orgChoiceProblem, projectChoiceProblem } from '../core/initPlan';
 import { agentResume, agentSetup, signedOutRefusal, type AgentOutcome, type AgentSetupDeps, type LinkedStep } from './agentSetup';
@@ -784,10 +785,7 @@ export class CapyCommand {
     const reauthed = await this.authService.authenticate(org.id);
     if (!reauthed.success) {
       orgSpinner.fail('Failed to authenticate with organization');
-      throw new CapyError(
-        reauthed.error || 'Organization authentication failed',
-        ERROR_CODES.AUTH_FAILED
-      );
+      throw signInRequired(reauthed.error || 'Organization authentication failed', { reason: reauthed.error_code });
     }
     orgSpinner.succeed(`Organization: ${org.name}`);
   }
@@ -805,7 +803,7 @@ export class CapyCommand {
 
     // Authenticate — pass org hint so session scopes to the right org
     const spinner = ora('Logging in...').start();
-    const authResult = await this.authService.authenticate(orgHint);
+    const authResult = await this.authService.authenticate(orgHint, { beforeSignIn: () => spinner.stop() });
     this.debug('init authResult', {
       success: authResult.success,
       user_id: authResult.user_id,
@@ -836,7 +834,7 @@ export class CapyCommand {
     if (!orgKeyPresent) {
       // This run ends here with an instruction to run `capy redeem`: remember the user first, as before.
       this.rememberUserInFolder(authResult.user_id);
-      throw new CapyError(orgKeyMissingMessage(selectedOrg.name), ERROR_CODES.AUTH_FAILED);
+      throw new CapyError(orgKeyMissingMessage(selectedOrg.name, this.devMode), ERROR_CODES.ORG_KEYS_MISSING, { next_command: orgKeyMissingNextCommand(this.devMode) });
     }
 
     // Discover existing projects in the org. If any exist, give the user the
@@ -1706,7 +1704,7 @@ export class CapyCommand {
         // of being sent to a browser.
         if (this.options.silentAuthOnly === true) {
           spinner.fail('Authentication failed');
-          throw new CapyError(silentAuthFailureMessage(silentAny), ERROR_CODES.AUTH_FAILED);
+          throw signInRequired(silentAuthFailureMessage(silentAny), { reason: silentAny.error_code });
         }
         if (refreshFailure?.reason === 'session_ended') {
           // Say why the browser is about to open instead of silently bouncing.
@@ -1725,10 +1723,7 @@ export class CapyCommand {
 
       if (!result.success) {
         spinner.fail('Authentication failed');
-        throw new CapyError(
-          result.error || 'Authentication failed',
-          ERROR_CODES.AUTH_FAILED
-        );
+        throw signInRequired(result.error || 'Authentication failed', { reason: result.error_code });
       }
 
       // Persist user ID to sync state immediately (a dry run changes nothing, not even that)

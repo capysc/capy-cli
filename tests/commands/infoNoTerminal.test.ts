@@ -65,13 +65,13 @@ describe('capy info, signed out, in a folder with a keep.lock', () => {
     const r = await infoSignedOut({ json: true, terminal: false });
     expect(r.browserSignIns).toBe(0);
     expect(r.exitCode).toBe(1);
-    expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, code: 'AUTH_FAILED', reason: 'no_session', next_command: 'capy pair' });
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, code: 'AUTH_FAILED', reason: 'no_session', next_command: 'capy --remote --json' });
     expect(r.stderr).toBe('');
   });
 
   it('the dev build names its own binary', async () => {
     const r = await infoSignedOut({ json: true, terminal: false, devMode: true });
-    expect(JSON.parse(r.stdout).next_command).toBe('capy-dev pair');
+    expect(JSON.parse(r.stdout).next_command).toBe('capy-dev --remote --json');
   });
 
   it('without a terminal and without --json: no browser sign-in, exit 1, the existing line on stderr', async () => {

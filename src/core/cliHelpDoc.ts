@@ -9,12 +9,13 @@
  * function (`Command` in, plain data out) so it is testable without spawning
  * a process.
  */
-import type { Argument, Command, Option } from 'commander';
+import { Option, type Argument, type Command } from 'commander';
 import { ERROR_CODES } from '../types/index';
 import { ELICITATION_HELP } from '../ui/elicitation';
 import { PAIRING_PRESENTATION } from '../ui/pairingPresentation';
 import { DEPLOY_DOKPLOY_PLAN_SCHEMA, DEPLOY_VERCEL_PLAN_SCHEMA } from '../commands/deployDiscover/schema';
 import { bareSetupOptions } from './bareSetupFlags';
+import { REMOTE_OPTION_DESCRIPTION, bareSignInOptions } from './remoteFlag';
 
 export interface CliArgumentDoc {
   name: string;
@@ -201,7 +202,7 @@ export function buildCliHelpDoc(program: Command): CliHelpDoc {
     ok: true,
     name: program.name(),
     version: (program.version() ?? '').split('+')[0],
-    root: { description: ROOT_DESCRIPTION, options: bareSetupOptions().map(optionDoc), supportsJson: true },
+    root: { description: ROOT_DESCRIPTION, options: [...bareSetupOptions(), new Option('--remote', REMOTE_OPTION_DESCRIPTION), ...bareSignInOptions()].map(optionDoc), supportsJson: true },
     commands,
     schemas: { ...HELP_SCHEMAS },
     errorCodes: Object.values(ERROR_CODES),

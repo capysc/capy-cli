@@ -4,6 +4,7 @@
  */
 
 import { scrub, scrubValue } from '../utils/scrub';
+import { startAgentSignInInstead } from '../auth/agentSignIn';
 
 export interface Refusal {
   readonly code: string;
@@ -23,8 +24,22 @@ export function refusalJson(r: Refusal): string {
   return JSON.stringify({ ok: false, code: r.code, error: scrub(r.message), ...scrubValue(r.extra ?? {}, [], { shapes: false }) });
 }
 
+/**
+ * The structured next step a coded error carries (`reason`, `next_command`), for printers that end the run on a caught
+ * error: an agent branches on these fields, never on the message.
+ */
+export function nextStepOf(err: unknown): { readonly reason?: string; readonly next_command?: string } {
+  const details = (err as { readonly details?: { readonly reason?: unknown; readonly next_command?: unknown } } | null)?.details;
+  return {
+    ...(typeof details?.reason === 'string' ? { reason: details.reason } : {}),
+    ...(typeof details?.next_command === 'string' ? { next_command: details.next_command } : {}),
+  };
+}
+
 /** The refusal on the right stream: JSON on stdout under `--json`, prose on stderr otherwise. Never returns. */
 export function refuse(json: boolean, r: Refusal): never {
+  // CAP-1039: a missing sign-in in an agent run starts the sign-in instead of stopping.
+  startAgentSignInInstead(json, r.code, r.extra?.reason);
   if (json) {
     // One line, no indentation (CAP-959): an agent's shell tool cuts the middle out of a long output (a common one at
     // about 10,000 characters), and a setup form printed with indentation passed that, so the agent ran setup again

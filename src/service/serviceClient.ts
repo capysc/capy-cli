@@ -19,6 +19,7 @@ import { snippetWithEncryption } from '../files/valuePreview';
 import type { RateInfo } from '../utils/pool';
 import { readOrgKeyFileRaw } from '../config/globalConfig';
 import { storedTransportId } from '../auth/pairing/filesystemCustodyFile';
+import { signInCommand, signInRemedy } from '../auth/signInCopy';
 import { TransportStatus, TransportWireState, type TransportStatusResult } from './transportStatus';
 
 export type { TransportStatusResult } from './transportStatus';
@@ -412,9 +413,11 @@ function readJsonWithin(res: Response, timeoutMs: number): Promise<unknown> {
 
 export class ServiceClient {
   private apiUrl: string;
+  private readonly devMode: boolean;
   private tokenProvider: TokenProvider | null = null;
 
   constructor(apiUrl?: string, devMode: boolean = false) {
+    this.devMode = devMode;
     // Explicit apiUrl wins (call-site override / tests). Otherwise resolve
     // through the profile chain: CAPY_API_URL → CAPY_PROFILE → config.default
     // → built-in default. See src/config/profileConfig.ts for the precedence
@@ -523,9 +526,9 @@ export class ServiceClient {
             return this.request<T>(method, path, body, { ...options, _retried: true, _token: replacement });
           }
           throw new CapyError(
-            'Capy no longer recognizes this session. Run `capy` to sign in again.',
+            `Capy no longer recognizes this session. ${signInRemedy(this.devMode)}`,
             ERROR_CODES.AUTH_FAILED,
-            { status: 401, detail, code: serverCode, next_command: 'capy pair' }
+            { status: 401, detail, code: serverCode, reason: 'session_ended', next_command: signInCommand(this.devMode) }
           );
         }
         const retryToken = !options?._retried && this.tokenProvider ? await this.tokenProvider(token?.access_token) : null;
@@ -533,9 +536,10 @@ export class ServiceClient {
           return this.request<T>(method, path, body, { ...options, _retried: true, _token: retryToken });
         }
         throw new CapyError(
-          `Authentication failed: ${detail}`,
+          `Authentication failed: ${detail}. ${signInRemedy(this.devMode)}`,
           ERROR_CODES.AUTH_FAILED,
-          { status: 401, detail, ...(serverCode ? { code: serverCode } : {}) }
+          // CAP-1039: refreshing did not help, so the sign-in has ended: an agent run's refusal starts a new one.
+          { status: 401, detail, ...(serverCode ? { code: serverCode } : {}), reason: 'session_ended', next_command: signInCommand(this.devMode) }
         );
       }
 

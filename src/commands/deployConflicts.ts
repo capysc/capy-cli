@@ -14,6 +14,7 @@
  * written, exit 3, the rows with a `conflict_id` on stdout, `--resolve NAME@TARGET=local|remote` +
  * `--conflict` answer them). This module writes nothing. Names and fingerprints only, never a value.
  */
+import { signInRequired } from '../auth/agentSignIn';
 import { ProjectManager } from '../core/projectManager';
 import { FileManager } from '../files/fileManager';
 import type { AdapterCallContext, DeployAdapter, DeployResult, TargetConfig } from '../deploy/adapter';
@@ -78,7 +79,7 @@ async function openFolder(cwd: string, branch: string, devMode: boolean | undefi
   const scoped = await auth.authenticateSilent(state.organizationId);
   const signedIn = scoped.success ? scoped : await auth.authenticateSilent();
   if (!signedIn.success || !signedIn.user_id) {
-    throw new CapyError(silentAuthFailureMessage(signedIn), ERROR_CODES.AUTH_FAILED);
+    throw signInRequired(silentAuthFailureMessage(signedIn), { reason: signedIn.error_code });
   }
   const serviceClient = new ServiceClient(undefined, devMode);
   serviceClient.setTokenProvider((rejected, refusal) => auth.getValidToken(rejected, refusal));

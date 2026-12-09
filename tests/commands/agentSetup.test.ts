@@ -17,9 +17,10 @@ import * as realKeyResolver from '../../src/crypto/keyResolver';
 import * as realGlobalConfig from '../../src/config/globalConfig';
 import * as realProfileConfig from '../../src/config/profileConfig';
 
+let orgKeyHere = true;
 mock.module('../../src/crypto/keyResolver', () => ({
   ...realKeyResolver,
-  hasOrgKey: () => true,
+  hasOrgKey: () => orgKeyHere,
   resolveProjectKey: async () => 'a'.repeat(64),
 }));
 mock.module('../../src/config/globalConfig', () => ({
@@ -600,13 +601,29 @@ describe('a failed project lookup', () => {
 });
 
 describe('no session', () => {
-  test('refuses with the not-signed-in code and names `capy pair` as the next command; no browser, no calls', async () => {
+  test('refuses with the not-signed-in code and names `capy --remote` as the next command; no browser, no calls', async () => {
     const calls = fakeWorld({ signedIn: false });
     const out = await run(ALL_ANSWERS);
     expect(out.exitCode).toBe(1);
-    expect(out.json).toMatchObject({ ok: false, code: 'AUTH_FAILED', reason: 'no_session', next_command: 'capy pair' });
+    expect(out.json).toMatchObject({ ok: false, code: 'AUTH_FAILED', reason: 'no_session', next_command: 'capy --remote --json' });
     expect(calls.authenticate).not.toHaveBeenCalled();
     expect(calls.listProjects).not.toHaveBeenCalled();
+    expect(calls.initializeProject).not.toHaveBeenCalled();
+  });
+});
+
+describe('signed in, but no key for the organization here (CAP-1039)', () => {
+  afterEach(() => { orgKeyHere = true; });
+
+  test('refuses with ORG_KEYS_MISSING and names `capy pair --json`: a key problem, never a sign-in', async () => {
+    orgKeyHere = false;
+    const calls = fakeWorld();
+    const out = await run(ALL_ANSWERS);
+    expect(out.exitCode).toBe(1);
+    expect(out.json).toMatchObject({ ok: false, code: 'ORG_KEYS_MISSING', next_command: 'capy pair --json' });
+    expect(out.json.reason).toBeUndefined();
+    expect(String(out.json.error)).toContain('capy pair');
+    expect(calls.authenticate).not.toHaveBeenCalled();
     expect(calls.initializeProject).not.toHaveBeenCalled();
   });
 });

@@ -204,10 +204,13 @@ export function withFolder(command: string, bin: string, folder: string | undefi
 
 function asSetupCommandIn(command: string, bin: string): string {
   const wait = command.replace(/ --json$/, '');
-  if (wait.startsWith(`${bin} pair --wait --code `)) return `${bin} setup --code ${wait.slice(`${bin} pair --wait --code `.length)} --json`;
-  if (wait === `${bin} pair --wait`) return `${bin} setup --json`;
-  // CAP-913: starting again after the last link expired is setup again, which starts a new pairing when signed out.
-  if (command === `${bin} pair --json`) return `${bin} setup --json`;
+  // CAP-1035/CAP-1039: a sign-in grant is answered with `capy --remote`, a key handover with `capy pair`; setup answers both.
+  for (const verb of ['pair', '--remote']) {
+    if (wait.startsWith(`${bin} ${verb} --wait --code `)) return `${bin} setup --code ${wait.slice(`${bin} ${verb} --wait --code `.length)} --json`;
+    if (wait === `${bin} ${verb} --wait`) return `${bin} setup --json`;
+    // CAP-913: starting again after the last link expired is setup again, which starts a new pairing when signed out.
+    if (command === `${bin} ${verb} --json`) return `${bin} setup --json`;
+  }
   if (command.startsWith(`${bin} -`)) return `${bin} setup ${command.slice(bin.length + 1)}`;
   return command;
 }

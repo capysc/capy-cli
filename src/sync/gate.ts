@@ -18,6 +18,8 @@
  * Capy's latest and uploads it with `base_keep_hash` (sync/commit.ts). If the server refuses that upload as stale
  * (someone saved in between) the command runs this gate again and tries once more (`commitGated`).
  */
+import { nextStepOf } from '../commands/refusal';
+import { startAgentSignInForError } from '../auth/agentSignIn';
 import { existsSync } from 'fs';
 import { isInteractive } from '../ui/interactive';
 import {
@@ -197,10 +199,11 @@ const isPromptCancel = (err: unknown): boolean => {
 
 /** The sync itself failed (a coded `CapyError`: no session, Capy unreachable): the command ends with that code, not a stack. */
 async function failedSync(err: unknown, opts: GateOptions): Promise<never> {
+  startAgentSignInForError(opts.json === true, err);
   if (opts.refuse !== undefined) return opts.refuse(err);
   const coded = err instanceof CapyError ? err : new CapyError('The sync did not complete.', ERROR_CODES.SERVICE_ERROR); // COPY-FLAG
   if (opts.json === true) {
-    console.log(JSON.stringify({ ok: false, code: coded.code, error: coded.message }, null, 2));
+    console.log(JSON.stringify({ ok: false, code: coded.code, error: coded.message, ...nextStepOf(coded) }, null, 2));
     return process.exit(1);
   }
   // Off a terminal (no one to read the error screen, stdout reserved for payloads): the code and what to do, on stderr.
