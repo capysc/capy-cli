@@ -13,11 +13,10 @@
  * end-to-end rather than just each piece in isolation.
  */
 import { mock, jest, describe, test, expect, beforeEach, spyOn } from 'bun:test';
-import { webcrypto } from 'crypto';
 import { encryptMasterKey, masterKeyAAD } from '../../src/crypto/keyManager';
 import { deriveLocalInnerKey } from '../../src/crypto/localKeyRoot';
+import { sealPairV2AsBrowser } from '../helpers/sealPairV2';
 import { CapyError, ERROR_CODES } from '../../src/types/index';
-import { PAIR_AAD, type PairEnvelope } from '../../src/crypto/pairCrypto';
 import type { PairingPayload } from '../../src/crypto/pairingPayload';
 
 const mockAskConfirmationCode = jest.fn();
@@ -92,27 +91,7 @@ import { pairCommand } from '../../src/commands/pairCommand';
  * `pairCommand`'s `JSON.parse` + validate step for real, not a mock of it.
  */
 async function sealAsBrowser(payload: PairingPayload, recipientPublicKeyRaw: Buffer): Promise<string> {
-  const recipientKey = await webcrypto.subtle.importKey('raw', recipientPublicKeyRaw, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
-  const ephemeral = await webcrypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-  const epkRaw = Buffer.from(await webcrypto.subtle.exportKey('raw', ephemeral.publicKey));
-  const sharedBits = await webcrypto.subtle.deriveBits({ name: 'ECDH', public: recipientKey }, ephemeral.privateKey, 256);
-  const hkdfKeyMaterial = await webcrypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
-  const aesKey = await webcrypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('capy:pair:v1') },
-    hkdfKeyMaterial,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt'],
-  );
-  const iv = webcrypto.getRandomValues(new Uint8Array(12));
-  const plaintextBytes = new TextEncoder().encode(JSON.stringify(payload));
-  const ctBuf = Buffer.from(await webcrypto.subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: PAIR_AAD, tagLength: 128 },
-    aesKey,
-    plaintextBytes,
-  ));
-  const envelope: PairEnvelope = { v: 1, epk: epkRaw.toString('base64url'), iv: Buffer.from(iv).toString('base64url'), ct: ctBuf.toString('base64url') };
-  return JSON.stringify(envelope);
+  return JSON.stringify(await sealPairV2AsBrowser(payload, recipientPublicKeyRaw));
 }
 
 /** The public key `pairCommand` sent to `authorizeDevice` on its (only) call this test — read from the mock's own call log, never a variable this file reassigns. */
@@ -462,7 +441,7 @@ describe('pairCommand', () => {
     const result = await mockPickupDevicePairing.mock.results[0].value;
     expect(typeof result.sealed).toBe('string');
     const parsedEnvelope = JSON.parse(result.sealed);
-    expect(parsedEnvelope).toMatchObject({ v: 1 });
+    expect(parsedEnvelope).toMatchObject({ v: 2 });
     expect(typeof parsedEnvelope.epk).toBe('string');
     expect(typeof parsedEnvelope.iv).toBe('string');
     expect(typeof parsedEnvelope.ct).toBe('string');
@@ -479,7 +458,7 @@ describe('pairCommand', () => {
   });
 
   test('a `sealed` string that parses but has the wrong shape also refuses with INVALID_FORMAT', async () => {
-    mockPickupDevicePairing.mockResolvedValue({ sealed: JSON.stringify({ v: 1, epk: 'x' }) }); // missing iv/ct
+    mockPickupDevicePairing.mockResolvedValue({ sealed: JSON.stringify({ v: 2, epk: 'x' }) }); // missing iv/ct
     const { stdout } = await withCapturedIo(async () => {
       await expect(pairCommand({ transport: true, json: true })).rejects.toThrow();
     });
