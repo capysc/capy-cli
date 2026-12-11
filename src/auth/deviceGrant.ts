@@ -100,6 +100,8 @@ export async function authorizeDevice(apiUrl: string, publicKey: string, scope: 
     ...(scope.orgId ? { org_id: scope.orgId } : {}),
     ...(scope.projectId ? { project_id: scope.projectId } : {}),
     ...(scope.signup ? { is_signup: true } : {}),
+    // CAP-1063: this CLI sends device_id to co-decrypt, so Keep hands it a key file bound to this device alone.
+    ...(scope.mode === 'transport' ? { key_binding: 'device' } : {}),
     device: pairingDeviceInfo(),
   });
   if (!ok) {

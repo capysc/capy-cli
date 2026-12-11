@@ -22,7 +22,7 @@ describe('existing filesystem custody', () => {
   test('proves the saved root opens the authenticated account and organization wrapper', async () => {
     const unwrap = mock(async () => inner);
     expect(await inspectExistingFilesystemCustody(input, { ...dependencies(), unwrapOuter: unwrap })).toEqual({ kind: 'verified', orgId });
-    expect(unwrap).toHaveBeenCalledWith(input.serviceOrigin, { userId, orgId, accessToken: 'scoped-token' }, wrapped, undefined);
+    expect(unwrap).toHaveBeenCalledWith(input.serviceOrigin, { userId, orgId, accessToken: 'scoped-token' }, wrapped, undefined, undefined);
     expect(root.equals(Buffer.alloc(32, 1))).toBe(true);
   });
   test('an absent local identity or absent key pair retains the new-device path', async () => {
@@ -59,7 +59,7 @@ describe('existing filesystem custody', () => {
     const readKeyFile = mock(() => raw);
     const unwrapOuter = mock(async () => inner);
     expect(await inspectExistingFilesystemCustody(input, { ...dependencies(), readKeyFile, unwrapOuter })).toEqual({ kind: 'verified', orgId });
-    expect(unwrapOuter).toHaveBeenCalledWith(input.serviceOrigin, { userId, orgId, accessToken: 'scoped-token' }, wrapped, transportId);
+    expect(unwrapOuter).toHaveBeenCalledWith(input.serviceOrigin, { userId, orgId, accessToken: 'scoped-token' }, wrapped, transportId, undefined);
     expect(readKeyFile.mock.results.map(result => result.value)).toEqual([raw, raw]);
   });
   test('recognized Transport metadata never falls back after a wrong org, malformed id or missing owner binding', async () => {

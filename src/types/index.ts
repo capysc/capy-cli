@@ -763,6 +763,10 @@ export const ERROR_CODES = {
   TRANSPORT_EXPIRED: 'TRANSPORT_EXPIRED',
   /** Keep `/transport`'s activate: the transport row is missing, already used, expired, or belongs to a different user — one code for all four, so nobody can probe which (the transport id travels in a plain link). */
   TRANSPORT_NOT_FOUND: 'TRANSPORT_NOT_FOUND',
+  /** CAP-1063: co-decrypt named a device that is not this account's, in this org, under that Transport. */
+  DEVICE_NOT_FOUND: 'DEVICE_NOT_FOUND',
+  /** CAP-1063: this device was revoked in Keep. Its key file no longer opens and its sessions are refused; `capy pair` pairs it again. */
+  DEVICE_REVOKED: 'DEVICE_REVOKED',
   /** `capy pair`'s pickup: the `device_pairings` row is missing or already used. */
   PAIRING_NOT_FOUND: 'PAIRING_NOT_FOUND',
   /** `capy pair`'s pickup: the token's user doesn't match the row's user. */

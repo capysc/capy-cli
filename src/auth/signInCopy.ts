@@ -14,3 +14,8 @@ export function signInRemedy(devMode: boolean = false): string {
 export function signInWithLogin(devMode: boolean = false): string {
   return `Not signed in, and nobody is at a terminal to use the browser. ${signInRemedy(devMode)}`;
 }
+
+/** CAP-1063: the command that pairs this device again after it was revoked in Keep. */
+export function pairCommandName(devMode: boolean = false): string {
+  return `${binName(devMode)} pair`;
+}

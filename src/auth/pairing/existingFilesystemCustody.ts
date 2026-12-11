@@ -15,7 +15,7 @@ export type ExistingFilesystemCustodyDependencies = Readonly<{
   authenticate: (origin: string, userId: string, organizationId?: string) => Promise<Identity | null>;
   readRoot: (orgId: string, userId: string) => Buffer | null;
   readKeyFile: (orgId: string, userId: string) => string | null;
-  unwrapOuter: (origin: string, identity: Identity, ciphertext: string, transportId?: string) => Promise<string>;
+  unwrapOuter: (origin: string, identity: Identity, ciphertext: string, transportId?: string, deviceId?: string) => Promise<string>;
 }>;
 
 const defaults: ExistingFilesystemCustodyDependencies = {
@@ -28,11 +28,11 @@ const defaults: ExistingFilesystemCustodyDependencies = {
   },
   readRoot: (orgId, userId) => getLocalRootMode(orgId, userId) === 'file' ? readLocalRoot(orgId, userId) : null,
   readKeyFile: readOrgKeyFileRaw,
-  unwrapOuter: async (origin, identity, ciphertext, transportId) => {
+  unwrapOuter: async (origin, identity, ciphertext, transportId, deviceId) => {
     const response = await fetch(`${origin}/orgs/${encodeURIComponent(identity.orgId)}/co-decrypt`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
       headers: { Authorization: `Bearer ${identity.accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ciphertext, ...(transportId === undefined ? {} : { transport_id: transportId }) }),
+      body: JSON.stringify({ ciphertext, ...(transportId === undefined ? {} : { transport_id: transportId }), ...(deviceId === undefined ? {} : { device_id: deviceId }) }),
     });
     if (!response.ok) throw new Error('CUSTODY_ACCESS_UNAVAILABLE');
     const body: unknown = await response.json();
@@ -61,7 +61,7 @@ export async function inspectExistingFilesystemCustody(
     if (input.expectedRoot && (input.expectedRoot.length !== root.length || !timingSafeEqual(input.expectedRoot, root))) return { kind: 'invalid' };
     const file = parseFilesystemCustodyFile(raw, identity.orgId);
     if (!file) return { kind: 'invalid' };
-    const inner = await dependencies.unwrapOuter(input.serviceOrigin, identity, file.ciphertext, file.transportId);
+    const inner = await dependencies.unwrapOuter(input.serviceOrigin, identity, file.ciphertext, file.transportId, file.deviceId);
     const decrypt = file.transportId === undefined ? decryptMasterKey : decryptBoundMasterKey;
     if (decrypt(inner, deriveLocalInnerKey(root), masterKeyAAD(input.userId, identity.orgId)).length !== 32) return { kind: 'invalid' };
     const currentRoot = dependencies.readRoot(identity.orgId, input.userId);

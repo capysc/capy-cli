@@ -26,7 +26,7 @@
  *    logged-in user.
  */
 import { timedWait } from '../utils/timingLog';
-import { prepareTransportCustody } from '../auth/pairing/transportCustody';
+import { prepareTransportCustody, requiredKeyBindingOf } from '../auth/pairing/transportCustody';
 import { askConfirmationCode } from './pairConfirmationCode';
 import { resolveActiveUrl } from '../config/profileConfig';
 import { generatePairKeyPair, openPairEnvelope, parsePairEnvelope, type PairKeyPair } from '../crypto/pairCrypto';
@@ -214,7 +214,10 @@ async function pickUpPairedKeys(
   const serviceClient = new ServiceClient(options.apiUrl, options.devMode === true);
   serviceClient.setTokenProvider((rejected, refusal) => session.authService.getValidToken(rejected, refusal));
 
-  const { sealed } = await serviceClient.pickupDevicePairing(deviceCode);
+  const pickup = await serviceClient.pickupDevicePairing(deviceCode);
+  const { sealed } = pickup;
+  // CAP-1063: the service's answer, not the key file, says whether only a device-bound key file may be installed.
+  const required = requiredKeyBindingOf(pickup.key_binding, pickup.device_id);
   const envelope = parsePairEnvelope(sealed);
   const payload = openPairEnvelope(envelope, keyPair);
 
@@ -232,20 +235,17 @@ async function pickUpPairedKeys(
   // A current Transport arrives bound to its transport id; verify it and rebind it to this installation before any write.
   // One organization at a time: the session is scoped to each entry's organization and checked against the approving
   // account before its Transport is opened, because the grant's default scope may differ and concurrent scope changes race.
-  const prepared: Readonly<PairingEntry>[] = [];
-  for (const entry of matching) {
-    prepared.push(await prepareTransportCustody(entry, {
-      unwrap: async (orgId, ciphertext, transportId) => {
+  const prepared = await matching.reduce<Promise<readonly Readonly<PairingEntry>[]>>(async (done, entry) => [...(await done), await prepareTransportCustody(entry, {
+      unwrap: async (orgId, ciphertext, transportId, deviceId) => {
         const scoped = await session.authService.authenticateSilent(orgId);
         if (!scoped.success) throw new CapyError(silentAuthFailureMessage(scoped), ERROR_CODES.AUTH_FAILED);
         if (scoped.user_id !== exchange.user.id || scoped.organization_id !== orgId) {
           throw new CapyError('The selected Transport account or organization could not be verified.', ERROR_CODES.AUTH_FAILED);
         }
-        return (await serviceClient.coDecrypt(orgId, ciphertext, undefined, transportId)).plaintext;
+        return (await serviceClient.coDecrypt(orgId, ciphertext, undefined, deviceId === undefined ? { transportId } : { transportId, deviceId })).plaintext;
       },
       wrap: async (orgId, innerCiphertext) => (await serviceClient.wrapOuterLayer(orgId, innerCiphertext)).ciphertext,
-    }));
-  }
+    }, required)], Promise.resolve([]));
   // Every organization is checked before the first write, so a conflict in a later one leaves no keys half-installed.
   for (const entry of prepared) assertEntryCompatible(entry, options.force === true);
   const installed = prepared.map((entry) => {

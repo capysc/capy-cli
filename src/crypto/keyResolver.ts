@@ -66,6 +66,11 @@ function isPermissionDenied(err: unknown): boolean {
 }
 
 /** Check whether an error is the service saying "too many requests" (a transient limit, never "no access"). */
+/** CAP-1063: this device was revoked in Keep; no other path may open its keys. */
+function isDeviceRevoked(err: unknown): boolean {
+  return err instanceof CapyError && err.code === ERROR_CODES.DEVICE_REVOKED;
+}
+
 function isRateLimited(err: unknown): boolean {
   return err instanceof CapyError && err.code === ERROR_CODES.RATE_LIMITED;
 }
@@ -157,6 +162,9 @@ export async function unwrapMasterKey(
     // path and come out as "no access".
     if (isRateLimited(err)) throw err;
 
+    // CAP-1063: a revoked device stays revoked; the legacy path must not turn it into "no access".
+    if (isDeviceRevoked(err)) throw err;
+
     // K_local stranded in the removed keychain backend — re-throw. Falling
     // through here would mint a fresh file-backed root and silently mask it.
     if (isLocalKeyBackendError(err)) throw err;
@@ -166,18 +174,7 @@ export async function unwrapMasterKey(
 
   // Migration: try legacy single-wrapped (no KMS outer layer). Its inner key
   // is the legacy hash by definition — single-wrap predates K_local.
-  let masterKey: Buffer;
-  try {
-    masterKey = decryptMasterKey(encryptedBlob, legacyInnerKey, innerAAD);
-  } catch {
-    throw new CapyError(
-      'You do not have access to this project\'s secrets.\n\n' +
-      'The server rejected the co-decrypt request, or the local key is invalid.\n' +
-      'Ask the project owner to invite you, or run capy in a different directory.',
-      ERROR_CODES.PERMISSION_DENIED,
-      { orgId },
-    );
-  }
+  const masterKey = decryptLegacySingleWrap(encryptedBlob, legacyInnerKey, innerAAD, orgId);
 
   // Legacy blob unwrapped — re-wrap (K_local inner + KMS outer) for future runs
   const migrated = await wrapAndSaveMasterKey(masterKey, orgId, userId, service)
@@ -189,6 +186,21 @@ export async function unwrapMasterKey(
   if (migrated) notifyKeyStorageUpgraded();
 
   return masterKey;
+}
+
+/** The oldest key file format (no KMS outer layer): opened with the legacy inner key, or no access at all. */
+function decryptLegacySingleWrap(encryptedBlob: string, legacyInnerKey: Buffer, innerAAD: Buffer, orgId: string): Buffer {
+  try {
+    return decryptMasterKey(encryptedBlob, legacyInnerKey, innerAAD);
+  } catch {
+    throw new CapyError(
+      'You do not have access to this project\'s secrets.\n\n' +
+      'The server rejected the co-decrypt request, or the local key is invalid.\n' +
+      'Ask the project owner to invite you, or run capy in a different directory.',
+      ERROR_CODES.PERMISSION_DENIED,
+      { orgId },
+    );
+  }
 }
 
 /**

@@ -18,8 +18,8 @@ import { debug } from '../ui/debug';
 import { snippetWithEncryption } from '../files/valuePreview';
 import type { RateInfo } from '../utils/pool';
 import { readOrgKeyFileRaw } from '../config/globalConfig';
-import { storedTransportId } from '../auth/pairing/filesystemCustodyFile';
-import { signInCommand, signInRemedy } from '../auth/signInCopy';
+import { storedCustodyContext, type CustodyContext } from '../auth/pairing/filesystemCustodyFile';
+import { pairCommandName, signInCommand, signInRemedy } from '../auth/signInCopy';
 import { TransportStatus, TransportWireState, type TransportStatusResult } from './transportStatus';
 
 export type { TransportStatusResult } from './transportStatus';
@@ -54,6 +54,8 @@ const SERVER_CODES = [
   // `GET /transports/:id` reports a stable refusal code on missing rows.
   ERROR_CODES.TRANSPORT_NOT_FOUND,
   ERROR_CODES.TRANSPORT_EXPIRED,
+  // CAP-1063: co-decrypt named a device that is not this account's under that Transport: HTTP 404.
+  ERROR_CODES.DEVICE_NOT_FOUND,
   // CAP-712 — `POST /secrets/:projectId` with a `base_keep_hash` that is no
   // longer the server's latest: HTTP 409. The commit path (sync/commit.ts)
   // re-reads and re-plans on exactly this code.
@@ -518,6 +520,14 @@ export class ServiceClient {
         // reading the sentence.
         const serverCode = typeof data.code === 'string' ? data.code : undefined;
         const detail = data.error || 'Unknown auth error';
+        if (serverCode === ERROR_CODES.DEVICE_REVOKED) {
+          // CAP-1063: this device was revoked in Keep. A new token or a fresh sign-in cannot open its key file again.
+          throw new CapyError(
+            `This device was revoked in Keep. Run \`${pairCommandName(this.devMode)}\` to pair it again.`, // COPY-FLAG
+            ERROR_CODES.DEVICE_REVOKED,
+            { status: 401, detail, code: serverCode, next_command: pairCommandName(this.devMode) }
+          );
+        }
         if (serverCode === 'SESSION_NOT_RECOGNIZED') {
           // The service never handed this session out, so a refresh cannot help. The provider forgets the saved
           // session (or hands back the one another process has stored since, which is worth one retry).
@@ -956,15 +966,20 @@ export class ServiceClient {
     return this.request('POST', `/orgs/${orgId}/wrap`, { plaintext, ...(notAfter !== undefined ? { not_after: notAfter } : {}) });
   }
 
-  async coDecrypt(orgId: string, ciphertext: string, notAfter?: number, transportId?: string): Promise<{ plaintext: string }> {
-    const context = await (async (): Promise<string | undefined> => {
-      if (transportId !== undefined || notAfter !== undefined || !this.tokenProvider) return transportId;
+  async coDecrypt(orgId: string, ciphertext: string, notAfter?: number, custody?: CustodyContext): Promise<{ plaintext: string }> {
+    const context = await (async (): Promise<CustodyContext | undefined> => {
+      if (custody !== undefined || notAfter !== undefined || !this.tokenProvider) return custody;
       const identity = await this.tokenProvider();
       if (!identity || identity.organization_id !== orgId) return undefined;
       if (!/^[A-Za-z0-9_-]{1,255}$/.test(orgId) || !/^[A-Za-z0-9_-]{1,255}$/.test(identity.user_id)) throw new CapyError('The stored custody identity is invalid.', ERROR_CODES.INVALID_FORMAT);
-      return storedTransportId(readOrgKeyFileRaw(orgId, identity.user_id), orgId, ciphertext);
+      return storedCustodyContext(readOrgKeyFileRaw(orgId, identity.user_id), orgId, ciphertext);
     })();
-    return this.request('POST', `/orgs/${orgId}/co-decrypt`, { ciphertext, ...(notAfter !== undefined ? { not_after: notAfter } : {}), ...(context === undefined ? {} : { transport_id: context }) });
+    return this.request('POST', `/orgs/${orgId}/co-decrypt`, {
+      ciphertext,
+      ...(notAfter !== undefined ? { not_after: notAfter } : {}),
+      ...(context === undefined ? {} : { transport_id: context.transportId }),
+      ...(context?.deviceId === undefined ? {} : { device_id: context.deviceId }),
+    });
   }
 
   // --- Basic pairing (CAP-684, docs/basic-pair.md) ---
@@ -1020,7 +1035,8 @@ export class ServiceClient {
    * `{v:1, epk, iv, ct}`) — the caller must `JSON.parse` and validate it
    * before opening (see `crypto/pairCrypto.ts#parsePairEnvelope`).
    */
-  async pickupDevicePairing(deviceCode: string): Promise<{ sealed: string }> {
+  /** CAP-1063: `key_binding` and `device_id` say which key file this pairing must carry (absent from an older service). */
+  async pickupDevicePairing(deviceCode: string): Promise<{ sealed: string; key_binding?: unknown; device_id?: unknown }> {
     return this.request('POST', '/device-pairings/pickup', { device_code: deviceCode });
   }
 

@@ -69,8 +69,8 @@ describe('authorizeDevice', () => {
     await authorizeDevice('https://api.example', 'pubkey', { mode: 'transport', orgId: null, projectId: null, signup: true });
     expect(bodies).toEqual([
       { public_key: 'pubkey', mode: 'session', device: pairingDeviceInfo() },
-      { public_key: 'pubkey', mode: 'transport', org_id: 'org_1', project_id: 'proj_1', device: pairingDeviceInfo() },
-      { public_key: 'pubkey', mode: 'transport', is_signup: true, device: pairingDeviceInfo() },
+      { public_key: 'pubkey', mode: 'transport', org_id: 'org_1', project_id: 'proj_1', key_binding: 'device', device: pairingDeviceInfo() },
+      { public_key: 'pubkey', mode: 'transport', is_signup: true, key_binding: 'device', device: pairingDeviceInfo() },
     ]);
   });
 

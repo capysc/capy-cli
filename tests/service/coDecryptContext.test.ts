@@ -31,7 +31,7 @@ test('unrelated invite ciphertext and legacy files do not inherit a Transport co
   expect(sent()).toEqual({ ciphertext });
 });
 test('explicit Transport and time-limited redemption calls retain their own context', async () => {
-  await client().coDecrypt('org_synthetic', ciphertext, undefined, 'explicit-row');
+  await client().coDecrypt('org_synthetic', ciphertext, undefined, { transportId: 'explicit-row' });
   expect(read).not.toHaveBeenCalled();
   expect(sent()).toEqual({ ciphertext, transport_id: 'explicit-row' });
   fetcher.mockClear();
@@ -39,8 +39,20 @@ test('explicit Transport and time-limited redemption calls retain their own cont
   expect(read).not.toHaveBeenCalled();
   expect(sent()).toEqual({ ciphertext, not_after: 1234 });
 });
+test('CAP-1063: a device-bound key file sends its device with its Transport', async () => {
+  const device = '66666666-6666-4666-8666-666666666666';
+  read.mockReturnValue(JSON.stringify({ ...file, device_id: device }));
+  await client().coDecrypt('org_synthetic', ciphertext);
+  expect(sent()).toEqual({ ciphertext, transport_id: row, device_id: device });
+});
+test('CAP-1063: a revoked device is reported as revoked, never as a sign-in to repeat', async () => {
+  fetcher.mockImplementation(async () => Response.json({ error: 'revoked', code: 'DEVICE_REVOKED' }, { status: 401 }));
+  const error = await client().coDecrypt('org_synthetic', ciphertext).catch((caught: unknown) => caught);
+  expect(error).toHaveProperty('code', 'DEVICE_REVOKED');
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
 test('malformed or different-organization stored context cannot downgrade to a legacy unwrap', async () => {
-  for (const candidate of [{ ...file, transport_id: 'invalid' }, { ...file, org_id: 'org_other' }]) {
+  for (const candidate of [{ ...file, transport_id: 'invalid' }, { ...file, org_id: 'org_other' }, { ...file, device_id: 'invalid' }]) {
     read.mockReturnValue(JSON.stringify(candidate));
     await expect(client().coDecrypt('org_synthetic', ciphertext)).rejects.toThrow('CUSTODY_FILE_INVALID');
     expect(fetcher).not.toHaveBeenCalled();

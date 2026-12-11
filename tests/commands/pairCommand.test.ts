@@ -213,7 +213,7 @@ describe('pairCommand', () => {
     mockWrapInstalledCustody.mockResolvedValue({ ciphertext: 'synthetic-installation-outer' });
     await withCapturedIo(() => pairCommand({ json: true }));
     expect(mockAuthenticateSilent).toHaveBeenCalledWith(org);
-    expect(mockCoDecryptTransport).toHaveBeenCalledWith(org, keyFile.encrypted_master_key, undefined, transportId);
+    expect(mockCoDecryptTransport).toHaveBeenCalledWith(org, keyFile.encrypted_master_key, undefined, { transportId });
     expect(mockWrapInstalledCustody).toHaveBeenCalledWith(org, inner);
     expect(mockWriteOrgKeyFileRaw).toHaveBeenCalledWith(org, expect.any(String), EXCHANGE_USER.id);
     // key.enc no longer names the Transport; which one the keys came from is kept beside them (CAP-921).
@@ -467,7 +467,7 @@ describe('pairCommand', () => {
     mockWrapInstalledCustody.mockResolvedValue({ ciphertext: 'installation-outer' });
     const io = await withCapturedIo(() => pairCommand({ json: true }));
     expect(JSON.parse(io.stdout).ok).toBe(true);
-    expect(mockCoDecryptTransport).toHaveBeenCalledWith('org-123', 'transport-outer', undefined, transportId);
+    expect(mockCoDecryptTransport).toHaveBeenCalledWith('org-123', 'transport-outer', undefined, { transportId });
     expect(mockWrapInstalledCustody).toHaveBeenCalledWith('org-123', inner);
     expect(mockSaveLocalRoot).toHaveBeenCalledWith('org-123', root, EXCHANGE_USER.id);
     const written = JSON.parse(mockWriteOrgKeyFileRaw.mock.calls[0][1]);
