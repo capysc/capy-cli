@@ -12,7 +12,7 @@ Use the prompt from Keep to supply the internal Capy organization ID and templat
 
 ```sh
 capy-staging kb supabase --json
-capy-staging connector draft supabase --id my-app --organization "$ORG_ID" \
+capy-staging connector draft supabase --id my-app --organization "$ORG_ID" --project "$PROJECT_ID" --branch "$BRANCH" \
   --tailscale --field publishable --variable SUPABASE_PUBLISHABLE_KEY \
   --revision "$TEMPLATE_REVISION" --prefer-cli true --json
 capy-staging connector check my-app --json

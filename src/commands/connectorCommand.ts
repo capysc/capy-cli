@@ -15,7 +15,7 @@ import { classifyPipedWrite, variableExists } from './pipedWrite';
 import { pairedOrigins, verifyTemplate } from './kbCommand';
 
 type Options = Readonly<{
-  organization?:string; id?:string; revision?:string; source?:string; field?:string; variable?:string;
+  project?:string; branch?:string; organization?:string; id?:string; revision?:string; source?:string; field?:string; variable?:string;
   testOnly?:string|true; preferCli?:string; json?:boolean; tailscale?:boolean;
 }>;
 type Action = 'draft'|'check'|'propose'|'run'|'disconnect';
@@ -25,6 +25,13 @@ function bool(input:string|true) {
   if (input === 'true' || input === true) return true;
   if (input === 'false') return false;
   throw new Error('INVALID_OPTIONS');
+}
+
+// Treat the folder and the signed-in user's selection as independent inputs.
+export function matchesDestination(location:Location, opts:Options, staging:boolean):boolean {
+  if (!staging && opts.project === undefined && opts.branch === undefined) return true;
+  return location.organization === opts.organization && location.project === opts.project
+    && location.branch === opts.branch;
 }
 
 function draftFields(location:Location, id:string, opts:Options):Omit<Intent,'source'> {
@@ -101,6 +108,7 @@ async function perform(action:Action, arg:string, opts:Options, dev:boolean) {
   const staging = dev && keepOrigin === 'https://staging-keep.capy.sc';
   if (opts.tailscale && !staging) return failure('TAILSCALE_STAGING_ONLY');
   if (action === 'draft') {
+    if (!matchesDestination(binding,opts,staging)) return failure('DESTINATION_MISMATCH');
     const intent = draftFields(binding,id,opts);
     if (intent.constraints.testOnly) return failure('TEST_ISOLATION_UNAVAILABLE');
     const token = await auth.getValidToken();
@@ -194,6 +202,8 @@ export function registerConnector(program:Command,dev:boolean) {
   const draft = connector.command('draft <service>').description('Save an unapproved plan for an existing Supabase project')
     .requiredOption('--id <id>','new local connector name')
     .requiredOption('--organization <id>','Capy organization ID from Keep')
+    .option('--project <id>','selected Capy project ID, required on staging')
+    .option('--branch <name>','selected Capy branch, required on staging')
     .requiredOption('--revision <sha256>','Brain template revision from Keep')
     .option('--source <ref>','existing Supabase project reference, omit on staging to select in Keep')
     .requiredOption('--field <field>','publishable')

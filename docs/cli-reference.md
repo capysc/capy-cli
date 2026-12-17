@@ -516,6 +516,8 @@ capy connector draft <service> [options]
 |---|---|---|
 | `--id <id>` | new local connector name |  |
 | `--organization <id>` | Capy organization ID from Keep |  |
+| `--project <id>` | selected Capy project ID, required on staging |  |
+| `--branch <name>` | selected Capy branch, required on staging |  |
 | `--revision <sha256>` | Brain template revision from Keep |  |
 | `--source <ref>` | existing Supabase project reference, omit on staging to select in Keep |  |
 | `--field <field>` | publishable |  |

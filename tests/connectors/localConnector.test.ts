@@ -4,6 +4,7 @@ import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { localConnector, validateSupabase } from '../../src/connectors/localConnector';
 import { draftIntent } from '../../src/commands/connectorCommand';
+import { matchesDestination } from '../../src/commands/connectorCommand';
 import { lookup, verifyTemplate } from '../../src/commands/kbCommand';
 import { fixtureBinding as location } from './fixtureBinding';
 import { DEV_CLI, withHarness } from '../helpers/pipedHarness';
@@ -160,4 +161,13 @@ test('selection owns a private empty tool home, atomically reserves the id and p
     expect(existsSync(home)).toBe(false);
     expect(storage.approved(selected)).toBe(false);
   });
+});
+
+test('the signed-in destination must match the paired folder on staging', () => {
+  const picked = { ...opts, project:location.project, branch:location.branch };
+  expect(matchesDestination(location,picked,true)).toBe(true);
+  expect(matchesDestination(location,opts,true)).toBe(false);
+  for (const change of [{project:'other'},{branch:'other'},{organization:'other'}]) {
+    expect(matchesDestination(location,{...picked,...change},true)).toBe(false);
+  }
 });
