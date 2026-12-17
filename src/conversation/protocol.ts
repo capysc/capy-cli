@@ -61,6 +61,7 @@ export interface Goal {
 export type QuestionElicitation = Omit<ElicitationForm, 'answer'> | Omit<ElicitationConfirm, 'answer'>;
 
 export type Turn =
+  | { readonly kind: 'provider-auth'; readonly id: string; readonly provider: 'supabase'; readonly session: string; readonly publicKey: string }
   | { readonly kind: 'question'; readonly id: string; readonly goal: string; readonly secret: false; readonly elicitation: QuestionElicitation }
   | { readonly kind: 'goal'; readonly goal: Goal; readonly goals: readonly Goal[] }
   | { readonly kind: 'note'; readonly id: string; readonly text: string }

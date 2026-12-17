@@ -1,3 +1,4 @@
+/// <reference lib="es2023.array" />
 /**
  * Discovery is the agent's (CAP-971, spec 3k section 7a; Vincent, 2026-11-30: "DO NOT hardcode the discovery ...
  * discovery is a fuzzy task"). The fixed scan in `scan.ts` is only a set of suggestions. The agent reads the codebase,
@@ -59,7 +60,8 @@ export const FINDINGS_SHAPE = '{"services": [{"name": "<service>", "variables": 
 export const DISCOVERY_COPY = {
   /** What the agent does with `discover` in setup's result and in `capy summary --json`. */
   instructions: (command: string, scope: DiscoveryScope = { services: true, deployments: true }): string => [
-    'Discovery is yours to do.', // COPY-FLAG
+    'Discovery is yours to do.',
+    'Optional research for an unfamiliar provider is available through capy kb and capy kb ID. Check gaps against current sources. Only project evidence belongs in findings.', // COPY-FLAG
     '`suggestions` is Capy\'s fixed scan of variable names, code reads, dependencies and deploy files: a starting point, not the answer. It can be wrong and it misses things.', // COPY-FLAG
     `Read this codebase yourself: where each client or SDK is set up, config files, deploy and CI files, Dockerfiles, READMEs. Work out ${[
       ...(scope.services ? ['which services the project really uses and which of its variables (`variables`) belong to each'] : []),
@@ -104,7 +106,7 @@ export function discoverStep(suggestions: Discovery, variables: readonly string[
   return {
     instructions: DISCOVERY_COPY.instructions(command, scope),
     command,
-    variables: [...new Set(variables)].sort(),
+    variables: [...new Set(variables)].toSorted(),
     suggestions,
   };
 }
@@ -116,12 +118,8 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 /** A list of strings that each fit `shape`, without repeats; undefined when it is not one. */
 function strings(value: unknown, shape: RegExp, max: number): string[] | undefined {
   if (!Array.isArray(value) || value.length > MAX_LIST) return undefined;
-  const out: string[] = [];
-  for (const item of value) {
-    if (typeof item !== 'string' || item.length > max || !shape.test(item)) return undefined;
-    out.push(item);
-  }
-  return [...new Set(out)];
+  return [...value].every(item => typeof item === 'string' && item.length <= max && shape.test(item))
+    ? [...new Set<string>(value)] : undefined;
 }
 
 export type ParsedFindings =
@@ -142,10 +140,12 @@ export function parseFindings(raw: unknown, projectNames: readonly string[]): Pa
   if (!Array.isArray(raw.services) || raw.services.length > MAX_SERVICES) return bad(P.list('services', MAX_SERVICES));
   if (!Array.isArray(raw.deployments) || raw.deployments.length > MAX_SERVICES) return bad(P.list('deployments', MAX_SERVICES));
   const known = new Set(projectNames);
-  const claimed = new Set<string>();
-  const ignoredNames = new Set<string>();
-  const services: FoundService[] = [];
-  for (const [i, entry] of raw.services.entries()) {
+  const serviceRows: readonly unknown[] = raw.services;
+  const deploymentRows: readonly unknown[] = raw.deployments;
+  // Both recursions are bounded by MAX_SERVICES. Preserve first error and input order.
+  function readServices(i: number, services: readonly FoundService[], ignored: readonly string[]): ParsedFindings {
+    if (i === serviceRows.length) return readDeployments(0, services, ignored, [], []);
+    const entry = serviceRows[i];
     const at = `services[${i}]`;
     if (!isRecord(entry)) return bad(P.entry(at));
     const name = typeof entry.name === 'string' ? entry.name.trim() : '';
@@ -155,20 +155,23 @@ export function parseFindings(raw: unknown, projectNames: readonly string[]): Pa
     if (variables === undefined) return bad(P.variables(at));
     const evidence = strings(entry.evidence, EVIDENCE, MAX_EVIDENCE);
     if (evidence === undefined || evidence.length === 0) return bad(P.evidence(at));
-    const same = services.findIndex((s) => s.name.toLowerCase() === name.toLowerCase());
-    const own: string[] = [];
-    for (const v of variables) {
-      if (!known.has(v)) { ignoredNames.add(v); continue; }
-      if (claimed.has(v) && !(same !== -1 && services[same]!.variables.includes(v))) return bad(P.claimed(v, at));
-      claimed.add(v);
-      own.push(v);
-    }
-    if (same === -1) services.push({ name, variables: own, evidence });
-    else services[same] = { ...services[same]!, variables: [...new Set([...services[same]!.variables, ...own])], evidence: [...new Set([...services[same]!.evidence, ...evidence])] };
+    const same = services.find(s => s.name.toLowerCase() === name.toLowerCase());
+    const own = variables.filter(v => known.has(v));
+    const claimed = new Set(services.flatMap(s => s === same ? [] : s.variables));
+    const conflict = own.find(v => claimed.has(v));
+    if (conflict !== undefined) return bad(P.claimed(conflict, at));
+    const next = same === undefined ? [...services, { name, variables: own, evidence }]
+      : services.map(s => s === same ? { ...s, variables: [...new Set([...s.variables, ...own])], evidence: [...new Set([...s.evidence, ...evidence])] } : s);
+    return readServices(i + 1, next, [...ignored, ...variables.filter(v => !known.has(v))]);
   }
-  const deployments: FoundDeployment[] = [];
-  const ignoredTargets = new Set<string>();
-  for (const [i, entry] of raw.deployments.entries()) {
+  function readDeployments(i: number, services: readonly FoundService[], ignoredNames: readonly string[],
+    deployments: readonly FoundDeployment[], ignoredTargets: readonly string[]): ParsedFindings {
+    if (i === deploymentRows.length) return {
+      ok: true,
+      findings: { services, deployments },
+      ignored: { variables: [...new Set(ignoredNames)].toSorted(), targets: [...new Set(ignoredTargets)] },
+    };
+    const entry = deploymentRows[i];
     const at = `deployments[${i}]`;
     if (!isRecord(entry)) return bad(P.entry(at));
     const target = typeof entry.target === 'string' ? entry.target.trim() : '';
@@ -176,16 +179,13 @@ export function parseFindings(raw: unknown, projectNames: readonly string[]): Pa
     const evidence = strings(entry.evidence, EVIDENCE, MAX_EVIDENCE);
     if (evidence === undefined || evidence.length === 0) return bad(P.evidence(at));
     const id = DEPLOYMENT_TARGETS.find((t) => t === target.toLowerCase());
-    if (id === undefined) { ignoredTargets.add(target); continue; }
-    const same = deployments.findIndex((d) => d.target === id);
-    if (same === -1) deployments.push({ target: id, evidence });
-    else deployments[same] = { target: id, evidence: [...new Set([...deployments[same]!.evidence, ...evidence])] };
+    if (id === undefined) return readDeployments(i + 1, services, ignoredNames, deployments, [...ignoredTargets, target]);
+    const next = deployments.some(d => d.target === id)
+      ? deployments.map(d => d.target === id ? { target: id, evidence: [...new Set([...d.evidence, ...evidence])] } : d)
+      : [...deployments, { target: id, evidence }];
+    return readDeployments(i + 1, services, ignoredNames, next, ignoredTargets);
   }
-  return {
-    ok: true,
-    findings: { services, deployments },
-    ignored: { variables: [...ignoredNames].sort(), targets: [...ignoredTargets] },
-  };
+  return readServices(0, [], []);
 }
 
 /** The deployment targets the agent found, as the scan describes them, or as `make` does when the scan didn't see one. */

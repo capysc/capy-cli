@@ -492,6 +492,110 @@ JSON support: yes (`--json`)
 
 Dry run: yes (`--dry-run`)
 
+## `capy connector`
+
+Manage private Supabase connectors on this runner
+
+```
+capy connector
+```
+
+_No options._
+
+JSON support: no
+
+### `capy connector draft`
+
+Save an unapproved plan for an existing Supabase project
+
+```
+capy connector draft <service> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--id <id>` | new local connector name |  |
+| `--organization <id>` | Capy organization ID from Keep |  |
+| `--revision <sha256>` | Brain template revision from Keep |  |
+| `--source <ref>` | existing Supabase project reference, omit on staging to select in Keep |  |
+| `--field <field>` | publishable |  |
+| `--variable <name>` | new Capy variable |  |
+| `--prefer-cli <boolean>` | record true or false |  |
+| `--test-only [boolean]` | require verified test isolation, currently refused |  |
+| `--json` | print compact JSON |  |
+
+JSON support: yes (`--json`)
+
+### `capy connector check`
+
+Validate and inspect the plan and local approval
+
+```
+capy connector check <id> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--json` | print compact JSON |  |
+
+JSON support: yes (`--json`)
+
+### `capy connector propose`
+
+Open Keep for approval, sign-in and the first read
+
+```
+capy connector propose <id> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--json` | print compact JSON |  |
+
+JSON support: yes (`--json`)
+
+### `capy connector run`
+
+Reuse the approved read, asking Keep only if sign-in is needed
+
+```
+capy connector run <id> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--json` | print compact JSON |  |
+
+JSON support: yes (`--json`)
+
+### `capy connector disconnect`
+
+Revoke this local approval and remove the isolated tool session
+
+```
+capy connector disconnect <id> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--json` | print compact JSON |  |
+
+JSON support: yes (`--json`)
+
+## `capy kb`
+
+Read shared research from Brain, for example capy kb supabase or capy kb target/vercel
+
+```
+capy kb [ref] [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--json` | include structured status and the Brain revision |  |
+
+JSON support: yes (`--json`)
+
 ## `capy summary`
 
 Show what this folder has hooked up: its detected services and its deployments
@@ -1212,6 +1316,8 @@ Every refusal carries a stable `code` — branch on it, never on message text.
 - `TRANSPORT_KEY_FORMAT_UNSUPPORTED`
 - `TRANSPORT_EXPIRED`
 - `TRANSPORT_NOT_FOUND`
+- `DEVICE_NOT_FOUND`
+- `DEVICE_REVOKED`
 - `PAIRING_NOT_FOUND`
 - `PAIRING_WRONG_USER`
 - `PAIRING_NOT_READY`
