@@ -17,9 +17,15 @@ const describe = (row:SourceConflict,choice:Resolution) =>
     : choice==='remote' ? 'Remove from this folder' : 'Remove from Capy';
 
 async function choose(run:Flow,deadline:number,rows:readonly SourceConflict[],offset:number,total:number) {
-  const select = async (question:string,options:readonly Readonly<{value:string;label:string}>[]) => {
+  // One immutable comparison per group. Keep receives only display masks. The
+  // original CLI gate still checks every answer and the exact revision.
+  const masked = (hash?:string|null) => hash ? mark(hash) : null;
+  const table = { batch: run.nextNumber, projectName: rows[0].project, branch: rows[0].branch,
+    rows: rows.map(row=>({variable:row.name,type:row.type,pinned:masked(row.pinned),
+      local:masked(row.local),remote:masked(row.remote),choices:available(row)})) };
+  const select = async (question:string,options:readonly Readonly<{value:string;label:string}>[], index:number|null=null) => {
     const choice=await ask(run,deadline,syncGoal.id,question,'resolution','^(local|remote|pinned|delete|individual|cancel)$',
-      [...options,{value:'cancel',label:'Cancel retrieval'}]);
+      [...options,{value:'cancel',label:'Cancel retrieval'}],{...table,index});
     if (!choice || choice==='cancel') throw new FlowDeclined();
     return choice;
   };
@@ -35,7 +41,7 @@ async function choose(run:Flow,deadline:number,rows:readonly SourceConflict[],of
     const row=rows[index];
     const choices=available(row);
     const answer=group==='individual' ? await select('Variable '+(offset+index+1)+' of '+total+' · '+row.name+
-      '\nWhich version should both this folder and Capy use?',choices.map(value=>({value,label:describe(row,value)}))) : group;
+      '\nWhich version should both this folder and Capy use?',choices.map(value=>({value,label:describe(row,value)})),index) : group;
     const choice=choices.find(c=>c===answer);
     if (!choice) throw new FlowDeclined();
     return [choice,...await collect(index+1)];

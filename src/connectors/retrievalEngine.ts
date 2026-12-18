@@ -41,16 +41,23 @@ export type Request = Readonly<{
   save:(plans:readonly Plan[], values:Readonly<Record<string,string>>,method:'api'|'cli'|'dashboard')=>Promise<readonly string[]>;
 }>;
 
-export async function confirm(run:Flow, deadline:number, goal:string, question:string, display:string, approve:string, scope:unknown) {
+// Encrypted per-question facts for Keep. No values, credentials or local paths.
+// The fallback transcript and the actual approval are identical on every client.
+type ConnectorFacts = Readonly<{
+  service:string; project:string; organization:string; branch:string;
+  existing?:Readonly<{id:string;version:number;variable:string}>; source?:string;
+  review?:Readonly<{method:'cli'|'api'|'dashboard'; issue:boolean; fields:readonly Mapping[]}>;
+}>;
+export async function confirm(run:Flow, deadline:number, goal:string, question:string, display:string, approve:string, scope:unknown, connector?:ConnectorFacts) {
   const n = run.nextNumber;
   const id = goal+'-'+n;
-  const fingerprint = createHash('sha256').update(JSON.stringify([id,scope,display])).digest('hex');
+  const fingerprint = createHash('sha256').update(JSON.stringify(connector ? [id,scope,display,connector] : [id,scope,display])).digest('hex');
   const pending = {id,n,goal,fingerprint,kind:'confirm',fields:[]} as const;
   const elicitation = {kind:'confirm',question,display,approve,decline:'Cancel'};
   const fresh = (goal==='refine' && run.state.purpose==='edit') ||
     ((goal==='sync' || goal==='save') && run.state.purpose!=='setup');
   await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:false,elicitation,
-    ...(fresh ? {fresh:true} : {})}},s=>({...s,pending}));
+    ...(fresh ? {fresh:true} : {}),...(connector ? {connector} : {})}},s=>({...s,pending}));
   const event = await run.next(deadline);
   if (event.kind !== 'answer' || event.secret || event.question.fingerprint !== fingerprint || event.answer.turn !== id || Date.now() >= deadline) return false;
   run.update(s=>({...s,pending:null}));
@@ -116,10 +123,15 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
     : [expected && provider.sourceLabel ? 'Use the saved source for this variable. Confirm access again for this run.' : 'No matching approved connector was found for this branch.',
       ...(expected ? ['Existing '+sourceLabel+' '+expected] : []),
       'Create a one-time connector from the built-in '+label+' template.'];
+  const facts = service==='supabase' || service==='resend'
+    ? {service,project:binding.project,organization:binding.organization,branch:binding.branch} : undefined;
   const destination = [target,'Capy project '+binding.project,'Organization '+binding.organization];
   if (!await confirm(run,deadline,'find',original ? 'Is this the right connector?' : 'Create a connector for this run?',
     [...description,...destination,'You will review the write separately.'].join('\n'),original ? 'Use this connector' : 'Create for this run',
-    [binding,revision,implementation,existing?.hash])) return cancel(0);
+    [binding,revision,implementation,existing?.hash],facts && {
+      ...facts,...(expected ? {source:expected} : {}),
+      ...(original ? {existing:{id:original.id,version:original.version,variable:original.variable}} : {}),
+    })) return cancel(0);
   await check();
   await progress(1,'started');
   const selection=await provider.connect({run,deadline,fields,expected,check,discover:()=>progress(2,'started')});
@@ -137,7 +149,8 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
     ...plans.map(p=>(provider.action && p.field==='sending' ? 'New domain-restricted sending key' : manifest.outputs.find(o=>o.field===p.field)!.label)+' → '+p.variable),
     mode === 'edit' ? 'Replace only the listed variables once.' : 'Create only missing variables once.',
     provider.action ?? 'No key rotation or deployment. The connector’s ongoing permissions stay the same.'];
-  if (!await confirm(run,deadline,'refine',provider.action ? 'Issue one sending key and save in Capy?' : verb+' these variables in Capy?',review.join('\n'),provider.action ? 'Issue and add once' : verb+' once',[mode,method,plans,implementation,existing?.hash])) return cancel(3);
+  if (!await confirm(run,deadline,'refine',provider.action ? 'Issue one sending key and save in Capy?' : verb+' these variables in Capy?',review.join('\n'),provider.action ? 'Issue and add once' : verb+' once',[mode,method,plans,implementation,existing?.hash],
+    facts && {...facts,source,review:{method,issue:!!provider.action,fields}})) return cancel(3);
   await progress(4,'started');
   await check();
   const values=await readMapped(manifest,fields,selection.read);
