@@ -13,7 +13,11 @@ capy add PUBLIC_SUPABASE_URL PUBLIC_SUPABASE_PUBLISHABLE_KEY --from supabase --j
 capy edit FIXTURE_SUPABASE_PUBLISHABLE_KEY --from supabase --json
 ```
 
-Relay the `CONVERSATION_OPEN` link from stderr immediately. Keep the same process running until its JSON result arrives on stdout. Do not start another transfer while waiting. Keep handles five steps.
+Relay the complete `CONVERSATION_OPEN` URL from stderr immediately and keep the same process running until its JSON result arrives on stdout. Do not start another transfer while waiting.
+
+**If Keep says the link is incomplete**, use the original URL in the signed-in browser. The first open requires the full `#k=` fragment, which stays in the browser. Chat redirects can lose it, and a list entry only identifies the conversation. If clicking fails, open the original URL directly on the user’s device or have them paste the full link into the address bar. Never move the fragment into a query parameter, logs, a ticket or a short-link service. If the flow has expired, verify the write status before trying again.
+
+Keep handles five steps.
 
 1. The runner automatically selects an approved Supabase connector scoped to the signed-in user, organization, project and branch. It prefers an exact mapping. The user checks the connector ID, source and existing mapping before any provider call. Cancel on a mismatch. With no match, the user can create a one-time connector from the built-in template.
 2. The runner verifies the scoped Supabase session or requests sign-in through Keep. Only enter vendor verification codes in Keep.
