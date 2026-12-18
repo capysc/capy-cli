@@ -1,5 +1,6 @@
 import { realConversationDeps } from '../commands/setupConversation';
 import { ConversationRun, openConversation, conversationUrl } from '../conversation/engine';
+import { sourceFlow } from './flowListing';
 import { presentFlow } from './presentFlow';
 import type { Location } from './localConnector';
 import { supabaseTool, type SupabaseProject } from './supabaseTool';
@@ -52,7 +53,7 @@ export async function selectSupabase(opts: Options): Promise<string|null> {
       || identity.orgId !== opts.location.organization
       || engine.store.list(identity.userId).some(s=>s.folder===folder && s.orgId===identity.orgId)) return null;
   const state = await openConversation(engine,{...identity,projectId:opts.location.project,purpose:'setup',folder,
-    about:{title:'Connect Supabase',description:'Sign in on your device and select the source project. Review the Capy project and branch separately before saving a key.'}});
+    ...sourceFlow(opts.location.branch)});
   const stop = await presentFlow(conversationUrl(keepOrigin,state), opts).catch(()=>null);
   const run = stop ? await ConversationRun.start(engine,state,300).catch(()=>null) : null;
   if (!run || !stop) {

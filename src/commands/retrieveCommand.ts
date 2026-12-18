@@ -1,3 +1,4 @@
+import { retrievalFlowDetails } from '../connectors/flowListing';
 import { issueResend } from '../connectors/resendIssue';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -132,7 +133,7 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
   if (engine.store.list(user.userId).some(s=>s.folder===folder && s.orgId===user.orgId)) return fail('FLOW_PENDING');
   const projectName = initial.keep.project_name;
   const state = await openConversation(engine,{...user,projectId:binding.project,purpose:mode,folder,
-    about:{title:'Retrieve from '+label,description:(mode==='add' ? 'Add ' : 'Replace ')+names.join(', ')+' in '+projectName+' / '+binding.branch+'.'}});
+    ...retrievalFlowDetails(mode,label,binding.branch,names,source!==undefined)});
   const stop = await presentFlow(conversationUrl(keepOrigin,state),{json:flags.json===true}).catch(()=>null);
   const opened = stop && await waitForPage(engine,state.id,Date.parse(state.openBy)).catch(()=>false);
   const run = opened ? await ConversationRun.start(engine,state,300).catch(()=>null) : null;

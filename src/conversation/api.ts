@@ -1,6 +1,6 @@
 /**
  * The service's Keep conversation routes (capy `service/src/routes/conversations.ts`, mounted at `/flows`), as the CLI
- * calls them. The service checks framing and ownership only; it never sees a key or a plaintext.
+ * calls them. Flow listing fields are visible to the service. Conversation records remain sealed.
  */
 export interface StoredRecord {
   readonly direction: 'c2p' | 'p2c';
@@ -32,8 +32,16 @@ export interface ConversationInfo {
   readonly last: { readonly c2p: number; readonly p2c: number };
 }
 
+/** CAP-1126. Only display data explicitly intended for the organization's Flows list. */
+export interface FlowListing {
+  readonly title: string;
+  readonly description: string;
+  readonly branch?: string;
+  readonly names?: readonly string[];
+}
+
 export interface ConversationApi {
-  readonly create: (input: { readonly cliPub: string; readonly transportId: string; readonly purpose: string; readonly projectId: string | null }) => Promise<{ readonly id: string; readonly openBy: string; readonly endsAt: string }>;
+  readonly create: (input: { readonly cliPub: string; readonly transportId: string; readonly purpose: string; readonly projectId: string | null; readonly listing?: FlowListing }) => Promise<{ readonly id: string; readonly openBy: string; readonly endsAt: string }>;
   readonly info: (id: string) => Promise<ConversationInfo>;
   readonly lease: (id: string, waitSeconds: number) => Promise<Lease>;
   readonly release: (id: string, leaseId: string) => Promise<void>;
@@ -81,8 +89,13 @@ export function conversationApi(call: Call): ConversationApi {
     return res.data;
   };
   return {
-    create: async ({ cliPub, purpose, projectId, transportId }) => {
-      const data = await ok('POST', '/conversation', { cli_pub: cliPub, purpose, project_id: projectId, transport_id: transportId });
+    create: async ({ cliPub, purpose, projectId, transportId, listing }) => {
+      const data = await ok('POST', '/conversation', {
+        cli_pub: cliPub, purpose, project_id: projectId, transport_id: transportId,
+        ...(listing ? { title: listing.title, description: listing.description } : {}),
+        ...(projectId && listing?.branch ? { branch: listing.branch } : {}),
+        ...(listing?.names?.length ? { names: listing.names } : {}),
+      });
       return { id: String(data.id), openBy: String(data.open_by), endsAt: String(data.ends_at) };
     },
     info: async (id) => {

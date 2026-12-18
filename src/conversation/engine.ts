@@ -18,7 +18,7 @@ import {
   sessionKeys, tagsEqual, unb64u, type ConversationContext, type ConversationKeyPair, type SessionKeys,
 } from '../crypto/conversationWire';
 import { takeHandoff } from './handoff';
-import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
+import { ConversationApiError, type ConversationApi, type FlowListing, type Lease, type StoredRecord } from './api';
 import { decodeDashboardAnswer, decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
 import {
   capPending, CONVERSATION_CUT, MAX_CONVERSATION_OUTPUT_CHARS, MAX_CONVERSATION_OUTPUT_RECORDS, MAX_PIECE_CHARS, pieces, scrubbedOutput,
@@ -62,6 +62,8 @@ export interface OpenInput {
   readonly answers?: Readonly<Record<string, string>>;
   /** The agent's title and description of the work, kept with the conversation for later review (3m). Plain text. */
   readonly about?: ConversationAbout;
+  /** Opt in explicitly. Never copy sealed setup notes or answers to the public listing. */
+  readonly listing?: FlowListing;
 }
 
 /** The link the person opens: the pin rides in the fragment, which the service never sees. */
@@ -82,7 +84,10 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
   if (!kLocal) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
   const pair = newKeyPair();
   const startedAt = (deps.now ?? Date.now)();
-  const created = await deps.api.create({ cliPub: b64u(pair.publicKey), purpose: input.purpose, projectId: input.projectId, transportId: input.transportId });
+  const created = await deps.api.create({
+    cliPub: b64u(pair.publicKey), purpose: input.purpose, projectId: input.projectId, transportId: input.transportId,
+    ...(input.listing ? { listing: input.listing } : {}),
+  });
   // The deadlines are the CLI's own (MUST 9): the service's can only shorten them, and one that is not a date is refused.
   const serviceOpenBy = Date.parse(created.openBy);
   const serviceEndsAt = Date.parse(created.endsAt);

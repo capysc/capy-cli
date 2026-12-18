@@ -4,6 +4,7 @@ import { resolveActiveUrl } from '../config/profileConfig';
 import { resolveKeepOrigin } from '../config/keepOrigin';
 import { ConversationRun, openConversation, conversationFingerprint, conversationUrl } from '../conversation/engine';
 import { review } from './privatePlan';
+import { approvalFlow } from './flowListing';
 import { runInFlow } from './reviewFlow';
 
 type Dependencies = Pick<ConversationSetupDeps,'engine'|'identity'|'folder'|'keepOrigin'>;
@@ -29,7 +30,7 @@ export async function interactiveStep(deps: Dependencies, request: Request) {
     if (identity.userId !== spec.owner || identity.orgId !== spec.organization ||
         engine.store.list(identity.userId).some(s=>s.folder===folder && s.orgId===identity.orgId)) return blocked;
 
-    const state = await openConversation(engine,{...identity,projectId:spec.project,purpose:'setup',folder,about:{title:'Approve a connector',description:'Check what the runner can read and where it will save the value.'}});
+    const state = await openConversation(engine,{...identity,projectId:spec.project,purpose:'setup',folder,...approvalFlow(spec.branch,spec.variable)});
     const start = async () => {
       try {
         const stop = await request.present({
