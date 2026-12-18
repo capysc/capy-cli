@@ -4,6 +4,17 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+type Details = Readonly<{
+  service:'supabase'|'resend';
+  destination:Readonly<{project_id:string;project_name:string;branch:string;protected:boolean;service:null}>;
+  organization:string;
+  runAs:Readonly<{id:string;name:string;email:string}>;
+  connector?:string;
+  message?:string;
+  source?:string;
+  variables?:readonly Readonly<{name:string;field:string;status?:'Saved'|'Unchanged'|'Not saved'}>[];
+}>;
+
 type Snapshot = Readonly<{
   phase:string;
   conflict?:Readonly<{projectName:string;branch:string;rows:readonly Readonly<{
@@ -11,6 +22,7 @@ type Snapshot = Readonly<{
   }>[]}>;
   accepted?:string|boolean;
   snapshot:Readonly<{
+    connectorDetails?:Details;
     about:Readonly<{title:string;description:string}>;
     listing:Readonly<{title:string;description:string}>;
     turns:readonly Readonly<{id?:string;kind:string;secret?:boolean}>[];
@@ -36,6 +48,50 @@ test('offline Workbench capture is deterministic, sanitized and ends each real r
     expect(new Set(runs.map(r=>r.config)).size).toBe(22);
     const steps=(id:string)=>runs.find(r=>r.config===id)!.steps;
     const result=(id:string)=>steps(id).at(-1)!.snapshot.end!;
+    const details=(id:string,phase:string)=>steps(id).find(s=>s.phase===phase)!.snapshot.connectorDetails!;
+    const context={
+      organization:'Quill',runAs:{id:'user-fixture',name:'Alex Rivera',email:'alex@example.test'},
+      destination:{project_id:'project-fixture',project_name:'quill-edge-api',branch:'development',protected:false,service:null},
+    };
+    for(const {config,steps:frames} of runs){
+      const setup=config==='supabase-login-only'||config==='supabase-proposal';
+      for(const {phase,snapshot} of frames){
+        const data=snapshot.connectorDetails;
+        if(setup){expect(data).toBeUndefined();continue;}
+        expect(data).toMatchObject({...context,service:config.startsWith('resend-')?'resend':'supabase'});
+        if(phase==='conflicts'||phase==='resolve'||phase==='confirm-sync'){
+          expect(data?.connector).toBeUndefined();
+          expect(data?.source).toBeUndefined();
+          expect(data?.destination.project_name).toBe(frames.find(f=>f.phase==='conflicts')!.conflict!.projectName);
+        }
+        if(phase!=='result') expect(data?.variables?.some(v=>v.status!==undefined)).toBeFalsy();
+        if(phase==='source'||phase==='domain') expect(data?.source).toBeUndefined();
+        if(phase==='create'||phase==='reuse'||phase==='signin') expect(data?.variables).toBeUndefined();
+      }
+    }
+    for(const service of ['Supabase','Resend']){
+      const id=service.toLowerCase();
+      expect(details(id+'-add','create')).toEqual({...context,service:id,
+        connector:'Built-in '+service+' template',message:'Create a one-time connector from the built-in template.'});
+      expect(details(id+'-unchanged','result').variables?.map(v=>v.status)).toEqual(['Unchanged']);
+      expect(details(id+'-add','result').variables?.map(v=>v.status)).toEqual(['Saved','Saved']);
+    }
+    expect(details('supabase-edit','reuse')).toEqual({...context,service:'supabase',connector:'supabase-quill (version 1)',
+      source:'quilldashboarddemoaa',message:'Verify this connector before continuing.'});
+    expect(details('supabase-add','review')).toEqual({...context,service:'supabase',connector:'One-time Supabase connector',
+      source:'Quill Dashboard (quilldashboarddemoaa)',message:'Add only the listed variables once.',variables:[
+        {name:'PUBLIC_SUPABASE_URL',field:'Project URL'},
+        {name:'PUBLIC_SUPABASE_PUBLISHABLE_KEY',field:'Existing publishable key'},
+      ]});
+    expect(details('supabase-dashboard','review').source).toBe('quilldashboarddemoaa');
+    expect(details('supabase-expired','result').source).toBeUndefined();
+    expect(details('resend-add','review').variables).toEqual([
+      {name:'RESEND_API_KEY',field:'Existing sending key'},{name:'EMAIL_FROM_ADDRESS',field:'Sender address'}]);
+    expect(details('resend-issue','review').variables?.[0].field).toBe('New domain-restricted sending key');
+    expect(details('resend-issue','review').source).toBe('mail.example.test');
+    expect(details('resend-missing-domain','result').source).toBeUndefined();
+    for(const id of ['resend-declined','resend-issue-failed'])
+      expect(details(id,'result').variables?.map(v=>v.status)).toEqual(['Not saved','Not saved']);
     for(const {steps} of runs){
       expect(steps.filter(s=>s.snapshot.end)).toHaveLength(1);
       const last=steps.at(-1)!.snapshot;

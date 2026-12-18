@@ -4,6 +4,7 @@ const { mock } = require('node:test');
 const assert = require('node:assert/strict');
 const { writeFileSync } = require('node:fs');
 const { createHash, createPublicKey, publicEncrypt } = require('node:crypto');
+const { mapVariables } = require('../dist/connectors/connectorManifest');
 const { retrieveWith, retrievalSteps } = require('../dist/connectors/retrievalEngine');
 const { resolveFlowConflicts } = require('../dist/connectors/resolveFlowConflicts');
 const { finishRetrieval, failRetrieval } = require('../dist/commands/retrieveCommand');
@@ -55,6 +56,52 @@ function conflictTable(rows) {
   return {projectName,branch,rows:rows.map(row=>({
     variable:row.name,type:row.type,pinned:mark(row.pinned),local:mark(row.local),remote:mark(row.remote),
   }))};
+}
+
+// Keep's presentation contract accompanies, but never rewrites, the runner
+// transcript. A snapshot is pre-answer. Do not inspect later steps or values.
+function withConnectorDetails(result,config,provider,existing) {
+  const {service,label,outputs}=provider.manifest;
+  const fields=mapVariables(provider.manifest,config.names);
+  const base={
+    service,organization:'Quill',
+    destination:{project_id:binding.project,project_name:projectName,branch:binding.branch,protected:false,service:null},
+    runAs:{id:binding.owner,name:'Alex Rivera',email:'alex@example.test'},
+  };
+  const details=(step,prior)=>{
+    const {phase,snapshot:{end}}=step;
+    if(phase==='conflicts' && prior.some(s=>s.phase==='conflicts'))
+      return {...base,message:'Values changed while you reviewed them. Check the updated choices.'};
+    if(phase==='create') return {...base,connector:'Built-in '+label+' template',
+      ...(config.expectedSource?{source:config.expectedSource}:{}),
+      message:'Create a one-time connector from the built-in template.'};
+    if(phase==='reuse') return {...base,connector:existing.id+' (version '+existing.version+')',
+      source:existing.source,message:'Verify this connector before continuing.'};
+    const chosen=prior.find(s=>s.phase==='create'||s.phase==='reuse');
+    if(chosen?.accepted!==true) return base;
+    const connector=existing?.id??'One-time '+label+' connector';
+    const reviewed=phase==='review'||prior.some(s=>s.phase==='review');
+    const selected=prior.find(s=>s.phase==='source'||s.phase==='domain')?.accepted;
+    const dashboard=prior.some(s=>s.phase==='access' && s.accepted==='dashboard');
+    const project=service==='supabase' && !dashboard && projects.find(p=>p.ref===selected);
+    const ref=project?project.name+' ('+project.ref+')':selected??config.expectedSource??(config.issue&&reviewed?domain:undefined);
+    const facts={...base,connector,...(ref && (reviewed||service==='resend')?{source:ref}:{})};
+    if(!reviewed) return facts;
+    const variables=fields.map(({variable:name,field})=>{
+      const caption=provider.action && field==='sending'?'New domain-restricted sending key':
+        outputs.find(o=>o.field===field).label;
+      const status=!end?undefined:end.outcome!=='succeeded'?'Not saved':
+        end.summary.saved.includes(name)?'Saved':'Unchanged';
+      return {name,field:caption,...(status?{status}:{})};
+    });
+    const message=phase!=='review'?undefined:provider.action??(dashboard && service==='supabase'
+      ?'Confirm the source project before entering the key from its dashboard.'
+      :config.mode==='edit'?'Replace only the listed variables once.':'Add only the listed variables once.');
+    return {...facts,variables,...(message?{message}:{})};
+  };
+  return {...result,steps:result.steps.map((step,index)=>({...step,snapshot:{
+    ...step.snapshot,connectorDetails:details(step,result.steps.slice(0,index)),
+  }}))};
 }
 
 function makeRun(config,details) {
@@ -193,7 +240,7 @@ async function scenario(config) {
   const end=result.steps.at(-1).snapshot.end;
   assert.notEqual(end.code,'RETRIEVAL_FAILED');
   assert.equal(save.mock.callCount(),end.outcome==='succeeded'?1:0);
-  return result;
+  return withConnectorDetails(result,config,provider,config.reuse?approved.plan:undefined);
 }
 const sa={provider:'supabase',mode:'add',names:supaNames};
 const se={...sa,mode:'edit',names:[supaNames[1]],reuse:true,expectedSource:source};
