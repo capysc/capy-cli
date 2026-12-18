@@ -31,3 +31,33 @@ Only registered local code can reach a live provider. The CLI keeps the review a
 To implement another provider, register a reviewed adapter in `src/connectors/builtins.ts` that verifies its template revision, matches a local approval, validates source references and connects a scoped reader. The reader accepts only the unique reviewed fields. Return a complete field map. The shared engine rechecks the source, approval and destination and rejects extra or missing fields before the batch save. A new source needs its own approval. Do not reuse a provider session from another binding. An unsupported auth mode or constraint must stop the operation. The test in `tests/connectors/factory.test.ts` runs a second provider through the engine without live access.
 
 For live Supabase setup, follow [the retrieval walkthrough](private-connectors.md). A new one-time connector leaves the mapping in the lockfile and removes the temporary session. A persistent private connector needs its own draft and approval. A successful read of an identical key returns `UNCHANGED`. An expired prompt returns `FLOW_EXPIRED`. Reconcile the lockfile and staging state before retrying a failed or ambiguous transfer.
+
+## Resend through Keep
+
+From each paired server folder, inspect the sender implementation first. Hosted SMTP, browser code and a server calling the email API have different requirements. Check the active organization, project and branch with `capy info --json`. Stop on a mismatch. Use `capy kb resend --json` for the guide. These commands require the staging build.
+
+```text
+capy connector init resend --out resend.json --json
+capy connector check resend.json --json
+capy connector test resend.json --json
+capy add RESEND_API_KEY EMAIL_FROM_ADDRESS --from resend --json
+```
+
+Choose only missing fields for add. To update one existing field, use `capy edit RESEND_API_KEY --from resend --json` or `capy edit EMAIL_FROM_ADDRESS --from resend --json`. Use the server-side names from the code. Pass the complete private Keep link to the operator and wait for that same process.
+
+1. Review the one-time connector, destination and branch. Sign in at [Resend Domains](https://resend.com/domains) and confirm the team.
+2. Check sending verification in Resend. Enter the exact lowercase domain. On edit, Keep uses the previously recorded domain if available. A discovery hint alone does not pin a domain.
+3. Confirm that the existing key was saved and restricted to sending from that domain. Skip this step for sender-only work. [Listing keys](https://resend.com/docs/api-reference/api-keys/list-api-keys) cannot recover the secret.
+4. Review the mappings. Enter only the requested fields in Keep’s protected inputs, starting with the plain sender address. Capy validates the sender domain and key format. Team, domain verification and key permissions are operator confirmations. The runner never calls Resend or requests a management key.
+5. Check the resulting names and source metadata. A batch saves together after every input passes. The lock records the domain, field and dashboard method. A later edit requires fresh confirmation and input. There is no persistent Resend grant to revoke.
+
+### Resolving prerequisites
+
+| CLI result | Operator action |
+| --- | --- |
+| `RESEND_DOMAIN_REQUIRED` | Choose a subdomain with the DNS owner. Register it only with approval. |
+| `RESEND_DNS_PENDING` | Compare each record with the domain’s own [Resend instructions](https://resend.com/docs/dashboard/domains/introduction). Verify the authoritative records and wait for Resend to confirm sending. |
+| `RESEND_KEY_REQUIRED` | Locate the saved key or obtain separate approval to issue a domain-restricted sending key. |
+| `DASHBOARD_INPUT_INVALID` | Check the plain sender format and exact verified domain. Never paste credentials into chat. |
+
+These stops occur before a write. After resolving a prerequisite, start a fresh flow. Do not guess DNS records from another domain. Resend can issue two CNAMEs for a [return path](https://resend.com/docs/dashboard/domains/custom-return-path). Check zone-relative names and conflicting records before any separately authorized DNS change. Leave receiving, root MX and DMARC alone. The retrieval flow cannot edit DNS, create a credential, send mail or configure hosted SMTP.

@@ -62,7 +62,7 @@ export function privateEntry(target:string, config:Handoff) {
       || h['x-forwarded-proto']!=='https' || !server.listening) return deny();
     if(req.method==='GET') return res.writeHead(200,{...policy,'Content-Type':'text/html; charset=utf-8'})
       .end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Capy Keep</title>'
-        +'<h1>Supabase connector</h1><p>Review the request on staging Keep. Only continue if you started it.</p>'
+        +'<h1>Capy connector</h1><p>Review the request on staging Keep. Only continue if you started it.</p>'
         +'<form method="post" action="/connector"><button name="open" value="'+nonce+'">Open Keep</button></form>');
     if(req.method!=='POST' || h.origin!=='https://'+config.authority || h['sec-fetch-dest']!=='document'
       || h['content-type']!=='application/x-www-form-urlencoded' || h['content-length']!==String(expected.length))return deny();

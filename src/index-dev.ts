@@ -356,7 +356,7 @@ program
 
 program
   .command('edit [name]')
-  .option('--from <provider>', 'retrieve a Supabase project URL or existing publishable key with approval in Keep (staging)')
+  .option('--from <provider>', 'retrieve Supabase or Resend settings with approval in Keep (staging)')
   // COPY-FLAG — minimal-neutral; names the two modes.
   .description('Inspect and edit secrets in an interactive TUI, or set one variable from a piped value')
   .option('--no-push', 'piped value: write .env only; do not push to Capy')
@@ -1254,7 +1254,7 @@ program
 
 program
   .command('add <vars...>')
-  .option('--from <provider>', 'retrieve a Supabase project URL or existing publishable key with approval in Keep (staging)')
+  .option('--from <provider>', 'retrieve Supabase or Resend settings with approval in Keep (staging)')
   .description('Add one or more secret values to the project (encrypts + syncs)')
   .option('--no-push', 'write to .env only; do not push to Capy')
   .option('-f, --force', 'overwrite existing values without prompting')

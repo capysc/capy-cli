@@ -9,10 +9,11 @@ type Flow = Pick<ConversationRun,'state'|'send'|'nextNumber'|'next'|'update'>;
 
 export type Provider = Readonly<{
   manifest:Manifest;
+  sourceLabel?:string; dashboardNotice?:string;
   validSource:(ref:string)=>boolean;
   supports:(plan:Plan)=>boolean;
   connect:(context:Readonly<{
-    run:Flow; deadline:number; expected?:string; check:()=>Promise<void>; discover:()=>Promise<void>;
+    run:Flow; deadline:number; fields:readonly Mapping[]; expected?:string; check:()=>Promise<void>; discover:()=>Promise<void>;
   }>)=>Promise<Readonly<{
     source:string; method:'cli'|'dashboard';
     read:(fields:readonly Mapping[])=>Promise<Readonly<Record<string,string>>>;
@@ -65,6 +66,7 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
   const {binding,existing,mode,revision,names} = req;
   const manifest=parseManifest(provider.manifest);
   const {label,service}=manifest;
+  const sourceLabel=label+' '+(provider.sourceLabel ?? 'project');
   const fields=mapVariables(manifest,names);
   const implementation=digest(manifest);
   const check = async () => {
@@ -86,7 +88,7 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
   const steps = [
     {id:'find',name:original ? 'Verify the selected '+label+' connector' : 'Set up a '+label+' connector'},
     {id:'connector',name:'Choose how to access '+label},
-    {id:'discover',name:'Choose a '+label+' project'},
+    {id:'discover',name:'Choose a '+sourceLabel},
     {id:'refine',name:'Review variable mappings'},
     {id:'save',name:verb+' '+names.length+' variable'+(names.length === 1 ? '' : 's')+' in '+target},
   ];
@@ -100,9 +102,9 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
   };
   await progress(0,'started');
   const description = original
-    ? ['Selected '+original.id+' (version '+original.version+')',label+' project '+original.source,'Current mapping '+original.variable]
-    : ['No matching approved connector was found for this branch.',
-      ...(expected ? ['Existing '+label+' project '+expected] : []),
+    ? ['Selected '+original.id+' (version '+original.version+')',sourceLabel+' '+original.source,'Current mapping '+original.variable]
+    : [expected && provider.sourceLabel ? 'Use the saved source for this variable. Confirm access again for this run.' : 'No matching approved connector was found for this branch.',
+      ...(expected ? ['Existing '+sourceLabel+' '+expected] : []),
       'Create a one-time connector from the built-in '+label+' template.'];
   const destination = [target,'Capy project '+binding.project,'Organization '+binding.organization];
   if (!await confirm(run,deadline,'find',original ? 'Is this the right connector?' : 'Create a connector for this run?',
@@ -110,7 +112,7 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
     [binding,revision,implementation,existing?.hash])) return cancel(0);
   await check();
   await progress(1,'started');
-  const selection=await provider.connect({run,deadline,expected,check,discover:()=>progress(2,'started')});
+  const selection=await provider.connect({run,deadline,fields,expected,check,discover:()=>progress(2,'started')});
   if (!selection) return cancel(1);
   if (selection==='cancelled-discovery') return cancel(2);
   const {source,method}=selection;
@@ -120,8 +122,8 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
   const plans = fields.map(field=>generate({...binding,...field,id:original?.id ?? service,version:original?.version ?? 1,service,
     templateRevision:revision,source,constraints:original?.constraints ?? {},preferences:original?.preferences ?? {}}));
   await progress(3,'started');
-  const review = [label+' project '+source,...destination,
-    ...(method==='cli' ? [] : ['Dashboard entry. You are confirming this source. Keep cannot independently check the project of a pasted key.']),
+  const review = [sourceLabel+' '+source,...destination,
+    ...(method==='cli' ? [] : [provider.dashboardNotice ?? 'Dashboard entry. You are confirming this source. Keep cannot independently check the project of a pasted key.']),
     ...plans.map(p=>manifest.outputs.find(o=>o.field===p.field)!.label+' → '+p.variable),
     mode === 'edit' ? 'Replace only the listed variables once.' : 'Create only missing variables once.',
     'No key rotation or deployment. The connector’s ongoing permissions stay the same.'];

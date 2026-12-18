@@ -178,7 +178,8 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
   }
 }
 function failure(err:unknown) {
-  const codes = ['SCOPE_CHANGED','DASHBOARD_INPUT_INVALID','SUPABASE_READ_FAILED','SUPABASE_LOGIN_FAILED','INVALID_VARIABLES',
+  const codes = ['RESEND_DOMAIN_REQUIRED','RESEND_DNS_PENDING','RESEND_KEY_REQUIRED',
+    'SCOPE_CHANGED','DASHBOARD_INPUT_INVALID','SUPABASE_READ_FAILED','SUPABASE_LOGIN_FAILED','INVALID_VARIABLES',
     'DESTINATION_UNAVAILABLE','PROJECT_REQUIRED','NOT_SIGNED_IN','SECRETS_STALE_BASE'];
   return fail(err instanceof Error && codes.includes(err.message) ? err.message : 'RETRIEVAL_FAILED');
 }

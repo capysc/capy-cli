@@ -101,7 +101,7 @@ export function mapVariables(m:Manifest,names:readonly string[]):readonly Mappin
   return names.map(variable=>{
     const field=m.outputs.find(o=>variable===o.suffix || variable.endsWith('_'+o.suffix));
     if (!field || !/^[A-Z][A-Z0-9_]{0,127}$/.test(variable) ||
-      (field.type==='secret' && /^(?:PUBLIC|NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|NUXT_PUBLIC|GATSBY)_/.test(variable)))
+      (field.type==='secret' && /^(?:PUBLIC|NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|NUXT_PUBLIC|GATSBY|VUE_APP|REACT_NATIVE_PUBLIC|STORYBOOK|SVELTE_PUBLIC|NG_APP|PLASMO_PUBLIC)_/.test(variable)))
       throw new Error('INVALID_VARIABLES');
     return {variable,field:field.field};
   });

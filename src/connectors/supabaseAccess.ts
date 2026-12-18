@@ -1,3 +1,4 @@
+import { ask, protectedField } from './dashboardInput';
 import type { ConversationRun } from '../conversation/engine';
 
 type Flow = Pick<ConversationRun,'state'|'send'|'nextNumber'|'next'|'update'>;
@@ -7,24 +8,6 @@ export type Access = Readonly<{
   install:(deadline:number,valid:()=>Promise<boolean>)=>Promise<boolean>;
   valid:()=>Promise<boolean>;
 }>;
-type Choice = Readonly<{value:string;label:string;description?:string}>;
-
-async function ask(run:Flow,deadline:number,goal:string,question:string,name:string,pattern:string,options?:readonly Choice[]) {
-  const n = run.nextNumber;
-  const id = name+'-'+n;
-  const field = {name,type:'string',pattern,...(options ? {options} : {})};
-  const pending = {id,n,kind:'form',goal,fields:[{name}],fingerprint:id} as const;
-  const elicitation = {kind:'form',question,fields:[field]};
-  await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:false,elicitation}},s=>({...s,pending}));
-  const event = await run.next(deadline);
-  if (event.kind !== 'answer' || event.secret || event.answer.turn !== id || event.question.fingerprint !== id || Date.now() >= deadline) return null;
-  run.update(s=>({...s,pending:null}));
-  if (!('values' in event.answer) || Object.keys(event.answer.values).length !== 1) return null;
-  const choice = event.answer.values[name];
-  if (!choice || (options && !options.some(o=>o.value===choice))) return null;
-  return choice;
-}
-
 export async function chooseAccess(run:Flow,deadline:number,access:Access) {
   if (access.available()) return 'cli';
   const installable = access.canInstall();
@@ -76,20 +59,8 @@ export async function dashboardSource(run:Flow,deadline:number,expected?:string)
 export async function dashboardKey(run:Flow,deadline:number,ref:string,name:string) {
   const {purpose} = run.state;
   if (!['add','edit'].includes(purpose) || !/^[a-z0-9]{20}$/.test(ref)) throw new Error('SCOPE_CHANGED');
-  const n = run.nextNumber;
-  const id = 'publishable-'+n;
-  const goal = 'save';
-  const pending = {id,n,goal,kind:'secret',fields:[{name}],fingerprint:id} as const;
   const find = {url:'https://supabase.com/dashboard/project/'+ref+'/settings/api-keys',
     line:'Check the project reference, then copy its existing publishable key (sb_publishable_). Paste only that key here.'};
-  const elicitation = {kind:'secret',fields:[{name,service:'supabase',exists:purpose==='edit',find}],reveal:false};
-  await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:true,elicitation}},
-    s=>({...s,pending,secretSince:s.secretSince ?? new Date().toISOString()}));
-  const event = await run.next(deadline);
-  if (event.kind !== 'answer' || !event.secret || event.answer.turn !== id || event.question.fingerprint !== id ||
-      Date.now() >= deadline || !('values' in event.answer)) throw new Error('DASHBOARD_INPUT_INVALID');
-  const value = event.answer.values[name];
-  if (!value || !/^sb_publishable_[A-Za-z0-9_-]{16,256}$/.test(value)) throw new Error('DASHBOARD_INPUT_INVALID');
-  run.update(s=>({...s,pending:null}));
+  const value = await protectedField(run,deadline,name,'supabase','publishable',find);
   return {kind:'value',value} as const;
 }

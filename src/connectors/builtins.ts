@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { verifyTemplate } from '../commands/kbCommand';
+import { resendManifest, resendProvider, validResendSource } from './resendProvider';
+import { lookup, verifyTemplate } from '../commands/kbCommand';
 import { canInstallSupabase, installSupabase } from './installSupabase';
 import { findSupabase, type Location } from './localConnector';
 import type { Review } from './privatePlan';
@@ -38,5 +39,16 @@ export const supabase:Builtin={
     });
   },
 };
-export const builtins:readonly Builtin[]=[supabase];
+// The reviewed Resend schema ships with the CLI. Brain only supplies a
+// guide, so check its identity and revision without loading remote code.
+export const resend:Builtin={
+  manifest:resendManifest,validSource:validResendSource,
+  verifyTemplate:async(origin,token,revision)=>{
+    const guide=await lookup(origin,token,'resend');
+    return guide.ok && guide.revision===revision;
+  },
+  find:()=>undefined,
+  provider:()=>resendProvider,
+};
+export const builtins:readonly Builtin[]=[supabase,resend];
 export const builtinFor=(service:unknown)=>builtins.find(b=>b.manifest.service===service);

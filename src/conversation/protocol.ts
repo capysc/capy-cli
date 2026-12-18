@@ -34,6 +34,7 @@
  *   - A p2c kind the CLI does not know is counted and ignored. `confirm` answers (`yes`) are defined for later turns;
  *     setup sends no confirm question yet.
  */
+import { validDashboardValue } from './dashboardValue';
 import type { ElicitationConfirm, ElicitationField, ElicitationForm } from '../ui/elicitation';
 
 export const PROTOCOL_VERSION = 1;
@@ -111,10 +112,10 @@ export function decodeDashboardAnswer(plaintext:Buffer,turn:string,name:string):
   const values = record(body.values);
   if (body.turn !== turn || Object.keys(values).length !== 1 || !Object.hasOwn(values,name)) return refused();
   const text = values[name];
-  if (typeof text !== 'string' || !/^sb_publishable_[A-Za-z0-9_-]{16,256}$/.test(text)) return refused();
+  if (typeof text !== 'string' || !validDashboardValue(turn,name,text)) return refused();
   if (body.entered !== undefined) {
     const entered = record(body.entered);
-    if (Object.keys(entered).length !== 1 || typeof entered[name] !== 'string' || entered[name] === 'existing') return refused();
+    if (Object.keys(entered).length !== 1 || entered[name] !== 'typed') return refused();
   }
   return {v:1,turn,values:{[name]:text}};
 }

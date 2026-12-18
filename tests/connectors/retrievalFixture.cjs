@@ -27,6 +27,7 @@ const apiUrl = process.env.CAPY_API_URL;
 const load = () => resolveContext({ apiUrl, devMode:true, json:true, interactive:false });
 const noValues = data => {
   const text = JSON.stringify(data);
+  assert(!text.includes('re_synthetic_fixture_key_') && !text.includes('fixture@'));
   assert(!text.includes(sample) && !text.includes(replacement));
 };
 
@@ -86,6 +87,85 @@ async function main() {
   const binding = JSON.parse(serialized);
   const root = randomBytes(32);
   const config = {location:binding,base:join(home,'.capy'),localRoot:root,serviceOrigin:apiUrl};
+  if (scenario==='resend') {
+    const { resend } = require('../../dist/connectors/builtins');
+    const { retrieveWith } = require('../../dist/connectors/retrievalEngine');
+    const domain = 'mail.example.invalid';
+    const sender = 'EMAIL_FROM_ADDRESS';
+    const key = 'RESEND_API_KEY';
+    const perform = async (mode,status,access,expectedError) => {
+      const names = mode==='add' ? [key,sender] : [key];
+      const initial = await load();
+      const expectedSource = mode==='edit' ? savedSource(initial,key,resend) : undefined;
+      assert.equal(expectedSource,mode==='edit' ? domain : undefined);
+      const input = {userId:binding.owner,orgId:binding.organization,projectId:binding.project,
+        transportId:randomUUID(),folder:project,purpose:mode};
+      const reply = question => {
+        const base = {v:1,turn:question.id};
+        if (question.elicitation.kind==='confirm') {
+          if (question.goal==='refine') {
+            assert(question.elicitation.display.includes('Resend sending domain '+domain));
+            assert(question.elicitation.display.includes(binding.project));
+            assert(question.elicitation.display.includes(key));
+            assert.equal(question.elicitation.display.includes(sender),mode==='add');
+          }
+          return {...base,yes:access!=='decline' || question.goal!=='refine'};
+        }
+        const field = question.elicitation.fields[0];
+        if (question.secret) {
+          assert.equal(question.goal,'save');
+          assert.equal(field.service,'resend');
+          assert.equal(question.elicitation.reveal,false);
+          assert.equal(field.exists,mode==='edit');
+          const value = field.name===sender ? 'fixture@'+(access==='wrong'?'other.invalid':domain)
+            : 're_synthetic_fixture_key_'+mode;
+          return {...base,values:{[field.name]:value},entered:{[field.name]:'typed'}};
+        }
+        if (field.name==='domain') assert.equal(mode,'add');
+        const value = {method:'dashboard',domain,status,access:access==='missing'?'missing':'saved'}[field.name];
+        assert(value && (!field.options || field.options.some(o=>o.value===value)));
+        return {...base,values:{[field.name]:value}};
+      };
+      const {run,opened} = await conversation(input,()=>root,reply);
+      const valid = async()=>true;
+      const save = mock.fn(async (plans,values,method)=>
+        saveRetrieval(initial,await load(),names,plans,values,method,valid,resend));
+      try {
+        const deadline=Date.now()+10000;
+        assert.equal((await run.next(deadline)).kind,'hello');
+        const exec = ()=>retrieveWith(resend.provider('',undefined,valid),run,
+          {binding,names,mode,revision,expectedSource,projectName:'fixture',valid,save},deadline);
+        if (expectedError) {
+          await assert.rejects(exec(),{message:expectedError});
+          assert.equal(save.mock.callCount(),0);
+          assert(await run.end('failed',undefined,expectedError));
+        } else {
+          const result=await exec();
+          const decline=access==='decline';
+          assert.equal(result.code,decline?'DECLINED':'SAVED');
+          assert.equal(save.mock.callCount(),decline?0:1);
+          if (!decline) {
+            assert.deepEqual(result.saved,names);
+            await result.finish();
+          }
+          assert(await run.end(decline?'cancelled':'succeeded',{saved:result.saved}));
+        }
+        const secrets=opened.mock.calls.map(c=>c.arguments[0].turn).filter(t=>t?.secret)
+          .map(t=>t.elicitation.fields[0].name);
+        assert.deepEqual(secrets,access==='wrong'?[sender]:expectedError||access==='decline'?[]:mode==='edit'?[key]:[sender,key]);
+        const current=await load();
+        await checkedSnapshot(current,current,names);
+      } finally { await run.release(); }
+    };
+    await perform('add','missing','saved','RESEND_DOMAIN_REQUIRED');
+    await perform('add','pending','saved','RESEND_DNS_PENDING');
+    await perform('add','verified','missing','RESEND_KEY_REQUIRED');
+    await perform('add','verified','decline');
+    await perform('add','verified','wrong','DASHBOARD_INPUT_INVALID');
+    await perform('add','verified','saved');
+    await perform('edit','verified','saved');
+    return;
+  }
   const approveFixture = async (id,variable,ref) => {
     const store = localConnector({...config,id});
     const review = store.save({...binding,id,variable,source:ref,service:'supabase',field:'publishable',
