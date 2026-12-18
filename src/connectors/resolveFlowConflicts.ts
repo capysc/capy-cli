@@ -98,9 +98,9 @@ export async function resolveFlowConflicts(conversation:Flow,deadline:number,bra
       return attempt(true);
     }
     if (!started) await progress('started');
-    // Keep already shows the destination and comparison. Emit only new information.
-    const message=notice ?? (started ? 'The versions changed. Review the latest differences.' : undefined);
-    if (message) await run.send('turn',{v:1,turn:{kind:'display',id:'sync-'+run.nextNumber,display:message}});
+    const message=notice ?? (started ? 'The versions changed. Review the latest differences.' : 'Choose which versions to keep.');
+    await run.send('turn',{v:1,turn:{kind:'display',id:'sync-'+run.nextNumber,
+      display:rows[0].project+' / '+branch+' · '+rows.length+' conflicting variable'+(rows.length===1?'':'s')+'\n'+message}});
     const resolve=await review(rows,conflict_id);
     return attempt(true,{resolve,conflict:conflict_id});
   };
