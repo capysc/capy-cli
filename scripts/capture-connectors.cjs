@@ -96,7 +96,7 @@ function withConnectorDetails(result,config,provider,existing) {
     });
     const message=phase!=='review'?undefined:provider.action??(dashboard && service==='supabase'
       ?'Confirm the source project before entering the key from its dashboard.'
-      :config.mode==='edit'?'Replace only the listed variables once.':'Add only the listed variables once.');
+      :undefined);
     return {...facts,variables,...(message?{message}:{})};
   };
   return {...result,steps:result.steps.map((step,index)=>({...step,snapshot:{

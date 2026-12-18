@@ -194,7 +194,7 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
         const goal={...steps[4],status:'started'};
         await run.send('turn',{v:1,turn:{kind:'goal',goal,goals:[goal]}});
         if (!await confirm(interactiveFlow(run),deadline,'save','The destination changed. Approve the updated save?',
-          display,beforeIssue ? 'Issue and add once' : mode==='edit' ? 'Replace once' : 'Add once',
+          display,beforeIssue ? 'Issue and add' : mode==='edit' ? 'Replace' : 'Add',
           [binding,names.map(name=>pin(latest,name)?.value_hash)])) throw new FlowDeclined();
         if (!await valid()) refuse();
         return latest;

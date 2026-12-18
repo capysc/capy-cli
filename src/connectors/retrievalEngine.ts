@@ -147,9 +147,8 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
   const review = [sourceLabel+' '+source,...destination,
     ...(method!=='dashboard' ? [] : [provider.dashboardNotice ?? 'Dashboard entry. You are confirming this source. Keep cannot independently check the project of a pasted key.']),
     ...plans.map(p=>(provider.action && p.field==='sending' ? 'New domain-restricted sending key' : manifest.outputs.find(o=>o.field===p.field)!.label)+' → '+p.variable),
-    mode === 'edit' ? 'Replace only the listed variables once.' : 'Create only missing variables once.',
-    provider.action ?? 'No key rotation or deployment. The connector’s ongoing permissions stay the same.'];
-  if (!await confirm(run,deadline,'refine',provider.action ? 'Issue one sending key and save in Capy?' : verb+' these variables in Capy?',review.join('\n'),provider.action ? 'Issue and add once' : verb+' once',[mode,method,plans,implementation,existing?.hash],
+    ...(provider.action ? [provider.action] : [])];
+  if (!await confirm(run,deadline,'refine',provider.action ? 'Issue one sending key and save in Capy?' : verb+' these variables in Capy?',review.join('\n'),provider.action ? 'Issue and add' : verb,[mode,method,plans,implementation,existing?.hash],
     facts && {...facts,source,review:{method,issue:!!provider.action,fields}})) return cancel(3);
   await progress(4,'started');
   await check();
