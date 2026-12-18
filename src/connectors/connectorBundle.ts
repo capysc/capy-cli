@@ -274,22 +274,29 @@ export async function projectFields(b: Bundle, binding: Binding, source: string,
 }
 
 type Grant = Readonly<{ hash: string; status: 'approved' | 'revoked'; owner: string }>;
-export const approvalHash = (owner: string, bindings: Bindings) => sha({ owner, bindings });
+// Account is the host's verified, opaque provider principal. The complete
+// draft is pinned but authorization is for just one destination in it.
+type Principal = Readonly<{ owner: string; account: string; project_id: string }>;
+export const approvalHash = ({ owner, account, project_id }: Principal, bindings: Bindings) =>
+  sha({ purpose: 'connector-read-v2', owner, account, project_id, bindings });
 export type Host = Readonly<{
   current: () => Promise<
     Readonly<
-      Pair & {
-        org_id: string;
-        owner: string;
-        runtime: Binding['runtime'];
-        source: string;
-        intent_revision: number;
-      }
+      Pair &
+        Principal & {
+          org_id: string;
+          runtime: Binding['runtime'];
+          source: string;
+          intent_revision: number;
+        }
     >
   >;
   grant: () => Promise<Grant>;
   discover: () => Promise<unknown>;
-  read: (rules: readonly Rule[]) => Promise<Pick<Result, 'response' | 'input'>>;
+  read: (
+    rules: readonly Rule[],
+    selected: Readonly<{ account: string; source: string }>,
+  ) => Promise<Pick<Result, 'response' | 'input'>>;
   seal: (values: Readonly<Record<string, string>>) => Promise<void>;
 }>;
 
@@ -300,7 +307,8 @@ export async function runBinding(bundle: Bundle, draft: Draft, privateData: unkn
   const active = await host.current();
   const target = bindings.projects.find((p) => p.project_id === active.project_id);
   if (!target) throw new Error('SCOPE_CHANGED');
-  const expected = approvalHash(active.owner, bindings);
+  if (!active.account?.trim()) throw new Error('SCOPE_CHANGED');
+  const expected = approvalHash(active, bindings);
   const check = async () => {
     const c = await host.current();
     const grant = await host.grant();
@@ -308,6 +316,7 @@ export async function runBinding(bundle: Bundle, draft: Draft, privateData: unkn
       !active.owner ||
       c.org_id !== bindings.org_id ||
       c.owner !== active.owner ||
+      c.account !== active.account ||
       c.project_id !== target.project_id ||
       c.branch !== target.branch ||
       c.runtime !== target.runtime ||
@@ -326,7 +335,10 @@ export async function runBinding(bundle: Bundle, draft: Draft, privateData: unkn
   const mapping = mapVariables(b.manifest, target.variables);
   const rules = b.read.filter((r) => mapping.some((m) => m.field === r.field));
   await check();
-  const response = await host.read(rules.filter((r) => r.from !== 'source'));
+  const requestedRules = rules.filter((r) => r.from !== 'source');
+  const response = requestedRules.length
+    ? await host.read(requestedRules, { account: active.account, source: bindings.source })
+    : { input: {}, response: {} };
   for (const from of ['input', 'response'] as const) {
     const data = response[from];
     const requested = rules.filter((r) => r.from === from);

@@ -45,7 +45,7 @@ try {
     assert(valid.ok && valid.offline && valid.fixtureVerified && !valid.builtin);
     assert.equal(valid.projects, service === 'supabase' ? 2 : 1);
     assert.equal(valid.hash, checked.hash);
-    for (const key of ['wrongBranchRejected', 'revocationEnforced', 'staleApprovalRejected',
+    for (const key of ['wrongBranchRejected', 'wrongAccountRejected', 'crossProjectGrantRejected', 'revocationEnforced', 'staleApprovalRejected',
       'malformedOutputRejected', 'browserSecretRejected']) assert.equal(valid.results[key], true);
     const wrong = test('wrong-branch.json', 1);
     assert.equal(wrong.file, 'wrong-branch.json');

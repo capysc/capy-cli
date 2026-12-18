@@ -87,7 +87,6 @@ export async function exerciseBundle(
 ) {
   const bindings = parseBindings(privateData, b, d);
   const owner = 'synthetic';
-  const grant = { owner, status: 'approved', hash: approvalHash(owner, bindings) } as const;
   const value = (field: string) =>
     b.manifest.outputs.find((o) => o.field === field)?.type === 'url'
       ? 'https://' + field + '.example.invalid'
@@ -101,9 +100,11 @@ export async function exerciseBundle(
         ...target,
         org_id: d.org_id,
         owner,
+        account: 'fixture-account',
         source: bindings.source,
         intent_revision: d.intent_revision,
       };
+      const grant = { owner, status: 'approved', hash: approvalHash(scope, bindings) } as const;
       const host: Host = {
         current: async () => scope,
         grant: async () => grant,
@@ -135,6 +136,21 @@ export async function exerciseBundle(
         throw new Error('UNEXPECTED_IO');
       };
       const deny = { seal: forbidden, read: forbidden, discover: forbidden };
+      await rejects(
+        () => run({ ...deny, current: async () => ({ ...scope, account: 'another' }) }),
+        'SCOPE_CHANGED',
+      );
+      await rejects(
+        () =>
+          run({
+            ...deny,
+            grant: async () => ({
+              ...grant,
+              hash: approvalHash({ ...scope, project_id: target.project_id + '-other' }, bindings),
+            }),
+          }),
+        'SCOPE_CHANGED',
+      );
       await rejects(
         () => run({ ...deny, current: async () => ({ ...scope, branch: scope.branch + '-wrong' }) }),
         'SCOPE_CHANGED',
@@ -177,6 +193,8 @@ export async function exerciseBundle(
     checked,
     targets: results,
     wrongBranchRejected: true,
+    wrongAccountRejected: true,
+    crossProjectGrantRejected: true,
     revocationEnforced: true,
     staleApprovalRejected: true,
     malformedOutputRejected: true,

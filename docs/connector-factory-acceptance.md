@@ -29,7 +29,7 @@ capy connector test bundle.json --draft draft.json --bindings bindings.json --fi
 capy connector test bundle.json --draft draft.json --bindings wrong-branch.json --fixture fixture.json --json
 ```
 
-Every fixture checks wrong branch, stale approval, revocation, duplicate discovery, missing output and browser exposure. The runner also rechecks scope after the read and refuses unexpected fields. The independent host contracts describe normalized columns for these exercises. They do not assert real vendor response formats.
+Every fixture checks wrong branch, account changes, cross-project grant replay, stale approval, revocation, duplicate discovery, missing output and browser exposure. Approvals pin the complete draft, the verified provider account and one destination. The runner also rechecks scope after the read and refuses unexpected fields. The independent host contracts describe normalized columns for these exercises. They do not assert real vendor response formats.
 
 ## Findings and limits
 

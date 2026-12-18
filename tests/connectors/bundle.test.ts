@@ -61,17 +61,18 @@ test('authorization is rechecked after discovery and read, with no extra request
   const scope = {
     org_id: bindings.org_id,
     owner: 'alice',
+    account: 'first-provider-account',
     source: bindings.source,
     intent_revision: 1,
     ...bindings.projects[0],
   };
   const approval = {
     owner: scope.owner,
-    hash: approvalHash(scope.owner, bindings),
+    hash: approvalHash(scope, bindings),
     status: 'approved',
   } as const;
   const seal = mock(async () => {});
-  const read = mock(async (_rules: unknown) => ({
+  const read = mock(async (_rules: unknown, _selected: unknown) => ({
     input: {},
     response: { publishable_key: 'fixture-public' },
   }));
@@ -82,10 +83,23 @@ test('authorization is rechecked after discovery and read, with no extra request
     read,
     discover: async () => [{ id: scope.source, name: 'Example', url: 'https://sample.example.invalid' }],
   };
+  const discover = mock(host.discover);
+  for (const wrong of [
+    { ...scope, ...bindings.projects[1] },
+    { ...scope, account: 'other' },
+    { ...scope, account: '' },
+  ]) {
+    await expect(
+      runBinding(bundle, draft, bindings, { ...host, discover, current: async () => wrong }),
+    ).rejects.toThrow('SCOPE_CHANGED');
+  }
+  expect(discover).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
   const grant = mock(async (): ReturnType<Host['grant']> => ({ ...approval, status: 'revoked' }))
     .mockResolvedValueOnce(approval)
     .mockResolvedValueOnce(approval);
   await expect(runBinding(bundle, draft, bindings, { ...host, grant })).rejects.toThrow('SCOPE_CHANGED');
+  expect(read.mock.calls[0][1]).toEqual({ account: scope.account, source: scope.source });
   expect(read.mock.calls[0][0]).toEqual([{ field: 'publishable', from: 'response', key: 'publishable_key' }]);
   expect(seal).not.toHaveBeenCalled();
   await expect(
@@ -95,6 +109,15 @@ test('authorization is rechecked after discovery and read, with no extra request
     }),
   ).rejects.toThrow('SOURCE_UNAVAILABLE');
   expect(read).toHaveBeenCalledTimes(1);
+  const switched = mock(async () => ({ ...scope, account: 'different' }))
+    .mockResolvedValueOnce(scope)
+    .mockResolvedValueOnce(scope)
+    .mockResolvedValueOnce(scope);
+  await expect(runBinding(bundle, draft, bindings, { ...host, current: switched })).rejects.toThrow(
+    'SCOPE_CHANGED',
+  );
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(seal).not.toHaveBeenCalled();
   const extra = async () => ({
     response: { publishable_key: 'fixture-public', secret_key: 'forbidden' },
     input: {},
