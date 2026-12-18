@@ -9,13 +9,13 @@ type Flow = Pick<ConversationRun,'state'|'send'|'nextNumber'|'next'|'update'>;
 
 export type Provider = Readonly<{
   manifest:Manifest;
-  sourceLabel?:string; dashboardNotice?:string;
+  action?:string; sourceLabel?:string; dashboardNotice?:string;
   validSource:(ref:string)=>boolean;
   supports:(plan:Plan)=>boolean;
   connect:(context:Readonly<{
     run:Flow; deadline:number; fields:readonly Mapping[]; expected?:string; check:()=>Promise<void>; discover:()=>Promise<void>;
   }>)=>Promise<Readonly<{
-    source:string; method:'cli'|'dashboard';
+    source:string; method:'api'|'cli'|'dashboard';
     read:(fields:readonly Mapping[])=>Promise<Readonly<Record<string,string>>>;
   }>|'cancelled-discovery'|null>;
 }>;
@@ -25,7 +25,7 @@ export type Request = Readonly<{
   binding:Location; projectName:string; revision:string; mode:Mode; names:readonly string[];
   existing?:Review;
   expectedSource?:string;
-  save:(plans:readonly Plan[], values:Readonly<Record<string,string>>,method:'cli'|'dashboard')=>Promise<readonly string[]>;
+  save:(plans:readonly Plan[], values:Readonly<Record<string,string>>,method:'api'|'cli'|'dashboard')=>Promise<readonly string[]>;
 }>;
 
 async function confirm(run:Flow, deadline:number, goal:string, question:string, display:string, approve:string, scope:unknown) {
@@ -123,11 +123,11 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
     templateRevision:revision,source,constraints:original?.constraints ?? {},preferences:original?.preferences ?? {}}));
   await progress(3,'started');
   const review = [sourceLabel+' '+source,...destination,
-    ...(method==='cli' ? [] : [provider.dashboardNotice ?? 'Dashboard entry. You are confirming this source. Keep cannot independently check the project of a pasted key.']),
-    ...plans.map(p=>manifest.outputs.find(o=>o.field===p.field)!.label+' → '+p.variable),
+    ...(method!=='dashboard' ? [] : [provider.dashboardNotice ?? 'Dashboard entry. You are confirming this source. Keep cannot independently check the project of a pasted key.']),
+    ...plans.map(p=>(provider.action && p.field==='sending' ? 'New domain-restricted sending key' : manifest.outputs.find(o=>o.field===p.field)!.label)+' → '+p.variable),
     mode === 'edit' ? 'Replace only the listed variables once.' : 'Create only missing variables once.',
-    'No key rotation or deployment. The connector’s ongoing permissions stay the same.'];
-  if (!await confirm(run,deadline,'refine',verb+' these variables in Capy?',review.join('\n'),verb+' once',[mode,method,plans,implementation,existing?.hash])) return cancel(3);
+    provider.action ?? 'No key rotation or deployment. The connector’s ongoing permissions stay the same.'];
+  if (!await confirm(run,deadline,'refine',provider.action ? 'Issue one sending key and save in Capy?' : verb+' these variables in Capy?',review.join('\n'),provider.action ? 'Issue and add once' : verb+' once',[mode,method,plans,implementation,existing?.hash])) return cancel(3);
   await progress(4,'started');
   await check();
   const values=await readMapped(manifest,fields,selection.read);

@@ -1,3 +1,4 @@
+import { issueResend } from '../connectors/resendIssue';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -62,7 +63,7 @@ export async function checkedSnapshot(initial:ResolvedContext,ctx:ResolvedContex
 }
 
 export async function saveRetrieval(initial:ResolvedContext,current:ResolvedContext,names:readonly string[],
-  plans:readonly Plan[],values:Readonly<Record<string,string>>,method:'cli'|'dashboard',valid:()=>Promise<boolean>,builtin:Builtin=supabase) {
+  plans:readonly Plan[],values:Readonly<Record<string,string>>,method:'api'|'cli'|'dashboard',valid:()=>Promise<boolean>,builtin:Builtin=supabase) {
   const {manifest}=builtin;
   const expected=mapVariables(manifest,names);
   if (names.length !== plans.length || plans.some((plan,i)=>plan.variable !== names[i] ||
@@ -77,7 +78,7 @@ export async function saveRetrieval(initial:ResolvedContext,current:ResolvedCont
     if (!value) refuse();
     if (classifyPipedWrite(current,variable,value)==='unchanged') return [];
     return [{varName:variable,value,entry:{provider:manifest.service,label:manifest.label,source:field,
-      account_id:source,...(method==='dashboard'?{mode:'dashboard'}:{}),created_at:Math.floor(Date.now()/1000),fingerprint:'hidden'}}];
+      account_id:source,...(method!=='cli'?{mode:method}:{}),created_at:Math.floor(Date.now()/1000),fingerprint:'hidden'}}];
   });
   if (!await valid()) refuse();
   // Pin the server snapshot and omit gate retries. A stale approval must never be replayed.
@@ -105,6 +106,9 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
   if (!builtin || flags.force || flags.dryRun || flags.push === false || flags.pr || flags.prBase ||
       flags.envPath || (Array.isArray(flags.resolve) && flags.resolve.length > 0) || flags.conflict || (mode === 'edit' && names.length !== 1)) return fail('INVALID_OPTIONS');
   const {service,label}=builtin.manifest;
+  const source=flags.issueFor;
+  if (source!==undefined && (service!=='resend' || mode!=='add' || typeof source!=='string' ||
+    !builtin.validSource(source) || flags.json!==true || process.stdin.isTTY)) return fail('INVALID_OPTIONS');
   mapVariables(builtin.manifest,names);
   if (resolveActiveUrl(true) !== apiUrl || resolveKeepOrigin() !== 'https://staging-keep.capy.sc') return fail('STAGING_REQUIRED');
   const {binding,auth} = await location(apiUrl,true,flags.json === true);
@@ -149,7 +153,11 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
     try {
       const valid = async () => same(binding,(await location(apiUrl,true)).binding) &&
         (!match || match.store.approved(match.candidate)) && Date.now() < deadline;
-      const result = await retrieveWith(builtin.provider(temp,match,valid),run,{
+      const provider=typeof source==='string' ? issueResend({binding,names,source},undefined,async()=>{
+        await checkedSnapshot(initial,await context(binding),names);
+        if (!await valid()) refuse();
+      }) : builtin.provider(temp,match,valid);
+      const result = await retrieveWith(provider,run,{
         binding,mode,names,expectedSource,projectName,revision:guide.revision,existing:match?.candidate,valid,
         save:async(plans,values,method)=>saveRetrieval(initial,await context(binding),names,plans,values,method,valid,builtin),
       },deadline);
@@ -179,7 +187,7 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
 }
 function failure(err:unknown) {
   const codes = ['RESEND_DOMAIN_REQUIRED','RESEND_DNS_PENDING','RESEND_KEY_REQUIRED',
-    'SCOPE_CHANGED','DASHBOARD_INPUT_INVALID','SUPABASE_READ_FAILED','SUPABASE_LOGIN_FAILED','INVALID_VARIABLES',
+    'RESEND_RECONCILE_KEYS','SCOPE_CHANGED','DASHBOARD_INPUT_INVALID','SUPABASE_READ_FAILED','SUPABASE_LOGIN_FAILED','INVALID_VARIABLES',
     'DESTINATION_UNAVAILABLE','PROJECT_REQUIRED','NOT_SIGNED_IN','SECRETS_STALE_BASE'];
   return fail(err instanceof Error && codes.includes(err.message) ? err.message : 'RETRIEVAL_FAILED');
 }

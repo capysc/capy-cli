@@ -375,7 +375,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (name, options, command) => {
-    if (options.from !== undefined) {
+    if (options.from !== undefined || options.issueFor !== undefined) {
       const { retrieveCommand } = await import('./commands/retrieveCommand');
       return retrieveCommand('edit', name ? [name] : [], command.optsWithGlobals());
     }
@@ -1255,6 +1255,7 @@ program
 program
   .command('add <vars...>')
   .option('--from <provider>', 'retrieve Supabase or Resend settings with approval in Keep (staging)')
+  .option('--issue-for <domain>', 'approve a single domain-scoped key from a local Resend API runner over stdin')
   .description('Add one or more secret values to the project (encrypts + syncs)')
   .option('--no-push', 'write to .env only; do not push to Capy')
   .option('-f, --force', 'overwrite existing values without prompting')
@@ -1273,7 +1274,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (varNames, options, command) => {
-    if (options.from !== undefined) {
+    if (options.from !== undefined || options.issueFor !== undefined) {
       const { retrieveCommand } = await import('./commands/retrieveCommand');
       return retrieveCommand('add', varNames, command.optsWithGlobals());
     }

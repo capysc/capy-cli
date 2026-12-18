@@ -14,7 +14,11 @@ export const supabaseManifest=parseManifest({
 });
 export const mappings=(names:readonly string[])=>mapVariables(supabaseManifest,names);
 
-type Tool=ReturnType<typeof supabaseTool>;
+type NativeTool=ReturnType<typeof supabaseTool>;
+type Tool=Pick<NativeTool,'authenticate'|'read'> & Readonly<{
+  usesApi?:()=>boolean;
+  projects:()=>ReturnType<NativeTool['projects']>|Awaited<ReturnType<NativeTool['projects']>>;
+}>;
 export type SupabaseAccess=Access & Readonly<{tool:()=>Tool;retryTool:()=>Tool}>;
 export const validSupabaseSource=(ref:string)=>/^[a-z0-9]{20}$/.test(ref);
 export const supabaseProvider=(req:SupabaseAccess):Provider=>({
@@ -22,7 +26,8 @@ export const supabaseProvider=(req:SupabaseAccess):Provider=>({
   validSource:validSupabaseSource,
   supports:plan=>plan.field==='publishable',
   async connect({run,deadline,expected,check,discover}) {
-    const access=await chooseAccess(run,deadline,req);
+    const primary=req.tool();
+    const access=primary.usesApi?.() ? 'cli' : await chooseAccess(run,deadline,req);
     if (!access) return null;
     await check();
     // Retry in a separate provider home. Never switch the approved source or
@@ -33,10 +38,10 @@ export const supabaseProvider=(req:SupabaseAccess):Provider=>({
         await discover();
         return {tool,source:await dashboardSource(run,deadline,expected)};
       }
-      const available = tool.projects();
+      const available = await tool.projects();
       if (available === null && !await tool.authenticate(run,deadline)) throw new Error('SUPABASE_LOGIN_FAILED');
       await check();
-      const projects = available ?? tool.projects();
+      const projects = available ?? await tool.projects();
       const eligible = projects?.filter(p=>!expected || p.ref === expected);
       if (!eligible?.length) {
         await check();
@@ -48,12 +53,12 @@ export const supabaseProvider=(req:SupabaseAccess):Provider=>({
       await discover();
       return {tool,source:await chooseProject(run,eligible,deadline,'discover')};
     };
-    const selection = await select(access === 'cli' ? req.tool() : null,false);
+    const selection = await select(access === 'cli' ? primary : null,false);
     if (!selection) return null;
     if (!selection.source) return 'cancelled-discovery';
     const {tool,source}=selection;
     return {
-      source,method:tool?'cli':'dashboard',
+      source,method:tool?.usesApi?.()?'api':tool?'cli':'dashboard',
       read:async (fields:readonly Mapping[])=>{
         const requested=fields.find(f=>f.field==='publishable');
         const key=!requested ? undefined : tool ? await tool.read(source,'publishable') :

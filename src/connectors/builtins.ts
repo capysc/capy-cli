@@ -1,3 +1,4 @@
+import { supabaseRoutes, resendRoutes, type ProviderRoutes } from './providerRoutes';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { resendManifest, resendProvider, validResendSource } from './resendProvider';
@@ -15,6 +16,7 @@ type Match=Readonly<{
 }>;
 type Scope=Readonly<{base:string;serviceOrigin:string;localRoot:Buffer;location:Location}>;
 export type Builtin=Readonly<{
+  routes:ProviderRoutes;
   manifest:Provider['manifest'];
   validSource:Provider['validSource'];
   verifyTemplate:(origin:string,token:string,revision:string)=>Promise<boolean>;
@@ -25,7 +27,7 @@ export type Builtin=Readonly<{
 // Only reviewed code is registered. Neither a manifest on disk nor a Brain
 // response is allowed to introduce a binary, callback or live permission.
 export const supabase:Builtin={
-  manifest:supabaseManifest,validSource:validSupabaseSource,verifyTemplate,find:findSupabase,
+  routes:supabaseRoutes,manifest:supabaseManifest,validSource:validSupabaseSource,verifyTemplate,find:findSupabase,
   provider:(temp,match,valid)=>{
     const temporaryTool=(name:string)=>{
       const home=join(temp,name);
@@ -42,7 +44,7 @@ export const supabase:Builtin={
 // The reviewed Resend schema ships with the CLI. Brain only supplies a
 // guide, so check its identity and revision without loading remote code.
 export const resend:Builtin={
-  manifest:resendManifest,validSource:validResendSource,
+  routes:resendRoutes,manifest:resendManifest,validSource:validResendSource,
   verifyTemplate:async(origin,token,revision)=>{
     const guide=await lookup(origin,token,'resend');
     return guide.ok && guide.revision===revision;

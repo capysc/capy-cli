@@ -31,9 +31,9 @@ async function select(run: ConversationRun, home: string, deadline: number) {
   const tool = supabaseTool(home);
   const goal = {id:'connector',name:'Choose a Supabase project',status:'started'} as const;
   await run.send('turn',{v:1,turn:{kind:'goal',goal,goals:[goal]}});
-  const available = tool.projects();
+  const available = await tool.projects();
   if (available === null && !await tool.authenticate(run,deadline)) return null;
-  const projects = available ?? tool.projects();
+  const projects = available ?? await tool.projects();
   const ref = projects ? await chooseProject(run,projects,deadline) : null;
   if (ref) {
     const completed = {...goal,status:'succeeded'} as const;

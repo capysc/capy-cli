@@ -4,7 +4,13 @@ Start with the customer's feature request. The staging CLI includes the same ins
 
 ## Base prompt
 
-> Set up the requested service in the selected codebases. Inspect each folder's app code, imports, example environment, framework conventions and browser/server boundaries. Check its active Capy organization, project and branch independently. Stop on a mismatch. Identify missing intent without asking for credentials. Read the connector guide and Brain entry. Verify incomplete or conflicting details with the provider. Propose the smallest set of existing fields and keep explicit constraints binding. Design a portable read-only definition, check it and run offline fixtures. Keep the source project, variable names and permissions in private bindings. For a registered provider, start one Keep flow per destination. Let the user verify the proposed connector or create one for the run, authenticate, select a source and approve the exact variables. Recheck the result and the encrypted lock metadata. Report names and status only. Do not rotate, create credentials, deploy or broaden access.
+> Set up the requested service in the selected codebases. Inspect each folder's app code, imports, example environment, framework conventions and browser/server boundaries. For each operation check API, CLI and browser access in that order. Confirm the authorization available on the runner and explain each fallback. Check its active Capy organization, project and branch independently. Stop on a mismatch. Identify missing intent without asking for credentials. Read the connector guide and Brain entry. Verify incomplete or conflicting details with the provider. Propose the smallest set of existing fields and keep explicit constraints binding. Design a portable read-only definition, check it and run offline fixtures. Keep the source project, variable names and permissions in private bindings. For a registered provider, start one Keep flow per destination. Let the user verify the proposed connector or create one for the run, authenticate, select a source and approve the exact variables. Recheck the result and the encrypted lock metadata. Report names and status only. Do not rotate, create credentials, deploy or broaden access.
+
+## Checking access
+
+Run `capy connector routes SERVICE --json` for each built-in. The report distinguishes what the vendor exposes from what this runner implements. It checks local tool presence without signing in, executing binaries from PATH or inspecting any tokens. A route to check still needs verified authorization. An installable tool requires a user decision. Never use an unreviewed route or silently expand permissions. If all routes are blocked, explain the prerequisite in Keep.
+
+A provider may expose one operation through all three routes and another through none. For example, Resend offers [key creation](https://resend.com/docs/api-reference/api-keys/create-api-key) through API, CLI and browser, but a saved secret cannot be recovered through the key list. Supabase supports a [management API](https://supabase.com/docs/reference/api/v1-get-project-api-keys) for key lookup. Capy uses that API with a compatible isolated session, then CLI or dashboard when the preceding route is unavailable.
 
 ## Offline quickstart
 
@@ -48,7 +54,7 @@ Choose only missing fields for add. To update one existing field, use `capy edit
 1. Review the one-time connector, destination and branch. Sign in at [Resend Domains](https://resend.com/domains) and confirm the team.
 2. Check sending verification in Resend. Enter the exact lowercase domain. On edit, Keep uses the previously recorded domain if available. A discovery hint alone does not pin a domain.
 3. Confirm that the existing key was saved and restricted to sending from that domain. Skip this step for sender-only work. [Listing keys](https://resend.com/docs/api-reference/api-keys/list-api-keys) cannot recover the secret.
-4. Review the mappings. Enter only the requested fields in Keep’s protected inputs, starting with the plain sender address. Capy validates the sender domain and key format. Team, domain verification and key permissions are operator confirmations. The runner never calls Resend or requests a management key.
+4. Review the mappings. Enter only the requested fields in Keep’s protected inputs, starting with the plain sender address. Capy validates the sender domain and key format. Team, domain verification and key permissions are operator confirmations. This manual import never calls Resend or requests a management key.
 5. Check the resulting names and source metadata. A batch saves together after every input passes. The lock records the domain, field and dashboard method. A later edit requires fresh confirmation and input. There is no persistent Resend grant to revoke.
 
 ### Resolving prerequisites
@@ -61,3 +67,12 @@ Choose only missing fields for add. To update one existing field, use `capy edit
 | `DASHBOARD_INPUT_INVALID` | Check the plain sender format and exact verified domain. Never paste credentials into chat. |
 
 These stops occur before a write. After resolving a prerequisite, start a fresh flow. Do not guess DNS records from another domain. Resend can issue two CNAMEs for a [return path](https://resend.com/docs/dashboard/domains/custom-return-path). Check zone-relative names and conflicting records before any separately authorized DNS change. Leave receiving, root MX and DMARC alone. The retrieval flow cannot edit DNS, create a credential, send mail or configure hosted SMTP.
+
+### Separately approved Resend API issuance
+
+Only use this path for an explicit request to issue one sending key. A retrieval request alone cannot authorize creation. The user-controlled parent runner owns the API session. The project CLI never needs management access. Check the API first. When it cannot perform an operation, check the vendor CLI, then the browser. Stop for a denial or ambiguous write. Never retry those by switching routes.
+
+* In the parent, use `resendApi` from `src/connectors/resendApi.ts` with a short-lived management session, exact domain ID and name, and unique key name. Call `verify()` to check sending status and rule out duplicates. Use the official CLI for login only if needed. Its web callback is local to the browser machine. Never put the management token in Capy, a command argument or a log.
+* Launch the staging CLI as a child with a private stdin pipe. For both missing fields use `capy add RESEND_API_KEY EMAIL_FROM_ADDRESS --from resend --issue-for DOMAIN --json`. Bind the exact sender and paired organization, user, project, branch and ordered names in the parent. Open only the child's private Keep link. The operator reviews the domain, destination, one issuance and one save.
+* Only after that same child's `RESEND_ISSUE_APPROVED` event, call `issueForGrant` once with the preauthorized binding. It rechecks the domain and existing names and calls the API once. Forward the returned line directly to the child's stdin. Never display it. An unknown result requires reconciliation of the vendor key list and encrypted project before any further action.
+* Verify the saved names and `api` source in the lockfile. Dispose of temporary management access. This path does not send mail, rotate an existing key, configure DNS or provide a general-purpose provisioning permission.
