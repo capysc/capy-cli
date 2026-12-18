@@ -402,9 +402,10 @@ export class ConversationRun {
   private async dashboardAnswer(record:StoredRecord):Promise<Event> {
     const state = this.current;
     const question = state.pending;
-    const name = question?.fields[0]?.name;
+    const names = question?.fields.map(field=>field.name).filter((name):name is string=>typeof name==='string') ?? [];
     if (!['add','edit'].includes(state.purpose) || !state.projectId || !state.pagePub || !state.secretSince ||
-        question?.kind !== 'secret' || question.fields.length !== 1 || typeof name !== 'string' ||
+        question?.kind !== 'secret' || names.length !== question.fields.length || !names.length ||
+        (names.length > 1 && (names.length !== 2 || !/^supabase-browser-[1-9][0-9]*$/.test(question.id))) ||
         record.direction !== 'p2c' || record.name !== '' || record.n < 2 ||
         !acceptNumber(state.received,record.n) || !acceptAck(state.peerAck,record.ack,state.sent) ||
         record.ack < question.n || (record.n >= 3 && !state.receivedHash)) return this.refuse();
@@ -413,7 +414,7 @@ export class ConversationRun {
       const plaintext = openRecord(this.sessionKeys().p2c,{id:state.id,direction:'p2c',n:record.n,
         ack:record.ack,kind:record.kind,name:'',...prev},record.record);
       const answer = (() => {
-        try { return decodeDashboardAnswer(plaintext,question.id,name); }
+        try { return decodeDashboardAnswer(plaintext,question.id,names); }
         finally { clean(plaintext); }
       })();
       this.save({...state,received:record.n,receivedHash:b64u(ackedHash(record.record)),peerAck:record.ack});

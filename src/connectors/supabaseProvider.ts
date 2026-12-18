@@ -1,5 +1,5 @@
 import { parseManifest, mapVariables, type Mapping } from './connectorManifest';
-import { chooseAccess, dashboardKey, dashboardSource, offerDashboard, recoverSource, type Access } from './supabaseAccess';
+import { chooseAccess, dashboardValues, offerDashboard, recoverSource, type Access } from './supabaseAccess';
 import { chooseProject } from './selectSupabase';
 import type { supabaseTool } from './supabaseTool';
 import type { Provider } from './retrievalEngine';
@@ -26,18 +26,18 @@ export const supabaseProvider=(req:SupabaseAccess):Provider=>({
   manifest:supabaseManifest,
   validSource:validSupabaseSource,
   supports:plan=>plan.field==='publishable',
-  async connect({run,deadline,expected,check,discover}) {
+  async connect({run,deadline,expected,check,discover,fields}) {
     const primary=req.tool();
     const access=primary.usesApi?.() ? 'cli' : await chooseAccess(run,deadline,req);
     if (!access) return null;
     await check();
     // Retry in a separate provider home. Never switch the approved source or
     // read with a different session from the one that listed the project.
-    type Selection = Readonly<{tool:Tool|null; source:string|null}>;
+    type Selection = Readonly<{tool:Tool; source:string|null}> | Awaited<ReturnType<typeof dashboardValues>>;
     const select = async (tool:Tool|null,retried:boolean):Promise<Selection|null> => {
       if (!tool) {
         await discover();
-        return {tool,source:await dashboardSource(run,deadline,expected)};
+        return dashboardValues(run,deadline,fields,expected);
       }
       const available = await tool.projects();
       if (available === null && tool.remoteAvailable?.() === false) {
@@ -64,13 +64,13 @@ export const supabaseProvider=(req:SupabaseAccess):Provider=>({
     const selection = await select(access === 'cli' ? primary : null,false);
     if (!selection) return null;
     if (!selection.source) return 'cancelled-discovery';
+    if ('read' in selection) return selection;
     const {tool,source}=selection;
     return {
-      source,method:tool?.usesApi?.()?'api':tool?'cli':'dashboard',
+      source,method:tool.usesApi?.()?'api':'cli',
       read:async (fields:readonly Mapping[])=>{
         const requested=fields.find(f=>f.field==='publishable');
-        const key=!requested ? undefined : tool ? await tool.read(source,'publishable') :
-          await dashboardKey(run,deadline,source,requested.variable);
+        const key=requested ? await tool.read(source,'publishable') : undefined;
         if (key && key.kind!=='value') throw new Error('SUPABASE_READ_FAILED');
         return Object.fromEntries(fields.map(({field})=>{
           if (field==='url') return [field,'https://'+source+'.supabase.co'];

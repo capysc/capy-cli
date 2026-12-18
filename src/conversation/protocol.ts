@@ -104,20 +104,24 @@ const decode = (plaintext: Buffer): Readonly<Record<string, unknown>> => {
   }
 };
 
-// A single typed value from Keep. Reject picks, recipes and responses for
-// any other binding. Never include the body or the value in an error.
-export function decodeDashboardAnswer(plaintext:Buffer,turn:string,name:string):AnswerBody {
+// Accept exactly the requested fields on the protected channel. No extra
+// values or recipes, and no value in the error or recovery state.
+export function decodeDashboardAnswer(plaintext:Buffer,turn:string,asked:string|readonly string[]):AnswerBody {
+  const names = typeof asked === 'string' ? [asked] : asked;
   const body = decode(plaintext);
   keysOnly(body,['v','turn','values','entered']);
   const values = record(body.values);
-  if (body.turn !== turn || Object.keys(values).length !== 1 || !Object.hasOwn(values,name)) return refused();
-  const text = values[name];
-  if (typeof text !== 'string' || !validDashboardValue(turn,name,text)) return refused();
+  if (body.turn !== turn || !names.length || new Set(names).size !== names.length ||
+      Object.keys(values).length !== names.length) return refused();
   if (body.entered !== undefined) {
     const entered = record(body.entered);
-    if (Object.keys(entered).length !== 1 || entered[name] !== 'typed') return refused();
+    if (Object.keys(entered).length !== names.length || names.some(name=>entered[name] !== 'typed')) return refused();
   }
-  return {v:1,turn,values:{[name]:text}};
+  return {v:1,turn,values:Object.fromEntries(names.map(name=>{
+    const value=values[name];
+    if (!Object.hasOwn(values,name) || typeof value!=='string' || !validDashboardValue(turn,name,value)) return refused();
+    return [name,value] as const;
+  }))};
 }
 
 export function decodeHello(plaintext: Buffer): HelloBody {
