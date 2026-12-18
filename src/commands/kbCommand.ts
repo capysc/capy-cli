@@ -67,16 +67,6 @@ export async function lookup(origin: string, token: string, ref: string) {
   } catch { return failure('KB_UNAVAILABLE'); }
 }
 
-export async function verifyTemplate(origin: string, token: string, revision: string) {
-  const template = await get(origin,token,'services/supabase/connector');
-  if (!template.ok || template.revision !== revision || template.data.id !== 'supabase') return false;
-  const options = template.data.preferences;
-  const matches = (id: string, kind: string) => Array.isArray(options) && options.some(p =>
-    p?.id === id && p.kind === kind && p.type === 'boolean' && p.required === false);
-  return Array.isArray(options) && options.length === 2
-    && matches('testOnly','constraint') && matches('preferCli','preference');
-}
-
 async function read(ref: string, dev: boolean, json: boolean) {
   const origin = resolveActiveUrl(dev);
   if (!pairedOrigins(origin, resolveKeepOrigin(), dev)) return failure('KB_UNAVAILABLE');

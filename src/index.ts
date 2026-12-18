@@ -837,12 +837,9 @@ program
     });
   });
 
-import { registerConnector } from './commands/connectorCommand';
-registerConnector(program,false);
-
 program
   .command('kb [ref]')
-  .description('Read shared research from Brain, for example capy kb supabase or capy kb target/vercel')
+  .description('Read service or deployment guides from Brain')
   .option('--json', 'include structured status and the Brain revision')
   .action(async (ref: string | undefined, options: Readonly<{ json?: boolean }>) => {
     const { kbCommand } = await import('./commands/kbCommand');

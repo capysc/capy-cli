@@ -34,7 +34,6 @@
  *   - A p2c kind the CLI does not know is counted and ignored. `confirm` answers (`yes`) are defined for later turns;
  *     setup sends no confirm question yet.
  */
-import { validDashboardValue } from './dashboardValue';
 import type { ElicitationConfirm, ElicitationField, ElicitationForm } from '../ui/elicitation';
 
 export const PROTOCOL_VERSION = 1;
@@ -62,7 +61,6 @@ export interface Goal {
 export type QuestionElicitation = Omit<ElicitationForm, 'answer'> | Omit<ElicitationConfirm, 'answer'>;
 
 export type Turn =
-  | { readonly kind: 'provider-auth'; readonly id: string; readonly provider: 'supabase'; readonly session: string; readonly publicKey: string }
   | { readonly kind: 'question'; readonly id: string; readonly goal: string; readonly secret: false; readonly elicitation: QuestionElicitation }
   | { readonly kind: 'goal'; readonly goal: Goal; readonly goals: readonly Goal[] }
   | { readonly kind: 'note'; readonly id: string; readonly text: string }
@@ -106,7 +104,8 @@ const decode = (plaintext: Buffer): Readonly<Record<string, unknown>> => {
 
 // Accept exactly the requested fields on the protected channel. No extra
 // values or recipes, and no value in the error or recovery state.
-export function decodeDashboardAnswer(plaintext:Buffer,turn:string,asked:string|readonly string[]):AnswerBody {
+export type DashboardValidator = (turn: string, name: string, value: string) => boolean;
+export function decodeDashboardAnswer(plaintext:Buffer,turn:string,asked:string|readonly string[],validate:DashboardValidator):AnswerBody {
   const names = typeof asked === 'string' ? [asked] : asked;
   const body = decode(plaintext);
   keysOnly(body,['v','turn','values','entered']);
@@ -119,7 +118,7 @@ export function decodeDashboardAnswer(plaintext:Buffer,turn:string,asked:string|
   }
   return {v:1,turn,values:Object.fromEntries(names.map(name=>{
     const value=values[name];
-    if (!Object.hasOwn(values,name) || typeof value!=='string' || !validDashboardValue(turn,name,value)) return refused();
+    if (!Object.hasOwn(values,name) || typeof value!=='string' || !validate(turn,name,value)) return refused();
     return [name,value] as const;
   }))};
 }

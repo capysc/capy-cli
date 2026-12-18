@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, mock, test } from 'bun:test';
-import { approvalFlow, retrievalFlowDetails, sourceFlow } from '../../src/connectors/flowListing';
+import { approvalFlow, retrievalFlowDetails } from '../../src/connectors/flowListing';
 import { conversationApi } from '../../src/conversation/api';
 import { openConversation, type OpenInput } from '../../src/conversation/engine';
 import { memoryRecoveryStore } from '../../src/conversation/recovery';
@@ -25,12 +25,10 @@ async function create(details: Pick<OpenInput, 'purpose' | 'about' | 'listing'>)
 test('the Flows list gets the same titles and descriptions as the sealed connector handoff', async () => {
   const names = ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'];
   for (const [purpose, details, title, variables] of [
-    ['setup', sourceFlow('development'), 'Connect Supabase', []],
-    ['setup', approvalFlow('development', names[1]), 'Approve the Supabase connector', names.slice(1)],
-    ['add', retrievalFlowDetails('add', 'Supabase', 'development', names, false), 'Add Supabase settings', names],
-    ['edit', retrievalFlowDetails('edit', 'Supabase', 'development', names.slice(1), false), 'Replace Supabase settings', names.slice(1)],
-    ['add', retrievalFlowDetails('add', 'Resend', 'development', ['RESEND_API_KEY'], true), 'Create a Resend sending key', ['RESEND_API_KEY']],
-    ['edit', retrievalFlowDetails('edit', 'Resend', 'development', ['EMAIL_FROM_ADDRESS'], false), 'Replace Resend settings', ['EMAIL_FROM_ADDRESS']],
+    ['setup', approvalFlow('development', names[1]), 'Approve the connector', names.slice(1)],
+    ['add', retrievalFlowDetails('add', 'Supabase', 'development', names), 'Add Supabase settings', names],
+    ['edit', retrievalFlowDetails('edit', 'Supabase', 'development', names.slice(1)), 'Replace Supabase settings', names.slice(1)],
+    ['edit', retrievalFlowDetails('edit', 'Resend', 'development', ['EMAIL_FROM_ADDRESS']), 'Replace Resend settings', ['EMAIL_FROM_ADDRESS']],
   ] as const) {
     const request = await create({ purpose, ...details });
     expect(details.about.title).toBe(title);
@@ -52,7 +50,7 @@ test('a private setup note does not become public listing metadata', async () =>
 
 test('long name lists keep the description within the service limit', async () => {
   const names = Array.from({ length: 12 }, (_, index) => 'A'.repeat(100) + index + '_SUPABASE_URL');
-  const details = retrievalFlowDetails('add', 'Supabase', 'development', names, false);
+  const details = retrievalFlowDetails('add', 'Supabase', 'development', names);
   expect(details.about.description).toContain('12 variables');
   expect(details.about.description.length).toBeLessThanOrEqual(600);
   expect(await create({ purpose: 'add', ...details })).toMatchObject({ names });

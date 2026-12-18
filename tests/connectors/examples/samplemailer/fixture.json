@@ -1,0 +1,16 @@
+{
+  "id": "id",
+  "label": "name",
+  "source": {},
+  "response": {},
+  "input": {
+    "api_key": [
+      "SAMPLEMAILER_API_KEY",
+      "secret"
+    ],
+    "sender": [
+      "EMAIL_FROM_ADDRESS",
+      "publishable"
+    ]
+  }
+}

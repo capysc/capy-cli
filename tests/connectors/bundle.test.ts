@@ -12,11 +12,11 @@ import {
 } from '../../src/connectors/connectorBundle';
 import { readFileSync } from 'node:fs';
 import { exerciseBundle, verifyFixture } from '../../src/connectors/exerciseBundle';
-import implementation from './examples/supabase/bundle.json';
-import selected from './examples/supabase/draft.json';
-import privateData from './examples/supabase/bindings.json';
+import implementation from './examples/sampledb/bundle.json';
+import selected from './examples/sampledb/draft.json';
+import privateData from './examples/sampledb/bindings.json';
 
-const readJson = (file: string, service = 'supabase') =>
+const readJson = (file: string, service = 'sampledb') =>
   JSON.parse(readFileSync(join(__dirname, 'examples', service, file), 'utf8'));
 const bundle = parseBundle(implementation);
 const draft = parseDraft(selected);
@@ -139,7 +139,7 @@ test('agent gets the right file, pointer and remedy for bad dependencies, branch
       'node',
       [join(__dirname, '../../bin/capy-staging'), 'connector', 'test', file, ...extra, '--json'],
       {
-        cwd: join(__dirname, 'examples/supabase'),
+        cwd: join(__dirname, 'examples/sampledb'),
         env: { PATH: process.env.PATH, CAPY_API_URL: 'http://127.0.0.1:1' },
         encoding: 'utf8',
       },
@@ -199,8 +199,8 @@ test('the independent contract catches typos, wrong classification and swapped c
   expect(result.checked).toEqual(['endpoint', 'publishable']);
 });
 
-test('one staging CLI accepts all three generated bundles and rejects incorrect scope and authority', () => {
-  for (const service of ['supabase', 'resend', 'mailtrap']) {
+test('one staging CLI accepts all three synthetic bundles and rejects incorrect scope and authority', () => {
+  for (const service of ['sampledb', 'samplemailer', 'sampleinbox']) {
     const cwd = join(__dirname, 'examples', service);
     const run = (file: string, extra: readonly string[], status: number) => {
       const result = spawnSync(
@@ -238,10 +238,10 @@ test('one staging CLI accepts all three generated bundles and rejects incorrect 
       file: 'wrong-branch.json',
       code: 'INVALID_MANIFEST',
     });
-    if (service !== 'supabase')
+    if (service !== 'sampledb')
       expect(run('invalid-permission.json', [], 1)).toMatchObject({ location: '/manifest/operations' });
   }
-  const other = parseDraft(readJson('draft.json', 'mailtrap'));
+  const other = parseDraft(readJson('draft.json', 'sampleinbox'));
   expect(() =>
     parseBindings(privateData, bundle, { ...draft, service_id: null, service_name: other.service_name }),
   ).toThrow('INVALID_MANIFEST');

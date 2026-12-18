@@ -1,0 +1,18 @@
+{
+  "connector_id": "demo-samplemailer",
+  "org_id": "org-fixture",
+  "intent_revision": 1,
+  "bundle_hash": "0f29f327153692b50d8f92c0bd1ea18fbd39263f106884c7d5096c2ee8c61b89",
+  "source": "demo-source",
+  "projects": [
+    {
+      "project_id": "notifications-fixture",
+      "branch": "other-branch",
+      "runtime": "server",
+      "variables": [
+        "SAMPLEMAILER_API_KEY",
+        "EMAIL_FROM_ADDRESS"
+      ]
+    }
+  ]
+}

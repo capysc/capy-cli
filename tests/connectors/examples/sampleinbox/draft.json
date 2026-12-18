@@ -1,0 +1,13 @@
+{
+  "org_id": "org-fixture",
+  "id": "demo-sampleinbox",
+  "intent_revision": 1,
+  "service_id": null,
+  "service_name": "Sampleinbox",
+  "bindings": [
+    {
+      "project_id": "notifications-fixture",
+      "branch": "development"
+    }
+  ]
+}

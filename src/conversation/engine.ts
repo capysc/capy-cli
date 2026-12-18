@@ -19,7 +19,7 @@ import {
 } from '../crypto/conversationWire';
 import { takeHandoff } from './handoff';
 import { ConversationApiError, type ConversationApi, type FlowListing, type Lease, type StoredRecord } from './api';
-import { decodeDashboardAnswer, decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
+import { type DashboardValidator, decodeDashboardAnswer, decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
 import {
   capPending, CONVERSATION_CUT, MAX_CONVERSATION_OUTPUT_CHARS, MAX_CONVERSATION_OUTPUT_RECORDS, MAX_PIECE_CHARS, pieces, scrubbedOutput,
   type OutputChunk, type PendingOutput,
@@ -40,6 +40,8 @@ export class ConversationStop extends Error {
 }
 
 export interface EngineDeps {
+  /** Only a trusted runner may opt into receiving a protected field. */
+  readonly validateDashboardValue?: DashboardValidator;
   readonly api: ConversationApi;
   readonly store: RecoveryStore;
   /** This machine's K_local for the org and user. */
@@ -402,10 +404,11 @@ export class ConversationRun {
   private async dashboardAnswer(record:StoredRecord):Promise<Event> {
     const state = this.current;
     const question = state.pending;
+    const validate = this.deps.validateDashboardValue;
     const names = question?.fields.map(field=>field.name).filter((name):name is string=>typeof name==='string') ?? [];
     if (!['add','edit'].includes(state.purpose) || !state.projectId || !state.pagePub || !state.secretSince ||
         question?.kind !== 'secret' || names.length !== question.fields.length || !names.length ||
-        (names.length > 1 && (names.length !== 2 || !/^supabase-browser-[1-9][0-9]*$/.test(question.id))) ||
+        (!validate || names.length !== 1) ||
         record.direction !== 'p2c' || record.name !== '' || record.n < 2 ||
         !acceptNumber(state.received,record.n) || !acceptAck(state.peerAck,record.ack,state.sent) ||
         record.ack < question.n || (record.n >= 3 && !state.receivedHash)) return this.refuse();
@@ -414,7 +417,7 @@ export class ConversationRun {
       const plaintext = openRecord(this.sessionKeys().p2c,{id:state.id,direction:'p2c',n:record.n,
         ack:record.ack,kind:record.kind,name:'',...prev},record.record);
       const answer = (() => {
-        try { return decodeDashboardAnswer(plaintext,question.id,names); }
+        try { return decodeDashboardAnswer(plaintext,question.id,names,validate); }
         finally { clean(plaintext); }
       })();
       this.save({...state,received:record.n,receivedHash:b64u(ackedHash(record.record)),peerAck:record.ack});

@@ -1,64 +1,10 @@
 import { expect, mock, test } from 'bun:test';
-import { join } from 'node:path';
-import { fixtureBinding } from './fixtureBinding';
 import { FlowDeclined, resolveFlowConflicts } from '../../src/connectors/resolveFlowConflicts';
 import { SnapshotChanged, withFreshSnapshot } from '../../src/commands/retrieveCommand';
 import type { FolderSync } from '../../src/sync/gate';
 import type { ResolvedContext } from '../../src/commands/connectors/shared';
-import { createHash } from 'node:crypto';
-import { Encryptor } from '../../src/crypto/encryptor';
-import { deriveResourceId } from '../../src/crypto/resourceId';
-import { FileManager } from '../../src/files/fileManager';
-import { SyncEngine } from '../../src/sync/syncEngine';
-import type { KeepFile } from '../../src/types/index';
-import { withHarness, trackFixtureKeep, BRANCH, ORG_ID, PROJECT_ID, type Harness } from '../helpers/pipedHarness';
+import { BRANCH } from '../helpers/pipedHarness';
 
-const hash16 = (v: string): string => createHash('sha256').update(v).digest('hex').slice(0, 16);
-
-const keepOf = (values: Readonly<Record<string, string>>): KeepFile => ({
-  version: '3.0',
-  org_id: ORG_ID,
-  project_id: PROJECT_ID,
-  project_name: 'piped-test',
-  variables: Object.fromEntries(
-    Object.entries(values).map(([name, value]) => [
-      name,
-      [{ resource_id: deriveResourceId(BRANCH, name), branch: BRANCH, value_hash: hash16(value), changed_at: '2026-10-01T21:44:18.000Z' }],
-    ]),
-  ),
-});
-
-/** The folder: pinned to `pinned`, its `.env` holding `local`. */
-function seedFolder(h: Harness, pinned: Readonly<Record<string, string>>, local: Readonly<Record<string, string>>): void {
-  const files = new FileManager(h.project);
-  const keep = keepOf(pinned);
-  files.writeKeepFile(keep);
-  files.writeEncryptedEnvFile({ ...local }, h.projectKey, undefined, keep, BRANCH);
-}
-
-
-function seedServer(h: Harness, values: Readonly<Record<string, string>>): void {
-  const lines = Object.entries(values).map(([name, value]) => `${name}=capy:${deriveResourceId(BRANCH, name)}:${Encryptor.encrypt(value, h.projectKey)}`);
-  h.setBranchData(PROJECT_ID, BRANCH, { env_file: lines.join('\n'), permissions: [], keep_hash: SyncEngine.computeKeepHash(keepOf(values), BRANCH), keep_file: JSON.stringify(keepOf(values)) });
-}
-
-test('a real conflict and encrypted greenfield retrieval complete in one conversation',async()=>{
-  await withHarness(async h=>{
-    trackFixtureKeep(h.project);
-    seedFolder(h,{X:'SENTINEL-old'},{X:'SENTINEL-local'});
-    seedServer(h,{X:'SENTINEL-remote'});
-    const worker=join(__dirname,'retrievalFixture.cjs');
-    const result=await h.run([h.home,h.project,JSON.stringify(fixtureBinding),'conflict'],undefined,worker,
-      {CAPY_GLOBAL_DIR_NAME:'.capy',CAPY_API_URL:h.apiUrl,CAPY_KEEP_ORIGIN:h.apiUrl});
-    expect(result.stderr).not.toContain('SENTINEL');
-    expect(result.code).toBe(0);
-    expect(result.stdout).toBe('');
-    expect(h.envValue('X')).toBe('SENTINEL-remote');
-    expect(h.envValue('PUBLIC_SUPABASE_PUBLISHABLE_KEY')).toBe('sb_publishable_fixture_original_value');
-  });
-},20000);
-
-type Flow=Parameters<typeof resolveFlowConflicts>[0];
 const row={name:'X',project:'fixture',branch:BRANCH,type:'changed',pinned:'1111222233334444',
   local:'2222333344445555',remote:'3333444455556666'} as const;
 const conflict=(id:string,stale=false,rows:readonly unknown[]=[row]):FolderSync=>{

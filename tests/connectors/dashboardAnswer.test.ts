@@ -6,16 +6,17 @@ import { memoryRecoveryStore } from '../../src/conversation/recovery';
 import { encodeBody, decodeDashboardAnswer } from '../../src/conversation/protocol';
 import type { ConversationApi } from '../../src/conversation/api';
 
-const name='FIXTURE_SUPABASE_PUBLISHABLE_KEY';
-const value='sb_publishable_synthetic_only_here';
-const turn='publishable-3';
+const name='FIXTURE_TOKEN';
+const value='synthetic-only';
+const validateDashboardValue = (id:string, field:string, text:string) => id === turn && field === name && text === value;
+const turn='input-3';
 const body={v:1,turn,values:{[name]:value},entered:{[name]:'typed'}};
 
-test('dashboard accepts only a single typed publishable value for the expected turn and name',()=>{
-  expect(decodeDashboardAnswer(encodeBody(body),turn,name)).toMatchObject({values:{[name]:value}});
+test('dashboard accepts only a single validated value for the expected turn and name',()=>{
+  expect(decodeDashboardAnswer(encodeBody(body),turn,name,validateDashboardValue)).toMatchObject({values:{[name]:value}});
   for(const patch of [{turn:'other'},{values:{OTHER:value}},{values:{[name]:value,OTHER:value}},
-    {values:{[name]:'sb_secret_synthetic_only_here'}},{values:{[name]:'masked'}},{from:{}},{recipes:{}},{entered:{[name]:'existing'}}]){
-    expect(()=>decodeDashboardAnswer(encodeBody({...body,...patch}),turn,name)).toThrow();
+    {values:{[name]:'other-secret'}},{values:{[name]:'masked'}},{from:{}},{recipes:{}},{entered:{[name]:'existing'}}]){
+    expect(()=>decodeDashboardAnswer(encodeBody({...body,...patch}),turn,name,validateDashboardValue)).toThrow();
   }
 });
 
@@ -43,7 +44,7 @@ async function receive(purpose:'edit'|'add'|'setup',ack=3) {
     lease:async()=>({leaseId:randomUUID()}),release:async()=>undefined,cancel:async()=>undefined,
     read:async()=>({state:'active',pagePub,records:[{...header,record}]}),
   } as unknown as ConversationApi;
-  const run=await ConversationRun.start({store,localRoot:()=>root,api},state,300);
+  const run=await ConversationRun.start({store,validateDashboardValue,localRoot:()=>root,api},state,300);
   try {
     const event=await run.next(Date.now()+5000);
     expect(JSON.stringify(store.load(input.userId,id))).not.toContain(value);

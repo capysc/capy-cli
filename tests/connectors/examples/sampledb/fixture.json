@@ -1,0 +1,21 @@
+{
+  "id": "id",
+  "label": "name",
+  "source": {
+    "url": [
+      "SAMPLEDB_URL",
+      "url"
+    ]
+  },
+  "response": {
+    "publishable_key": [
+      "SAMPLEDB_PUBLISHABLE_KEY",
+      "publishable"
+    ],
+    "secret_key": [
+      "SAMPLEDB_SECRET_KEY",
+      "secret"
+    ]
+  },
+  "input": {}
+}

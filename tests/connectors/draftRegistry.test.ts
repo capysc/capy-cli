@@ -3,14 +3,14 @@ import { join } from 'node:path';
 import { expect, mock, test } from 'bun:test';
 import { createIntent, registry, verifyFolders } from '../../src/connectors/draftRegistry';
 import { parseDraft } from '../../src/connectors/connectorBundle';
-import input from './examples/supabase/draft.json';
+import input from './examples/sampledb/draft.json';
 
 const draft = parseDraft(input);
 const key = '11111111-2222-4333-8444-555555555555';
 const scope = { org: draft.org_id, owner: 'member' };
 const folders = draft.bindings.map((p) => ({ ...p, ...scope }));
 const pairs = folders.map((p) => p.project_id + '@' + p.branch);
-const intent = createIntent('supabase', undefined, pairs);
+const intent = createIntent('sampledb', undefined, pairs);
 const testRegistry = (answer: unknown, status = 200) => {
   const call = mock(async (_url: string, _opts: RequestInit) => Response.json(answer, { status }));
   return { client: registry(scope, 'synthetic', call as unknown as typeof fetch), call };
@@ -25,7 +25,7 @@ test('draft client posts only the reviewed pairs and preserves the retry key', a
     expect(opts.redirect).toBe('error');
     expect(opts.method).toBe('POST');
     expect(new Headers(opts.headers).get('Idempotency-Key')).toBe(key);
-    expect(JSON.parse(String(opts.body))).toEqual({ service_id: 'supabase', bindings: draft.bindings });
+    expect(JSON.parse(String(opts.body))).toEqual({ service_id: 'sampledb', bindings: draft.bindings });
   }
   await expect(testRegistry({ drafts: [draft, draft] }).client.list()).rejects.toThrow('DRAFT_UNVERIFIED');
   await expect(client.create(intent, 'bad-id')).rejects.toThrow('DRAFT_INVALID');
@@ -48,7 +48,7 @@ test('Other uses a name as data only and requires a full match on create', async
 
 test('no partial scope, implicit branch, redirect or alternate organization', async () => {
   for (const invalid of [[], ['web'], [pairs[0], pairs[0]], ['web@../dev'], ['web@']])
-    expect(() => createIntent('supabase', undefined, invalid)).toThrow('DRAFT_INVALID');
+    expect(() => createIntent('sampledb', undefined, invalid)).toThrow('DRAFT_INVALID');
   expect(verifyFolders(scope, folders, draft.bindings)).toEqual([]);
   expect(verifyFolders(scope, folders.slice(1), draft.bindings)).toEqual([draft.bindings[0]]);
   for (const patch of [

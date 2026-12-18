@@ -2,14 +2,14 @@ import { createHash } from 'node:crypto';
 import { ConversationStop, type ConversationRun } from '../conversation/engine';
 import { digest, mapVariables, parseManifest, readMapped, type Manifest, type Mapping } from './connectorManifest';
 import { generate, type Plan, type Review } from './privatePlan';
-import type { Location } from './localConnector';
+export type Location = Pick<Plan, 'organization' | 'owner' | 'project' | 'branch'>;
 
 export type Mode = 'add'|'edit';
 type Flow = Pick<ConversationRun,'state'|'send'|'nextNumber'|'next'|'update'>;
 
 export type Provider = Readonly<{
   manifest:Manifest;
-  action?:string; sourceLabel?:string; dashboardNotice?:string;
+  sourceLabel?:string; dashboardNotice?:string;
   validSource:(ref:string)=>boolean;
   supports:(plan:Plan)=>boolean;
   connect:(context:Readonly<{
@@ -122,13 +122,12 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
     ? ['Selected '+original.id+' (version '+original.version+')',sourceLabel+' '+original.source,'Current mapping '+original.variable]
     : [expected && provider.sourceLabel ? 'Use the saved source for this variable. Confirm access again.' : 'No matching approved connector was found for this branch.',
       ...(expected ? ['Existing '+sourceLabel+' '+expected] : []),
-      'Create a connector from the built-in '+label+' template.'];
-  const facts = service==='supabase' || service==='resend'
-    ? {service,project:binding.project,organization:binding.organization,branch:binding.branch} : undefined;
+      'Create a connector for '+label+'.'];
+  const facts = {service,project:binding.project,organization:binding.organization,branch:binding.branch};
   const destination = [target,'Capy project '+binding.project,'Organization '+binding.organization];
   if (!await confirm(run,deadline,'find',original ? 'Is this the right connector?' : 'Create a connector?',
     [...description,...destination,'You will review the write separately.'].join('\n'),original ? 'Use this connector' : 'Create a connector',
-    [binding,revision,implementation,existing?.hash],facts && {
+    [binding,revision,implementation,existing?.hash],{
       ...facts,...(expected ? {source:expected} : {}),
       ...(original ? {existing:{id:original.id,version:original.version,variable:original.variable}} : {}),
     })) return cancel(0);
@@ -146,10 +145,9 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
   await progress(3,'started');
   const review = [sourceLabel+' '+source,...destination,
     ...(method!=='dashboard' ? [] : [provider.dashboardNotice ?? 'Dashboard entry. You are confirming this source. Keep cannot independently check the project of a pasted key.']),
-    ...plans.map(p=>(provider.action && p.field==='sending' ? 'New domain-restricted sending key' : manifest.outputs.find(o=>o.field===p.field)!.label)+' → '+p.variable),
-    ...(provider.action ? [provider.action] : [])];
-  if (!await confirm(run,deadline,'refine',provider.action ? 'Issue one sending key and save in Capy?' : verb+' these variables in Capy?',review.join('\n'),provider.action ? 'Issue and add' : verb,[mode,method,plans,implementation,existing?.hash],
-    facts && {...facts,source,review:{method,issue:!!provider.action,fields}})) return cancel(3);
+    ...plans.map(p=>manifest.outputs.find(o=>o.field===p.field)!.label+' → '+p.variable)];
+  if (!await confirm(run,deadline,'refine',verb+' these variables in Capy?',review.join('\n'),verb,
+    [mode,method,plans,implementation,existing?.hash], {...facts,source,review:{method,issue:false,fields}})) return cancel(3);
   await progress(4,'started');
   await check();
   const values=await readMapped(manifest,fields,selection.read);

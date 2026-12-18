@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { digest, mapVariables, parseManifest, readMapped } from '../../src/connectors/connectorManifest';
 import { retrieveWith, type Provider } from '../../src/connectors/retrievalEngine';
-import { supabaseManifest } from '../../src/connectors/supabaseProvider';
 import { generate, review } from '../../src/connectors/privatePlan';
 
 const sample = parseManifest({
@@ -113,13 +112,13 @@ test('staging agent commands run offline without credentials, refuse overwrite a
       expect(r.status).toBe(body.ok===false?1:0);
       return body;
     };
-    expect(run('guide').builtins).toContain('supabase');
+    expect(run('guide').builtins).toEqual([]);
     expect(run('schema').additionalProperties).toBeFalse();
     expect(run('init','supabase','--out','good.json').created).toBeTrue();
     expect(run('init','other','--out','good.json').code).toBe('FILE_EXISTS');
-    expect(JSON.parse(readFileSync(join(dir,'good.json'),'utf8'))).toEqual(supabaseManifest);
-    expect(run('check','good.json')).toMatchObject({builtin:true,hash:digest(supabaseManifest)});
-    expect(run('test','good.json').results.checked).toEqual(['url','publishable']);
+    const scaffold = parseManifest(JSON.parse(readFileSync(join(dir,'good.json'),'utf8')));
+    expect(run('check','good.json')).toMatchObject({builtin:false,hash:digest(scaffold)});
+    expect(run('test','good.json').results.checked).toEqual(['endpoint']);
     expect(run('init','other','--out','other.json').ok).toBeTrue();
     expect(run('test','other.json')).toMatchObject({offline:true,builtin:false});
     writeFileSync(join(dir,'broken.json'),JSON.stringify({...sample,dependencies:[fixture.token]}));

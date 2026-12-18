@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Run the installed staging build against the three independent, synthetic examples.
+// Run the installed staging build against the three synthetic examples.
 // Always invoke the executable directly. No provider, registry, or pairing is used.
 const { execFileSync, spawnSync } = require('node:child_process');
 const assert = require('node:assert/strict');
@@ -18,7 +18,7 @@ const env = {
 };
 try {
   const version = execFileSync(executable, ['--version'], { env, cwd: home, encoding: 'utf8' }).trim();
-  const results = ['supabase', 'resend', 'mailtrap'].map(service => {
+  const results = ['sampledb', 'samplemailer', 'sampleinbox'].map(service => {
     const cwd = join(root, service);
     const run = (args, status = 0) => {
       const call = spawnSync(executable, ['connector', ...args, '--json'], {
@@ -32,10 +32,10 @@ try {
     const scaffold = run(['init', service, '--bundle']);
     assert.equal(scaffold.format, 2);
     assert.equal(scaffold.manifest.service, service);
-    const invalid = service === 'supabase' ? 'bad-dependency.json' : 'invalid-permission.json';
+    const invalid = service === 'sampledb' ? 'bad-dependency.json' : 'invalid-permission.json';
     const failure = run(['check', invalid], 1);
     assert.equal(failure.file, invalid);
-    assert.equal(failure.location, service === 'supabase' ? '/manifest/dependencies/0' : '/manifest/operations');
+    assert.equal(failure.location, service === 'sampledb' ? '/manifest/dependencies/0' : '/manifest/operations');
     const checked = run(['check', 'bundle.json']);
     const bindings = JSON.parse(readFileSync(join(cwd, 'bindings.json'), 'utf8'));
     assert.equal(checked.hash, bindings.bundle_hash);
@@ -43,14 +43,14 @@ try {
       '--fixture', 'fixture.json', '--bindings', file], status);
     const valid = test('bindings.json', 0);
     assert(valid.ok && valid.offline && valid.fixtureVerified && !valid.builtin);
-    assert.equal(valid.projects, service === 'supabase' ? 2 : 1);
+    assert.equal(valid.projects, service === 'sampledb' ? 2 : 1);
     assert.equal(valid.hash, checked.hash);
     for (const key of ['wrongBranchRejected', 'wrongAccountRejected', 'crossProjectGrantRejected', 'revocationEnforced', 'staleApprovalRejected',
       'malformedOutputRejected', 'browserSecretRejected']) assert.equal(valid.results[key], true);
     const wrong = test('wrong-branch.json', 1);
     assert.equal(wrong.file, 'wrong-branch.json');
     assert(wrong.location.endsWith('/branch'));
-    if (service === 'supabase') {
+    if (service === 'sampledb') {
       for (const file of ['browser-secret.json', 'browser-direct-secret.json']) {
         assert.equal(test(file, 1).location, '/projects/0/variables');
       }

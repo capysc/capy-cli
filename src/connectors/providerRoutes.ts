@@ -1,7 +1,5 @@
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
-import { canInstallSupabase } from './installSupabase';
-import { supabaseAvailable } from './supabaseTool';
 
 export const order = ['api','cli','browser'] as const;
 type Route = typeof order[number];
@@ -67,40 +65,3 @@ export function describeRoutes(config:ProviderRoutes) {
   } as const;
   return {order,tool:config.tool,cli,authorization:'unchecked',authentication,operations} as const;
 }
-
-export const supabaseRoutes:ProviderRoutes={
-  remoteSignIn:'sealed_verification_code',tool:'supabase@3.6.0',
-  cliState:()=>supabaseAvailable() ? 'pinned' : canInstallSupabase() ? 'installable' : 'unavailable',
-  operations:[
-    {operation:'discover-project',scope:'read',vendor:{
-      api:'GET /v1/projects',cli:'supabase projects list',browser:'Supabase dashboard project reference',
-    },integrated:['api','cli','browser'],note:'Verify the intended account and project, including preview branches.'},
-    {operation:'read-publishable',scope:'read',vendor:{
-      api:'GET /v1/projects/{ref}/api-keys',cli:'supabase projects api-keys',browser:'Project Settings > API Keys',
-    },integrated:['api','cli','browser'],note:'Use only a unique publishable key. Privileged server keys are outside this connector.'},
-    {operation:'resolve-url',scope:'read',vendor:{
-      api:'GET /v1/projects/{ref}',cli:'supabase projects list',browser:'Project Connect dialog',
-    },integrated:['api','cli','browser'],note:'The runner derives the standard project URL from the confirmed project reference.'},
-  ],
-};
-
-export const resendRoutes:ProviderRoutes={
-  remoteSignIn:'unverified',tool:'resend',
-  cliState:()=>onPath('resend') ? 'on_path_unverified' : 'missing',
-  operations:[
-    {operation:'verify-sending-domain',scope:'read',vendor:{
-      api:'GET /domains/{id}',cli:'resend domains get',browser:'Resend Domains > Sending',
-    },integrated:['api','browser'],note:'Check the team and the domain’s own records. A sending key cannot inspect domains. DNS edits require independent approval.'},
-    {operation:'recover-existing-token',scope:'read',vendor:{api:null,cli:null,browser:null},integrated:[],
-      note:'Only metadata is available after issuance. Ask for a saved token in the protected Keep input. Stop if unavailable.'},
-    {operation:'import-saved-key',scope:'read',vendor:{
-      api:null,cli:null,browser:'Keep protected input',
-    },integrated:['browser'],note:'Confirm sending-only access and exact domain. Never request the key in chat.'},
-    {operation:'confirm-sender',scope:'read',vendor:{
-      api:null,cli:null,browser:'Keep protected input',
-    },integrated:['browser'],note:'Confirm the application sender. Domain verification alone cannot determine the mailbox name.'},
-    {operation:'issue-sending-key',scope:'separate_approval',vendor:{
-      api:'POST /api-keys',cli:'resend api-keys create',browser:'Resend API keys > Create API key',
-    },integrated:['api'],note:'Separate from retrieval. Require sending_access and the verified domain ID. Without an approved management session use the dashboard through Keep. No remote DGA verified for Resend CLI 2.34.0.'},
-  ],
-};

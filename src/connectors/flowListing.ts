@@ -13,25 +13,16 @@ function connectorFlow(title: string, description: string, branch: string, names
   return { about, listing };
 }
 
-export const sourceFlow = (branch: string) => connectorFlow(
-  'Connect Supabase',
-  'Sign in and choose the Supabase project to read. You will review the Capy project and branch before saving a key.',
-  branch,
-);
-
 export const approvalFlow = (branch: string, variable: string) => connectorFlow(
-  'Approve the Supabase connector',
-  'Check the source project and where the runner will save the existing publishable key.',
+  'Approve the connector',
+  'Check the source and where the runner will save the selected variable.',
   branch, [variable],
 );
 
-export function retrievalFlowDetails(mode: Mode, label: string, branch: string, names: readonly string[], issue: boolean) {
-  const action = mode === 'add' ? 'Add' : 'Replace';
-  const title = issue ? 'Create a Resend sending key' : action + ' ' + label + ' settings';
+export function retrievalFlowDetails(mode: Mode, label: string, branch: string, names: readonly string[]) {
+  const title = (mode === 'add' ? 'Add' : 'Replace') + ' ' + label + ' settings';
   const fields = names.join(', ');
   const target = fields.length <= 450 ? fields : names.length + ' variables';
-  const description = issue
-    ? 'Review the verified domain before creating a sending-only key and saving ' + target + '.'
-    : 'Confirm the ' + label + ' source before ' + (mode === 'add' ? 'adding ' : 'replacing ') + target + '.';
+  const description = 'Confirm the ' + label + ' source before ' + (mode === 'add' ? 'adding ' : 'replacing ') + target + '.';
   return connectorFlow(title, description, branch, names);
 }
