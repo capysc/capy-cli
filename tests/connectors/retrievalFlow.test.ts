@@ -37,7 +37,8 @@ test('find requires an intact approved same-user, same-project and branch connec
 });
 
 function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixture]:names,
-  route:'ready'|'install'|'dashboard'|'cancel'|'failed'|'tamper'|'ordinary'='ready') {
+  route:'ready'|'install'|'dashboard'|'cancel'|'failed'|'tamper'|'ordinary'='ready',
+  recovery?:'retry'|'dashboard'|'cancel'|'twice'|'empty') {
   const state = {userId:binding.owner,orgId:binding.organization,projectId:binding.project,purpose:reuse?'edit':'add',pending:null};
   const send = mock(async (_kind:string,_body:any,_fn?:(s:unknown)=>any)=>1);
   const flow = {
@@ -45,6 +46,10 @@ function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixt
     next:async()=>{
       const [,body,fn]=send.mock.calls.at(-1)!;
       const {id,goal}=body.turn;
+      if (goal==='connector' && body.turn.elicitation.fields[0].name==='recovery') {
+        const choice = recovery==='twice' ? 'retry' : recovery==='empty' ? 'cancel' : recovery;
+        return {kind:'answer',question:fn!(state).pending,answer:{turn:id,values:{recovery:choice}}};
+      }
       if (goal==='connector') {
         const method = route==='failed' ? (install.mock.calls.length ? 'dashboard':'install') :
           route==='tamper' || route==='ordinary' ? 'dashboard' : route;
@@ -60,12 +65,20 @@ function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixt
   } as unknown as Parameters<typeof retrieve>[0];
   const install = mock(async()=>route==='install');
   const authenticate = mock(async()=>true);
-  const projects = mock(()=> !reuse && !authenticate.mock.calls.length ? null : [{ref:source,name:'source'},{ref:'x'.repeat(20),name:'other'}]);
+  const other = {ref:'x'.repeat(20),name:'unrelated project'};
+  const projects = mock(()=> (!reuse || route==='install') && !authenticate.mock.calls.length ? null :
+    recovery==='empty' ? [] : recovery ? [other] : [{ref:source,name:'source'},other]);
+  const retryAuth = mock(async()=>true);
+  const retryRead = mock(async()=>({kind:'value',value:sample} as const));
+  const retryTool = mock(()=>({
+    authenticate:retryAuth,read:retryRead,
+    projects:()=> !retryAuth.mock.calls.length ? null : recovery==='twice' ? [other] : [{ref:source,name:'source'}],
+  }));
   const read = mock(async()=>({kind:'value',value:sample} as const));
   const save = mock(async (_plans:unknown,values:Readonly<Record<string,string>>)=>Object.keys(values));
   const start = () => retrieve(flow,{binding,revision,mode:reuse?'edit':'add',names:requested,projectName:'fixture',
-    ...(reuse?{existing}:{}),available:()=>route==='ready'||(route==='install'&&!!install.mock.calls.length),canInstall:()=>true,install,tool:()=>({authenticate,projects,read}),valid:async()=>true,save},Date.now()+10000);
-  return {send,projects,read,save,start,authenticate,install};
+    ...(reuse?{existing}:{}),available:()=>route==='ready'||(route==='install'&&!!install.mock.calls.length),canInstall:()=>true,install,tool:()=>({authenticate,projects,read}),retryTool,valid:async()=>true,save},Date.now()+10000);
+  return {send,projects,read,save,start,authenticate,install,retryTool,retryAuth,retryRead};
 }
 test('new connector authenticates, selects, refines and saves the two values once without displaying them',async()=>{
   const s=scenario(false);
@@ -229,4 +242,48 @@ test('dashboard refuses privileged keys and replies from ordinary fields',async(
     await expect(s.start()).rejects.toThrow('DASHBOARD_INPUT_INVALID');
     expect(s.save).not.toHaveBeenCalled();
   }
+});
+
+test('install and sign-in to a different account offers recovery without exposing its projects',async()=>{
+  const s=scenario(true,'',source,[fixture],'install','retry');
+  expect(await s.start()).toMatchObject({code:'SAVED',method:'cli',saved:[fixture]});
+  expect(s.install).toHaveBeenCalledTimes(1);
+  expect(s.authenticate).toHaveBeenCalledTimes(1);
+  expect(s.read).not.toHaveBeenCalled();
+  expect(s.retryAuth).toHaveBeenCalledTimes(1);
+  expect(s.retryRead).toHaveBeenCalledWith(source,'publishable');
+  expect(s.save).toHaveBeenCalledTimes(1);
+  const turns=s.send.mock.calls.map(([,b])=>b.turn).filter(t=>t.kind==='question');
+  expect(turns.map(t=>t.goal)).toEqual(['find','connector','connector','discover','refine']);
+  expect(turns[2].elicitation.question).toContain(source);
+  expect(JSON.stringify(turns)).not.toContain('unrelated project');
+  expect(JSON.stringify(turns)).not.toContain(sample);
+});
+
+test('decline, empty discovery, repeated mismatch and source substitution cannot read or write',async()=>{
+  for(const [route,selected] of [['cancel',source],['empty',source],['twice',source],['retry','x'.repeat(20)]] as const){
+    const s=scenario(true,'',selected,[fixture],'ready',route);
+    expect((await s.start()).code).toBe('DECLINED');
+    expect(s.read).not.toHaveBeenCalled();
+    expect(s.retryRead).not.toHaveBeenCalled();
+    expect(s.save).not.toHaveBeenCalled();
+    expect(s.retryTool).toHaveBeenCalledTimes(route==='twice'||route==='retry'?1:0);
+    const recovery=s.send.mock.calls.map(([,b])=>b.turn.elicitation).filter(e=>e?.fields?.[0]?.name==='recovery');
+    if(route==='twice') expect(recovery.at(-1).fields[0].options.map((o:{readonly value:string})=>o.value)).toEqual(['dashboard','cancel']);
+    if(route==='empty') expect(recovery[0].question).toContain('no usable project list');
+  }
+});
+
+test('dashboard recovery requires the pinned source and a separate write review',async()=>{
+  const s=scenario(true,'',source,[fixture],'ready','dashboard');
+  expect(await s.start()).toMatchObject({code:'SAVED',method:'dashboard'});
+  expect(s.read).not.toHaveBeenCalled();
+  expect(s.retryTool).not.toHaveBeenCalled();
+  expect(s.save).toHaveBeenCalledTimes(1);
+  const turns=s.send.mock.calls.map(([,b])=>b.turn).filter(t=>t.kind==='question');
+  expect(turns.at(-2).elicitation.display).toContain('cannot independently check');
+  expect(turns.at(-1)).toMatchObject({secret:true,elicitation:{kind:'secret',reveal:false}});
+  const decline=scenario(true,'refine',source,[fixture],'ready','dashboard');
+  expect((await decline.start()).code).toBe('DECLINED');
+  expect(decline.save).not.toHaveBeenCalled();
 });

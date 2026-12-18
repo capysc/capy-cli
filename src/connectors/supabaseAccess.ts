@@ -46,6 +46,20 @@ export async function chooseAccess(run:Flow,deadline:number,access:Access) {
   return fallback === 'dashboard' ? 'dashboard' : null;
 }
 
+export async function recoverSource(run:Flow,deadline:number,expected:string|undefined,hasProjects:boolean,retried:boolean) {
+  const reason = expected && hasProjects
+    ? 'The signed-in account does not list project '+expected+'. This connector can only read that project.'
+    : 'Supabase returned no usable project list.'+(expected ? ' This connector requires project '+expected+'.' : '');
+  const choice = await ask(run,deadline,'connector',reason+' No variables have changed. How would you like to continue?',
+    'recovery',retried ? '^(dashboard|cancel)$' : '^(retry|dashboard|cancel)$',[
+      ...(retried ? [] : [{value:'retry',label:'Sign in with another Supabase account',
+        description:'Switch accounts in Supabase before authorizing. The runner discards this local session after the flow.'}]),
+      {value:'dashboard',label:'Use the Supabase dashboard',description:'Confirm the project yourself and enter the requested details in Keep.'},
+      {value:'cancel',label:'Cancel'},
+    ]);
+  return choice === 'retry' || choice === 'dashboard' ? choice : null;
+}
+
 export async function dashboardSource(run:Flow,deadline:number,expected?:string) {
   const question = expected
     ? 'Sign in at supabase.com/dashboard. Open project '+expected+' and confirm its project reference.'

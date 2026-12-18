@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ConversationRun } from '../conversation/engine';
-import { chooseAccess, dashboardKey, dashboardSource, type Access } from './supabaseAccess';
+import { chooseAccess, dashboardKey, dashboardSource, recoverSource, type Access } from './supabaseAccess';
 import { chooseProject } from './selectSupabase';
 import type { supabaseTool } from './supabaseTool';
 import { generate, type Plan, type Review } from './privatePlan';
@@ -23,6 +23,7 @@ type Request = Access & Readonly<{
   binding:Location; projectName:string; revision:string; mode:Mode; names:readonly string[];
   existing?:Review;
   tool:()=>ReturnType<typeof supabaseTool>;
+  retryTool:()=>ReturnType<typeof supabaseTool>;
   save:(plans:readonly Plan[], values:Readonly<Record<string,string>>,method:'cli'|'dashboard')=>Promise<readonly string[]>;
 }>;
 
@@ -80,24 +81,37 @@ export async function retrieve(run:Flow, req:Request, deadline:number) {
     [binding,revision,existing?.hash])) return cancel(0);
   await check();
   await progress(1,'started');
-  const method = await chooseAccess(run,deadline,req);
-  if (!method) return cancel(1);
+  const access = await chooseAccess(run,deadline,req);
+  if (!access) return cancel(1);
   await check();
-  const tool = method === 'cli' ? req.tool() : null;
-  const source = await (async()=>{
+  // Retry in a separate provider home. Never switch the approved source or
+  // read with a different session from the one that listed the project.
+  type Tool = ReturnType<typeof supabaseTool>;
+  type Selection = Readonly<{tool:Tool|null; source:string|null}>;
+  const select = async (tool:Tool|null,retried:boolean):Promise<Selection|null> => {
     if (!tool) {
       await progress(2,'started');
-      return dashboardSource(run,deadline,original?.source);
+      return {tool,source:await dashboardSource(run,deadline,original?.source)};
     }
     const available = tool.projects();
     if (available === null && !await tool.authenticate(run,deadline)) throw new Error('SUPABASE_LOGIN_FAILED');
     await check();
     const projects = available ?? tool.projects();
     const eligible = projects?.filter(p=>!original || p.ref === original.source);
-    if (!eligible?.length) throw new Error('NO_SOURCE');
+    if (!eligible?.length) {
+      await check();
+      const next = await recoverSource(run,deadline,original?.source,!!projects?.length,retried);
+      if (!next) return null;
+      await check();
+      return select(next === 'retry' ? req.retryTool() : null,true);
+    }
     await progress(2,'started');
-    return chooseProject(run,eligible,deadline,'discover');
-  })();
+    return {tool,source:await chooseProject(run,eligible,deadline,'discover')};
+  };
+  const selection = await select(access === 'cli' ? req.tool() : null,false);
+  if (!selection) return cancel(1);
+  const {tool,source} = selection;
+  const method = tool ? 'cli' : 'dashboard';
   if (!source) return cancel(2);
   await check();
   const plans = fields.map(field=>generate({...binding,...field,id:original?.id ?? 'supabase',version:1,service:'supabase',

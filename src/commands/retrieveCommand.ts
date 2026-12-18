@@ -103,15 +103,20 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
       if (event.kind !== 'ended') await run.end('cancelled');
       return fail('FLOW_EXPIRED');
     }
-    const temp = match ? undefined : mkdtempSync(join(base,'supabase-once-'));
+    const temp = mkdtempSync(join(base,'supabase-once-'));
     try {
-      if (temp) mkdirSync(join(temp,'.supabase'),{mode:0o700});
+      const temporaryTool = (name:string) => {
+        const home = join(temp,name);
+        mkdirSync(join(home,'.supabase'),{recursive:true,mode:0o700});
+        return supabaseTool(home);
+      };
       const valid = async () => same(binding,(await location(apiUrl,true)).binding) &&
         (!match || match.store.approved(match.candidate)) && Date.now() < deadline;
       const result = await retrieve(run,{
         binding,mode,names,projectName,revision:guide.revision,existing:match?.candidate,valid,
         available:supabaseAvailable,canInstall:canInstallSupabase,install:installSupabase,
-        tool:()=>supabaseTool(match ? match.store.home(match.candidate) : temp ?? refuse()),
+        tool:()=>match ? supabaseTool(match.store.home(match.candidate)) : temporaryTool('initial'),
+        retryTool:()=>temporaryTool('retry'),
         save:async(plans,values,method)=>{
           const current = await context(binding);
           const seen = await checkedSnapshot(initial,current,names);
@@ -136,7 +141,7 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
       const ended = await result.finish().then(()=>run.end('succeeded',{saved,provider:'supabase',mode,method,
         project:{name:projectName},branch:{name:binding.branch}})).catch(()=>false);
       return {ok:true,code:saved.length ? 'SAVED':'UNCHANGED',saved,ended,method,selection:match ? 'existing':'created',mode};
-    } finally { if (temp) rmSync(temp,{recursive:true,force:true}); }
+    } finally { rmSync(temp,{recursive:true,force:true}); }
   } catch (error) {
     const result = failure(error);
     await run.end('failed',undefined,result.code).catch(()=>false);
@@ -146,7 +151,7 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
   }
 }
 function failure(err:unknown) {
-  const codes = ['SCOPE_CHANGED','DASHBOARD_INPUT_INVALID','SUPABASE_READ_FAILED','SUPABASE_LOGIN_FAILED','NO_SOURCE','INVALID_VARIABLES',
+  const codes = ['SCOPE_CHANGED','DASHBOARD_INPUT_INVALID','SUPABASE_READ_FAILED','SUPABASE_LOGIN_FAILED','INVALID_VARIABLES',
     'DESTINATION_UNAVAILABLE','PROJECT_REQUIRED','NOT_SIGNED_IN','SECRETS_STALE_BASE'];
   return fail(err instanceof Error && codes.includes(err.message) ? err.message : 'RETRIEVAL_FAILED');
 }
