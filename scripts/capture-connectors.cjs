@@ -74,12 +74,12 @@ function withConnectorDetails(result,config,provider,existing) {
       return {...base,message:'Values changed while you reviewed them. Check the updated choices.'};
     if(phase==='create') return {...base,connector:'Built-in '+label+' template',
       ...(config.expectedSource?{source:config.expectedSource}:{}),
-      message:'Create a one-time connector from the built-in template.'};
+      message:'Create a connector from the built-in template.'};
     if(phase==='reuse') return {...base,connector:existing.id+' (version '+existing.version+')',
       source:existing.source,message:'Verify this connector before continuing.'};
     const chosen=prior.find(s=>s.phase==='create'||s.phase==='reuse');
     if(chosen?.accepted!==true) return base;
-    const connector=existing?.id??'One-time '+label+' connector';
+    const connector=existing?.id??label+' connector';
     const reviewed=phase==='review'||prior.some(s=>s.phase==='review');
     const selected=prior.find(s=>s.phase==='source'||s.phase==='domain')?.accepted;
     const dashboard=prior.some(s=>s.phase==='access' && s.accepted==='dashboard');

@@ -120,14 +120,14 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
   await progress(0,'started');
   const description = original
     ? ['Selected '+original.id+' (version '+original.version+')',sourceLabel+' '+original.source,'Current mapping '+original.variable]
-    : [expected && provider.sourceLabel ? 'Use the saved source for this variable. Confirm access again for this run.' : 'No matching approved connector was found for this branch.',
+    : [expected && provider.sourceLabel ? 'Use the saved source for this variable. Confirm access again.' : 'No matching approved connector was found for this branch.',
       ...(expected ? ['Existing '+sourceLabel+' '+expected] : []),
-      'Create a one-time connector from the built-in '+label+' template.'];
+      'Create a connector from the built-in '+label+' template.'];
   const facts = service==='supabase' || service==='resend'
     ? {service,project:binding.project,organization:binding.organization,branch:binding.branch} : undefined;
   const destination = [target,'Capy project '+binding.project,'Organization '+binding.organization];
-  if (!await confirm(run,deadline,'find',original ? 'Is this the right connector?' : 'Create a connector for this run?',
-    [...description,...destination,'You will review the write separately.'].join('\n'),original ? 'Use this connector' : 'Create for this run',
+  if (!await confirm(run,deadline,'find',original ? 'Is this the right connector?' : 'Create a connector?',
+    [...description,...destination,'You will review the write separately.'].join('\n'),original ? 'Use this connector' : 'Create a connector',
     [binding,revision,implementation,existing?.hash],facts && {
       ...facts,...(expected ? {source:expected} : {}),
       ...(original ? {existing:{id:original.id,version:original.version,variable:original.variable}} : {}),
