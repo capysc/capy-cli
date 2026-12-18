@@ -70,9 +70,9 @@ export async function loadLogin(pin:Pin,tool:Pick<Tool,'name'|'version'>) {
   const page=new URL(auth.challenge);
   if (page.protocol!=='https:' || page.username || page.password || page.port || !spec.hosts.includes(page.hostname)) return refuse();
   const path=spec.operations.login.script;
-  const module=scripts[path];
+  const module=scripts[path]?.replace(/^(?:\s*\/\/[^\r\n]*[\r\n]+)*\s*/, '');
   const prefix='export default function login(';
-  if (!/^ops\/[a-z][a-z0-9-]*\.mjs$/.test(path) || !module.startsWith(prefix)) return refuse();
+  if (!/^ops\/[a-z][a-z0-9-]*\.mjs$/.test(path) || !module?.startsWith(prefix)) return refuse();
   // Only the digest above establishes trust. The VM limits execution time,
   // not authority. The operation sees data, never the process or reply.
   const transition=new Script('JSON.stringify(('+module.slice('export default '.length)+')(JSON.parse(frame)))');
