@@ -193,7 +193,8 @@ interface InstalledPairSession {
  * the session is resolved into one the same way every other org-context command does.
  */
 async function installPairSession(exchange: DeviceTokenExchange, options: PairOptions): Promise<InstalledPairSession> {
-  const authService = new AuthService(options.apiUrl, options.devMode === true);
+  // A previous login on this runner must never determine where a new grant is saved.
+  const authService = new AuthService(options.apiUrl, options.devMode === true, exchange.user.id);
   const installed = await authService.installDeviceGrantSession(exchange.token, exchange.user, exchange.organizations);
   if (installed.organization_id) return { authService, organizationId: installed.organization_id };
   const resolved = await authService.authenticateSilent();

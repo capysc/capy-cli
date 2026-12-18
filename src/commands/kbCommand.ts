@@ -1,3 +1,5 @@
+import { startAgentSignInInstead } from '../auth/agentSignIn';
+import { ERROR_CODES } from '../types/index';
 import { AuthService } from '../auth/authService';
 import { resolveKeepOrigin } from '../config/keepOrigin';
 import { resolveActiveUrl } from '../config/profileConfig';
@@ -75,18 +77,19 @@ export async function verifyTemplate(origin: string, token: string, revision: st
     && matches('testOnly','constraint') && matches('preferCli','preference');
 }
 
-async function read(ref: string, dev: boolean) {
+async function read(ref: string, dev: boolean, json: boolean) {
   const origin = resolveActiveUrl(dev);
   if (!pairedOrigins(origin, resolveKeepOrigin(), dev)) return failure('KB_UNAVAILABLE');
   const auth = new AuthService(undefined, dev);
   const session = await auth.authenticateSilent();
+  if (!session.success && json) startAgentSignInInstead(true, ERROR_CODES.AUTH_FAILED, session.error_code);
   if (!session.success && ['network','server_error'].includes(session.error_code ?? '')) return failure('KB_UNAVAILABLE');
   const token = session.success ? await auth.getValidToken() : null;
   return token ? lookup(origin, token.access_token, ref) : failure('NOT_SIGNED_IN');
 }
 
 export async function kbCommand(ref: string, json: boolean, dev: boolean) {
-  const result = await read(ref, dev).catch(() => failure('KB_UNAVAILABLE'));
+  const result = await read(ref, dev, json).catch(() => failure('KB_UNAVAILABLE'));
   if (json) console.log(JSON.stringify(result));
   else if (result.ok) console.log(result.document + '\nBrain revision ' + result.revision);
   else console.error(result.error);

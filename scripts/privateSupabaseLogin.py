@@ -1,10 +1,10 @@
-"""Private macOS adapter for the pinned Supabase CLI. No terminal logging."""
+"""Private macOS and Linux adapter for the pinned Supabase CLI. No terminal logging."""
 import errno, fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
 from pathlib import Path
 
 def login():
     binary = Path(sys.argv[1])
-    if not binary.is_absolute() or sys.platform != "darwin" or os.environ.get("SUPABASE_NO_KEYRING") != "1":
+    if not binary.is_absolute() or sys.platform not in ("darwin", "linux") or os.environ.get("SUPABASE_NO_KEYRING") != "1":
         return 3
     if subprocess.check_output([binary,"--version"],stderr=subprocess.DEVNULL,timeout=10).strip() != b"3.6.0":
         return 3
@@ -42,7 +42,7 @@ def login():
                     continue
                 print(found.group().decode("ascii"),flush=True)
                 mode=sys.stdin.readline().strip()
-                if mode not in ("ready","tailnet","sealed"):
+                if mode not in ("ready","tailnet","sealed") or (sys.platform == "linux" and mode != "sealed"):
                     return 3
                 opened=True
             # A redraw while typing is not a fresh challenge.

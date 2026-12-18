@@ -2,11 +2,19 @@
 
 The pilot supports a single, repeatable read of an existing Supabase project's publishable key into one Capy variable. The runner and its storage belong on a customer-controlled machine. Keep can guide approval and sign-in. Copying an agent prompt, writing a draft or signing in gives no permission to run other operations.
 
+## Agent-led sign-in
+
+Assume the person has no terminal. The agent runs the staging commands on their runner and presents Keep links in the conversation. Never ask them to run a command. Start with `capy-staging kb supabase --json`. When signed out, the CLI starts a sign-in-only request. For an older build returning `NOT_SIGNED_IN`, the agent can request the same link with `capy-staging --remote --json`. Never fall back to production.
+
+For `PAIR_APPROVAL_PENDING` or `PAIR_LINK_RENEWED`, show the clickable link, matching code, fingerprint, expiry and QR. Wait for the person to approve in Keep and return the four-character Capy handoff code. Follow the returned `answer.wait` with that code as a separate argument, then rerun the original read and check its revision. Never request vendor verification codes, passwords, tokens or keys in chat. A Capy sign-in sends no keys.
+
+Check the exact signed-in organization, paired directory, project and active branch before drafting. Stop on a mismatch. Missing runner keys require a distinct Keep pairing approval. Supabase sign-in and source selection happen in Keep, followed by a separate approval for each Capy save location. A completed proposal already includes the first read. Never repeat the transfer.
+
 ## Staging trial
 
 Build with `bun run build` in the CLI checkout. Run its `bin/capy-staging` from the paired Capy project folder. The profile needs a current Capy session, a local key and an active Keep Transport. Use a staging project and branch you control. The user's organization, destination project and active Capy branch must match the reviewed draft at every run.
 
-On the Apple Silicon Mac running the CLI, install the native executable from the official `@supabase/cli-darwin-arm64` 3.6.0 package as `~/.capy-staging/tools/supabase-3.6.0`. The binary must be owned by the user, executable, a regular file and not group- or world-writable. Verify SHA-256 `3c1fd3e4a828be85b775eacf38533f97bb4c5c60d3719cd904d8b6de5a2a8d19` and ensure `/usr/bin/python3` is available. The runner refuses any other binary and never takes a command from a generated draft.
+On the arm64 runner, install the native executable from the official `@supabase/cli-darwin-arm64` or `@supabase/cli-linux-arm64` 3.6.0 package as `~/.capy-staging/tools/supabase-3.6.0`. The binary must be owned by the user, executable, a regular file and not group- or world-writable. Verify SHA-256 `f714710699da82391fb5fd6c165c7992c656299553dcf8c025eebad2716f54f0` on Linux or `3c1fd3e4a828be85b775eacf38533f97bb4c5c60d3719cd904d8b6de5a2a8d19` on macOS and ensure `/usr/bin/python3` is available. The runner refuses any other binary and never takes a command from a generated draft.
 
 Use the prompt from Keep to supply the internal Capy organization ID and template revision. Leave out the source to sign in and select the exact existing project yourself in Keep, including the intended preview branch if applicable. The local draft is created only after selection. Approval is a separate flow. With a known reference you can instead pass `--source <project-ref>` and defer sign-in to the approval flow. The example assumes `capy-staging` resolves to this checkout.
 
@@ -17,9 +25,11 @@ capy-staging connector draft supabase --id my-app --organization "$ORG_ID" --pro
   --revision "$TEMPLATE_REVISION" --prefer-cli true --json
 capy-staging connector check my-app --json
 capy-staging connector propose my-app --tailscale --json
-capy-staging connector run my-app --tailscale --json
-capy-staging connector disconnect my-app --json
 ```
+
+Stop after the first proposal completes. Only for a separately requested later read, use `capy-staging connector run my-app --tailscale --json`. To retire the local approval when requested, use `capy-staging connector disconnect my-app --json`.
+
+For the staging test VM, update its isolated `capy-staging` build before each trial and verify the installed commands, staging origins and Brain revision inside the VM. Never import a host session. A Linux guest without Tailscale can use a trusted local host for navigation only. The guest launcher gives the process an anonymous pipe on descriptor 3 and sets `CAPY_STAGING_TAILNET_PIPE=1` only for that process. Forward the single private URL over a private stream to the host’s `presentOnTailnet` function. Keep the stream out of terminals, logs and files. Close the handoff when the command ends. Authentication, connector storage, approval checks and key processing stay inside the VM.
 
 Omit `--tailscale` to open Keep in the runner's browser. On staging, `--tailscale` can instead offer a temporary, one-use HTTPS entry on this Mac's tailnet. The Mac needs the Tailscale application and Serve enabled. Open the entry printed on stderr from a device signed in to the same Tailscale account. It accepts a browser submission before redirecting to the private Keep conversation. Finish the flow promptly. The entry lasts up to four minutes and the interactive run allows about four and a half minutes including review, authorization and transfer. No CLI text includes the private Keep URL, vendor challenge or verification code.
 

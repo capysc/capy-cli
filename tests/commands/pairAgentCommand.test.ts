@@ -40,9 +40,10 @@ const mockInstallDeviceGrantSession = jest.fn();
 const mockAuthenticateSilent = jest.fn();
 const mockGetValidToken = jest.fn();
 const realAuthService = await import('../../src/auth/authService');
+const mockAuthConstructor = jest.fn();
 mock.module('../../src/auth/authService', () => ({
   ...realAuthService,
-  AuthService: jest.fn().mockImplementation(() => ({
+  AuthService: mockAuthConstructor.mockImplementation(() => ({
     installDeviceGrantSession: mockInstallDeviceGrantSession,
     authenticateSilent: mockAuthenticateSilent,
     getValidToken: mockGetValidToken,
@@ -389,6 +390,7 @@ describe('capy pair, agent mode', () => {
       expect(clock.sleep).toHaveBeenCalledTimes(1);
       expect(clock.sleep).toHaveBeenCalledWith(5000);
       expect(mockInstallDeviceGrantSession).toHaveBeenCalledTimes(1);
+      expect(mockAuthConstructor.mock.calls.some(args => args[2] === USER.id)).toBe(true);
       expect(mockInstallDeviceGrantSession.mock.calls[0][0]).toEqual({ access_token: 'jwt-secret', refresh_token: 'rt-secret', expires_in: 600 });
       expect(mockPickupDevicePairing).toHaveBeenCalledWith('device-1');
       expect(readLocalRoot('org-123', USER.id)?.equals(Buffer.alloc(32, 5))).toBe(true);

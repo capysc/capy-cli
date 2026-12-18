@@ -1,4 +1,6 @@
 import type { Command } from 'commander';
+import { startAgentSignInInstead } from '../auth/agentSignIn';
+import { ERROR_CODES } from '../types/index';
 import { AuthService } from '../auth/authService';
 import { resolveActiveUrl } from '../config/profileConfig';
 import { resolveKeepOrigin } from '../config/keepOrigin';
@@ -53,11 +55,11 @@ export function draftIntent(location:Location,id:string,opts:Options):Intent {
 }
 const toolUnavailable = () => ({
   ...failure('SUPABASE_TOOL_UNAVAILABLE'),
-  remedy:'Install the pinned Supabase CLI 3.6.0 for macOS arm64 in the runner tools directory. See docs/private-connectors.md.',
+  remedy:'Install the pinned Supabase CLI 3.6.0 for macOS or Linux arm64 in the runner tools directory. See docs/private-connectors.md.',
 });
 
 // Match the active user and working project again at every privilege boundary.
-async function location(apiUrl:string, dev:boolean) {
+async function location(apiUrl:string, dev:boolean, offerSignIn = false) {
   const pm = new ProjectManager();
   const state = await pm.detectProjectState();
   const keep = pm.readKeepFile();
@@ -67,6 +69,8 @@ async function location(apiUrl:string, dev:boolean) {
   }
   const auth = new AuthService(apiUrl,dev,state.userId);
   const user = await auth.authenticateSilent(organization);
+  // Never trigger a new sign-in during a transfer or change the account on a scope mismatch.
+  if (!user.success && offerSignIn) startAgentSignInInstead(true, ERROR_CODES.AUTH_FAILED, user.error_code);
   if (!user.success || !user.user_id || user.organization_id !== organization || (state.userId && user.user_id !== state.userId)) {
     throw new Error('NOT_SIGNED_IN');
   }
@@ -96,7 +100,7 @@ async function perform(action:Action, arg:string, opts:Options, dev:boolean) {
   if (!pairedOrigins(apiUrl,keepOrigin,dev)) return failure('PROFILE_UNAVAILABLE');
   const id = action === 'draft' ? opts.id : arg;
   if (!id || (action === 'draft' && arg !== 'supabase')) return failure('INVALID_OPTIONS');
-  const {binding,auth} = await location(apiUrl,dev);
+  const {binding,auth} = await location(apiUrl,dev,opts.json === true);
   const localRoot = readLocalRoot(binding.organization,binding.owner);
   if (!localRoot) return failure('PAIR_REQUIRED');
   const storage = localConnector({base:getGlobalCapyDir(),serviceOrigin:apiUrl,localRoot,location:binding,id});

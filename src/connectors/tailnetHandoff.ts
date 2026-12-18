@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { fstatSync, writeSync } from 'node:fs';
 import { once } from 'node:events';
 import { text } from 'node:stream/consumers';
 import { createServer } from 'node:http';
@@ -45,10 +46,13 @@ type Handoff = ReturnType<typeof selectHandoff>;
 
 // This process handles only a single owner-gated navigation. Authentication,
 // approvals and answers remain inside the actual Keep conversation.
-export function privateEntry(target:string, config:Handoff) {
+function verifyTarget(target:string) {
   const url = new URL(target);
   if(url.origin!=='https://staging-keep.capy.sc' || url.pathname!=='/flow/conversation'
     || url.username || url.password || !url.searchParams.get('f') || !url.hash.startsWith('#k=')) return unavailable();
+}
+export function privateEntry(target:string, config:Handoff) {
+  verifyTarget(target);
   const nonce=randomBytes(32).toString('hex');
   const expected='open='+nonce;
   const server=createServer({requestTimeout:5000,headersTimeout:5000},async(req,res)=>{
@@ -73,6 +77,15 @@ export function privateEntry(target:string, config:Handoff) {
 }
 
 export async function presentOnTailnet(target:string) {
+  // A VM without tailscaled can delegate only the one-use Keep navigation to its
+  // trusted local host over an inherited anonymous pipe. Never stdout, a file or a terminal.
+  if (process.platform === 'linux' && process.env.CAPY_STAGING_TAILNET_PIPE === '1') {
+    verifyTarget(target);
+    const payload = Buffer.from(target + '\n');
+    if (payload.length > 4096 || /[\r\n]/.test(target) || !fstatSync(3).isFIFO()
+      || writeSync(3,payload) !== payload.length) return unavailable();
+    return async () => undefined;
+  }
   const config=selectHandoff(status<State>(['status']),tree());
   const server=privateEntry(target,config);
   server.listen(0,'127.0.0.1');
