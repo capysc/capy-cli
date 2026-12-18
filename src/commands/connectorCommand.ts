@@ -7,7 +7,11 @@ import { resolveActiveUrl } from '../config/profileConfig';
 import { resolveKeepOrigin } from '../config/keepOrigin';
 import { getGlobalCapyDir, hasUsableOrgKeys, readLocalRoot } from '../config/globalConfig';
 import { ProjectManager } from '../core/projectManager';
-import { gateFirst } from '../sync/gate';
+import { syncFolder } from '../sync/gate';
+import { isStaleBase, readSnapshot } from '../sync/commit';
+import { confirm, interactiveFlow } from '../connectors/retrievalEngine';
+import { FlowDeclined, resolveFlowConflicts } from '../connectors/resolveFlowConflicts';
+import type { ConversationRun } from '../conversation/engine';
 import { presentFlow } from '../connectors/presentFlow';
 import { execute, type Intent, type PrivateRuntime, type Review } from '../connectors/privatePlan';
 import { localConnector, type Location } from '../connectors/localConnector';
@@ -81,17 +85,32 @@ export const same = (a:Location,b:Location) => a.owner===b.owner && a.organizati
 
 // Use the same in-process encrypted write as piped add. No value travels via
 // argv, environment, model output or a shell. Never retry a stale overwrite.
-export async function savePublishable(candidate:Review,value:string,dev:boolean,approved:()=>boolean) {
+type Sync = (changed?:boolean)=>Promise<'ready'|'needs_sync'|'declined'|'refused'>;
+const unattendedSync = async (devMode:boolean) => {
+  const result=await syncFolder(process.cwd(),{devMode,json:true,nonTty:true});
+  return result.ok ? 'ready' : result.conflict || result.code==='SECRETS_STALE_BASE' ? 'needs_sync' : 'refused';
+};
+export async function savePublishable(candidate:Review,value:string,dev:boolean,approved:()=>boolean,
+  sync:Sync=changed=>changed ? Promise.resolve('needs_sync') : unattendedSync(dev),changed=false):ReturnType<PrivateRuntime['transfer']> {
   const {plan} = candidate;
   if (plan.field !== 'publishable' || !/^sb_publishable_[A-Za-z0-9_-]{12,256}$/.test(value) || !approved()) return 'refused';
-  await gateFirst({devMode:dev,json:true,nonTty:true,refuse});
+  const status=await sync(changed);
+  if (status!=='ready') return status;
   const ctx = await resolveContext({devMode:dev,interactive:false,json:true,refuse});
   if (!same({owner:ctx.userId,organization:ctx.orgId,project:ctx.projectId,branch:ctx.branch},plan)
     || ctx.keep.org_id !== plan.organization || ctx.keep.project_id !== plan.project || !approved()) return 'refused';
   if (variableExists(ctx,plan.variable)) {
     return classifyPipedWrite(ctx,plan.variable,value)==='unchanged' ? 'saved' : 'refused';
   }
-  await writeAndSync(ctx,plan.variable,value,{push:true});
+  const seen=await readSnapshot(ctx.serviceClient,ctx.projectId,ctx.branch,ctx.projectKey);
+  if (!approved() || (seen.keep &&
+    (seen.keep.project_id!==plan.project || seen.keep.org_id!==plan.organization))) return 'refused';
+  if (seen.entries[plan.variable]) return savePublishable(candidate,value,dev,approved,sync,true);
+  try { await writeAndSync(ctx,plan.variable,value,{push:true,seen}); }
+  catch (error) {
+    if (!isStaleBase(error)) throw error;
+    return savePublishable(candidate,value,dev,approved,sync,true);
+  }
   return 'saved';
 }
 
@@ -145,7 +164,7 @@ async function perform(action:Action, arg:string, opts:Options, dev:boolean) {
   if (action === 'run' && !storage.approved(expected)) return failure('APPROVAL_REQUIRED');
   const {supabaseAvailable,supabaseTool} = await import('../connectors/supabaseTool');
   if (!supabaseAvailable()) return toolUnavailable();
-  const load = async () => {
+  const load = async (run?:ConversationRun,deadline=0) => {
     const current = storage.current();
     const active = await location(apiUrl,dev);
     if (!same(active.binding,binding) || expected.hash !== current.hash) throw new Error('SPEC_CHANGED');
@@ -155,11 +174,27 @@ async function perform(action:Action, arg:string, opts:Options, dev:boolean) {
       transfer:async candidate=>{
         const approved = () => candidate.hash === expected.hash && storage.approved(candidate);
         if (!approved()) return 'refused';
+        const sync:Sync = async changed=>{
+          const valid = async ()=>approved() && same((await location(apiUrl,dev)).binding,binding);
+          if (!await valid()) return 'refused';
+          if (!run) return changed ? 'needs_sync' : unattendedSync(dev);
+          try {
+            await resolveFlowConflicts(run,deadline,binding.branch,valid,dev);
+            if (changed && !await confirm(interactiveFlow(run),deadline,'sync','Recheck the changed destination?',
+              'Add '+spec.variable+' only if it is still missing on '+binding.branch+'.','Check and add',[binding,candidate.hash])) return 'declined';
+            return Date.now()<deadline && await valid() ? 'ready' : 'refused';
+          } catch (error) {
+            if (error instanceof FlowDeclined) return 'declined';
+            throw error;
+          }
+        };
+        const status=await sync();
+        if (status!=='ready') return status;
         const tool = supabaseTool(storage.home(candidate));
         const result = await tool.read(candidate.plan.source,'publishable');
         if (result.kind !== 'value') return result.kind;
         if (!same((await location(apiUrl,dev)).binding,binding)) return 'refused';
-        return savePublishable(candidate,result.value,dev,approved);
+        return savePublishable(candidate,result.value,dev,approved,sync);
       },
     };
     return {spec,runtime};
@@ -167,12 +202,13 @@ async function perform(action:Action, arg:string, opts:Options, dev:boolean) {
   if (action === 'run') {
     const {spec,runtime} = await load();
     const code = await execute(spec,runtime);
-    if (code !== 'SIGN_IN_REQUIRED') return {ok:code==='SAVED',code,id};
+    if (code !== 'SIGN_IN_REQUIRED' && code !== 'SYNC_REQUIRED') return {ok:code==='SAVED',code,id};
   }
   const deps = await realConversationDeps({
     apiUrl,devMode:dev,setup:async()=>{throw new Error('SETUP_UNAVAILABLE');},
   });
   const outcome = await interactiveStep(deps,{
+    inSession:load,
     action:{
       load,approve:storage.approve,
       authenticate:async (candidate,run,deadline) => {

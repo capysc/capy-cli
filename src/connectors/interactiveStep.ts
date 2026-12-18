@@ -10,6 +10,7 @@ import { runInFlow } from './reviewFlow';
 type Dependencies = Pick<ConversationSetupDeps,'engine'|'identity'|'folder'|'keepOrigin'>;
 type Request = Readonly<{
   action: Parameters<typeof runInFlow>[1];
+  inSession?: (run:ConversationRun,deadline:number)=>ReturnType<Parameters<typeof runInFlow>[1]['load']>;
   // Send directly to the person. Never return a link in the model result.
   present: (handoff: Readonly<{url:string; fingerprint:string; expiresAt:string}>) => Promise<void | (() => Promise<void>)>;
 }>;
@@ -56,7 +57,7 @@ export async function interactiveStep(deps: Dependencies, request: Request) {
         return blocked;
       }
       const load = async () => {
-        const current = await request.action.load();
+        const current = await (request.inSession ? request.inSession(run,deadline) : request.action.load());
         if (review(current.spec,current.runtime.binding,current.runtime.isolation).hash !== expected.hash) {
           throw new Error('SPEC_CHANGED');
         }

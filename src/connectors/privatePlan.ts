@@ -38,7 +38,7 @@ export type PrivateRuntime = Readonly<{
   isolation: 'test' | 'unrestricted' | 'unknown';
   decision: (review: Review) => Promise<Decision | null>;
   // An opaque host capability owns the private pipe and checks scope at use.
-  transfer: (review: Review) => Promise<'saved'|'signed_out'|'refused'>;
+  transfer: (review: Review) => Promise<'saved'|'signed_out'|'refused'|'needs_sync'|'declined'>;
 }>;
 
 const only = (value: unknown, keys: readonly string[]) =>
@@ -84,6 +84,8 @@ export async function execute(spec: Plan, runtime: PrivateRuntime) {
     if (!decision || decision.status !== 'approved') return 'APPROVAL_REQUIRED';
     if (decision.id !== candidate.id || decision.version !== candidate.version || decision.hash !== candidate.hash) return 'SPEC_CHANGED';
     const result = await runtime.transfer(candidate);
+    if (result === 'needs_sync') return 'SYNC_REQUIRED';
+    if (result === 'declined') return 'DECLINED';
     return result === 'saved' ? 'SAVED' : result === 'signed_out' ? 'SIGN_IN_REQUIRED' : 'TRANSFER_REFUSED';
   } catch { return 'TRANSFER_REFUSED'; }
 }

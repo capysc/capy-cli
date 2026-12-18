@@ -217,6 +217,7 @@ export async function writeAndSync(
   value: string | undefined,
   opts: {
     push: boolean;
+    readonly seen?: import('../../sync/commit').Snapshot;
     connector?: ConnectorMetadata;
     /** Additional (varName, connector) pairs to mark managed in the same write. */
     alsoConnect?: ReadonlyArray<{ varName: string; entry: ConnectorMetadata }>;
@@ -238,7 +239,7 @@ export async function writeAndSync(
     return;
   }
 
-  await commitGated(ctx, { set: value === undefined ? {} : { [varName]: value }, remove: [] }, { transformKeep: attach });
+  await commitGated(ctx, { set: value === undefined ? {} : { [varName]: value }, remove: [] }, { transformKeep: attach, ...(opts.seen ? {seen:opts.seen} : {}) });
 }
 
 /**

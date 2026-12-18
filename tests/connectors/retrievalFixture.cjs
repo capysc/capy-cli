@@ -12,7 +12,8 @@ const { memoryRecoveryStore } = require('../../dist/conversation/recovery');
 const { encodeBody } = require('../../dist/conversation/protocol');
 const { localConnector, findSupabase } = require('../../dist/connectors/localConnector');
 const { retrieve } = require('../../dist/connectors/retrievalFlow');
-const { savedSource, saveRetrieval, checkedSnapshot } = require('../../dist/commands/retrieveCommand');
+const { resolveFlowConflicts } = require('../../dist/connectors/resolveFlowConflicts');
+const { savedSource, saveRetrieval, checkedSnapshot, SnapshotChanged } = require('../../dist/commands/retrieveCommand');
 const { resolveContext } = require('../../dist/commands/connectors/shared');
 
 const source = 'a'.repeat(20);
@@ -174,16 +175,20 @@ async function main() {
   };
   const exercise = async (mode,names,route) => {
     const greenfield = route==='greenfield';
-    const initial = await load();
-    assert.deepEqual({owner:initial.userId,organization:initial.orgId,project:initial.projectId,branch:initial.branch},binding);
-    const expectedSource = mode==='edit' ? savedSource(initial,names[0]) : undefined;
-    const match = findSupabase(config,names,expectedSource);
-    assert.equal(match?.candidate.id,mode==='add' ? undefined : 'correct');
     const input = {userId:binding.owner,orgId:binding.organization,projectId:binding.project,
       transportId:randomUUID(),folder:project,purpose:mode};
     const reply = question => {
       assert.equal(question.kind,'question');
       const base = {v:1,turn:question.id};
+      if (question.goal==='sync') {
+        assert.equal(scenario,'conflict');
+        if (question.elicitation.kind==='confirm') {
+          assert.equal(question.fresh,true);
+          return {...base,yes:true};
+        }
+        assert(question.elicitation.fields[0].options.some(o=>o.value==='remote'));
+        return {...base,values:{resolution:'remote'}};
+      }
       if (question.elicitation.kind==='confirm') {
         if (greenfield) {
           const {display,approve} = question.elicitation;
@@ -218,13 +223,20 @@ async function main() {
       return {kind:'value',value:greenfield ? sample : replacement};
     });
     const forbidden = () => assert.fail('unexpected provider operation');
-    const valid = async()=>!match || match.store.approved(match.candidate);
-    const save = mock.fn(async (plans,values,method)=>
-      saveRetrieval(initial,await load(),names,plans,values,method,valid));
     try {
       assert.equal((await run.next(deadline)).kind,'hello');
+      const syncResolved=(scenario==='conflict' || scenario==='greenfield') && await resolveFlowConflicts(run,deadline,binding.branch,async()=>true);
+      assert.equal(syncResolved,scenario==='conflict');
+      const initial = await load();
+      assert.deepEqual({owner:initial.userId,organization:initial.orgId,project:initial.projectId,branch:initial.branch},binding);
+      const expectedSource = mode==='edit' ? savedSource(initial,names[0]) : undefined;
+      const match = findSupabase(config,names,expectedSource);
+      assert.equal(match?.candidate.id,mode==='add' ? undefined : 'correct');
+      const valid = async()=>!match || match.store.approved(match.candidate);
+      const save = mock.fn(async (plans,values,method)=>
+        saveRetrieval(initial,await load(),names,plans,values,method,valid));
       const result = await retrieve(run,{
-        binding,names,mode,revision,expectedSource,existing:match?.candidate,projectName:'fixture',valid,
+        syncResolved,binding,names,mode,revision,expectedSource,existing:match?.candidate,projectName:'fixture',valid,
         available:()=>greenfield || mode==='edit',canInstall:()=>true,install:forbidden,
         tool:()=>greenfield ? {
           projects:()=>signIn.mock.callCount() ? [{ref:other,name:'other'},{ref:source,name:'correct'}] : null,
@@ -247,11 +259,15 @@ async function main() {
       const turns=opened.mock.calls.map(c=>c.arguments[0].turn).filter(Boolean);
       assert.equal(turns.filter(t=>t.secret).length,route==='dashboard'?1:0);
       if (!stop) assert.deepEqual(turns.filter(t=>t.kind==='goal' && t.goal.status==='started')
-        .map(t=>t.goal.id),['find','connector','discover','refine','save']);
+        .map(t=>t.goal.id),[...(syncResolved ? ['sync'] : []),'find','connector','discover','refine','save']);
       noValues(turns);
+      if (syncResolved) {
+        assert(!JSON.stringify(turns).includes('SENTINEL'));
+        assert.equal(turns.filter(t=>t.kind==='goal').at(-1).goals[0].status,'succeeded');
+      }
     } finally { await run.release(); }
   };
-  if (scenario==='greenfield') {
+  if (scenario==='greenfield' || scenario==='conflict') {
     await exercise('add',[url,pilot],'greenfield');
     const after = await load();
     await checkedSnapshot(after,after,[url,pilot]);
@@ -262,6 +278,8 @@ async function main() {
   // A metadata-only change cannot reuse an approval, even if both sides
   // still hold the original value and hash.
   const before = await load();
+  const concurrent={...before,localPlaintext:{...before.localPlaintext,UNRELATED:'synthetic'}};
+  await assert.rejects(checkedSnapshot(before,concurrent,[fixture]),SnapshotChanged);
   const variables = before.keep.variables;
   const changed = variables[fixture].map(entry=>({
     ...entry,connector:{...entry.connector,account_id:other},

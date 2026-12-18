@@ -20,7 +20,20 @@ export type Provider = Readonly<{
   }>|'cancelled-discovery'|null>;
 }>;
 
+export const syncGoal = {id:'sync',name:'Resolve conflicting variables'} as const;
+export function retrievalSteps(label:string,sourceLabel:string,save:string,existing?:boolean) {
+  return [
+    {id:'find',name:existing===undefined ? 'Choose a '+label+' connector' :
+      existing ? 'Verify the selected '+label+' connector' : 'Set up a '+label+' connector'},
+    {id:'connector',name:'Choose how to access '+label},
+    {id:'discover',name:'Choose a '+sourceLabel},
+    {id:'refine',name:'Review variable mappings'},
+    {id:'save',name:save},
+  ] as const;
+}
+
 export type Request = Readonly<{
+  syncResolved?:boolean;
   valid:()=>Promise<boolean>;
   binding:Location; projectName:string; revision:string; mode:Mode; names:readonly string[];
   existing?:Review;
@@ -28,23 +41,25 @@ export type Request = Readonly<{
   save:(plans:readonly Plan[], values:Readonly<Record<string,string>>,method:'api'|'cli'|'dashboard')=>Promise<readonly string[]>;
 }>;
 
-async function confirm(run:Flow, deadline:number, goal:string, question:string, display:string, approve:string, scope:unknown) {
+export async function confirm(run:Flow, deadline:number, goal:string, question:string, display:string, approve:string, scope:unknown) {
   const n = run.nextNumber;
   const id = goal+'-'+n;
   const fingerprint = createHash('sha256').update(JSON.stringify([id,scope,display])).digest('hex');
   const pending = {id,n,goal,fingerprint,kind:'confirm',fields:[]} as const;
   const elicitation = {kind:'confirm',question,display,approve,decline:'Cancel'};
+  const fresh = (goal==='refine' && run.state.purpose==='edit') ||
+    ((goal==='sync' || goal==='save') && run.state.purpose!=='setup');
   await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:false,elicitation,
-    ...(goal==='refine' && run.state.purpose==='edit' ? {fresh:true} : {})}},s=>({...s,pending}));
+    ...(fresh ? {fresh:true} : {})}},s=>({...s,pending}));
   const event = await run.next(deadline);
-  if (event.kind !== 'answer' || event.question.fingerprint !== fingerprint || event.answer.turn !== id || Date.now() >= deadline) return false;
+  if (event.kind !== 'answer' || event.secret || event.question.fingerprint !== fingerprint || event.answer.turn !== id || Date.now() >= deadline) return false;
   run.update(s=>({...s,pending:null}));
   return 'yes' in event.answer && event.answer.yes === true;
 }
 
 // A timed-out question conveys no decision. Keep this distinction through
 // every prompt, including provider sign-in and dashboard fallback.
-function interactiveFlow(run:Flow):Flow {
+export function interactiveFlow(run:Flow):Flow {
   return {
     get state() { return run.state; },
     get nextNumber() { return run.nextNumber; },
@@ -85,16 +100,11 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
     original.project !== binding.project || original.branch !== binding.branch || original.constraints.testOnly)) throw new Error('SCOPE_CHANGED');
   const verb = mode === 'add' ? 'Add' : 'Replace';
   const target = req.projectName+' / '+binding.branch;
-  const steps = [
-    {id:'find',name:original ? 'Verify the selected '+label+' connector' : 'Set up a '+label+' connector'},
-    {id:'connector',name:'Choose how to access '+label},
-    {id:'discover',name:'Choose a '+sourceLabel},
-    {id:'refine',name:'Review variable mappings'},
-    {id:'save',name:verb+' '+names.length+' variable'+(names.length === 1 ? '' : 's')+' in '+target},
-  ];
+  const steps = retrievalSteps(label,sourceLabel,verb+' '+names.length+' variable'+(names.length === 1 ? '' : 's')+' in '+target,!!original);
   const progress = async (index:number,status:'started'|'succeeded'|'cancelled') => {
     const goals = steps.map((step,i)=>({...step,status:i < index ? 'succeeded' as const : i === index ? status : 'pending' as const}));
-    await run.send('turn',{v:1,turn:{kind:'goal',goal:goals[index],goals}});
+    await run.send('turn',{v:1,turn:{kind:'goal',goal:goals[index],
+      goals:req.syncResolved ? [{...syncGoal,status:'succeeded'},...goals] : goals}});
   };
   const cancel = async (index:number) => {
     await progress(index,'cancelled');
