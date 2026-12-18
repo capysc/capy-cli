@@ -1,0 +1,46 @@
+{
+  "format": 2,
+  "manifest": {
+    "format": 1,
+    "service": "mailtrap",
+    "label": "Mailtrap",
+    "authentication": "client_sealed",
+    "dependencies": [],
+    "hosts": [],
+    "operations": [
+      "discover",
+      "read",
+      "send"
+    ],
+    "outputs": [
+      {
+        "field": "api-token",
+        "suffix": "MAILTRAP_API_TOKEN",
+        "label": "API token",
+        "type": "secret"
+      },
+      {
+        "field": "from-address",
+        "suffix": "MAILTRAP_FROM_ADDRESS",
+        "label": "Sender email address",
+        "type": "secret"
+      }
+    ]
+  },
+  "discover": {
+    "id": "id",
+    "label": "name"
+  },
+  "read": [
+    {
+      "field": "api-token",
+      "key": "apiToken",
+      "from": "input"
+    },
+    {
+      "field": "from-address",
+      "key": "fromAddress",
+      "from": "input"
+    }
+  ]
+}

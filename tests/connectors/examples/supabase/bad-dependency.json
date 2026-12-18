@@ -1,0 +1,58 @@
+{
+  "format": 2,
+  "manifest": {
+    "format": 1,
+    "service": "supabase",
+    "label": "Supabase",
+    "authentication": "none",
+    "dependencies": [
+      "supabase@latest"
+    ],
+    "hosts": [],
+    "operations": [
+      "discover",
+      "read"
+    ],
+    "outputs": [
+      {
+        "field": "endpoint",
+        "suffix": "SUPABASE_URL",
+        "label": "Project URL",
+        "type": "url"
+      },
+      {
+        "field": "publishable",
+        "suffix": "SUPABASE_PUBLISHABLE_KEY",
+        "label": "Publishable key",
+        "type": "publishable"
+      },
+      {
+        "field": "secret",
+        "suffix": "SUPABASE_SECRET_KEY",
+        "label": "Server key",
+        "type": "secret"
+      }
+    ]
+  },
+  "discover": {
+    "id": "id",
+    "label": "name"
+  },
+  "read": [
+    {
+      "field": "endpoint",
+      "from": "source",
+      "key": "url"
+    },
+    {
+      "field": "publishable",
+      "from": "response",
+      "key": "publishable_key"
+    },
+    {
+      "field": "secret",
+      "from": "response",
+      "key": "secret_key"
+    }
+  ]
+}

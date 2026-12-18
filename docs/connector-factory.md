@@ -14,7 +14,36 @@ Run `capy connector routes SERVICE --json` for each built-in. The report disting
 
 A provider may expose one operation through all three routes and another through none. For example, Resend offers [key creation](https://resend.com/docs/api-reference/api-keys/create-api-key) through API, CLI and browser, but a saved secret cannot be recovered through the key list. Supabase supports a [management API](https://supabase.com/docs/reference/api/v1-get-project-api-keys) for key lookup. Capy uses that API with a compatible isolated session, then CLI or dashboard when the preceding route is unavailable.
 
-## Offline quickstart
+## Generate a connector from code
+
+For an offline trial, start with the synthetic draft and folders in [the acceptance examples](../tests/connectors/examples). Run `node scripts/replay-connector-factory.cjs` from a built staging checkout to try all three. See the [trial record](connector-factory-acceptance.md) for the actual mapping and limitations.
+
+For a shared draft, run from one selected paired folder. The following staging client commands require the draft registry. If the service returns `DRAFT_UNAVAILABLE`, stop and reconcile in Keep. A local fixture cannot take the place of a registered connector.
+
+```text
+capy connector list --json
+capy connector setup ID --checkout WEB --checkout API --out draft.json --json
+```
+
+Ask the user to verify the compatible connector or choose a separate account. To start a distinct draft from the agent, use `capy connector create SERVICE --binding WEB_ID@development --checkout WEB --binding API_ID@preview --checkout API --request-id UUID --json`. Replace each argument with the verified identifier, branch or folder and pass it directly. For an unlisted service use `other --name NAME`. Reuse the same request ID on retry. Creation records intent only. Resume with the returned ID. Never store real drafts or bindings in a shared repository.
+
+Inspect every selected checkout. Identify the actual client and server consumers before writing the portable rules. Start in a new private directory.
+
+```text
+capy connector guide --json
+capy connector schema --bundle --json
+capy connector init SERVICE --bundle --out bundle.json --json
+capy connector check bundle.json --json
+capy connector test bundle.json --draft draft.json --bindings bindings.json --fixture fixture.json --json
+```
+
+1. Edit the scaffold before checking. Use one output for each distinct meaning. Give it a suffix and an exposure type. The same suffix can serve several framework prefixes. For Other, match the service label to the draft name. Stop if it cannot be represented.
+2. Use `discover` to name the identifier and label columns. Each read rule projects one property from discovery metadata, a runner response, or protected input. A server credential must use the secret type. The document cannot execute scripts or open connections.
+3. Copy the checked hash into private bindings. Bind the connector ID, organization, revision and source. For every selected project, set the explicit Capy branch, runtime and variable names. Recheck the hash after every definition change. Use only synthetic sources in offline trials.
+4. Supply a fixture maintained independently of the bundle. Use the runner's discovery column names and maps of each origin's columns to pairs of environment suffix and type. Include no values. Without this fixture the CLI checks internal consistency only.
+5. Review the checked fields for each project. The test simulates discovery, read, approval checks and a save in memory. A successful format 2 test does not register live code. Only the reviewed built-in adapters below can use a real provider.
+
+## Inspect a format 1 manifest
 
 Run in a new working folder with the staging build. The fixture commands do not use a provider session.
 

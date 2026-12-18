@@ -1,0 +1,21 @@
+{
+  "id": "id",
+  "label": "name",
+  "source": {
+    "url": [
+      "SUPABASE_URL",
+      "url"
+    ]
+  },
+  "response": {
+    "publishable_key": [
+      "SUPABASE_PUBLISHABLE_KEY",
+      "publishable"
+    ],
+    "secret_key": [
+      "SUPABASE_SECRET_KEY",
+      "secret"
+    ]
+  },
+  "input": {}
+}

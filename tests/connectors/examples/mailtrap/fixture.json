@@ -1,0 +1,16 @@
+{
+  "id": "id",
+  "label": "name",
+  "source": {},
+  "response": {},
+  "input": {
+    "apiToken": [
+      "MAILTRAP_API_TOKEN",
+      "secret"
+    ],
+    "fromAddress": [
+      "MAILTRAP_FROM_ADDRESS",
+      "secret"
+    ]
+  }
+}
