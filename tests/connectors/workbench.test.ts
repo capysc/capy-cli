@@ -44,6 +44,7 @@ test('offline Workbench capture is deterministic, sanitized and ends each real r
     const text=run('a.json');
     expect(text===run('b.json')).toBeTrue();
     expect(text).not.toMatch(/SYNTHETIC_FIXTURE|TEST-ONLY|hello@mail|#k=|access_token|privateKey/);
+    expect(text).not.toMatch(/ · \d+ conflicting variables?|Choose which versions to keep\./);
     const runs=JSON.parse(text) as readonly Scenario[];
     expect(new Set(runs.map(r=>r.config)).size).toBe(22);
     const steps=(id:string)=>runs.find(r=>r.config===id)!.steps;

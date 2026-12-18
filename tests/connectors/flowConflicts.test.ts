@@ -104,7 +104,10 @@ test('a changed conflict binds fresh answers to the latest id without disclosing
     {resolve:['X=local'],conflict:'first'},{resolve:['X=remote'],conflict:'second'}]);
   expect(f.questions().map(([,body])=>body.turn.fresh)).toEqual([undefined,true,undefined,true]);
   const transcript=JSON.stringify(f.sent.mock.calls);
-  expect(transcript).toContain('versions changed');
+  const displays=f.sent.mock.calls.map(([,body])=>body.turn).filter(turn=>turn.kind==='display');
+  expect(displays.map(turn=>turn.display)).toEqual(['The versions changed. Review the latest differences.']);
+  expect(transcript).not.toContain('Choose which versions to keep.');
+  expect(transcript).not.toContain(' · 1 conflicting variable');
   expect(transcript).not.toContain(row.local);
   expect(transcript).not.toContain(row.remote);
 });
