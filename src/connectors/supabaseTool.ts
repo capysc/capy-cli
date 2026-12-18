@@ -75,6 +75,8 @@ export function supabaseTool(home: string) {
       return publishableKey(JSON.parse(result.stdout));
     } catch { return refused; }
   };
+  const remoteAvailable = () => !!executable() && existsSync('/usr/bin/python3')
+    && existsSync(join(__dirname,'../../scripts/privateSupabaseLogin.py'));
   const authenticate = async (run: Flow, deadline: number): Promise<boolean> => {
     try {
       if (!valid() || !Number.isFinite(deadline) || deadline <= Date.now() || existsSync(token)) return false;
@@ -119,7 +121,7 @@ export function supabaseTool(home: string) {
       {...opts,encoding:'utf8',stdio:['ignore','pipe','ignore'],timeout:20000,maxBuffer:1048576});
     return result.status === 0 ? parseProjects(JSON.parse(result.stdout)) : [];
   };
-  return {authenticate,read,projects,usesApi:()=>!!api()} as const;
+  return {authenticate,remoteAvailable,read,projects,usesApi:()=>!!api()} as const;
 }
 
 

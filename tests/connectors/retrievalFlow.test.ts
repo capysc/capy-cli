@@ -37,7 +37,7 @@ test('find requires an intact approved same-user, same-project and branch connec
 });
 
 function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixture]:names,
-  route:'ready'|'install'|'dashboard'|'cancel'|'failed'|'tamper'|'ordinary'='ready',
+  route:'ready'|'install'|'dashboard'|'cancel'|'failed'|'tamper'|'ordinary'|'unreachable'|'denied'='ready',
   recovery?:'retry'|'dashboard'|'cancel'|'twice'|'empty',expectedSource?:string) {
   const state = {userId:binding.owner,orgId:binding.organization,projectId:binding.project,purpose:reuse||expectedSource?'edit':'add',pending:null};
   const send = mock(async (_kind:string,_body:any,_fn?:(s:unknown)=>any)=>1);
@@ -55,7 +55,7 @@ function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixt
       }
       if (goal==='connector') {
         const method = route==='failed' ? (install.mock.calls.length ? 'dashboard':'install') :
-          route==='tamper' || route==='ordinary' ? 'dashboard' : route;
+          route==='tamper' || route==='ordinary' || route==='unreachable' ? 'dashboard' : route;
         return {kind:'answer',question:fn!(state).pending,answer:{turn:id,values:{method}}};
       }
       if (body.turn.secret) {
@@ -67,7 +67,7 @@ function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixt
     },
   } as unknown as Parameters<typeof retrieve>[0];
   const install = mock(async()=>route==='install');
-  const authenticate = mock(async()=>true);
+  const authenticate = mock(async()=>route!=='denied');
   const other = {ref:'x'.repeat(20),name:'unrelated project'};
   const projects = mock(()=> (!reuse || route==='install') && !authenticate.mock.calls.length ? null :
     recovery==='empty' ? [] : recovery ? [other] : [{ref:source,name:'source'},other]);
@@ -80,7 +80,7 @@ function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixt
   const read = mock(async()=>({kind:'value',value:sample} as const));
   const save = mock(async (_plans:unknown,values:Readonly<Record<string,string>>)=>Object.keys(values));
   const start = () => retrieve(flow,{binding,revision,expectedSource,mode:reuse||expectedSource?'edit':'add',names:requested,projectName:'fixture',
-    ...(reuse?{existing}:{}),available:()=>route==='ready'||(route==='install'&&!!install.mock.calls.length),canInstall:()=>true,install,tool:()=>({authenticate,projects,read}),retryTool,valid:async()=>true,save},Date.now()+10000);
+    ...(reuse?{existing}:{}),available:()=>route==='ready'||route==='unreachable'||route==='denied'||(route==='install'&&!!install.mock.calls.length),canInstall:()=>true,install,tool:()=>({authenticate,projects,read,remoteAvailable:()=>route!=='unreachable'}),retryTool,valid:async()=>true,save},Date.now()+10000);
   return {send,projects,read,save,start,authenticate,install,retryTool,retryAuth,retryRead};
 }
 test('new connector authenticates, selects, refines and saves the two values once without displaying them',async()=>{
@@ -327,4 +327,21 @@ test('an edit refuses inconsistent provider, project and field pins before acces
   for(const patch of [{provider:'other'},{source:'url'},{account_id:''},{account_id:undefined}]){
     expect(()=>savedSource(ctx({...pinned,...patch}),fixture)).toThrow('DESTINATION_UNAVAILABLE');
   }
+});
+
+test('an unavailable remote sign-in offers protected browser input without attempting a login',async()=>{
+  const s=scenario(false,'',source,names,'unreachable');
+  await s.start();
+  expect(JSON.stringify(s.send.mock.calls)).toContain('auth is unreachable');
+  expect(s.authenticate).not.toHaveBeenCalled();
+  expect(s.read).not.toHaveBeenCalled();
+  expect(s.save).toHaveBeenCalledTimes(1);
+});
+
+test('a rejected challenge never offers a browser bypass',async()=>{
+  const s=scenario(false,'',source,names,'denied');
+  await expect(s.start()).rejects.toThrow('SUPABASE_LOGIN_FAILED');
+  expect(s.authenticate).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(s.send.mock.calls)).not.toContain('auth is unreachable');
+  expect(s.save).not.toHaveBeenCalled();
 });

@@ -27,7 +27,6 @@ FAIL=0
 ISOLATED_FILES=(
   tests/service/coDecryptContext.test.ts
   tests/auth/authService.test.ts
-  tests/auth/oauthServer.test.ts
   tests/commands/branchKeepFile.test.ts
   tests/commands/capyCommand.test.ts
   tests/commands/staleSyncHash.test.ts

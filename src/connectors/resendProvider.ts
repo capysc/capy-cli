@@ -22,7 +22,7 @@ export const resendProvider:Provider = {
   dashboardNotice:'You confirm the team and verified sending domain. Capy cannot independently check DNS or key permissions. No DNS changes, new keys or email sends.',
   async connect({run,deadline,expected,check,discover,fields}) {
     const access = await ask(run,deadline,'connector',
-      'Sign in at resend.com/domains and check the team that sends email for this app.',
+      'Remote auth is unreachable for this Resend sign-in. Open resend.com/domains in your browser and check the sending team. Keep will only ask for the requested settings.',
       'method','^(dashboard|cancel)$',[
         {value:'dashboard',label:'I have the right team open'},
         {value:'cancel',label:'Cancel'},

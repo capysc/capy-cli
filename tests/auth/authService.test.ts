@@ -15,14 +15,6 @@ mock.module('proper-lockfile', () => ({
   unlockSync: mock(() => undefined),
 }));
 
-const mockOAuthServerConstructor = mock(() => ({}));
-class MockRemoteSignInRequested extends Error {}
-mock.module('../../src/auth/oauthServer', () => ({
-  OAuthServer: mockOAuthServerConstructor,
-  RemoteSignInRequested: MockRemoteSignInRequested,
-}));
-
-// CAP-1035: the browser sign-in only starts with a person at a terminal. Tests are not one, so they say so here.
 const atTerminal = mock(() => true);
 mock.module('../../src/ui/interactive', () => ({
   isInteractive: (nonTty?: boolean) => !nonTty && atTerminal(),
@@ -62,16 +54,14 @@ afterAll(() => { mock.restore(); });
 
 import { existsSync, unlinkSync } from 'fs';
 import { AuthService } from '../../src/auth/authService';
-import { OAuthServer } from '../../src/auth/oauthServer';
 import { SessionStore } from '../../src/types/index';
 
 const mockExistsSync = existsSync as any;
-const MockOAuthServer = OAuthServer as any;
 const mockUnlinkSync = unlinkSync as any;
 
 // Mock global fetch
 const mockFetch = mock(() => Promise.resolve(new Response())) as any;
-global.fetch = mockFetch;
+spyOn(globalThis, 'fetch').mockImplementation(mockFetch);
 
 function mockFetchResponse(data: any, ok = true, status = 200) {
   return {
@@ -116,21 +106,11 @@ function makeSession(overrides: Partial<SessionStore> = {}): SessionStore {
 }
 
 describe('AuthService', () => {
-  let originalEnv: NodeJS.ProcessEnv;
-
   beforeEach(() => {
-    originalEnv = { ...process.env };
     jest.clearAllMocks();
-    delete process.env.CAPY_MOCK_AUTH;
-    delete process.env.CAPY_API_URL;
-
     mockGetAuthSessionPath.mockReturnValue('/home/test/.capy/auth/session.json');
     mockReadAuthSession.mockReturnValue(null);
     mockExistsSync.mockReturnValue(false);
-  });
-
-  afterEach(() => {
-    process.env = originalEnv;
   });
 
   describe('constructor', () => {
@@ -219,83 +199,22 @@ describe('AuthService', () => {
       expect(result._auth_method).toBe('cached');
     });
 
-    test('should perform OAuth flow when no session exists', async () => {
+    test('uses one remote grant and reloads the approved account without a callback', async () => {
       const service = new AuthService();
-
-      mockFetch
-        .mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }))
-        .mockResolvedValueOnce(mockFetchResponse({
-          token: { access_token: fakeJwt({ org_id: 'workos-org-123' }), refresh_token: 'new-refresh', expires_in: 3600 },
-          user: { id: 'user-456', email: 'test@example.com', first_name: null, last_name: null },
-          organizations: [{ id: 'org-123', workos_org_id: 'workos-org-123', name: 'Test Org' }],
-        }));
-
-      const mockOAuthInstance = {
-        bind: mock(() => Promise.resolve(undefined)),
-        getState: mock(() => 'mock-state'),
-        getRedirectUri: mock(() => 'http://localhost:19420/callback'),
-        getCodeChallenge: mock(() => 'mock-code-challenge'),
-        getCodeVerifier: mock(() => 'mock-code-verifier'),
-        startAuthFlow: mock(() => Promise.resolve('auth-code-123')),
-      };
-      (MockOAuthServer as any).mockImplementation(() => mockOAuthInstance);
-
+      mockReadAuthSession.mockReturnValue(makeSession());
       const result = await service.authenticate('org-123');
-
-      expect(result.success).toBe(true);
-      expect(result.organization_id).toBe('org-123');
-
-      expect(mockSaveAuthSession).toHaveBeenCalledWith(
-        expect.objectContaining({
-          version: 2,
-          user_id: 'user-456',
-          sessions: expect.objectContaining({
-            'org-123': expect.objectContaining({ access_token: expect.any(String) }),
-          }),
-        }),
-        'user-456',
-      );
+      expect(result.success).toBeTrue();
+      expect(service.getToken()?.user_id).toBe('user-456');
+      expect(mockRunTerminalPairing).toHaveBeenCalledTimes(1);
+      expect(mockRunTerminalPairing).toHaveBeenCalledWith(expect.objectContaining({ signIn: true, org: 'org-123' }));
+      expect(mockFetch).not.toHaveBeenCalled();
     });
 
-    test('should handle authentication failure', async () => {
-      const service = new AuthService();
-
-      const mockOAuthInstance = {
-        bind: mock(() => Promise.resolve(undefined)),
-        getState: mock(() => 'mock-state'),
-        getRedirectUri: mock(() => 'http://localhost:19420/callback'),
-        getCodeChallenge: mock(() => 'mock-code-challenge'),
-        getCodeVerifier: mock(() => 'mock-code-verifier'),
-        startAuthFlow: mock(() => Promise.resolve('auth-code-123')),
-      };
-      (MockOAuthServer as any).mockImplementation(() => mockOAuthInstance);
-
-      mockFetch
-        .mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }))
-        .mockResolvedValueOnce(mockFetchResponse({ error: 'Invalid credentials' }, false, 401));
-
-      const result = await service.authenticate();
-
-      expect(result).toEqual({ success: false, error: 'Invalid credentials' });
-    });
-
-    test('should handle network errors', async () => {
-      const service = new AuthService();
-
-      const mockOAuthInstance = {
-        bind: mock(() => Promise.resolve(undefined)),
-        getState: mock(() => 'mock-state'),
-        getRedirectUri: mock(() => 'http://localhost:19420/callback'),
-        getCodeChallenge: mock(() => 'mock-code-challenge'),
-        getCodeVerifier: mock(() => 'mock-code-verifier'),
-        startAuthFlow: mock(() => Promise.resolve('auth-code-123')),
-      };
-      (MockOAuthServer as any).mockImplementation(() => mockOAuthInstance);
-
-      mockFetch.mockRejectedValue(new Error('Network error'));
-
-      const result = await service.authenticate();
-      expect(result).toEqual({ success: false, error: 'Network error' });
+    test('missing installed session stops instead of starting another sign-in', async () => {
+      const result = await new AuthService().authenticate('org-123');
+      expect(result.success).toBeFalse();
+      expect(mockRunTerminalPairing).toHaveBeenCalledTimes(1);
+      expect(mockFetch).not.toHaveBeenCalled();
     });
 
     test('should refresh expired session for requested org', async () => {
@@ -490,8 +409,10 @@ describe('AuthService', () => {
       mockReadAuthSession.mockReturnValue(staleSession);
 
       const service = new AuthService(undefined, false, 'user-456');
-      // Manually set currentOrgId to simulate post-authenticate state
-      (service as any).currentOrgId = 'org-123';
+      // Reproduce a previously accepted cached token. getToken must recheck independently.
+      spyOn(service as any, 'validateTokenOrg').mockReturnValueOnce(true);
+      await service.authenticateSilent('org-123');
+      expect(service.getOrganizationId()).toBe('org-123');
 
       // getToken should detect the mismatch and return null
       expect(service.getToken()).toBeNull();
@@ -524,7 +445,7 @@ describe('AuthService', () => {
       expect(result._auth_method).toBe('refreshed');
     });
 
-    test('fresh OAuth should not carry over old session tokens', async () => {
+    test('fresh device sign-in should not carry over old session tokens', async () => {
       // Pre-existing session with a token for org-STALE
       const staleSession = makeSession({
         organizations: [
@@ -542,28 +463,11 @@ describe('AuthService', () => {
 
       const service = new AuthService(undefined, false, 'user-456');
 
-      // Simulate OAuth flow returning a token for org-123
-      mockFetch
-        .mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }))
-        .mockResolvedValueOnce(mockFetchResponse({
-          token: { access_token: fakeJwt({ org_id: 'workos-org-123' }), refresh_token: 'new-refresh', expires_in: 3600 },
-          user: { id: 'user-456', email: 'test@example.com', first_name: null, last_name: null },
-          organizations: [{ id: 'org-123', workos_org_id: 'workos-org-123', name: 'Test Org' }],
-        }));
-
-      const mockOAuthInstance = {
-        bind: mock(() => Promise.resolve(undefined)),
-        getState: mock(() => 'mock-state'),
-        getRedirectUri: mock(() => 'http://localhost:19420/callback'),
-        getCodeChallenge: mock(() => 'mock-code-challenge'),
-        getCodeVerifier: mock(() => 'mock-code-verifier'),
-        startAuthFlow: mock(() => Promise.resolve('auth-code-123')),
-      };
-      (MockOAuthServer as any).mockImplementation(() => mockOAuthInstance);
-
-      // Force OAuth by clearing session
-      (service as any).session = null;
-      const result = await service.authenticate('org-123');
+      const result = await service.installDeviceGrantSession(
+        { access_token: fakeJwt({ org_id: 'workos-org-123' }), refresh_token: 'new-refresh', expires_in: 3600 },
+        { id: 'user-456', email: 'test@example.com', first_name: null, last_name: null },
+        [{ id: 'org-123', workos_org_id: 'workos-org-123', name: 'Test Org' }],
+      );
       expect(result.success).toBe(true);
 
       // The saved session should NOT contain org-STALE
@@ -620,7 +524,6 @@ describe('AuthService', () => {
     test('authenticate with unknown org ID does NOT fall through to another org', async () => {
       // If keep.lock has an org ID that doesn't exist in the session,
       // authenticate must NOT silently use a different org's session.
-      // It should try refresh (fails), then fall to OAuth.
       const session: SessionStore = {
         version: 2,
         user_id: 'user-456',
@@ -636,32 +539,12 @@ describe('AuthService', () => {
       };
       mockReadAuthSession.mockReturnValue(session);
 
-      // Refresh for 'org-OLD' fails, OAuth mock returns success
-      mockFetch
-        .mockRejectedValueOnce(new Error('refresh failed'))
-        .mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }))
-        .mockResolvedValueOnce(mockFetchResponse({
-          token: { access_token: fakeJwt({ org_id: 'workos-org-OLD' }), refresh_token: 'new-refresh', expires_in: 3600 },
-          user: { id: 'user-456', email: 'test@example.com', first_name: null, last_name: null },
-          organizations: [{ id: 'org-OLD', workos_org_id: 'workos-org-OLD', name: 'Old Org' }],
-        }));
-
-      const mockOAuthInstance = {
-        bind: mock(() => Promise.resolve(undefined)),
-        getState: mock(() => 'mock-state'),
-        getRedirectUri: mock(() => 'http://localhost:19420/callback'),
-        getCodeChallenge: mock(() => 'mock-challenge'),
-        getCodeVerifier: mock(() => 'mock-verifier'),
-        startAuthFlow: mock(() => Promise.resolve('code-123')),
-      };
-      (MockOAuthServer as any).mockImplementation(() => mockOAuthInstance);
-
+      mockFetch.mockRejectedValueOnce(new Error('refresh failed'));
       const service = new AuthService(undefined, false, 'user-456');
       const result = await service.authenticate('org-OLD');
-
-      // Should have gone to OAuth, not used org-NEW's session
-      expect(result.success).toBe(true);
-      expect(result.organization_id).toBe('org-OLD');
+      expect(result.success).toBeFalse();
+      expect(result.error_code).toBe('network');
+      expect(mockRunTerminalPairing).not.toHaveBeenCalled();
     });
 
     test('refreshForOrg merges new session, preserves others', async () => {
@@ -809,7 +692,7 @@ describe('AuthService sign-in through the device grant (CAP-1035, spec 3t)', () 
   test('missing organization keys start one pairing instead of a browser login', async () => {
     usableKeys.mockReturnValueOnce(false);
     await new AuthService().authenticate('org-123');
-    expect(MockOAuthServer).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
     expect(mockRunTerminalPairing).toHaveBeenCalledTimes(1);
     expect(mockRunTerminalPairing).toHaveBeenCalledWith(expect.objectContaining({ signIn: false, org: 'org-123' }));
   });
@@ -820,7 +703,7 @@ describe('AuthService sign-in through the device grant (CAP-1035, spec 3t)', () 
     expect(result.success).toBe(false);
     expect(result.error_code).toBe('no_session');
     expect(result.error).toContain('capy --remote');
-    expect(MockOAuthServer).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
     expect(mockRunTerminalPairing).not.toHaveBeenCalled();
   });
 
@@ -830,7 +713,7 @@ describe('AuthService sign-in through the device grant (CAP-1035, spec 3t)', () 
     expect(result.success).toBe(false);
     expect(result.error_code).toBe('no_session');
     expect(result.error).toContain('capy --remote');
-    expect(MockOAuthServer).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   test('the dev build names its own binary in the refusal', async () => {
@@ -839,52 +722,11 @@ describe('AuthService sign-in through the device grant (CAP-1035, spec 3t)', () 
     expect(result.error).toContain('`capy-dev --remote`');
   });
 
-  test('a caller is told just before the sign-in starts, so its spinner stops first', async () => {
-    const order: string[] = [];
-    (MockOAuthServer as any).mockImplementation(() => {
-      order.push('sign-in');
-      return {
-        bind: mock(() => Promise.resolve(undefined)),
-        getState: mock(() => 'mock-state'),
-        getRedirectUri: mock(() => 'http://localhost:19420/callback'),
-        getCodeChallenge: mock(() => 'mock-code-challenge'),
-        getCodeVerifier: mock(() => 'mock-code-verifier'),
-        startAuthFlow: mock(() => Promise.reject(new MockRemoteSignInRequested())),
-      };
-    });
-    mockFetch.mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }));
-    await new AuthService().authenticate('org-123', { beforeSignIn: () => order.push('stop spinner') });
-    expect(order).toEqual(['stop spinner', 'sign-in']);
-  });
-
-  test('the browser screen offers r', async () => {
-    const startAuthFlow = mock(() => Promise.resolve('auth-code-123'));
-    (MockOAuthServer as any).mockImplementation(() => ({
-      bind: mock(() => Promise.resolve(undefined)),
-      getState: mock(() => 'mock-state'),
-      getRedirectUri: mock(() => 'http://localhost:19420/callback'),
-      getCodeChallenge: mock(() => 'mock-code-challenge'),
-      getCodeVerifier: mock(() => 'mock-code-verifier'),
-      startAuthFlow,
-    }));
-    mockFetch
-      .mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }))
-      .mockResolvedValueOnce(mockFetchResponse({ error: 'stop here' }, false, 401));
-    await new AuthService().authenticate('org-123');
-    expect(startAuthFlow).toHaveBeenCalledWith('https://workos.com/auth', { offerRemote: true });
-  });
-
-  test('r on the browser screen runs the same sign-in as capy --remote, for the asked org', async () => {
-    (MockOAuthServer as any).mockImplementation(() => ({
-      bind: mock(() => Promise.resolve(undefined)),
-      getState: mock(() => 'mock-state'),
-      getRedirectUri: mock(() => 'http://localhost:19420/callback'),
-      getCodeChallenge: mock(() => 'mock-code-challenge'),
-      getCodeVerifier: mock(() => 'mock-code-verifier'),
-      startAuthFlow: mock(() => Promise.reject(new MockRemoteSignInRequested())),
-    }));
-    mockFetch.mockResolvedValueOnce(mockFetchResponse({ auth_url: 'https://workos.com/auth' }));
-    await new AuthService('https://api.example').authenticate('org-123');
+  test('the spinner stops before a scoped remote grant, even with a terminal', async () => {
+    const beforeSignIn = mock(() => expect(mockRunTerminalPairing).not.toHaveBeenCalled());
+    await new AuthService('https://api.example').authenticate('org-123', { beforeSignIn });
+    expect(beforeSignIn).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
     expect(mockRunTerminalPairing).toHaveBeenCalledTimes(1);
     const [options] = mockRunTerminalPairing.mock.calls[0] as unknown as [Record<string, unknown>];
     expect(options).toMatchObject({ signIn: true, apiUrl: 'https://api.example', org: 'org-123' });

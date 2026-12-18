@@ -77,9 +77,15 @@ test('all providers check API, CLI and browser per operation without inferring a
   for(const provider of [resendRoutes,supabaseRoutes]) {
     const report=describeRoutes({...provider,cliState:()=>'missing'});
     expect(report.authorization).toBe('unchecked');
+    expect(report.authentication).toMatchObject({
+      preferred:'remote_device_grant',localhostCallback:false,
+      withSession:{route:'runner_session'},denied:{route:'stop'},
+    });
     for (const op of report.operations) expect(op.routes.map(r=>r.route)).toEqual(['api','cli','browser']);
   }
+  expect(describeRoutes(supabaseRoutes).authentication.withoutSession).toEqual({route:'remote_code',via:'keep'});
   const resend=describeRoutes(resendRoutes);
+  expect(resend.authentication.withoutSession).toEqual({route:'browser',reason:'auth is unreachable',via:'keep'});
   expect(resend.operations.find(o=>o.operation==='recover-existing-token')?.firstToCheck).toBeNull();
   expect(resend.operations.find(o=>o.operation==='issue-sending-key')?.firstToCheck).toBe('api');
 });

@@ -1,8 +1,7 @@
 /**
  * `capy pair` device-grant client (CAP-684, docs/basic-pair.md).
  *
- * Mirrors how `authService.ts` already talks to `/auth/initiate` and
- * `/auth/exchange`: a plain `fetch`, not `ServiceClient` — these endpoints
+ * Use a plain `fetch`, not `ServiceClient` — these endpoints
  * are unauthenticated (there is no session yet; that's the point of device
  * grant), and `/auth/device/token` in particular is polled repeatedly and
  * expects a non-2xx response on every "not yet" tick. Routing that through

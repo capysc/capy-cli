@@ -3,7 +3,7 @@
  * RFC 8628 device-grant login. Two modes (`auth/pairing/pairScope.ts`), both ending in the paste-back code (spec 3t:
  * never skipped):
  *
- *  - Sign-in (`capy --remote`, and the r key on the browser sign-in screen, CAP-1035): Keep `/pair`. No keys move, and
+ *  - Sign-in (`capy --remote`, or automatic renewal with usable keys, CAP-1035): Keep `/pair`. No keys move, and
  *    none need to be here.
  *  - Key handover (`capy pair`, or `--signup` for a fresh project): Keep `/transport/pair` seals `local.key` +
  *    `key.enc` to this run's key, and they are picked up as described below. Meant to happen once per runtime.
@@ -311,8 +311,8 @@ export interface TerminalPairingResult extends PairResult {
 }
 
 /**
- * The terminal flow up to an installed session, for `capy pair`, `capy --remote` and the r key on the browser sign-in
- * screen (CAP-1035). Prints the link, code, fingerprint and QR, waits for the approval, asks for the paste-back code,
+ * The terminal flow up to an installed session, for `capy pair`, `capy --remote` and automatic sign-in
+ * at a terminal (CAP-1035). Prints the link, code, fingerprint and QR, waits for the approval, asks for the paste-back code,
  * then installs. Throws every refusal (coded); prints nothing after the wait.
  */
 export async function runTerminalPairing(options: PairOptions = {}): Promise<TerminalPairingResult> {

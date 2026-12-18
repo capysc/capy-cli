@@ -2,12 +2,11 @@ import { unlinkSync, existsSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { lockSync, unlockSync } from 'proper-lockfile';
 import { AuthResult, Organization, ServiceToken, SessionStore, CapyError, ERROR_CODES, SilentAuthFailureCode } from '../types/index';
-import { OAuthServer, RemoteSignInRequested } from './oauthServer';
 import { signInRemedy, signInWithLogin } from './signInCopy';
 import { startAgentSignInInstead } from './agentSignIn';
 import { noTerminalTyped } from '../core/requestedOrg';
 import { isInteractive } from '../ui/interactive';
-import { saveAuthSession, readAuthSession, getAuthSessionPath, getGlobalCapyDir, consumeForceLoginMarker } from '../config/globalConfig';
+import { saveAuthSession, readAuthSession, getAuthSessionPath, getGlobalCapyDir } from '../config/globalConfig';
 import { resolveActiveUrl } from '../config/profileConfig';
 import { debug } from '../ui/debug';
 
@@ -282,51 +281,26 @@ export class AuthService {
   }
 
   /**
-   * A stored session first, else a sign-in. `beforeSignIn` runs just before a sign-in starts on the terminal (the
-   * browser, or the device grant after r), so a caller's spinner stops before the link and the code question.
+   * Stop the caller's spinner just before the remote approval prompt.
+   * A terminal is no evidence that the browser can reach this machine.
    */
-  async authenticate(organizationId?: string, options: { beforeSignIn?: () => void } = {}): Promise<AuthResult> {
+  async authenticate(organizationId?: string, options: { readonly beforeSignIn?: () => void } = {}): Promise<AuthResult> {
     try {
-      // If we have a session and a specific org is requested, try to use/refresh it
-      if (this.session && organizationId) {
-        const orgSession = this.session.sessions[organizationId];
-        if (orgSession && orgSession.expires_at > Date.now() && this.validateTokenOrg(organizationId, orgSession.access_token)) {
-          this.currentOrgId = organizationId;
-          return this.buildAuthResult('cached');
-        }
-        // Token missing, expired, or org mismatch — refresh into the correct org
-        if (this.session.refresh_token) {
-          const refreshed = await this.refreshForOrg(organizationId);
-          if (refreshed) {
-            return this.buildAuthResult('refreshed');
-          }
-        }
+      const cached = await this.authenticateSilent(organizationId);
+      if (cached.success) return cached;
+      const password = await this.tryPasswordAuth(organizationId);
+      if (password) return password;
+      if (cached.error_code !== 'no_session' && cached.error_code !== 'session_ended') return cached;
+
+      if (!isInteractive(noTerminalTyped())) {
+        startAgentSignInInstead(noTerminalTyped(), ERROR_CODES.AUTH_FAILED, cached.error_code);
+        return { success: false, error: signInWithLogin(this.devMode), error_code: 'no_session' };
       }
 
-      // If we have a session with no specific org requested, use any valid session
-      if (this.session && !organizationId) {
-        for (const [orgId, orgSession] of Object.entries(this.session.sessions)) {
-          if (orgSession.expires_at > Date.now() && this.validateTokenOrg(orgId, orgSession.access_token)) {
-            this.currentOrgId = orgId;
-            return this.buildAuthResult('cached');
-          }
-        }
-        // Try refreshing the first known org
-        if (this.session.refresh_token && this.session.organizations.length > 0) {
-          const firstOrg = this.session.organizations[0];
-          const refreshed = await this.refreshForOrg(firstOrg.id);
-          if (refreshed) {
-            return this.buildAuthResult('refreshed');
-          }
-        }
-      }
-
-      // Try password auth (E2E testing only — requires devMode + env vars)
-      const pwResult = await this.tryPasswordAuth(organizationId);
-      if (pwResult) return pwResult;
-
-      // Full OAuth flow
-      return await this.startOAuthFlow(organizationId, options.beforeSignIn);
+      const { resolvePairScope } = await import('./pairing/pairScope');
+      const scope = resolvePairScope({ automatic: true, org: organizationId, userId: this.sessionUserId });
+      options.beforeSignIn?.();
+      return await this.signInFromAnotherDevice(scope.orgId ?? undefined, scope.mode === 'session');
     } catch (error: any) {
       return {
         success: false,
@@ -337,7 +311,7 @@ export class AuthService {
 
   /**
    * Try to authenticate using only cached/refreshed tokens.
-   * Never triggers interactive OAuth — returns failure instead.
+   * Never starts a device grant — returns failure instead.
    */
   async authenticateSilent(organizationId?: string): Promise<AuthResult> {
     this.lastRefreshFailure = null;
@@ -406,66 +380,6 @@ export class AuthService {
         }
         return { code: 'no_session', message: 'No valid session available' };
     }
-  }
-
-  private async startOAuthFlow(organizationId?: string, beforeSignIn?: () => void): Promise<AuthResult> {
-    // CAP-1035 (spec 3t): with nobody at a terminal (an agent, CI, or a run given --json or --non-tty) no browser sign-in
-    // is started. A device grant pairs or renews the session using the paste-back code. Only stdin decides, so a
-    // person who pipes the output (`capy status | less`) still signs in in the browser.
-    if (!isInteractive(noTerminalTyped())) {
-      // CAP-1039: a sign-in is needed and nobody is at a terminal (an agent): start the device grant instead of failing.
-      // Only a missing sign-in starts one: a refresh that failed for another reason (offline, a failing service) keeps it.
-      const failure = this.describeSilentAuthFailure();
-      startAgentSignInInstead(noTerminalTyped(), ERROR_CODES.AUTH_FAILED, failure.code);
-      if (failure.code !== 'no_session' && failure.code !== 'session_ended') return { success: false, error: failure.message, error_code: failure.code };
-      return { success: false, error: signInWithLogin(this.devMode), error_code: 'no_session' };
-    }
-    beforeSignIn?.();
-    const failure = this.describeSilentAuthFailure();
-    if (failure.code === 'no_session' || failure.code === 'session_ended') {
-      const { resolvePairScope } = await import('./pairing/pairScope');
-      const scope = resolvePairScope({ automatic: true, org: organizationId, userId: this.sessionUserId });
-      if (scope.mode === 'transport') return this.signInFromAnotherDevice(scope.orgId ?? undefined, false);
-    }
-    const oauthServer = new OAuthServer();
-    await oauthServer.bind();
-    const redirectUri = oauthServer.getRedirectUri();
-    const state = oauthServer.getState();
-
-    // If `capy logout` left a marker, ask the service to add prompt=login to
-    // the WorkOS auth URL so AuthKit re-prompts instead of silently reusing
-    // its SSO cookie. Consume the marker now — even if the OAuth round-trip
-    // fails later, "force_login" was the user's intent for this attempt and
-    // we don't want it sticking forever.
-    const forceLogin = consumeForceLoginMarker();
-
-    const { auth_url } = await postJson<{ auth_url: string }>(
-      `${this.serviceApiUrl}/auth/initiate`,
-      {
-        state,
-        redirect_uri: redirectUri,
-        organization_id: organizationId,
-        code_challenge: oauthServer.getCodeChallenge(),
-        ...(forceLogin ? { force_login: true } : {}),
-      },
-    );
-
-    const code = await oauthServer.startAuthFlow(auth_url, { offerRemote: true }).catch((error: unknown) => {
-      if (error instanceof RemoteSignInRequested) return null;
-      throw error;
-    });
-    if (code === null) return this.signInFromAnotherDevice(organizationId, true);
-
-    const response = await postJson<{
-      token: { access_token: string | null; refresh_token: string; expires_in: number };
-      user: { id: string; email: string; first_name: string | null; last_name: string | null };
-      organizations: Organization[];
-    }>(`${this.serviceApiUrl}/auth/exchange`, {
-      code,
-      code_verifier: oauthServer.getCodeVerifier(),
-    });
-
-    return this.processExchangeResponse(response.token, response.user, response.organizations, organizationId);
   }
 
   /** Pairing installs a session too. The explicit remote renewal only signs in. */

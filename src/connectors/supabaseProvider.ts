@@ -1,5 +1,5 @@
 import { parseManifest, mapVariables, type Mapping } from './connectorManifest';
-import { chooseAccess, dashboardKey, dashboardSource, recoverSource, type Access } from './supabaseAccess';
+import { chooseAccess, dashboardKey, dashboardSource, offerDashboard, recoverSource, type Access } from './supabaseAccess';
 import { chooseProject } from './selectSupabase';
 import type { supabaseTool } from './supabaseTool';
 import type { Provider } from './retrievalEngine';
@@ -17,6 +17,7 @@ export const mappings=(names:readonly string[])=>mapVariables(supabaseManifest,n
 type NativeTool=ReturnType<typeof supabaseTool>;
 type Tool=Pick<NativeTool,'authenticate'|'read'> & Readonly<{
   usesApi?:()=>boolean;
+  remoteAvailable?:()=>boolean;
   projects:()=>ReturnType<NativeTool['projects']>|Awaited<ReturnType<NativeTool['projects']>>;
 }>;
 export type SupabaseAccess=Access & Readonly<{tool:()=>Tool;retryTool:()=>Tool}>;
@@ -39,6 +40,13 @@ export const supabaseProvider=(req:SupabaseAccess):Provider=>({
         return {tool,source:await dashboardSource(run,deadline,expected)};
       }
       const available = await tool.projects();
+      if (available === null && tool.remoteAvailable?.() === false) {
+        await check();
+        if (!await offerDashboard(run,deadline)) return null;
+        await check();
+        return select(null,retried);
+      }
+      // A declined or unverified challenge never triggers another auth route.
       if (available === null && !await tool.authenticate(run,deadline)) throw new Error('SUPABASE_LOGIN_FAILED');
       await check();
       const projects = available ?? await tool.projects();

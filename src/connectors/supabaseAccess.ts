@@ -19,14 +19,24 @@ export async function chooseAccess(run:Flow,deadline:number,access:Access) {
       {value:'cancel',label:'Cancel'},
     ]);
   const method = await choose(installable,installable ? 'Supabase CLI is missing. How would you like to continue?' :
-    'Supabase CLI is unavailable on this runner. Use the dashboard instead?');
+    'Remote auth is unreachable because Supabase CLI is unavailable. Use the dashboard instead?');
   if (method !== 'install') return method === 'dashboard' ? 'dashboard' : null;
   if (!await access.valid() || Date.now() >= deadline) throw new Error('SCOPE_CHANGED');
   const installed = await access.install(deadline,access.valid).catch(()=>false);
   if (!await access.valid() || Date.now() >= deadline) throw new Error('SCOPE_CHANGED');
   if (installed && access.available()) return 'cli';
-  const fallback = await choose(false,'The verified install could not finish. Continue in the Supabase dashboard?');
+  const fallback = await choose(false,'The verified install could not finish. Remote auth is unreachable. Continue in the Supabase dashboard?');
   return fallback === 'dashboard' ? 'dashboard' : null;
+}
+
+export async function offerDashboard(run:Flow,deadline:number) {
+  const choice = await ask(run,deadline,'connector',
+    'Remote auth is unreachable on this runner. Continue in the Supabase dashboard?',
+    'method','^(dashboard|cancel)$',[
+      {value:'dashboard',label:'Use the Supabase dashboard'},
+      {value:'cancel',label:'Cancel'},
+    ]);
+  return choice === 'dashboard';
 }
 
 export async function recoverSource(run:Flow,deadline:number,expected:string|undefined,hasProjects:boolean,retried:boolean) {

@@ -9,7 +9,7 @@
  * the orgs a multi-org user belongs to: Keep asks the approver to switch org
  * when the hint names another of theirs, and nobody else sees the request.
  *
- *  - Sign-in (`capy --remote`, and the r key on the browser sign-in screen, CAP-1035 / spec 3t): approval goes through
+ *  - Sign-in (`capy --remote`, or automatic renewal with usable keys, CAP-1035 / spec 3t): approval goes through
  *    Keep `/pair`, then the paste-back code. No keys move, and none need to be here.
  *  - `capy pair` is only a key handover (CAP-1035): Keep `/transport/pair` seals the session org's keys to this run,
  *    then the paste-back code. When the approving account's keys turn out to be here already, nothing is picked up
