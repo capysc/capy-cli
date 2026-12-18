@@ -22,6 +22,7 @@ export function mappings(names:readonly string[]):readonly Mapping[] {
 type Request = Access & Readonly<{
   binding:Location; projectName:string; revision:string; mode:Mode; names:readonly string[];
   existing?:Review;
+  expectedSource?:string;
   tool:()=>ReturnType<typeof supabaseTool>;
   retryTool:()=>ReturnType<typeof supabaseTool>;
   save:(plans:readonly Plan[], values:Readonly<Record<string,string>>,method:'cli'|'dashboard')=>Promise<readonly string[]>;
@@ -51,6 +52,10 @@ export async function retrieve(run:Flow, req:Request, deadline:number) {
   };
   await check();
   const original = existing?.plan;
+  const expected = req.expectedSource ?? original?.source;
+  if (expected !== undefined && (!/^[a-z0-9]{20}$/.test(expected) || (original && original.source !== expected))) {
+    throw new Error('SCOPE_CHANGED');
+  }
   if (original && (original.service !== 'supabase' || original.field !== 'publishable' ||
     original.templateRevision !== revision || original.owner !== binding.owner || original.organization !== binding.organization ||
     original.project !== binding.project || original.branch !== binding.branch || original.constraints.testOnly)) throw new Error('SCOPE_CHANGED');
@@ -74,7 +79,9 @@ export async function retrieve(run:Flow, req:Request, deadline:number) {
   await progress(0,'started');
   const description = original
     ? ['Selected '+original.id+' (version '+original.version+')','Supabase project '+original.source,'Current mapping '+original.variable]
-    : ['No approved connector was found for this branch.','Create a one-time connector from the built-in Supabase template.'];
+    : ['No matching approved connector was found for this branch.',
+      ...(expected ? ['Existing Supabase project '+expected] : []),
+      'Create a one-time connector from the built-in Supabase template.'];
   const destination = [target,'Capy project '+binding.project,'Organization '+binding.organization];
   if (!await confirm(run,deadline,'find',original ? 'Is this the right connector?' : 'Create a connector for this run?',
     [...description,...destination,'You will review the write separately.'].join('\n'),original ? 'Use this connector' : 'Create for this run',
@@ -91,16 +98,16 @@ export async function retrieve(run:Flow, req:Request, deadline:number) {
   const select = async (tool:Tool|null,retried:boolean):Promise<Selection|null> => {
     if (!tool) {
       await progress(2,'started');
-      return {tool,source:await dashboardSource(run,deadline,original?.source)};
+      return {tool,source:await dashboardSource(run,deadline,expected)};
     }
     const available = tool.projects();
     if (available === null && !await tool.authenticate(run,deadline)) throw new Error('SUPABASE_LOGIN_FAILED');
     await check();
     const projects = available ?? tool.projects();
-    const eligible = projects?.filter(p=>!original || p.ref === original.source);
+    const eligible = projects?.filter(p=>!expected || p.ref === expected);
     if (!eligible?.length) {
       await check();
-      const next = await recoverSource(run,deadline,original?.source,!!projects?.length,retried);
+      const next = await recoverSource(run,deadline,expected,!!projects?.length,retried);
       if (!next) return null;
       await check();
       return select(next === 'retry' ? req.retryTool() : null,true);

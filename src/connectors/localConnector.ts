@@ -37,7 +37,7 @@ const digest = (scope:string) => createHash('sha256').update(scope).digest('hex'
 
 // Directory names and unsigned hints convey no authority. Reopen the exact
 // signed intent, immutable plan and approval for this account and checkout.
-export function findSupabase(config:Omit<Config,'id'>, names:readonly string[]) {
+export function findSupabase(config:Omit<Config,'id'>, names:readonly string[], expectedSource?:string) {
   const dir = privateDir(join(realpathSync(config.base),'connectors'));
   const candidates = readdirSync(dir,{withFileTypes:true}).flatMap(item => {
     if (!item.isDirectory() || !/^[a-f0-9]{64}$/.test(item.name)) return [];
@@ -48,6 +48,7 @@ export function findSupabase(config:Omit<Config,'id'>, names:readonly string[]) 
       if (typeof id !== 'string' || !safeId(id) || digest(scopeFor(config.serviceOrigin,config.location,id)) !== item.name) return [];
       const store = localConnector({...config,id});
       const candidate = store.current();
+      if (expectedSource !== undefined && candidate.plan.source !== expectedSource) return [];
       return store.approved(candidate) ? [{candidate,store}] : [];
     } catch { return []; }
   });

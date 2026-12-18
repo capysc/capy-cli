@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { findSupabase,localConnector } from '../../src/connectors/localConnector';
 import { mappings,retrieve } from '../../src/connectors/retrievalFlow';
 import { generate,review } from '../../src/connectors/privatePlan';
-import { checkedSnapshot } from '../../src/commands/retrieveCommand';
+import { checkedSnapshot,savedSource } from '../../src/commands/retrieveCommand';
 
 const binding = {owner:'alice',organization:'org',project:'project',branch:'development'};
 const revision = 'a'.repeat(64);
@@ -38,8 +38,8 @@ test('find requires an intact approved same-user, same-project and branch connec
 
 function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixture]:names,
   route:'ready'|'install'|'dashboard'|'cancel'|'failed'|'tamper'|'ordinary'='ready',
-  recovery?:'retry'|'dashboard'|'cancel'|'twice'|'empty') {
-  const state = {userId:binding.owner,orgId:binding.organization,projectId:binding.project,purpose:reuse?'edit':'add',pending:null};
+  recovery?:'retry'|'dashboard'|'cancel'|'twice'|'empty',expectedSource?:string) {
+  const state = {userId:binding.owner,orgId:binding.organization,projectId:binding.project,purpose:reuse||expectedSource?'edit':'add',pending:null};
   const send = mock(async (_kind:string,_body:any,_fn?:(s:unknown)=>any)=>1);
   const flow = {
     state,send,nextNumber:1,update:()=>undefined,
@@ -76,7 +76,7 @@ function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixt
   }));
   const read = mock(async()=>({kind:'value',value:sample} as const));
   const save = mock(async (_plans:unknown,values:Readonly<Record<string,string>>)=>Object.keys(values));
-  const start = () => retrieve(flow,{binding,revision,mode:reuse?'edit':'add',names:requested,projectName:'fixture',
+  const start = () => retrieve(flow,{binding,revision,expectedSource,mode:reuse||expectedSource?'edit':'add',names:requested,projectName:'fixture',
     ...(reuse?{existing}:{}),available:()=>route==='ready'||(route==='install'&&!!install.mock.calls.length),canInstall:()=>true,install,tool:()=>({authenticate,projects,read}),retryTool,valid:async()=>true,save},Date.now()+10000);
   return {send,projects,read,save,start,authenticate,install,retryTool,retryAuth,retryRead};
 }
@@ -286,4 +286,29 @@ test('dashboard recovery requires the pinned source and a separate write review'
   const decline=scenario(true,'refine',source,[fixture],'ready','dashboard');
   expect((await decline.start()).code).toBe('DECLINED');
   expect(decline.save).not.toHaveBeenCalled();
+});
+
+test('a saved source remains binding on a runner with no approved connector',async()=>{
+  const other='x'.repeat(20);
+  for (const method of ['ready','dashboard'] as const) {
+    const s=scenario(false,'',other,[fixture],method,undefined,source);
+    expect((await s.start()).code).toBe('DECLINED');
+    expect(s.send.mock.calls[1][1].turn.elicitation.display).toContain(source);
+    expect(s.save).not.toHaveBeenCalled();
+    expect(s.read).not.toHaveBeenCalled();
+  }
+  const mismatch=scenario(true,'',source,[fixture],'ready',undefined,other);
+  await expect(mismatch.start()).rejects.toThrow('SCOPE_CHANGED');
+  expect(mismatch.projects).not.toHaveBeenCalled();
+});
+
+test('an edit refuses inconsistent provider, project and field pins before access',()=>{
+  const pinned={provider:'supabase',source:'publishable',account_id:source};
+  const ctx=(connector:unknown)=>({branch:binding.branch,keep:{variables:{[fixture]:[{branch:binding.branch,connector}]}}} as unknown as Parameters<typeof savedSource>[0]);
+  expect(savedSource(ctx(pinned),fixture)).toBe(source);
+  expect(savedSource(ctx(undefined),fixture)).toBeUndefined();
+  expect(savedSource(ctx({source:'discovery'}),fixture)).toBeUndefined();
+  for(const patch of [{provider:'other'},{source:'url'},{account_id:''},{account_id:undefined}]){
+    expect(()=>savedSource(ctx({...pinned,...patch}),fixture)).toThrow('DESTINATION_UNAVAILABLE');
+  }
 });

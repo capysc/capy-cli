@@ -1,5 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import type { Plan } from '../connectors/privatePlan';
 import { getGlobalCapyDir, readLocalRoot, hasUsableOrgKeys } from '../config/globalConfig';
 import { resolveActiveUrl } from '../config/profileConfig';
 import { resolveKeepOrigin } from '../config/keepOrigin';
@@ -31,6 +33,17 @@ async function context(binding:Location) {
   return ctx;
 }
 
+// A saved source constrains discovery even if the original connector is
+// missing on this runner. Discovery-only metadata grants no binding.
+export function savedSource(initial:ResolvedContext,name:string) {
+  const entry = pin(initial,name)?.connector;
+  if (!entry || entry.source === 'discovery') return undefined;
+  const field = mappings([name])[0].field;
+  if (entry.provider !== 'supabase' || entry.source !== field ||
+      typeof entry.account_id !== 'string' || !/^[a-z0-9]{20}$/.test(entry.account_id)) return refuse();
+  return entry.account_id;
+}
+
 export async function checkedSnapshot(initial:ResolvedContext,ctx:ResolvedContext,names:readonly string[]) {
   const seen = await readSnapshot(ctx.serviceClient,ctx.projectId,ctx.branch,ctx.projectKey);
   if (seen.keep && (seen.keep.project_id !== ctx.projectId || seen.keep.org_id !== ctx.orgId)) refuse();
@@ -38,12 +51,35 @@ export async function checkedSnapshot(initial:ResolvedContext,ctx:ResolvedContex
     const remote = seen.keep?.variables[name]?.find(v=>v.branch === ctx.branch);
     const expected = pin(initial,name);
     if (ctx.keep.project_name !== initial.keep.project_name || pin(ctx,name)?.value_hash !== expected?.value_hash ||
-        remote?.resource_id !== expected?.resource_id || remote?.value_hash !== expected?.value_hash ||
+        pin(ctx,name)?.resource_id !== expected?.resource_id || remote?.resource_id !== expected?.resource_id ||
+        !isDeepStrictEqual(pin(ctx,name)?.connector,expected?.connector) ||
+        !isDeepStrictEqual(remote?.connector,expected?.connector) || remote?.value_hash !== expected?.value_hash ||
         seen.entries[name]?.hash !== expected?.value_hash ||
         ctx.localPlaintext[name] !== initial.localPlaintext[name] ||
         (expected && (typeof ctx.localPlaintext[name] !== 'string' || hashValue(ctx.localPlaintext[name]) !== expected.value_hash))) refuse();
   }
   return seen;
+}
+
+export async function saveRetrieval(initial:ResolvedContext,current:ResolvedContext,names:readonly string[],
+  plans:readonly Plan[],values:Readonly<Record<string,string>>,method:'cli'|'dashboard',valid:()=>Promise<boolean>) {
+  if (names.length !== plans.length || plans.some((plan,i)=>plan.variable !== names[i] ||
+      plan.project !== current.projectId || plan.branch !== current.branch ||
+      plan.organization !== current.orgId || plan.owner !== current.userId ||
+      plan.field !== mappings([plan.variable])[0].field ||
+      (savedSource(initial,plan.variable) ?? plan.source) !== plan.source)) refuse();
+  const seen = await checkedSnapshot(initial,current,names);
+  const entries = plans.flatMap(({variable,source,field})=>{
+    const value = values[variable];
+    if (!value) refuse();
+    if (classifyPipedWrite(current,variable,value)==='unchanged') return [];
+    return [{varName:variable,value,entry:{provider:'supabase',label:'Supabase',source:field,
+      account_id:source,...(method==='dashboard'?{mode:'dashboard'}:{}),created_at:Math.floor(Date.now()/1000),fingerprint:'hidden'}}];
+  });
+  if (!await valid()) refuse();
+  // Pin the server snapshot and omit gate retries. A stale approval must never be replayed.
+  await writeImportedAndSync(current,entries,{push:true,seen});
+  return entries.map(e=>e.varName);
 }
 
 // Wait for the page without spending the interactive lease on an unopened
@@ -78,7 +114,8 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
   if (mode === 'add' && names.some(name=>variableExists(initial,name))) return fail('VARIABLE_EXISTS');
   if (mode === 'edit' && names.some(name=>!pin(initial,name)?.value_hash)) return fail('VARIABLE_MISSING');
   const base = getGlobalCapyDir();
-  const match = findSupabase({base,serviceOrigin:apiUrl,localRoot,location:binding},names);
+  const expectedSource = mode === 'edit' ? savedSource(initial,names[0]) : undefined;
+  const match = findSupabase({base,serviceOrigin:apiUrl,localRoot,location:binding},names,expectedSource);
   if (match && match.candidate.plan.templateRevision !== guide.revision) return fail('TEMPLATE_CHANGED');
   const {engine,folder,keepOrigin,identity} = await realConversationDeps({apiUrl,devMode:true,setup:async()=>refuse()});
   const user = await identity();
@@ -113,25 +150,11 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
       const valid = async () => same(binding,(await location(apiUrl,true)).binding) &&
         (!match || match.store.approved(match.candidate)) && Date.now() < deadline;
       const result = await retrieve(run,{
-        binding,mode,names,projectName,revision:guide.revision,existing:match?.candidate,valid,
+        binding,mode,names,expectedSource,projectName,revision:guide.revision,existing:match?.candidate,valid,
         available:supabaseAvailable,canInstall:canInstallSupabase,install:installSupabase,
         tool:()=>match ? supabaseTool(match.store.home(match.candidate)) : temporaryTool('initial'),
         retryTool:()=>temporaryTool('retry'),
-        save:async(plans,values,method)=>{
-          const current = await context(binding);
-          const seen = await checkedSnapshot(initial,current,names);
-          const entries = plans.flatMap(({variable,source,field})=>{
-            const value = values[variable];
-            if (!value) refuse();
-            if (classifyPipedWrite(current,variable,value)==='unchanged') return [];
-            return [{varName:variable,value,entry:{provider:'supabase',label:'Supabase',source:field,
-              account_id:source,...(method==='dashboard'?{mode:'dashboard'}:{}),created_at:Math.floor(Date.now()/1000),fingerprint:'hidden'}}];
-          });
-          if (!await valid()) refuse();
-          // Pin the server snapshot and omit gate retries. A stale approval must never be replayed.
-          await writeImportedAndSync(current,entries,{push:true,seen});
-          return entries.map(e=>e.varName);
-        },
+        save:async(plans,values,method)=>saveRetrieval(initial,await context(binding),names,plans,values,method,valid),
       },deadline);
       if (result.code === 'DECLINED') {
         await run.end('cancelled');
