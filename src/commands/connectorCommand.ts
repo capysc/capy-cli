@@ -1,3 +1,4 @@
+import { registerFactory, runOffline } from './connectorFactoryCommand';
 import type { Command } from 'commander';
 import { startAgentSignInInstead } from '../auth/agentSignIn';
 import { ERROR_CODES } from '../types/index';
@@ -198,7 +199,10 @@ async function invoke(action:Action,arg:string,options:Options,cmd:Command,dev:b
 }
 
 export function registerConnector(program:Command,dev:boolean) {
-  const connector = program.command('connector').description('Manage private Supabase connectors on this runner');
+  const connector = program.command('connector').description(dev
+    ? 'Design and test read-only connectors or manage local approvals'
+    : 'Manage private Supabase connectors on this runner');
+  if (dev) registerFactory(connector);
   const draft = connector.command('draft <service>').description('Save an unapproved plan for an existing Supabase project')
     .requiredOption('--id <id>','new local connector name')
     .requiredOption('--organization <id>','Capy organization ID from Keep')
@@ -219,8 +223,9 @@ export function registerConnector(program:Command,dev:boolean) {
     ['run','Reuse the approved read, asking Keep only if sign-in is needed'],
     ['disconnect','Revoke this local approval and remove the isolated tool session'],
   ] as const) {
-    const step = connector.command(name+' <id>').description(description).option('--json','print compact JSON');
+    const step = connector.command(name+(dev && name==='check'?' <id-or-file>':' <id>')).description(dev && name==='check' ? 'Check an offline .json file or inspect a private connector ID' : description).option('--json','print compact JSON');
     if (dev && (name==='propose' || name==='run')) step.option('--tailscale','Open staging Keep through a temporary owner-only Tailscale link');
-    step.action((arg,opts,cmd)=>invoke(name,arg,opts,cmd,dev));
+    step.action((arg:string,opts,cmd)=>dev && name==='check' && arg.endsWith('.json')
+      ? runOffline('check',arg,opts) : invoke(name,arg,opts,cmd,dev));
   }
 }

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Plan } from '../connectors/privatePlan';
@@ -6,15 +6,15 @@ import { getGlobalCapyDir, readLocalRoot, hasUsableOrgKeys } from '../config/glo
 import { resolveActiveUrl } from '../config/profileConfig';
 import { resolveKeepOrigin } from '../config/keepOrigin';
 import { ConversationRun, ConversationStop, openConversation, conversationUrl, type EngineDeps } from '../conversation/engine';
-import { findSupabase, type Location } from '../connectors/localConnector';
+import type { Location } from '../connectors/localConnector';
 import { presentFlow } from '../connectors/presentFlow';
-import { supabaseTool, supabaseAvailable } from '../connectors/supabaseTool';
-import { installSupabase, canInstallSupabase } from '../connectors/installSupabase';
-import { mappings, retrieve, type Mode } from '../connectors/retrievalFlow';
+import { builtinFor, supabase, type Builtin } from '../connectors/builtins';
+import { mapVariables } from '../connectors/connectorManifest';
+import { retrieveWith, type Mode } from '../connectors/retrievalEngine';
 import { gateFirst } from '../sync/gate';
 import { readSnapshot } from '../sync/commit';
 import { location, same } from './connectorCommand';
-import { lookup, verifyTemplate } from './kbCommand';
+import { lookup } from './kbCommand';
 import { resolveContext, writeImportedAndSync, type ResolvedContext } from './connectors/shared';
 import { classifyPipedWrite, variableExists } from './pipedWrite';
 import { realConversationDeps } from './setupConversation';
@@ -35,12 +35,12 @@ async function context(binding:Location) {
 
 // A saved source constrains discovery even if the original connector is
 // missing on this runner. Discovery-only metadata grants no binding.
-export function savedSource(initial:ResolvedContext,name:string) {
+export function savedSource(initial:ResolvedContext,name:string,builtin:Builtin=supabase) {
   const entry = pin(initial,name)?.connector;
   if (!entry || entry.source === 'discovery') return undefined;
-  const field = mappings([name])[0].field;
-  if (entry.provider !== 'supabase' || entry.source !== field ||
-      typeof entry.account_id !== 'string' || !/^[a-z0-9]{20}$/.test(entry.account_id)) return refuse();
+  const field = mapVariables(builtin.manifest,[name])[0].field;
+  if (entry.provider !== builtin.manifest.service || entry.source !== field ||
+      typeof entry.account_id !== 'string' || !builtin.validSource(entry.account_id)) return refuse();
   return entry.account_id;
 }
 
@@ -62,18 +62,21 @@ export async function checkedSnapshot(initial:ResolvedContext,ctx:ResolvedContex
 }
 
 export async function saveRetrieval(initial:ResolvedContext,current:ResolvedContext,names:readonly string[],
-  plans:readonly Plan[],values:Readonly<Record<string,string>>,method:'cli'|'dashboard',valid:()=>Promise<boolean>) {
+  plans:readonly Plan[],values:Readonly<Record<string,string>>,method:'cli'|'dashboard',valid:()=>Promise<boolean>,builtin:Builtin=supabase) {
+  const {manifest}=builtin;
+  const expected=mapVariables(manifest,names);
   if (names.length !== plans.length || plans.some((plan,i)=>plan.variable !== names[i] ||
       plan.project !== current.projectId || plan.branch !== current.branch ||
       plan.organization !== current.orgId || plan.owner !== current.userId ||
-      plan.field !== mappings([plan.variable])[0].field ||
-      (savedSource(initial,plan.variable) ?? plan.source) !== plan.source)) refuse();
+      plan.service !== manifest.service || !builtin.validSource(plan.source) || plan.source !== plans[0].source ||
+      plan.field !== expected[i].field ||
+      (savedSource(initial,plan.variable,builtin) ?? plan.source) !== plan.source)) refuse();
   const seen = await checkedSnapshot(initial,current,names);
   const entries = plans.flatMap(({variable,source,field})=>{
     const value = values[variable];
     if (!value) refuse();
     if (classifyPipedWrite(current,variable,value)==='unchanged') return [];
-    return [{varName:variable,value,entry:{provider:'supabase',label:'Supabase',source:field,
+    return [{varName:variable,value,entry:{provider:manifest.service,label:manifest.label,source:field,
       account_id:source,...(method==='dashboard'?{mode:'dashboard'}:{}),created_at:Math.floor(Date.now()/1000),fingerprint:'hidden'}}];
   });
   if (!await valid()) refuse();
@@ -98,24 +101,26 @@ export async function waitForPage(engine:Pick<EngineDeps,'api'|'sleep'|'now'>,id
 }
 
 async function execute(mode:Mode,names:readonly string[],flags:Flags) {
-  if (flags.from !== 'supabase' || flags.force || flags.dryRun || flags.push === false || flags.pr || flags.prBase ||
+  const builtin=builtinFor(flags.from);
+  if (!builtin || flags.force || flags.dryRun || flags.push === false || flags.pr || flags.prBase ||
       flags.envPath || (Array.isArray(flags.resolve) && flags.resolve.length > 0) || flags.conflict || (mode === 'edit' && names.length !== 1)) return fail('INVALID_OPTIONS');
-  mappings(names);
+  const {service,label}=builtin.manifest;
+  mapVariables(builtin.manifest,names);
   if (resolveActiveUrl(true) !== apiUrl || resolveKeepOrigin() !== 'https://staging-keep.capy.sc') return fail('STAGING_REQUIRED');
   const {binding,auth} = await location(apiUrl,true,flags.json === true);
   const localRoot = readLocalRoot(binding.organization,binding.owner);
   if (!localRoot || !hasUsableOrgKeys(binding.organization,binding.owner)) return fail('PAIR_REQUIRED');
   const token = await auth.getValidToken();
   if (!token) return fail('NOT_SIGNED_IN');
-  const guide = await lookup(apiUrl,token.access_token,'supabase');
-  if (!guide.ok || !await verifyTemplate(apiUrl,token.access_token,guide.revision)) return fail('TEMPLATE_UNAVAILABLE');
+  const guide = await lookup(apiUrl,token.access_token,service);
+  if (!guide.ok || !await builtin.verifyTemplate(apiUrl,token.access_token,guide.revision)) return fail('TEMPLATE_UNAVAILABLE');
   await gateFirst({devMode:true,json:true,nonTty:true,refuse});
   const initial = await context(binding);
   if (mode === 'add' && names.some(name=>variableExists(initial,name))) return fail('VARIABLE_EXISTS');
   if (mode === 'edit' && names.some(name=>!pin(initial,name)?.value_hash)) return fail('VARIABLE_MISSING');
   const base = getGlobalCapyDir();
-  const expectedSource = mode === 'edit' ? savedSource(initial,names[0]) : undefined;
-  const match = findSupabase({base,serviceOrigin:apiUrl,localRoot,location:binding},names,expectedSource);
+  const expectedSource = mode === 'edit' ? savedSource(initial,names[0],builtin) : undefined;
+  const match = builtin.find({base,serviceOrigin:apiUrl,localRoot,location:binding},names,expectedSource);
   if (match && match.candidate.plan.templateRevision !== guide.revision) return fail('TEMPLATE_CHANGED');
   const {engine,folder,keepOrigin,identity} = await realConversationDeps({apiUrl,devMode:true,setup:async()=>refuse()});
   const user = await identity();
@@ -123,7 +128,7 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
   if (engine.store.list(user.userId).some(s=>s.folder===folder && s.orgId===user.orgId)) return fail('FLOW_PENDING');
   const projectName = initial.keep.project_name;
   const state = await openConversation(engine,{...user,projectId:binding.project,purpose:mode,folder,
-    about:{title:'Retrieve from Supabase',description:(mode==='add' ? 'Add ' : 'Replace ')+names.join(', ')+' in '+projectName+' / '+binding.branch+'.'}});
+    about:{title:'Retrieve from '+label,description:(mode==='add' ? 'Add ' : 'Replace ')+names.join(', ')+' in '+projectName+' / '+binding.branch+'.'}});
   const stop = await presentFlow(conversationUrl(keepOrigin,state),{json:flags.json===true}).catch(()=>null);
   const opened = stop && await waitForPage(engine,state.id,Date.parse(state.openBy)).catch(()=>false);
   const run = opened ? await ConversationRun.start(engine,state,300).catch(()=>null) : null;
@@ -140,28 +145,20 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
       if (event.kind !== 'ended') await run.end('cancelled');
       return fail('FLOW_EXPIRED');
     }
-    const temp = mkdtempSync(join(base,'supabase-once-'));
+    const temp = mkdtempSync(join(base,service+'-once-'));
     try {
-      const temporaryTool = (name:string) => {
-        const home = join(temp,name);
-        mkdirSync(join(home,'.supabase'),{recursive:true,mode:0o700});
-        return supabaseTool(home);
-      };
       const valid = async () => same(binding,(await location(apiUrl,true)).binding) &&
         (!match || match.store.approved(match.candidate)) && Date.now() < deadline;
-      const result = await retrieve(run,{
+      const result = await retrieveWith(builtin.provider(temp,match,valid),run,{
         binding,mode,names,expectedSource,projectName,revision:guide.revision,existing:match?.candidate,valid,
-        available:supabaseAvailable,canInstall:canInstallSupabase,install:installSupabase,
-        tool:()=>match ? supabaseTool(match.store.home(match.candidate)) : temporaryTool('initial'),
-        retryTool:()=>temporaryTool('retry'),
-        save:async(plans,values,method)=>saveRetrieval(initial,await context(binding),names,plans,values,method,valid),
+        save:async(plans,values,method)=>saveRetrieval(initial,await context(binding),names,plans,values,method,valid,builtin),
       },deadline);
       if (result.code === 'DECLINED') {
         await run.end('cancelled');
         return fail(result.code);
       }
       const {saved,method} = result;
-      const ended = await result.finish().then(()=>run.end('succeeded',{saved,provider:'supabase',mode,method,
+      const ended = await result.finish().then(()=>run.end('succeeded',{saved,provider:service,mode,method,
         project:{name:projectName},branch:{name:binding.branch}})).catch(()=>false);
       return {ok:true,code:saved.length ? 'SAVED':'UNCHANGED',saved,ended,method,selection:match ? 'existing':'created',mode};
     } finally { rmSync(temp,{recursive:true,force:true}); }

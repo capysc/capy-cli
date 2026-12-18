@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "service": "supabase",
+  "label": "Supabase",
+  "authentication": "tool_login",
+  "dependencies": [
+    "supabase@latest"
+  ],
+  "hosts": [
+    "api.supabase.com",
+    "supabase.com"
+  ],
+  "operations": [
+    "discover",
+    "read"
+  ],
+  "outputs": [
+    {
+      "field": "url",
+      "suffix": "SUPABASE_URL",
+      "type": "url",
+      "label": "Project URL"
+    },
+    {
+      "field": "publishable",
+      "suffix": "SUPABASE_PUBLISHABLE_KEY",
+      "type": "publishable",
+      "label": "Existing publishable key"
+    }
+  ]
+}
