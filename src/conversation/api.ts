@@ -33,7 +33,7 @@ export interface ConversationInfo {
 }
 
 export interface ConversationApi {
-  readonly create: (input: { readonly cliPub: string; readonly purpose: string; readonly projectId: string | null }) => Promise<{ readonly id: string; readonly openBy: string; readonly endsAt: string }>;
+  readonly create: (input: { readonly cliPub: string; readonly transportId: string; readonly purpose: string; readonly projectId: string | null }) => Promise<{ readonly id: string; readonly openBy: string; readonly endsAt: string }>;
   readonly info: (id: string) => Promise<ConversationInfo>;
   readonly lease: (id: string, waitSeconds: number) => Promise<Lease>;
   readonly release: (id: string, leaseId: string) => Promise<void>;
@@ -81,8 +81,8 @@ export function conversationApi(call: Call): ConversationApi {
     return res.data;
   };
   return {
-    create: async ({ cliPub, purpose, projectId }) => {
-      const data = await ok('POST', '/conversation', { cli_pub: cliPub, purpose, project_id: projectId });
+    create: async ({ cliPub, purpose, projectId, transportId }) => {
+      const data = await ok('POST', '/conversation', { cli_pub: cliPub, purpose, project_id: projectId, transport_id: transportId });
       return { id: String(data.id), openBy: String(data.open_by), endsAt: String(data.ends_at) };
     },
     info: async (id) => {

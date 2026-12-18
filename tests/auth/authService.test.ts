@@ -23,9 +23,9 @@ mock.module('../../src/auth/oauthServer', () => ({
 }));
 
 // CAP-1035: the browser sign-in only starts with a person at a terminal. Tests are not one, so they say so here.
-let atTerminal = true;
+const atTerminal = mock(() => true);
 mock.module('../../src/ui/interactive', () => ({
-  isInteractive: (nonTty?: boolean) => !nonTty && atTerminal,
+  isInteractive: (nonTty?: boolean) => !nonTty && atTerminal(),
 }));
 import { setTypedNoTerminal } from '../../src/core/requestedOrg';
 
@@ -36,10 +36,14 @@ mock.module('../../src/commands/pairCommand', () => ({
   printPairedSummary: mockPrintPairedSummary,
 }));
 
+const usableKeys = mock(() => true);
+mock.module('../../src/commands/deployCommand', () => ({ readKeep: () => null }));
 const mockReadAuthSession = mock(() => null);
 const mockSaveAuthSession = mock(() => undefined);
 const mockGetAuthSessionPath = mock(() => '/home/test/.capy/auth/session.json');
 mock.module('../../src/config/globalConfig', () => ({
+  hasAnyUsableOrgKeys: usableKeys,
+  hasUsableOrgKeys: usableKeys,
   readAuthSession: mockReadAuthSession,
   saveAuthSession: mockSaveAuthSession,
   getAuthSessionPath: mockGetAuthSessionPath,
@@ -798,12 +802,20 @@ describe('AuthService sign-in through the device grant (CAP-1035, spec 3t)', () 
   beforeEach(() => {
     jest.clearAllMocks();
     mockReadAuthSession.mockReturnValue(null);
-    atTerminal = true;
+    atTerminal.mockReturnValue(true);
   });
-  afterEach(() => { atTerminal = true; setTypedNoTerminal(false); });
+  afterEach(() => { atTerminal.mockReturnValue(true); setTypedNoTerminal(false); });
+
+  test('missing organization keys start one pairing instead of a browser login', async () => {
+    usableKeys.mockReturnValueOnce(false);
+    await new AuthService().authenticate('org-123');
+    expect(MockOAuthServer).not.toHaveBeenCalled();
+    expect(mockRunTerminalPairing).toHaveBeenCalledTimes(1);
+    expect(mockRunTerminalPairing).toHaveBeenCalledWith(expect.objectContaining({ signIn: false, org: 'org-123' }));
+  });
 
   test('nobody at a terminal: no browser sign-in starts, and the failure says to run capy --remote', async () => {
-    atTerminal = false;
+    atTerminal.mockReturnValue(false);
     const result = await new AuthService().authenticate('org-123');
     expect(result.success).toBe(false);
     expect(result.error_code).toBe('no_session');
@@ -822,7 +834,7 @@ describe('AuthService sign-in through the device grant (CAP-1035, spec 3t)', () 
   });
 
   test('the dev build names its own binary in the refusal', async () => {
-    atTerminal = false;
+    atTerminal.mockReturnValue(false);
     const result = await new AuthService(undefined, true).authenticate('org-123');
     expect(result.error).toContain('`capy-dev --remote`');
   });

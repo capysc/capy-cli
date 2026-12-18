@@ -9,9 +9,11 @@ const candidate = review(spec,binding,'test');
 const state = {userId:binding.owner,orgId:binding.organization,projectId:binding.project,purpose:'setup',pending:null};
 
 async function scenario(yes: boolean, change: boolean) {
+  const completed = mock(() => undefined);
   const flow = {
     state, nextNumber:2, update:()=>undefined,
-    send:async(_kind:string,body:{readonly turn:{readonly kind:string;readonly elicitation?:{readonly display:string}}})=>{
+    send:async(_kind:string,body:{readonly turn:{readonly kind:string;readonly goal?:{readonly status:string};readonly elicitation?:{readonly display:string}}})=>{
+      if(body.turn.goal?.status==='succeeded') completed();
       if(body.turn.kind==='question') {
         expect(body.turn.elicitation?.display).toContain('Test only');
         expect(body.turn.elicitation?.display).toContain(candidate.hash);
@@ -23,7 +25,7 @@ async function scenario(yes: boolean, change: boolean) {
   } as unknown as Parameters<typeof runInFlow>[0];
   const phases = mock((): 'approved'|'draft'=>'approved').mockReturnValueOnce('draft');
   const transfer = mock(async (): Promise<'saved'|'signed_out'>=>'saved').mockResolvedValueOnce('signed_out');
-  return runInFlow(flow,{
+  const result = await runInFlow(flow,{
     load:async()=>{
       const status = phases();
       if (!status) throw new Error('unexpected read');
@@ -32,6 +34,8 @@ async function scenario(yes: boolean, change: boolean) {
     approve:async grant=>grant.hash===candidate.hash,
     authenticate:async()=>!change,
   },Date.now()+10000);
+  expect(completed).toHaveBeenCalledTimes(yes ? 1 : 0);
+  return result;
 }
 
 test('decline, sign-in failure and successful resume stay distinct',async()=>{

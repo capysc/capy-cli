@@ -38,6 +38,7 @@ import type { FileManager } from '../files/fileManager';
 import { SyncEngine } from '../sync/syncEngine';
 import { hasOrgKey, resolveProjectKey, type KeyServiceOps } from '../crypto/keyResolver';
 import { excludeSystemProject } from '../system/reservedProjectName';
+import { hasUsableOrgKeys } from '../config/globalConfig';
 import { orgKeyMissingMessage, orgKeyMissingNextCommand } from '../core/orgKeyMissing';
 import { givenSetupFlags, pendingDisagreements, pendingSetupOf } from '../core/pendingSetup';
 import {
@@ -191,7 +192,16 @@ async function signIn(deps: AgentSetupDeps, orgId: string | undefined): Promise<
 /** The refusal when nothing stored signs anyone in (scoped to `orgId` when there is one); undefined when someone is signed in. */
 export async function signedOutRefusal(deps: AgentSetupDeps, orgId: string | undefined): Promise<Refusal | undefined> {
   const signed = await signIn(deps, orgId);
-  return signed.ok ? undefined : signed.refusal;
+  if (!signed.ok) return signed.refusal;
+  if (!orgId) return undefined;
+  if (signed.auth.organization_id !== orgId || !signed.auth.user_id) {
+    return { code: ERROR_CODES.ORG_NOT_FOUND, exitCode: 1, message: 'Check the signed-in account and the organization for this folder.' };
+  }
+  if (hasUsableOrgKeys(orgId, signed.auth.user_id)) return undefined;
+  const name = signed.auth.organizations?.find(org => org.id === orgId)?.name ?? orgId;
+  return { code: ERROR_CODES.ORG_KEYS_MISSING, exitCode: 1,
+    message: orgKeyMissingMessage(name, deps.devMode === true),
+    extra: { next_command: orgKeyMissingNextCommand(deps.devMode === true) } };
 }
 
 /** A session scoped to the organization that was chosen. An organization the service does not know is ORG_NOT_FOUND. */

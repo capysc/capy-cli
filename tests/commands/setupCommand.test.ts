@@ -393,6 +393,14 @@ describe('setupOutcome', () => {
     expect(elicitationAnswer(outcome.refusal)).toEqual({ wait: 'capy setup --json' });
   });
 
+  test('a signed-in account missing its organization keys gets one pairing approval', async () => {
+    const missing = { ...NOT_SIGNED_IN, code: ERROR_CODES.ORG_KEYS_MISSING };
+    const { made, calls } = deps({ folder: [{ kind: 'sync' }], session: [missing], pair: [{ kind: 'refusal', refusal: LINK }] });
+    const outcome = await setupOutcome(OPTIONS, made);
+    expect(calls).toEqual(['folder', 'session org=org_1', 'pair start']);
+    expect(outcome).toMatchObject({ kind: 'refusal', refusal: { code: ERROR_CODES.PAIR_APPROVAL_PENDING } });
+  });
+
   test('a cloned project and the code from Keep: the pairing is finished, the session is checked again, then it completes', async () => {
     const { made, calls } = deps({ pending: true, folder: [{ kind: 'sync' }] });
     const outcome = await setupOutcome({ ...OPTIONS, code: 'ABCD' }, made);

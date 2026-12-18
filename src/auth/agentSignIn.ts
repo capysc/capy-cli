@@ -1,7 +1,7 @@
 /**
  * CAP-1039 (spec 3t): an agent never signs in any other way than the device grant, and never has to know a command for
  * it. A run with nobody at a terminal (`--json`, `--non-tty`, or no terminal on stdin) that stops for a missing sign-in
- * starts the sign-in-only device grant at that point, exactly as `capy --remote --json` does, and hands back its link
+ * starts a device grant for pairing or session renewal, based on the local organization keys, and hands back its link
  * (with the QR, sections 3e and 3q) instead of the refusal. Paste-back code included: the grant is the same one.
  *
  * Only a refusal starts it. A check that just looks for a session never does, so no probe leaves a sign-in pending.
@@ -12,7 +12,7 @@
 import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { CapyError, ERROR_CODES } from '../types/index';
-import { noTerminalTyped } from '../core/requestedOrg';
+import { noTerminalTyped, requestedOrg } from '../core/requestedOrg';
 import { isDevBuild } from '../config/prodPins';
 import { isInteractive } from '../ui/interactive';
 import { commandLine } from '../commands/agentConfirm';
@@ -30,7 +30,7 @@ const START_TIMEOUT_MS = 60_000;
 const CHILD_RUN = 'CAPY_AGENT_SIGN_IN_CHILD';
 
 /** COPY-FLAG */
-export const AGENT_SIGN_IN_STARTED = 'Not signed in, so sign-in started. Show the human this link, then follow its instructions. Once signed in, run your command again (`rerun`).';
+export const AGENT_SIGN_IN_STARTED = 'Show the human this Keep link and follow the requested sign-in or pairing steps. Once approved, run your command again (`rerun`).';
 
 /** Whether this run is the sign-in an agent's command started by itself (the child run). */
 export function startedByAgentCommand(): boolean {
@@ -43,7 +43,8 @@ export function isMissingSignIn(code: unknown, reason: unknown): boolean {
 
 /** Whether this refusal is replaced by a started sign-in: a missing sign-in, in a run with nobody at a terminal. */
 export function startsAgentSignIn(code: unknown, reason: unknown): boolean {
-  if (!isMissingSignIn(code, reason)) return false;
+  if (code !== ERROR_CODES.ORG_KEYS_MISSING && !isMissingSignIn(code, reason)) return false;
+  if (process.argv.includes('--dry-run')) return false;
   if (process.env[CHILD_RUN] === '1' || process.env.CAPY_TEST_NO_AGENT_SIGN_IN === '1') return false;
   return !isInteractive(noTerminalTyped());
 }
@@ -67,7 +68,7 @@ function asObject(text: string): Record<string, unknown> | undefined {
 function parsedAnswer(text: string): Record<string, unknown> | undefined {
   const whole = asObject(text.trim());
   if (whole !== undefined) return whole;
-  const last = text.trim().split('\n').filter((l) => l.trim() !== '').pop();
+  const last = text.trim().split('\n').filter((l) => l.trim() !== '').at(-1);
   return last === undefined ? undefined : asObject(last);
 }
 
@@ -95,14 +96,14 @@ function proseLines(body: Record<string, unknown>): readonly string[] {
 }
 
 /**
- * Starts the sign-in (as `capy --remote --json` would) and ends the run with its answer: exit 3 and the link when it
+ * Starts the automatic device grant and ends the run with its answer: exit 3 and the link when it
  * started. A start that fails ends with that failure's own code and next step, never silently.
  */
-export function startAgentSignInAndExit(json: boolean): never {
+export function startAgentSignInAndExit(json: boolean, missingKeys = false): never {
   const devMode = isDevBuild();
   const run = spawnSync(process.execPath, [...selfArgs(), '--remote', '--json'], {
     encoding: 'utf8',
-    env: { ...process.env, [CHILD_RUN]: '1' },
+    env: { ...process.env, [CHILD_RUN]: '1', CAPY_AGENT_ORG_HINT: requestedOrg() ?? '', CAPY_AGENT_MISSING_KEYS: missingKeys ? '1' : '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
     // Starting a grant is one request to Keep; a hung start must not hang the command.
     timeout: START_TIMEOUT_MS,
@@ -110,11 +111,12 @@ export function startAgentSignInAndExit(json: boolean): never {
   const answered = parsedAnswer(run.stdout ?? '');
   const exitCode = typeof run.status === 'number' ? run.status : 1;
   if (answered === undefined) {
+    const next = missingKeys ? `${binName(devMode)} pair --json` : scrub(commandLine(devMode, process.argv.slice(2)));
     const failed = {
       code: ERROR_CODES.AUTH_FAILED,
-      message: `Not signed in, and sign-in could not be started here. Run \`${binName(devMode)} --remote --json\` to start it.`, // COPY-FLAG
+      message: `Keep could not start authentication. Retry \`${next}\`.`, // COPY-FLAG
       exitCode: 1,
-      extra: { reason: 'no_session', next_command: `${binName(devMode)} --remote --json` },
+      extra: { reason: missingKeys ? 'missing_keys' : 'no_session', next_command: next },
     };
     if (json) console.log(refusalJson(failed));
     else console.error(scrub(failed.message));
@@ -129,7 +131,7 @@ export function startAgentSignInAndExit(json: boolean): never {
 
 /** For a refusal printer: when this refusal is a missing sign-in in an agent run, start the sign-in instead. */
 export function startAgentSignInInstead(json: boolean, code: unknown, reason: unknown): void {
-  if (startsAgentSignIn(code, reason)) startAgentSignInAndExit(json);
+  if (startsAgentSignIn(code, reason)) startAgentSignInAndExit(json, code === ERROR_CODES.ORG_KEYS_MISSING);
 }
 
 /**

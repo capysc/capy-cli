@@ -35,7 +35,7 @@ import {
   sweepExpiredPendingPairGrant,
   type PendingPairGrant,
 } from '../auth/pairing/pendingGrant';
-import { pairApprovalLink, resolvePairScope, type PairScope } from '../auth/pairing/pairScope';
+import { pairApprovalLink, resolvePairScope, organizationHint, type PairScope } from '../auth/pairing/pairScope';
 import type { PairingIntent } from '../auth/deviceGrant';
 import { pairKeyFingerprint } from '../crypto/pairFingerprint';
 import { resolveActiveUrl } from '../config/profileConfig';
@@ -69,6 +69,7 @@ export const PAIR_MAX_RENEWALS = 4;
 export const PAIR_POLL_TIMEOUT_MS = 10_000;
 
 export interface PairAgentOptions extends PairOptions {
+  readonly missingKeys?: boolean;
   /** `--wait`: poll the pending grant. */
   readonly wait?: boolean;
   /** `--cancel`: drop the pending grant. */
@@ -274,19 +275,18 @@ async function issueGrant(request: GrantRequest, deps: PairAgentDeps): Promise<{
   return { grant, qr: startQr(deviceLink, image) };
 }
 
-/**
- * CAP-1039: a sign-in that an agent's command starts by itself never replaces a link that is already waiting. A live
- * sign-in link is handed back as it is (with a fresh QR), so the code the human is about to paste still fits; a live
- * key handover is left alone, and the agent is told to finish it, since pairing signs this machine in too.
- */
-async function reusePending(options: PairAgentOptions, deps: PairAgentDeps): Promise<Outcome | undefined> {
+/** Only an equivalent pending grant can be offered again. Never replace a request already awaiting approval. */
+async function reusePending(options: PairAgentOptions, deps: PairAgentDeps, scope: PairScope, apiUrl: string): Promise<Outcome | undefined> {
   if (!startedByAgentCommand() || options.signIn !== true) return undefined;
   const pending = readPendingPairGrant();
   if (!pending || Date.parse(pending.expiresAt) <= (deps.now ?? Date.now)()) return undefined;
   const bin = binName(options.devMode === true);
-  if (pending.mode !== 'session') {
+  const prior = pending.renew?.scope;
+  if (pending.apiUrl !== apiUrl || pending.mode !== scope.mode || prior?.orgId !== scope.orgId ||
+      prior.projectId !== scope.projectId || prior.signup || prior.setup || pending.force ||
+      pending.renew?.intentTitle || pending.renew?.intentDescription) {
     const next = `${bin} ${pairVerb(pending.mode)} --wait --json`;
-    throw new CapyError(`A pairing is already waiting for approval, and it signs this machine in too. Run ${next} to finish it.`, ERROR_CODES.PAIR_OTHER_COMMAND, { next_command: next }); // COPY-FLAG
+    throw new CapyError(`Another request is awaiting approval. Check that request first. Run ${next} to finish it.`, ERROR_CODES.PAIR_OTHER_COMMAND, { next_command: next }); // COPY-FLAG
   }
   const image = await tryQrImage(pending.deviceLink);
   const kept: PendingPairGrant = image ? { ...pending, qrFile: image.file } : pending;
@@ -299,11 +299,14 @@ async function reusePending(options: PairAgentOptions, deps: PairAgentDeps): Pro
 
 async function startRun(options: PairAgentOptions, deps: PairAgentDeps): Promise<Outcome> {
   const devMode = options.devMode === true;
-  const reused = await reusePending(options, deps);
+  const apiUrl = options.apiUrl || resolveActiveUrl(devMode);
+  const scope = startedByAgentCommand() && options.signIn
+    ? resolvePairScope({ automatic: true, missingKeys: process.env.CAPY_AGENT_MISSING_KEYS === '1', org: organizationHint(process.env.CAPY_AGENT_ORG_HINT) })
+    : resolvePairScope(options);
+  const reused = await reusePending(options, deps, scope, apiUrl);
   if (reused !== undefined) return reused;
   const { grant, qr } = await issueGrant({
-    apiUrl: options.apiUrl || resolveActiveUrl(devMode),
-    scope: resolvePairScope(options),
+    apiUrl, scope,
     intent: pairIntent(options),
     force: options.force === true,
     renewals: 0,

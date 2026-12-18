@@ -13,6 +13,7 @@ import { basename, dirname, join } from 'path';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { CapyError, ERROR_CODES } from '../../src/types/index';
+import * as agentSignIn from '../../src/auth/agentSignIn';
 import { PAIR_LINK_INSTRUCTIONS } from '../../src/ui/pairingPresentation';
 import { sealPairV2AsBrowser } from '../helpers/sealPairV2';
 import type { PairingPayload } from '../../src/crypto/pairingPayload';
@@ -905,31 +906,27 @@ describe('capy pair, agent mode', () => {
       expect(pendingExists()).toBe(true);
     });
 
-    test('a sign-in an agent command starts by itself hands back the waiting link instead of replacing it (CAP-1039)', async () => {
-      const saved = process.env.CAPY_AGENT_SIGN_IN_CHILD;
-      process.env.CAPY_AGENT_SIGN_IN_CHILD = '1';
+    test('implicit sign-in pairs once without keys, then reuses only a matching pending request', async () => {
+      const child = spyOn(agentSignIn, 'startedByAgentCommand').mockReturnValue(true);
       try {
         const fetchMock = stubFetch([PENDING]);
         const first = await run({ json: true, signIn: true });
         const again = await run({ json: true, signIn: true });
         expect(again.json.code).toBe(ERROR_CODES.PAIR_APPROVAL_PENDING);
         expect(again.json.elicitation.url).toBe(first.json.elicitation.url);
-        expect(again.json.elicitation.code).toBe(first.json.elicitation.code);
-        expect(callsTo(fetchMock, '/auth/device/authorize')).toHaveLength(1);
-        expect(JSON.parse(pendingRaw()).mode).toBe('session');
-        await run({ cancel: true });
-
-        // A waiting key handover is left alone: it signs this machine in too, so the agent finishes it.
-        stubFetch([PENDING]);
-        await run({ json: true });
-        const fetchMock2 = stubFetch([PENDING]);
-        const blocked = await run({ json: true, signIn: true });
-        expect(blocked.json).toMatchObject({ code: ERROR_CODES.PAIR_OTHER_COMMAND, next_command: `${BIN} pair --wait --json` });
-        expect(callsTo(fetchMock2, '/auth/device/authorize')).toHaveLength(0);
+        expect(again.json.elicitation.answer.wait).toContain('pair --wait');
         expect(JSON.parse(pendingRaw()).mode).toBe('transport');
+        placeKeysFor(USER.id);
+        const blocked = await run({ json: true, signIn: true });
+        expect(blocked.json.code).toBe(ERROR_CODES.PAIR_OTHER_COMMAND);
+        expect(callsTo(fetchMock, '/auth/device/authorize')).toHaveLength(1);
+        await run({ cancel: true });
+        stubFetch([PENDING]);
+        const renewal = await run({ json: true, signIn: true });
+        expect(renewal.json.elicitation.answer.wait).toContain('--remote --wait');
+        expect(JSON.parse(pendingRaw()).mode).toBe('session');
       } finally {
-        if (saved === undefined) delete process.env.CAPY_AGENT_SIGN_IN_CHILD;
-        else process.env.CAPY_AGENT_SIGN_IN_CHILD = saved;
+        child.mockRestore();
       }
     });
 

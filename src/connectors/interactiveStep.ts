@@ -29,7 +29,7 @@ export async function interactiveStep(deps: Dependencies, request: Request) {
     if (identity.userId !== spec.owner || identity.orgId !== spec.organization ||
         engine.store.list(identity.userId).some(s=>s.folder===folder && s.orgId===identity.orgId)) return blocked;
 
-    const state = await openConversation(engine,{...identity,projectId:spec.project,purpose:'setup',folder,about:{title:'Approve a connector',description:'Review the read and its destination before signing in.'}});
+    const state = await openConversation(engine,{...identity,projectId:spec.project,purpose:'setup',folder,about:{title:'Approve a connector',description:'Check what the runner can read and where it will save the value.'}});
     const start = async () => {
       try {
         const stop = await request.present({

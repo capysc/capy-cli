@@ -410,7 +410,7 @@ export class AuthService {
 
   private async startOAuthFlow(organizationId?: string, beforeSignIn?: () => void): Promise<AuthResult> {
     // CAP-1035 (spec 3t): with nobody at a terminal (an agent, CI, or a run given --json or --non-tty) no browser sign-in
-    // is started. Sign-in is the device grant, with the paste-back code (`capy --remote`). Only stdin decides, so a
+    // is started. A device grant pairs or renews the session using the paste-back code. Only stdin decides, so a
     // person who pipes the output (`capy status | less`) still signs in in the browser.
     if (!isInteractive(noTerminalTyped())) {
       // CAP-1039: a sign-in is needed and nobody is at a terminal (an agent): start the device grant instead of failing.
@@ -421,6 +421,12 @@ export class AuthService {
       return { success: false, error: signInWithLogin(this.devMode), error_code: 'no_session' };
     }
     beforeSignIn?.();
+    const failure = this.describeSilentAuthFailure();
+    if (failure.code === 'no_session' || failure.code === 'session_ended') {
+      const { resolvePairScope } = await import('./pairing/pairScope');
+      const scope = resolvePairScope({ automatic: true, org: organizationId, userId: this.sessionUserId });
+      if (scope.mode === 'transport') return this.signInFromAnotherDevice(scope.orgId ?? undefined, false);
+    }
     const oauthServer = new OAuthServer();
     await oauthServer.bind();
     const redirectUri = oauthServer.getRedirectUri();
@@ -444,13 +450,11 @@ export class AuthService {
       },
     );
 
-    let code: string;
-    try {
-      code = await oauthServer.startAuthFlow(auth_url, { offerRemote: true });
-    } catch (error) {
-      if (error instanceof RemoteSignInRequested) return this.signInFromAnotherDevice(organizationId);
+    const code = await oauthServer.startAuthFlow(auth_url, { offerRemote: true }).catch((error: unknown) => {
+      if (error instanceof RemoteSignInRequested) return null;
       throw error;
-    }
+    });
+    if (code === null) return this.signInFromAnotherDevice(organizationId, true);
 
     const response = await postJson<{
       token: { access_token: string | null; refresh_token: string; expires_in: number };
@@ -464,20 +468,13 @@ export class AuthService {
     return this.processExchangeResponse(response.token, response.user, response.organizations, organizationId);
   }
 
-  /**
-   * The r key on the browser sign-in screen (CAP-1035, spec 3t): the same sign-in `capy --remote` runs, through Keep `/pair`
-   * and the paste-back code, then this service picks up the session it installed. A refusal ends the run with its own
-   * message and next step, as `capy --remote` does.
-   */
-  private async signInFromAnotherDevice(organizationId?: string): Promise<AuthResult> {
+  /** Pairing installs a session too. The explicit remote renewal only signs in. */
+  private async signInFromAnotherDevice(organizationId: string | undefined, signIn: boolean): Promise<AuthResult> {
     const { runTerminalPairing, printPairedSummary } = await import('../commands/pairCommand');
     const { refuseError } = await import('../commands/pairingRefusal');
-    let result;
-    try {
-      result = await runTerminalPairing({ signIn: true, apiUrl: this.serviceApiUrl, devMode: this.devMode, ...(organizationId ? { org: organizationId } : {}) });
-    } catch (error) {
-      return refuseError(error, false);
-    }
+    const result = await runTerminalPairing({
+      signIn, apiUrl: this.serviceApiUrl, devMode: this.devMode, ...(organizationId ? { org: organizationId } : {}),
+    }).catch((error: unknown) => refuseError(error, false));
     printPairedSummary(result);
     this.setSessionUserId(result.exchange.user.id);
     this.loadSession();

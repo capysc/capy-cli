@@ -151,7 +151,7 @@ export interface SetupDeps {
   /** The intent the pending pairing was started with, if any (read before a wait, which may delete it). */
   readonly pendingIntent?: () => SetupIntent | undefined;
   /** Agent-mode `capy pair`: `wait` polls the pending pairing (with the code, when there is one); otherwise a new one starts. */
-  readonly pair: (step: { readonly wait: boolean; readonly code?: string; readonly noRenew?: boolean; readonly intent?: SetupIntent }) => Promise<PairAgentOutcome>;
+  readonly pair: (step: { readonly missingKeys?: boolean; readonly wait: boolean; readonly code?: string; readonly noRenew?: boolean; readonly intent?: SetupIntent }) => Promise<PairAgentOutcome>;
   /** Agent-mode bare `capy`, with the answers that were typed, or with `answers` in their place. */
   readonly folder: (answers?: FolderAnswers) => Promise<FolderOutcome>;
   readonly linked: () => Promise<LinkedFolder>;
@@ -233,7 +233,7 @@ export function forSetup(r: Refusal, bin: string, folder?: string): Refusal {
 
 /** Whether the folder step stopped only because nobody is signed in and pairing is the way in. */
 function needsPairing(r: Refusal): boolean {
-  return r.code === ERROR_CODES.AUTH_FAILED && typeof r.extra?.next_command === 'string';
+  return r.code === ERROR_CODES.ORG_KEYS_MISSING || (r.code === ERROR_CODES.AUTH_FAILED && typeof r.extra?.next_command === 'string');
 }
 
 /** Not signed in, and this run starts no pairing: the same refusal, pointing at `capy setup` instead of `capy pair`. */
@@ -242,7 +242,8 @@ function notPaired(r: Refusal, bin: string, dryRun: boolean, folder: string | un
   const again = withFolder(dryRun ? `${bin} setup ${INTENT_PLACEHOLDERS} --json` : `${bin} setup --json`, bin, folder);
   return {
     ...r,
-    message: dryRun
+    message: r.code === ERROR_CODES.ORG_KEYS_MISSING ? `This device needs organization keys. Run \`${again}\` to pair.`
+      : dryRun
       ? `Not signed in. A dry run starts no pairing: run \`${again}\` to pair.` // COPY-FLAG
       : `Still not signed in after pairing. Run \`${again}\` again.`, // COPY-FLAG
     extra: { ...r.extra, next_command: again },
@@ -270,12 +271,17 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   if (folder.skipped === true) return { kind: 'done', result: { ok: true, setup: 'skipped', ...rest } };
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
-  const unread: string[] = [];
-  const discovery = inScope(discoveryOrNone(deps, unread), options.answers);
-  const names = deps.envNames === undefined ? [] : namesOrNone(deps.envNames, unread);
+  const scan = scanOrDefault<Discovery>(() => deps.discovery(), {
+    catalog_version: CATALOG.version, services: [], unmapped: [], infrastructure: [],
+    scanned: { files: 0, truncated: false, names_capped: false },
+  });
+  const discovery = inScope(scan.value, options.answers);
+  const env = scanOrDefault<readonly string[]>(() => deps.envNames?.() ?? [], []);
+  const names = env.value;
+  const unread = scan.error ?? env.error;
   // CAP-980: a scan that could not read part of the folder is said, with the command that scans again.
   const bin0 = binName(options.devMode === true);
-  const scanIncomplete = unread.length > 0 ? { scan_incomplete: stepFailure(unread[0]!, STEP_FAILURE_COPY.scanIncomplete, bin0, DISCOVERY_COPY.command(bin0)) } : {};
+  const scanIncomplete = unread !== undefined ? { scan_incomplete: stepFailure(unread, STEP_FAILURE_COPY.scanIncomplete, bin0, DISCOVERY_COPY.command(bin0)) } : {};
   const head = { ok: true, setup: dryRun ? 'dry_run' : 'complete', ...rest, agents_files: files.value, ...scanIncomplete };
   // CAP-971: discovery is the agent's. When the Set up step looks for services or deployments, the scan is only its
   // suggestions and the summary comes from the agent's findings (`capy summary --findings`), not from here.
@@ -337,7 +343,7 @@ async function pairThenFolder(options: SetupCommandOptions, deps: SetupDeps, sig
   const intent = intentOf(options.intent);
   if (!wait && intent === undefined) return refusal(intentRequired(bin, options.answers));
   const started = wait ? intentOf(deps.pendingIntent?.()) : intent;
-  const paired = await deps.pair(wait ? { wait } : { wait, intent });
+  const paired = await deps.pair(wait ? { wait } : { wait, intent, ...(signedOut.code === ERROR_CODES.ORG_KEYS_MISSING ? { missingKeys: true } : {}) });
   return paired.kind === 'refusal' ? refusal(pairRefusal(paired.refusal, bin, folder, started)) : folderStep(options, deps, { ...progress, mayPair: false });
 }
 
@@ -412,7 +418,8 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     pair: async (step) => {
       const { pairAgentOutcome } = await import('./pairAgentCommand');
       // CAP-935: `capy setup` starts setup pairings; the folder (keep.lock or not) decides whether this one is.
-      return pairAgentOutcome({ json: true, wait: step.wait, code: step.code, noRenew: step.noRenew, ...(step.intent ?? {}), setup: true, devMode, ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }) });
+      const { organizationHint } = await import('../auth/pairing/pairScope');
+      return pairAgentOutcome({ missingKeys: step.missingKeys, org: organizationHint(options.answers.org), json: true, wait: step.wait, code: step.code, noRenew: step.noRenew, ...(step.intent ?? {}), setup: true, devMode, ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }) });
     },
     folder: async (answers) => {
       const { CapyCommand } = await import('./capyCommand');
@@ -441,8 +448,8 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
     },
     discovery: () => {
       // CAP-980: an unreadable .env is reported by `finish` (through `envNames`), and the folder is still scanned. An
-      // unreadable folder throws, so `discoveryOrNone` reports it instead of an empty scan passing as none.
-      const envNames = namesOrNone(() => Object.keys(new FileManager().readEnvFile(options.envPath)), []);
+      // unreadable folder throws, so `scanOrDefault` reports it instead of an empty scan passing as none.
+      const envNames = scanOrDefault(() => Object.keys(new FileManager().readEnvFile(options.envPath)), []).value;
       const walk = walkFolder(process.cwd());
       return discover({
         files: walk.files,
@@ -455,23 +462,12 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
   };
 }
 
-/** Discovery is a hint and never fails setup: anything it throws gives an empty result, and its code goes to `unread`. */
-function discoveryOrNone(deps: SetupDeps, unread: string[]): Discovery {
+/** Discovery is optional. Keep the first failure code alongside the fallback result. */
+function scanOrDefault<T>(read: () => T, fallback: T) {
   try {
-    return deps.discovery();
+    return { value: read(), error: undefined } as const;
   } catch (err) {
-    unread.push(err instanceof CapyError ? err.code : ERROR_CODES.SCAN_INCOMPLETE);
-    return { catalog_version: CATALOG.version, services: [], unmapped: [], infrastructure: [], scanned: { files: 0, truncated: false, names_capped: false } };
-  }
-}
-
-/** The names, or none when the `.env` cannot be read (its code goes to `unread`): discovery never fails setup. */
-function namesOrNone(names: () => readonly string[], unread: string[]): readonly string[] {
-  try {
-    return names();
-  } catch (err) {
-    unread.push(err instanceof CapyError ? err.code : ERROR_CODES.SCAN_INCOMPLETE);
-    return [];
+    return { value: fallback, error: err instanceof CapyError ? err.code : ERROR_CODES.SCAN_INCOMPLETE } as const;
   }
 }
 
@@ -499,15 +495,13 @@ async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps
   if (wait !== undefined) return waitSetupConversation({ ...wait, answers: { ...options.answers, folder: undefined } }, conversation);
   const outcome = await setupOutcome(options, deps);
   if (outcome.kind !== 'refusal' || options.dryRun === true) return outcome;
-  let opened = await openSetupConversation(outcome.refusal, conversation, options.answers, options.intent);
-  // CAP-957 (spec 3m "An unpaired machine"): nobody is signed in, so setup pairs first, with the same unlock link and
-  // intent, instead of asking the folder in chat. The commands the pairing hands back keep --conversation, so once it
-  // is paired the folder question goes to Keep.
-  if (opened.kind === 'refusal' && opened.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT
-    && (opened.refusal.extra?.conversation_unavailable as { reason?: string } | undefined)?.reason === 'not_signed_in') {
-    const signedOut = await deps.session(undefined);
-    if (signedOut !== undefined && needsPairing(signedOut)) opened = await pairThenFolder(options, deps, signedOut, { mayPair: true, resumed: false });
-  }
+  const initial = await openSetupConversation(outcome.refusal, conversation, options.answers, options.intent);
+  const missingSession = initial.kind === 'refusal' && initial.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT
+    && (initial.refusal.extra?.conversation_unavailable as { readonly reason?: string } | undefined)?.reason === 'not_signed_in';
+  const signedOut = missingSession ? await deps.session(undefined) : undefined;
+  const opened = signedOut && needsPairing(signedOut)
+    ? await pairThenFolder(options, deps, signedOut, { mayPair: true, resumed: false })
+    : initial;
   // A stop before the folder questions (pairing first, on a fresh machine) hands back commands that still ask for the
   // conversation, so the questions go to Keep once the machine is paired. So does a question asked in chat because
   // Keep could not be used this time: the next run tries Keep again (run 19).

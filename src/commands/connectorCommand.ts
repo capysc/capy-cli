@@ -4,10 +4,10 @@ import { ERROR_CODES } from '../types/index';
 import { AuthService } from '../auth/authService';
 import { resolveActiveUrl } from '../config/profileConfig';
 import { resolveKeepOrigin } from '../config/keepOrigin';
-import { getGlobalCapyDir, readLocalRoot } from '../config/globalConfig';
+import { getGlobalCapyDir, hasUsableOrgKeys, readLocalRoot } from '../config/globalConfig';
 import { ProjectManager } from '../core/projectManager';
 import { gateFirst } from '../sync/gate';
-import { openScreen } from '../ui/openScreen';
+import { presentFlow } from '../connectors/presentFlow';
 import { execute, type Intent, type PrivateRuntime, type Review } from '../connectors/privatePlan';
 import { localConnector, type Location } from '../connectors/localConnector';
 import { interactiveStep } from '../connectors/interactiveStep';
@@ -102,7 +102,10 @@ async function perform(action:Action, arg:string, opts:Options, dev:boolean) {
   if (!id || (action === 'draft' && arg !== 'supabase')) return failure('INVALID_OPTIONS');
   const {binding,auth} = await location(apiUrl,dev,opts.json === true);
   const localRoot = readLocalRoot(binding.organization,binding.owner);
-  if (!localRoot) return failure('PAIR_REQUIRED');
+  if (!localRoot || !hasUsableOrgKeys(binding.organization,binding.owner)) {
+    if (opts.json) startAgentSignInInstead(true, ERROR_CODES.ORG_KEYS_MISSING, undefined);
+    return failure('PAIR_REQUIRED');
+  }
   const storage = localConnector({base:getGlobalCapyDir(),serviceOrigin:apiUrl,localRoot,location:binding,id});
   if (action === 'disconnect') {
     storage.disconnect();
@@ -123,7 +126,7 @@ async function perform(action:Action, arg:string, opts:Options, dev:boolean) {
       if (!supabaseAvailable()) return toolUnavailable();
       const {selectSupabase} = await import('../connectors/selectSupabase');
       const candidate = await storage.select(async home => {
-        const source = await selectSupabase({apiUrl,dev,tailscale:opts.tailscale===true,home,location:binding});
+        const source = await selectSupabase({apiUrl,dev,tailscale:opts.tailscale===true,json:opts.json===true,home,location:binding});
         if (!source || !same((await location(apiUrl,dev)).binding,binding)) return null;
         return {...intent,source};
       });
@@ -176,14 +179,7 @@ async function perform(action:Action, arg:string, opts:Options, dev:boolean) {
         return supabaseTool(storage.home(candidate)).authenticate(run,deadline);
       },
     },
-    present:async ({url})=>{
-      if (opts.tailscale) {
-        const {presentOnTailnet} = await import('../connectors/tailnetHandoff');
-        return presentOnTailnet(url);
-      }
-      const launch = await openScreen(url,{kind:'handoff'});
-      if (!launch.opened) throw new Error('HANDOFF_UNAVAILABLE');
-    },
+    present:({url}) => presentFlow(url,opts),
   });
   return {ok:outcome.code==='SAVED' && outcome.ended,id,...outcome};
 }

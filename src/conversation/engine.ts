@@ -11,6 +11,7 @@
  *   - MUST 9: the deadlines (15 minutes to the hello, 1 hour in all, 15 minutes after a secret turn) are enforced here.
  *   - MUST 10: the recovery file, which holds the private key, is erased at the end.
  */
+import { clean } from '@noble/hashes/utils.js';
 import { scrub } from '../utils/scrub';
 import {
   acceptAck, acceptNumber, ackedHash, authKey, b64u, handoffTag, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
@@ -81,7 +82,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
   if (!kLocal) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
   const pair = newKeyPair();
   const startedAt = (deps.now ?? Date.now)();
-  const created = await deps.api.create({ cliPub: b64u(pair.publicKey), purpose: input.purpose, projectId: input.projectId });
+  const created = await deps.api.create({ cliPub: b64u(pair.publicKey), purpose: input.purpose, projectId: input.projectId, transportId: input.transportId });
   // The deadlines are the CLI's own (MUST 9): the service's can only shorten them, and one that is not a date is refused.
   const serviceOpenBy = Date.parse(created.openBy);
   const serviceEndsAt = Date.parse(created.endsAt);
@@ -101,8 +102,10 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
   const opensInKeep = await (async (): Promise<boolean> => {
     const secret = takeHandoff(input.orgId, input.userId);
     if (!secret) return false;
-    let tag: string;
-    try { tag = b64u(handoffTag(secret, created.id, pair.publicKey)); } finally { secret.fill(0); }
+    const tag = (() => {
+      try { return b64u(handoffTag(secret, created.id, pair.publicKey)); }
+      finally { clean(secret); }
+    })();
     return (await deps.api.handoff(created.id, tag).catch(() => ({ opensInKeep: false }))).opensInKeep;
   })();
   const endsAt = new Date(Math.min(serviceEndsAt, startedAt + LIFETIME_SECONDS * 1000)).toISOString();

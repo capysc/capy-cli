@@ -226,17 +226,13 @@ Good when you want to see drift across the whole branch, edit one variable witho
 
 ### Signing in and pairing from an agent
 
-Signing in and pairing are different. An agent never runs a sign-in command:
-any `--json` command that needs a sign-in starts one by itself, never opens a
-browser, and refuses with `PAIR_APPROVAL_PENDING` (exit 3), the sign-in link with
-its QR, and `rerun` (the agent's own command, to run once signed in). It works
-exactly like `capy pair` below, through Keep and the one-time code, but sends no
-keys (`"keys": "not_sent"`), and its answers are `capy --remote --wait`. Pair
-only when a command refuses with `ORG_KEYS_MISSING` (signed in, but this machine
-has no key for the organization) or names `capy pair --json` as its
-`next_command`; `capy setup` pairs a new machine by itself. At a terminal, the
-browser sign-in screen offers **r** to sign in from another device the same way,
-and `capy --remote` goes straight to that sign-in.
+Reuse the existing profile. A command that needs authentication in agent mode
+starts a Keep request and returns `PAIR_APPROVAL_PENDING` (exit 3). When the
+account has usable organization keys, a session renewal sends no keys
+(`"keys": "not_sent"`). Without keys, Capy asks for pairing, which also
+signs in. Show the link and QR, follow `answer.wait`, then run `rerun`.
+Never ask someone to run the command themselves. Explicit `capy --remote`
+requests a session only. An `ORG_KEYS_MISSING` refusal requires pairing.
 
 To bring this project's keys to a machine, run `capy pair --title "<what you are doing and why>" --description "<what you
 will do once approved>" --json`, in your own words, without asking the human

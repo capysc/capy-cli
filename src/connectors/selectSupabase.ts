@@ -1,11 +1,10 @@
 import { realConversationDeps } from '../commands/setupConversation';
 import { ConversationRun, openConversation, conversationUrl } from '../conversation/engine';
-import { openScreen } from '../ui/openScreen';
+import { presentFlow } from './presentFlow';
 import type { Location } from './localConnector';
 import { supabaseTool, type SupabaseProject } from './supabaseTool';
-import { presentOnTailnet } from './tailnetHandoff';
 
-type Options = Readonly<{ apiUrl: string; dev: boolean; tailscale: boolean; home: string; location: Location }>;
+type Options = Readonly<{ apiUrl: string; dev: boolean; tailscale: boolean; json?: boolean; home: string; location: Location }>;
 type Prompt = Pick<ConversationRun, 'nextNumber'|'send'|'next'|'update'>;
 
 // Never silently select the only or the first project. The explicit cancel
@@ -36,7 +35,12 @@ async function select(run: ConversationRun, home: string, deadline: number) {
   const available = tool.projects();
   if (available === null && !await tool.authenticate(run,deadline)) return null;
   const projects = available ?? tool.projects();
-  return projects ? chooseProject(run,projects,deadline) : null;
+  const ref = projects ? await chooseProject(run,projects,deadline) : null;
+  if (ref) {
+    const completed = {...goal,status:'succeeded'} as const;
+    await run.send('turn',{v:1,turn:{kind:'goal',goal:completed,goals:[completed]}});
+  }
+  return ref;
 }
 
 export async function selectSupabase(opts: Options): Promise<string|null> {
@@ -49,14 +53,8 @@ export async function selectSupabase(opts: Options): Promise<string|null> {
       || identity.orgId !== opts.location.organization
       || engine.store.list(identity.userId).some(s=>s.folder===folder && s.orgId===identity.orgId)) return null;
   const state = await openConversation(engine,{...identity,projectId:opts.location.project,purpose:'setup',folder,
-    about:{title:'Connect Supabase',description:'Sign in on your device and select the source project. Review the destination separately before saving a key.'}});
-  const start = async () => {
-    const url = conversationUrl(keepOrigin,state);
-    if (opts.tailscale) return presentOnTailnet(url);
-    if (!(await openScreen(url,{kind:'handoff'})).opened) throw new Error('HANDOFF_UNAVAILABLE');
-    return async()=>{};
-  };
-  const stop = await start().catch(()=>null);
+    about:{title:'Connect Supabase',description:'Sign in on your device and select the source project. Review the Capy project and branch separately before saving a key.'}});
+  const stop = await presentFlow(conversationUrl(keepOrigin,state), opts).catch(()=>null);
   const run = stop ? await ConversationRun.start(engine,state,300).catch(()=>null) : null;
   if (!run || !stop) {
     await stop?.();

@@ -10,9 +10,11 @@ type Action = Readonly<{
   authenticate: (expected: Review, flow: Flow, deadline: number) => Promise<boolean>;
 }>;
 
+const reviewGoal = { id: 'connector', name: 'Review connector' } as const;
+
 async function confirm(run: Flow, candidate: Review, deadline: number) {
   const { plan, hash } = candidate;
-  const goal = { id: 'connector', name: 'Review connector', status: 'started' } as const;
+  const goal = { ...reviewGoal, status: 'started' } as const;
   await run.send('turn', {v:1,turn:{kind:'goal',goal,goals:[goal]}});
   const n = run.nextNumber;
   const id = 'review-' + n;
@@ -45,6 +47,8 @@ async function perform(run: Flow, action: Action, deadline: number) {
   if (decision.status === 'draft') {
     if (!await confirm(run,candidate,deadline)) return 'DECLINED';
     if (Date.now() >= deadline || !await action.approve(candidate)) return 'SPEC_CHANGED';
+    const goal = { ...reviewGoal, status: 'succeeded' } as const;
+    await run.send('turn', {v:1,turn:{kind:'goal',goal,goals:[goal]}});
   } else if (decision.status !== 'approved') return 'APPROVAL_REQUIRED';
 
   const attempt = async () => {

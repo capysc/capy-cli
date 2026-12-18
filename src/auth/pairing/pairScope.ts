@@ -22,7 +22,8 @@
  */
 import { resolveKeepOrigin } from '../../config/keepOrigin';
 import { readKeep } from '../../commands/deployCommand';
-import { hasAnyUsableOrgKeys } from '../../config/globalConfig';
+import { ProjectManager } from '../../core/projectManager';
+import { hasAnyUsableOrgKeys, hasUsableOrgKeys } from '../../config/globalConfig';
 import { CapyError, ERROR_CODES } from '../../types/index';
 
 export type PairMode = 'session' | 'transport';
@@ -44,6 +45,10 @@ export interface PairScopeOptions {
   /** `capy --remote` (CAP-1035, CAP-1039): sign this machine in only. No keys move, and none need to be here. */
   readonly signIn?: boolean;
   readonly signup?: boolean;
+  /** An implicit sign-in can pair when local keys are missing. Explicit --remote stays session-only. */
+  readonly automatic?: boolean;
+  readonly missingKeys?: boolean;
+  readonly userId?: string;
   /** An org hint for a multi-org account, when this folder does not give one. */
   readonly org?: string;
   /** Set by `capy setup` only: the pairing is a setup pairing when this folder has no keep.lock. */
@@ -54,11 +59,15 @@ function scopeRequired(message: string): CapyError {
   return new CapyError(message, ERROR_CODES.PAIR_SCOPE_REQUIRED);
 }
 
+const safeId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+export const organizationHint = (value?: string): string | undefined =>
+  value && /^(?:org_[A-Za-z0-9_-]+|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(value) ? value : undefined;
+
 /** Decides what is asked for before anything is sent. Throws `PAIR_SCOPE_REQUIRED` only for `--signup` inside a project. */
 export function resolvePairScope(options: PairScopeOptions, cwd: string = process.cwd(), deps: {
   readonly readProject?: typeof readKeep;
   /** Whether this machine holds usable keys for the org (any org when null). */
-  readonly hasKeys?: (orgId: string | null) => boolean;
+  readonly hasKeys?: (orgId: string | null, userId?: string) => boolean;
 } = {}): PairScope {
   const project = (deps.readProject ?? readKeep)(cwd);
   // keep.lock decides (Step 5): with one here, keepless included, there is nothing to set up after the code.
@@ -70,12 +79,16 @@ export function resolvePairScope(options: PairScopeOptions, cwd: string = proces
   const org = options.org?.trim() || project?.orgId || null;
   // Sign-in only (CAP-1035): keys are neither sent nor needed.
   if (options.signIn === true) return { mode: 'session', orgId: org, projectId: null, signup: false, ...setup };
-  // capy setup signs in when the keys are here, and asks for them when they are not. capy pair only hands keys over.
-  if (options.setup === true && (deps.hasKeys ?? hasAnyUsableOrgKeys)(org)) {
-    return { mode: 'session', orgId: org, projectId: null, signup: false, ...setup };
-  }
-  // The project hint only holds when it is in the hinted org.
   const projectId = project && project.orgId === org ? project.projectId : null;
+  if (!options.missingKeys && (options.setup || options.automatic)) {
+    const user = options.userId ?? (projectId ? new ProjectManager(cwd).readSyncState()?.user_id : undefined);
+    if ((org !== null && !safeId(org)) || (user != null && !safeId(user))) {
+      throw scopeRequired('Check the organization and account in this folder before pairing.');
+    }
+    const keys = deps.hasKeys ? deps.hasKeys(org, user)
+      : org && user ? hasUsableOrgKeys(org, user) : hasAnyUsableOrgKeys(org);
+    if (keys) return { mode: 'session', orgId: org, projectId: null, signup: false, ...setup };
+  }
   return { mode: 'transport', orgId: org, projectId, signup: false, ...setup };
 }
 

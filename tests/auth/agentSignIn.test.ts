@@ -46,10 +46,16 @@ describe('agent sign-in starts on its own (CAP-1039, spec 3t)', () => {
     expect(r.status).toBe(3);
     const body = JSON.parse(r.stdout.trim().split('\n').pop() ?? '');
     expect(body).toMatchObject({ ok: false, code: 'PAIR_APPROVAL_PENDING', error: AGENT_SIGN_IN_STARTED, rerun: 'capy secrets --json', keys: 'not_sent' });
-    // The child is the sign-in-only device grant, with the paste-back code: exactly `--remote --json`.
+    // The child chooses a grant from the local account and keys.
     expect(body.child_args).toEqual(['--remote', '--json']);
     expect(body.elicitation).toMatchObject({ kind: 'link', url: 'https://keep.example/pair?c=WXYZ1234', code: 'WXYZ-1234', answer: { wait: 'capy --remote --wait --json' } });
     expect(r.stdout).not.toContain('"refused"');
+  });
+
+  test('a missing organization key requests pairing unless the caller is doing a dry run', () => {
+    const env = { FAKE_CODE: 'ORG_KEYS_MISSING' };
+    expect(run(['secrets', '--json'], env).status).toBe(3);
+    expect(run(['secrets', '--dry-run', '--json'], env).status).toBe(1);
   });
 
   test('a session that ended starts it the same way', () => {
@@ -69,7 +75,7 @@ describe('agent sign-in starts on its own (CAP-1039, spec 3t)', () => {
   test('a sign-in that cannot be started says so, with a code and the command to start it', () => {
     const r = run(['secrets', '--json'], { FAKE_CHILD: 'garbage' });
     expect(r.status).toBe(1);
-    expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false, code: 'AUTH_FAILED', reason: 'no_session', next_command: 'capy --remote --json' });
+    expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false, code: 'AUTH_FAILED', reason: 'no_session', next_command: 'capy secrets --json' });
   });
 
   test('a start that failed keeps its own code, even when the answer is indented', () => {

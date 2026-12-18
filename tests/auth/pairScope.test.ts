@@ -33,10 +33,14 @@ describe('resolvePairScope: keep.lock and --org are hints, never required', () =
       .toEqual({ mode: 'transport', orgId: null, projectId: null, signup: false });
   });
 
-  test('capy setup asks whether this machine has keys for the hinted org', () => {
-    const seen: (string | null)[] = [];
-    resolvePairScope({ setup: true }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: (org) => { seen.push(org); return false; } });
-    expect(seen).toEqual(['org_1']);
+  test('setup and automatic sign-in check the requested account and organization together', () => {
+    for (const options of [{ setup: true }, { automatic: true }]) {
+      const deps = { readProject: lock('org_1', 'proj_1'), hasKeys: (org: string | null, user?: string) => org === 'org_1' && user === 'user_1' };
+      expect(resolvePairScope({ ...options, userId: 'user_1' }, '/x', deps).mode).toBe('session');
+      expect(resolvePairScope({ ...options, userId: 'user_2' }, '/x', deps).mode).toBe('transport');
+      expect(() => resolvePairScope({ ...options, userId: '../other' }, '/x', deps)).toThrow();
+      expect(() => resolvePairScope({ ...options, org: '../other' }, '/x', deps)).toThrow();
+    }
   });
 
   test('--org wins over keep.lock', () => {
