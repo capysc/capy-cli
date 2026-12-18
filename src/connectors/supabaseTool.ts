@@ -75,14 +75,14 @@ export function supabaseTool(home: string) {
       return publishableKey(JSON.parse(result.stdout));
     } catch { return refused; }
   };
-  const remoteAvailable = () => !!executable() && existsSync('/usr/bin/python3')
-    && existsSync(join(__dirname,'../../scripts/privateSupabaseLogin.py'));
+  const bundled = join(__dirname,'privateSupabaseLogin.py');
+  const helper = existsSync(bundled) ? bundled : join(__dirname,'../../scripts/privateSupabaseLogin.py');
+  const remoteAvailable = () => !!executable() && existsSync('/usr/bin/python3') && existsSync(helper);
   const authenticate = async (run: Flow, deadline: number): Promise<boolean> => {
     try {
       if (!valid() || !Number.isFinite(deadline) || deadline <= Date.now() || existsSync(token)) return false;
       const binary = executable();
       if (!binary) return false;
-      const helper = join(__dirname,'../../scripts/privateSupabaseLogin.py');
       const tool = spawn('/usr/bin/python3',['-I',helper,binary],{
         ...opts, stdio:['pipe','pipe','ignore'], timeout:Math.min(300000,deadline-Date.now()),
       });
