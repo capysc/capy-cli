@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 
 type Snapshot = Readonly<{
   phase:string;
+  conflict?:Readonly<{projectName:string;branch:string;rows:readonly Readonly<{
+    variable:string;type:string;pinned:string|null;local:string|null;remote:string|null;
+  }>[]}>;
   accepted?:string|boolean;
   snapshot:Readonly<{
     about:Readonly<{title:string;description:string}>;
@@ -44,6 +47,25 @@ test('offline Workbench capture is deterministic, sanitized and ends each real r
     }
     expect(steps('supabase-edit').map(s=>s.phase)).toEqual(['conflicts','resolve','resolve','confirm-sync','reuse','source','review','result']);
     expect(steps('supabase-stale').filter(s=>s.phase==='confirm-sync')).toHaveLength(2);
+    for(const step of runs.flatMap(r=>r.steps)){
+      if(!['conflicts','resolve','confirm-sync'].includes(step.phase)){
+        expect(step.conflict).toBeUndefined();
+        continue;
+      }
+      const table=step.conflict!;
+      expect(table.projectName).toBe('quill-edge-api');
+      expect(table.branch).toBe('development');
+      expect(table.rows.map(row=>row.variable)).toEqual(['OTHER_SETTING','PUBLIC_SUPABASE_PUBLISHABLE_KEY']);
+      for(const row of table.rows){
+        expect(row.type).toBe('changed');
+        for(const mark of [row.pinned,row.local,row.remote]) expect(mark).toMatch(/^•••[a-f0-9]{4}$/);
+      }
+    }
+    const first=steps('supabase-edit')[0].conflict;
+    for(const step of steps('supabase-edit').slice(1,4)) expect(step.conflict).toEqual(first);
+    const [before,after]=steps('supabase-stale').filter(s=>s.phase==='confirm-sync').map(s=>s.conflict!.rows);
+    expect(before.map(row=>row.remote)).not.toEqual(after.map(row=>row.remote));
+    expect(before.map(row=>row.local)).toEqual(after.map(row=>row.local));
     expect(result('supabase-stale').outcome).toBe('succeeded');
     expect(result('supabase-stop').outcome).toBe('cancelled');
     expect(result('supabase-expired').code).toBe('CONVERSATION_EXPIRED');

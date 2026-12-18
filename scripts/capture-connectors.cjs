@@ -48,7 +48,17 @@ function phaseOf(turn,field,config) {
   return ({method:'access',source:'source',recovery:'recovery',status:'domain-status',domain:'domain',access:'key-available'})[field] ?? turn.goal;
 }
 
+function conflictTable(rows) {
+  const [{project:projectName,branch}]=rows;
+  const mark=value=>value?'•••'+value.slice(-4):null;
+  assert(rows.every(row=>row.project===projectName && row.branch===branch && !('target' in row)));
+  return {projectName,branch,rows:rows.map(row=>({
+    variable:row.name,type:row.type,pinned:mark(row.pinned),local:mark(row.local),remote:mark(row.remote),
+  }))};
+}
+
 function makeRun(config,details) {
+  const reviews=mock.fn();
   const turns=mock.fn(), revisions=mock.fn(), answers=mock.fn(), steps=mock.fn();
   const state={userId:binding.owner,orgId:binding.organization,projectId:binding.project,purpose:config.mode,folder:'/fixture',pending:null};
   const current=()=>history(revisions).at(-1) ?? state;
@@ -58,11 +68,14 @@ function makeRun(config,details) {
     // placeholder so successive captures are byte-identical and non-operational.
     turns:history(turns).map(t=>t.kind==='provider-auth'?{...t,modulus:Buffer.alloc(256,171).toString('base64url')}:t),
     answered:Object.fromEntries(history(answers))});
-  const record=(phase,extra={})=>steps({phase,snapshot:snapshot(),...extra});
+  const record=(phase,extra={})=>{
+    const conflict=['conflicts','resolve','confirm-sync'].includes(phase)?history(reviews).at(-1):undefined;
+    steps({phase,snapshot:snapshot(),...extra,...(conflict?{conflict}:{})});
+  };
   return {
     get nextNumber(){return turns.mock.callCount()+1;},
     get state(){return current();},
-    update,record,
+    update,record,reviews,
     async send(kind,body,change){
       assert.equal(kind,'turn');
       turns(body.turn);
@@ -107,7 +120,7 @@ function makeRun(config,details) {
   };
 }
 
-function folder(config) {
+function folder(config,reviews) {
   const synced=mock.fn();
   return async (_dir,{conflictFlags})=>{
     if (!config.conflict) return {ok:true};
@@ -123,6 +136,8 @@ function folder(config) {
       return {ok:true};
     } catch(error) {
       if (!isConflictRefusal(error)) throw error;
+      const rows=error.payload.conflicts;
+      reviews(rows.length?conflictTable(rows):undefined);
       return {ok:false,code:error.code,conflict:error.payload};
     }
   };
@@ -166,7 +181,7 @@ async function scenario(config) {
   });
   try {
     const upcoming=retrievalSteps(label,label+(service==='resend'?' domain':' project'),'Save variables in '+binding.branch);
-    const syncResolved=await resolveFlowConflicts(run,deadline(),binding.branch,valid,true,folder(config),upcoming);
+    const syncResolved=await resolveFlowConflicts(run,deadline(),binding.branch,valid,true,folder(config,run.reviews),upcoming);
     const result=await retrieveWith(provider,run,{binding,mode,names,revision,projectName,valid,save,syncResolved,
       existing:config.reuse?approved:undefined,expectedSource:config.expectedSource},deadline());
     await finishRetrieval(run,result,{service,mode,projectName,binding,existing:!!config.reuse});
