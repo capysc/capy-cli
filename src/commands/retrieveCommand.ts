@@ -5,7 +5,7 @@ import type { Plan } from '../connectors/privatePlan';
 import { getGlobalCapyDir, readLocalRoot, hasUsableOrgKeys } from '../config/globalConfig';
 import { resolveActiveUrl } from '../config/profileConfig';
 import { resolveKeepOrigin } from '../config/keepOrigin';
-import { ConversationRun, openConversation, conversationUrl, type EngineDeps } from '../conversation/engine';
+import { ConversationRun, ConversationStop, openConversation, conversationUrl, type EngineDeps } from '../conversation/engine';
 import { findSupabase, type Location } from '../connectors/localConnector';
 import { presentFlow } from '../connectors/presentFlow';
 import { supabaseTool, supabaseAvailable } from '../connectors/supabaseTool';
@@ -166,6 +166,13 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
       return {ok:true,code:saved.length ? 'SAVED':'UNCHANGED',saved,ended,method,selection:match ? 'existing':'created',mode};
     } finally { rmSync(temp,{recursive:true,force:true}); }
   } catch (error) {
+    if (error instanceof ConversationStop) {
+      if (error.code === 'CONVERSATION_EXPIRED') {
+        if (!error.erased) await run.end('cancelled',undefined,error.code).catch(()=>false);
+        return fail('FLOW_EXPIRED');
+      }
+      if (error.erased) return fail(error.code === 'CONVERSATION_ENDED' ? 'FLOW_ENDED' : 'RETRIEVAL_FAILED');
+    }
     const result = failure(error);
     await run.end('failed',undefined,result.code).catch(()=>false);
     return result;

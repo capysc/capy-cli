@@ -5,7 +5,7 @@ import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { executable } from './installSupabase';
-import type { ConversationRun } from '../conversation/engine';
+import { ConversationStop, type ConversationRun } from '../conversation/engine';
 import { challenge } from './vendorSession';
 
 type Flow = Pick<ConversationRun, 'state'|'send'|'nextNumber'|'next'|'update'>;
@@ -100,7 +100,10 @@ export function supabaseTool(home: string) {
         tool.stdin.write('sealed\n');
         return await verify(login,1);
       } finally { if (tool.exitCode === null) tool.kill(); }
-    } catch { return false; }
+    } catch (error) {
+      if (error instanceof ConversationStop) throw error;
+      return false;
+    }
   };
   const projects = (): readonly SupabaseProject[] | null => {
     if (!valid()) return [];

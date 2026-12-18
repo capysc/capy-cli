@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ConversationRun } from '../conversation/engine';
+import { ConversationStop, type ConversationRun } from '../conversation/engine';
 import { chooseAccess, dashboardKey, dashboardSource, recoverSource, type Access } from './supabaseAccess';
 import { chooseProject } from './selectSupabase';
 import type { supabaseTool } from './supabaseTool';
@@ -42,7 +42,27 @@ async function confirm(run:Flow, deadline:number, goal:string, question:string, 
   return 'yes' in event.answer && event.answer.yes === true;
 }
 
-export async function retrieve(run:Flow, req:Request, deadline:number) {
+// A timed-out question conveys no decision. Keep this distinction through
+// every prompt, including provider sign-in and dashboard fallback.
+function interactiveFlow(run:Flow):Flow {
+  return {
+    get state() { return run.state; },
+    get nextNumber() { return run.nextNumber; },
+    send:(...args)=>run.send(...args),
+    update:change=>run.update(change),
+    next:async deadline=>{
+      const event = await run.next(deadline);
+      if (event.kind === 'ended') {
+        throw new ConversationStop(event.outcome === 'expired' ? 'CONVERSATION_EXPIRED' : 'CONVERSATION_ENDED',true);
+      }
+      if (event.kind === 'timeout' || Date.now() >= deadline) throw new ConversationStop('CONVERSATION_EXPIRED',false);
+      return event;
+    },
+  };
+}
+
+export async function retrieve(conversation:Flow, req:Request, deadline:number) {
+  const run = interactiveFlow(conversation);
   const {binding,existing,mode,revision,names} = req;
   const fields = mappings(names);
   const check = async () => {

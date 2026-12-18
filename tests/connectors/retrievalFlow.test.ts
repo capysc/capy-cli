@@ -46,6 +46,9 @@ function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixt
     next:async()=>{
       const [,body,fn]=send.mock.calls.at(-1)!;
       const {id,goal}=body.turn;
+      if (decline==='timeout:'+goal) return {kind:'timeout'};
+      if (decline==='expired:'+goal) return {kind:'ended',outcome:'expired'};
+      if (decline==='ended:'+goal) return {kind:'ended',outcome:'cancelled'};
       if (goal==='connector' && body.turn.elicitation.fields[0].name==='recovery') {
         const choice = recovery==='twice' ? 'retry' : recovery==='empty' ? 'cancel' : recovery;
         return {kind:'answer',question:fn!(state).pending,answer:{turn:id,values:{recovery:choice}}};
@@ -98,6 +101,19 @@ test('existing connector is automatically selected, then verified before any pro
   expect(s.send.mock.calls[1][1].turn.elicitation.display).toContain('Selected existing');
   expect(s.projects).not.toHaveBeenCalled();
   expect(s.save).not.toHaveBeenCalled();
+});
+test('unanswered prompts expire without declining, reading or saving',async()=>{
+  for (const goal of ['find','connector','discover','refine','save']) {
+    for (const kind of ['timeout','expired','ended']) {
+      const s=scenario(true,kind+':'+goal,source,[fixture],goal==='connector'||goal==='save'?'dashboard':'ready');
+      await expect(s.start()).rejects.toMatchObject({
+        code:kind==='ended'?'CONVERSATION_ENDED':'CONVERSATION_EXPIRED',erased:kind!=='timeout',
+      });
+      expect(s.send.mock.calls.at(-1)?.[1].turn.goal).toBe(goal);
+      expect(s.read).not.toHaveBeenCalled();
+      expect(s.save).not.toHaveBeenCalled();
+    }
+  }
 });
 test('existing session never grants a different source or an unapproved mapping',async()=>{
   for(const s of [scenario(true,'','x'.repeat(20)),scenario(true,'refine'),scenario(false,'refine')]){
