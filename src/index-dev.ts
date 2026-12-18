@@ -356,6 +356,7 @@ program
 
 program
   .command('edit [name]')
+  .option('--from <provider>', 'retrieve a Supabase project URL or existing publishable key with approval in Keep (staging)')
   // COPY-FLAG — minimal-neutral; names the two modes.
   .description('Inspect and edit secrets in an interactive TUI, or set one variable from a piped value')
   .option('--no-push', 'piped value: write .env only; do not push to Capy')
@@ -374,6 +375,10 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (name, options, command) => {
+    if (options.from !== undefined) {
+      const { retrieveCommand } = await import('./commands/retrieveCommand');
+      return retrieveCommand('edit', name ? [name] : [], command.optsWithGlobals());
+    }
     const { EditCommand } = await import('./commands/editCommand');
     const { prFlagsFromCommand } = await import('./commands/keepLockPr');
     const cmd = new EditCommand(process.env.CAPY_API_URL, true);
@@ -1249,6 +1254,7 @@ program
 
 program
   .command('add <vars...>')
+  .option('--from <provider>', 'retrieve a Supabase project URL or existing publishable key with approval in Keep (staging)')
   .description('Add one or more secret values to the project (encrypts + syncs)')
   .option('--no-push', 'write to .env only; do not push to Capy')
   .option('-f, --force', 'overwrite existing values without prompting')
@@ -1267,6 +1273,10 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (varNames, options, command) => {
+    if (options.from !== undefined) {
+      const { retrieveCommand } = await import('./commands/retrieveCommand');
+      return retrieveCommand('add', varNames, command.optsWithGlobals());
+    }
     const { AddCommand } = await import('./commands/addCommand');
     const { prFlagsFromCommand } = await import('./commands/keepLockPr');
     const cmd = new AddCommand(true); // devMode: dev backend + ~/.capy-dev

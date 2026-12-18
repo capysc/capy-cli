@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { privateDraft } from './privateDraft';
 import { generate, type Intent, type Review } from './privatePlan';
@@ -31,11 +31,39 @@ export function validateSupabase(intent: Intent) {
 
 // This customer-controlled directory is never shared with the backend. A
 // service-side record or a modified local draft alone cannot grant approval.
+const scopeFor = (serviceOrigin:string, {owner,organization}:Location, id:string) =>
+  JSON.stringify(['capy-private-connector-v1',serviceOrigin,owner,organization,id,1]);
+const digest = (scope:string) => createHash('sha256').update(scope).digest('hex');
+
+// Directory names and unsigned hints convey no authority. Reopen the exact
+// signed intent, immutable plan and approval for this account and checkout.
+export function findSupabase(config:Omit<Config,'id'>, names:readonly string[]) {
+  const dir = privateDir(join(realpathSync(config.base),'connectors'));
+  const candidates = readdirSync(dir,{withFileTypes:true}).flatMap(item => {
+    if (!item.isDirectory() || !/^[a-f0-9]{64}$/.test(item.name)) return [];
+    try {
+      const path = privateDir(join(dir,item.name));
+      const [payload] = JSON.parse(read(join(path,'intent')));
+      const {id} = JSON.parse(payload);
+      if (typeof id !== 'string' || !safeId(id) || digest(scopeFor(config.serviceOrigin,config.location,id)) !== item.name) return [];
+      const store = localConnector({...config,id});
+      const candidate = store.current();
+      return store.approved(candidate) ? [{candidate,store}] : [];
+    } catch { return []; }
+  });
+  // Prefer a matching mapping, then break ties deterministically. An explicit
+  // human check is still required before using any of these sessions.
+  const rank = (c:typeof candidates[number]) => Number(names.includes(c.candidate.plan.variable));
+  return candidates.reduce<typeof candidates[number]|undefined>((best,current) =>
+    !best || rank(current) > rank(best) || (rank(current) === rank(best) && current.candidate.id < best.candidate.id)
+      ? current : best,undefined);
+}
+
 export function localConnector({base,serviceOrigin,location,localRoot,id}: Config) {
   if (!isAbsolute(base) || !safeId(id) || localRoot.length !== 32) throw new Error('STORAGE_UNAVAILABLE');
   const {owner,organization} = location;
-  const scope = JSON.stringify(['capy-private-connector-v1',serviceOrigin,owner,organization,id,1]);
-  const dir = privateDir(join(privateDir(join(realpathSync(base),'connectors')),createHash('sha256').update(scope).digest('hex')));
+  const scope = scopeFor(serviceOrigin,location,id);
+  const dir = privateDir(join(privateDir(join(realpathSync(base),'connectors')),digest(scope)));
   const file = (name:string) => join(dir,name);
   const sign = (kind:string,payload:string) => createHmac('sha256',localRoot).update(JSON.stringify([scope,kind,payload])).digest();
   const create = (kind:string,payload:string) => writeFileSync(file(kind),

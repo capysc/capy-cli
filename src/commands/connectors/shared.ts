@@ -262,6 +262,7 @@ export async function writeImportedAndSync(
   entries: ReadonlyArray<{ varName: string; value: string; entry: ConnectorMetadata }>,
   opts: {
     push: boolean;
+    readonly seen?: import('../../sync/commit').Snapshot;
     /** Names to record as placeholders on the branch (no value). Written in the same save as `entries`. */
     placeholders?: readonly PlaceholderRequest[];
     /**
@@ -302,7 +303,7 @@ export async function writeImportedAndSync(
     return;
   }
 
-  await commitGated(ctx, { set, remove: clear }, { transformKeep: attachAll });
+  await commitGated(ctx, { set, remove: clear }, { transformKeep: attachAll, ...(opts.seen ? { seen:opts.seen } : {}) });
 }
 
 /**

@@ -9,14 +9,13 @@ type Prompt = Pick<ConversationRun, 'nextNumber'|'send'|'next'|'update'>;
 
 // Never silently select the only or the first project. The explicit cancel
 // option also keeps a single project from becoming an auto-filled form.
-export async function chooseProject(run: Prompt, projects: readonly SupabaseProject[], deadline: number) {
+export async function chooseProject(run: Prompt, projects: readonly SupabaseProject[], deadline: number, goal = 'connector') {
   if (projects.length === 0 || projects.length > 150 || Date.now() >= deadline) return null;
   const n = run.nextNumber;
   const id = 'choose-source-' + n;
   const options = [...projects.map(({ref, name}) => ({value:ref, label:name+' ('+ref+')'})),
-    {value:'cancel',label:'Cancel connector creation'}];
+    {value:'cancel',label:'Cancel'}];
   const field = {name:'source', type:'string', pattern:'^[a-z0-9]{20}$', options};
-  const goal = 'connector';
   const pending = {id,n,kind:'form',goal,fields:[{name:'source'}],fingerprint:id} as const;
   const elicitation = {kind:'form',question:'Which Supabase project should this connector read?',fields:[field]};
   await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:false,elicitation}},s=>({...s,pending}));

@@ -2,6 +2,27 @@
 
 The pilot supports a single, repeatable read of an existing Supabase project's publishable key into one Capy variable. The runner and its storage belong on a customer-controlled machine. Keep can guide approval and sign-in. Copying an agent prompt, writing a draft or signing in gives no permission to run other operations.
 
+## Retrieve into a paired staging project
+
+Start in the codebase. Check the framework, variable references, example environment and Capy metadata. For a greenfield project, propose the minimum client configuration and ask about missing intent. Never ask for secret values. When updating an existing app, identify the exact binding. Fetching a new copy of an existing publishable key does not rotate it.
+
+Use the VM staging launcher described below. Pass arguments directly. Read `capy info --json`, `capy kb supabase --json` and `capy add --help` first. Verify the organization, project, active branch and availability of `--from`. Check the project’s existing bindings with `capy secrets --project-id <project-id> --json`. Stop on an unexpected destination. The following examples use SvelteKit names and a separate existing fixture binding.
+
+```text
+capy add PUBLIC_SUPABASE_URL PUBLIC_SUPABASE_PUBLISHABLE_KEY --from supabase --json
+capy edit FIXTURE_SUPABASE_PUBLISHABLE_KEY --from supabase --json
+```
+
+Relay the `CONVERSATION_OPEN` link from stderr immediately. Keep the same process running until its JSON result arrives on stdout. Do not start another transfer while waiting. Keep handles five steps.
+
+1. The runner automatically selects an approved Supabase connector scoped to the signed-in user, organization, project and branch. It prefers an exact mapping. The user checks the connector ID, source and existing mapping before any provider call. Cancel on a mismatch. With no match, the user can create a one-time connector from the built-in template.
+2. The runner verifies the scoped Supabase session or requests sign-in through Keep. Only enter vendor verification codes in Keep.
+3. The user selects the Supabase project in Keep. Reusing a connector restricts selection to its approved source.
+4. Review the exact field mappings, project and branch. The approval applies once. Existing connector permissions stay unchanged.
+5. The runner reads the selected fields and saves the encrypted changes together. The URL is the standard hosted project URL. Key retrieval requires one unmasked publishable key. No secret key, legacy fallback, rotation, deployment or PR is supported here.
+
+`add` refuses existing names and `edit` requires one existing name. A changed pin invalidates the write. Verify the saved names, versions and Supabase metadata in the active branch's project file and Capy. An unchanged value is reported separately. If completion is uncertain, check these records before any retry. The temporary login directory is removed on exit from the flow. The reusable pilot commands below have a separate approval lifecycle.
+
 ## Agent-led sign-in
 
 Assume the person has no terminal. Run commands on their runner and present Keep links in the conversation. In the staging VM, update the staging build behind the existing `capy` launcher and keep its account and profile. Verify the API is `https://staging-api.capy.sc`, Keep is `https://staging-keep.capy.sc`, and the CLI has the Brain and connector commands. Use that launcher throughout, including for the examples below. Never borrow a host session or fall back to production.

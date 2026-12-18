@@ -59,7 +59,7 @@ const toolUnavailable = () => ({
 });
 
 // Match the active user and working project again at every privilege boundary.
-async function location(apiUrl:string, dev:boolean, offerSignIn = false) {
+export async function location(apiUrl:string, dev:boolean, offerSignIn = false) {
   const pm = new ProjectManager();
   const state = await pm.detectProjectState();
   const keep = pm.readKeepFile();
@@ -76,7 +76,7 @@ async function location(apiUrl:string, dev:boolean, offerSignIn = false) {
   }
   return { binding:{owner:user.user_id,organization,project,branch}, auth };
 }
-const same = (a:Location,b:Location) => a.owner===b.owner && a.organization===b.organization && a.project===b.project && a.branch===b.branch;
+export const same = (a:Location,b:Location) => a.owner===b.owner && a.organization===b.organization && a.project===b.project && a.branch===b.branch;
 
 // Use the same in-process encrypted write as piped add. No value travels via
 // argv, environment, model output or a shell. Never retry a stale overwrite.
