@@ -38,7 +38,7 @@ export function openVendorReply(key: KeyObject, session: string, id: string, val
   } catch { return null; }
 }
 
-async function ask(run: Flow, login: Login, attempt: number, deadline: number) {
+export async function askVendorCode(run: Flow, login: Login, attempt: number, deadline: number) {
   if (attempt > 3 || Date.now() >= deadline || run.state.pending || !['setup','add','edit'].includes(run.state.purpose)) return null;
   const keys = generateKeyPairSync('rsa',{modulusLength:2048});
   const modulus = keys.publicKey.export({format:'jwk'}).n;
@@ -93,7 +93,7 @@ export function supabaseTool(home: string) {
         const next = await lines.next();
         if (next.done) return attempt > 1 && await ended && existsSync(token) && valid();
         if (next.value !== 'waiting' || tool.exitCode !== null) return false;
-        const code = await ask(run,login,attempt,deadline);
+        const code = await askVendorCode(run,login,attempt,deadline);
         if (!code || tool.exitCode !== null || tool.stdin.destroyed || !valid()) return false;
         tool.stdin.write(code + '\n');
         return verify(login,attempt+1);

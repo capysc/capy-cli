@@ -28,8 +28,7 @@ export async function chooseProject(run: Prompt, projects: readonly SupabaseProj
   return projects.some(p => p.ref === ref) ? ref : null;
 }
 
-async function select(run: ConversationRun, home: string, deadline: number) {
-  const tool = supabaseTool(home);
+export async function selectSource(run: ConversationRun, tool: Pick<ReturnType<typeof supabaseTool>,'projects'|'authenticate'>, deadline: number) {
   const goal = {id:'connector',name:'Choose a Supabase project',status:'started'} as const;
   await run.send('turn',{v:1,turn:{kind:'goal',goal,goals:[goal]}});
   const available = await tool.projects();
@@ -69,13 +68,17 @@ export async function selectSupabase(opts: Options): Promise<string|null> {
       if (event.kind !== 'ended') await run.end('cancelled');
       return null;
     }
-    const ref = await select(run,opts.home,deadline);
-    const ended = await run.end(ref ? 'succeeded':'cancelled',{provider:'supabase',signedIn:!!ref,sourceSelected:!!ref,stored:false});
-    return ended ? ref : null;
+    return await completeSource(run,supabaseTool(opts.home),deadline);
   } catch {
     await run.end('failed',undefined,'HANDOFF_UNAVAILABLE').catch(()=>false);
     return null;
   } finally {
     try { await run.release(); } finally { await stop(); }
   }
+}
+
+export async function completeSource(run:ConversationRun,tool:Parameters<typeof selectSource>[1],deadline:number) {
+    const ref = await selectSource(run,tool,deadline);
+    const ended = await run.end(ref ? 'succeeded':'cancelled',{provider:'supabase',signedIn:!!ref,sourceSelected:!!ref,stored:false});
+    return ended ? ref : null;
 }

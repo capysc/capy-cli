@@ -208,34 +208,45 @@ async function execute(mode:Mode,names:readonly string[],flags:Flags) {
         save:(plans,values,method)=>withFreshSnapshot(initial,async expected=>
           saveRetrieval(expected,await context(binding),names,plans,values,method,valid,builtin),()=>review(false)),
       },deadline);
-      if (result.code === 'DECLINED') {
-        await run.end('cancelled');
-        return fail(result.code);
-      }
-      const {saved,method} = result;
-      const ended = await result.finish().then(()=>run.end('succeeded',{saved,provider:service,mode,method,
-        project:{name:projectName},branch:{name:binding.branch}})).catch(()=>false);
-      return {ok:true,code:saved.length ? 'SAVED':'UNCHANGED',saved,ended,method,selection:match ? 'existing':'created',mode};
+      return await finishRetrieval(run,result,{service,mode,projectName,binding,existing:!!match});
     } finally { rmSync(temp,{recursive:true,force:true}); }
   } catch (error) {
-    if (error instanceof FlowDeclined) {
-      await run.end('cancelled');
-      return fail('DECLINED');
-    }
-    if (error instanceof ConversationStop) {
-      if (error.code === 'CONVERSATION_EXPIRED') {
-        if (!error.erased) await run.end('cancelled',undefined,error.code).catch(()=>false);
-        return fail('FLOW_EXPIRED');
-      }
-      if (error.erased) return fail(error.code === 'CONVERSATION_ENDED' ? 'FLOW_ENDED' : 'RETRIEVAL_FAILED');
-    }
-    const result = failure(error);
-    await run.end('failed',undefined,result.code).catch(()=>false);
-    return result;
+    return await failRetrieval(run,error);
   } finally {
     try { await run.release(); } finally { await stop(); }
   }
 }
+
+// Keep the Workbench and the real command on the same outcome and summary paths.
+export async function finishRetrieval(run:Pick<ConversationRun,'end'>,result:Awaited<ReturnType<typeof retrieveWith>>,
+  {service,mode,projectName,binding,existing}:Readonly<{service:string;mode:Mode;projectName:string;binding:Location;existing:boolean}>) {
+  if (result.code === 'DECLINED') {
+    await run.end('cancelled');
+    return fail(result.code);
+  }
+  const {saved,method} = result;
+  const ended = await result.finish().then(()=>run.end('succeeded',{saved,provider:service,mode,method,
+    project:{name:projectName},branch:{name:binding.branch}})).catch(()=>false);
+  return {ok:true,code:saved.length ? 'SAVED':'UNCHANGED',saved,ended,method,selection:existing ? 'existing':'created',mode};
+}
+
+export async function failRetrieval(run:Pick<ConversationRun,'end'>,error:unknown) {
+  if (error instanceof FlowDeclined) {
+    await run.end('cancelled');
+    return fail('DECLINED');
+  }
+  if (error instanceof ConversationStop) {
+    if (error.code === 'CONVERSATION_EXPIRED') {
+      if (!error.erased) await run.end('cancelled',undefined,error.code).catch(()=>false);
+      return fail('FLOW_EXPIRED');
+    }
+    if (error.erased) return fail(error.code === 'CONVERSATION_ENDED' ? 'FLOW_ENDED' : 'RETRIEVAL_FAILED');
+  }
+  const result = failure(error);
+  await run.end('failed',undefined,result.code).catch(()=>false);
+  return result;
+}
+
 function failure(err:unknown) {
   const codes = ['VARIABLE_EXISTS','VARIABLE_MISSING','TEMPLATE_CHANGED','RESEND_DOMAIN_REQUIRED','RESEND_DNS_PENDING','RESEND_KEY_REQUIRED',
     'RESEND_RECONCILE_KEYS','SCOPE_CHANGED','DASHBOARD_INPUT_INVALID','SUPABASE_READ_FAILED','SUPABASE_LOGIN_FAILED','INVALID_VARIABLES',
