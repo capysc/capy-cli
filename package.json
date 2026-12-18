@@ -20,7 +20,6 @@
     "dist/index.js",
     "dist/index.d.ts",
     "dist/build-info.json",
-    "scripts/privateSupabaseLogin.py",
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "!dist/index-dev.*",
@@ -61,6 +60,7 @@
   },
   "dependencies": {
     "@inquirer/core": "^10.3.2",
+    "@lydell/node-pty": "1.2.0-beta.19",
     "@noble/hashes": "2.4.0",
     "@noble/post-quantum": "0.7.1",
     "commander": "^11.0.0",

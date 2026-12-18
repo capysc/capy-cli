@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export function buildInfo() {
@@ -20,9 +20,5 @@ export function buildInfo() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // Staging runners transfer dist without the source tree. A missing
-  // Capy adapter must fail packaging before it can disable provider login.
-  copyFileSync(new URL('./privateSupabaseLogin.py', import.meta.url),
-    new URL('../dist/connectors/privateSupabaseLogin.py', import.meta.url));
   writeFileSync(new URL('../dist/build-info.json', import.meta.url), JSON.stringify(buildInfo()) + '\n');
 }

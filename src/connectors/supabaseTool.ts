@@ -1,9 +1,8 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, privateDecrypt, type KeyObject } from 'node:crypto';
-import { once } from 'node:events';
+import { installedRelease, runLogin } from './catalogLogin';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { executable } from './installSupabase';
 import { ConversationStop, type ConversationRun } from '../conversation/engine';
 import { challenge } from './vendorSession';
@@ -75,36 +74,19 @@ export function supabaseTool(home: string) {
       return publishableKey(JSON.parse(result.stdout));
     } catch { return refused; }
   };
-  const bundled = join(__dirname,'privateSupabaseLogin.py');
-  const helper = existsSync(bundled) ? bundled : join(__dirname,'../../scripts/privateSupabaseLogin.py');
-  const remoteAvailable = () => !!executable() && existsSync('/usr/bin/python3') && existsSync(helper);
+  const remoteAvailable = () => !!executable() && !!installedRelease('supabase');
   const authenticate = async (run: Flow, deadline: number): Promise<boolean> => {
     try {
-      if (!valid() || !Number.isFinite(deadline) || deadline <= Date.now() || existsSync(token)) return false;
-      const binary = executable();
-      if (!binary) return false;
-      const tool = spawn('/usr/bin/python3',['-I',helper,binary],{
-        ...opts, stdio:['pipe','pipe','ignore'], timeout:Math.min(300000,deadline-Date.now()),
-      });
-      const ended = once(tool,'exit').then(([code])=>code===0,()=>false);
-      tool.stdin.on('error',()=>tool.kill());
-      const lines = createInterface({input:tool.stdout,terminal:false})[Symbol.asyncIterator]();
-      const verify = async (login: Login, attempt: number): Promise<boolean> => {
-        const next = await lines.next();
-        if (next.done) return attempt > 1 && await ended && existsSync(token) && valid();
-        if (next.value !== 'waiting' || tool.exitCode !== null) return false;
-        const code = await askVendorCode(run,login,attempt,deadline);
-        if (!code || tool.exitCode !== null || tool.stdin.destroyed || !valid()) return false;
-        tool.stdin.write(code + '\n');
-        return verify(login,attempt+1);
-      };
-      try {
-        const start = await lines.next();
-        const login = start.done ? null : challenge(start.value);
-        if (!login) return false;
-        tool.stdin.write('sealed\n');
-        return await verify(login,1);
-      } finally { if (tool.exitCode === null) tool.kill(); }
+      if (!valid() || !Number.isFinite(deadline) || deadline<=Date.now() || existsSync(token)) return false;
+      const file=executable();
+      const release=installedRelease('supabase');
+      if (!file || !release) return false;
+      const done=await runLogin(release,{name:'supabase',version:'3.6.0',file,...opts},async (url,attempt)=>{
+        const login=challenge(url);
+        if (!login || !valid()) return null;
+        return askVendorCode(run,login,attempt,deadline);
+      },deadline);
+      return done && existsSync(token) && valid();
     } catch (error) {
       if (error instanceof ConversationStop) throw error;
       return false;
