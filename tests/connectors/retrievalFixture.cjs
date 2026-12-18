@@ -78,7 +78,7 @@ async function conversation(input, localRoot, reply) {
 }
 
 async function main() {
-  const [home,project,serialized] = process.argv.slice(2);
+  const [home,project,serialized,scenario] = process.argv.slice(2);
   assert.match(apiUrl,/^http:\/\/127\.0\.0\.1:[0-9]+$/);
   assert.equal(process.env.CAPY_KEEP_ORIGIN,apiUrl);
   assert.equal(process.env.HOME,home);
@@ -93,6 +93,7 @@ async function main() {
     assert(await store.approve(review));
   };
   const exercise = async (mode,names,route) => {
+    const greenfield = route==='greenfield';
     const initial = await load();
     assert.deepEqual({owner:initial.userId,organization:initial.orgId,project:initial.projectId,branch:initial.branch},binding);
     const expectedSource = mode==='edit' ? savedSource(initial,names[0]) : undefined;
@@ -103,7 +104,21 @@ async function main() {
     const reply = question => {
       assert.equal(question.kind,'question');
       const base = {v:1,turn:question.id};
-      if (question.elicitation.kind==='confirm') return {...base,yes:route!=='decline' || question.goal!=='refine'};
+      if (question.elicitation.kind==='confirm') {
+        if (greenfield) {
+          const {display,approve} = question.elicitation;
+          assert(display.includes(binding.project) && display.includes(binding.organization) && display.includes(binding.branch));
+          if (question.goal==='find') assert.equal(approve,'Create for this run');
+          else {
+            assert.equal(approve,'Add once');
+            assert(display.includes('Supabase project '+source));
+            assert(display.includes('Project URL → '+url));
+            assert(display.includes('Existing publishable key → '+pilot));
+            assert(!display.includes(fixture));
+          }
+        }
+        return {...base,yes:route!=='decline' || question.goal!=='refine'};
+      }
       const field = question.elicitation.fields[0];
       if (question.secret) {
         assert.equal(question.goal,'save');
@@ -120,7 +135,7 @@ async function main() {
     const signIn = mock.fn(async()=>true);
     const read = mock.fn(async ref=>{
       assert.equal(ref,source);
-      return {kind:'value',value:replacement};
+      return {kind:'value',value:greenfield ? sample : replacement};
     });
     const forbidden = () => assert.fail('unexpected provider operation');
     const valid = async()=>!match || match.store.approved(match.candidate);
@@ -130,29 +145,39 @@ async function main() {
       assert.equal((await run.next(deadline)).kind,'hello');
       const result = await retrieve(run,{
         binding,names,mode,revision,expectedSource,existing:match?.candidate,projectName:'fixture',valid,
-        available:()=>mode==='edit',canInstall:()=>true,install:forbidden,
-        tool:()=>({projects:()=>[{ref:other,name:'other'}],authenticate:forbidden,read:forbidden}),
-        retryTool:()=>({authenticate:signIn,read,projects:()=>signIn.mock.callCount() ? [{ref:source,name:'correct'}] : null}),
+        available:()=>greenfield || mode==='edit',canInstall:()=>true,install:forbidden,
+        tool:()=>greenfield ? {
+          projects:()=>signIn.mock.callCount() ? [{ref:other,name:'other'},{ref:source,name:'correct'}] : null,
+          authenticate:signIn,read,
+        } : {projects:()=>[{ref:other,name:'other'}],authenticate:forbidden,read:forbidden},
+        retryTool:greenfield ? forbidden : ()=>({authenticate:signIn,read,projects:()=>signIn.mock.callCount() ? [{ref:source,name:'correct'}] : null}),
         save,
       },deadline);
       const stop = ['cancel','decline'].includes(route);
       assert.equal(result.code,stop?'DECLINED':'SAVED');
       assert.deepEqual(result.saved,stop || route==='unchanged' ? [] : names);
       assert.equal(save.mock.callCount(),stop?0:1);
-      assert.equal(read.mock.callCount(),stop || mode==='add'?0:1);
-      assert.equal(signIn.mock.callCount(),mode==='add' || route==='cancel'?0:1);
+      assert.equal(read.mock.callCount(),stop || route==='dashboard'?0:1);
+      assert.equal(signIn.mock.callCount(),route==='dashboard' || route==='cancel'?0:1);
       if (!stop) await result.finish();
       const outcome = stop?'cancelled':'succeeded';
       assert(await run.end(outcome,{saved:result.saved}));
       assert.equal(opened.mock.calls.at(-1).arguments[0].outcome,outcome);
       assert.equal(store.list(binding.owner).length,0);
       const turns=opened.mock.calls.map(c=>c.arguments[0].turn).filter(Boolean);
-      assert.equal(turns.filter(t=>t.secret).length,mode==='add'?1:0);
+      assert.equal(turns.filter(t=>t.secret).length,route==='dashboard'?1:0);
       if (!stop) assert.deepEqual(turns.filter(t=>t.kind==='goal' && t.goal.status==='started')
         .map(t=>t.goal.id),['find','connector','discover','refine','save']);
       noValues(turns);
     } finally { await run.release(); }
   };
+  if (scenario==='greenfield') {
+    await exercise('add',[url,pilot],'greenfield');
+    const after = await load();
+    await checkedSnapshot(after,after,[url,pilot]);
+    assert.equal(findSupabase(config,[url,pilot]),undefined);
+    return;
+  }
   await exercise('add',[url,pilot,fixture],'dashboard');
   // A metadata-only change cannot reuse an approval, even if both sides
   // still hold the original value and hash.
