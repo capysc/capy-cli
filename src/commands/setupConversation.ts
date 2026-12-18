@@ -432,6 +432,9 @@ export async function waitSetupConversation(options: WaitOptions, deps: Conversa
     }
     return { kind: 'done', result: { ok: true, conversation: { flow_id: id, code: ERROR_CODES.CONVERSATION_CANCELLED, state: 'cancelled' } } };
   }
+  if (picked.purpose !== 'setup') {
+    return refusal({ code: ERROR_CODES.CONVERSATION_UNAVAILABLE, message: 'Continue this request with the add or edit process that opened it.', exitCode: 1, extra: { flow_id: id } });
+  }
   const note = options.note === undefined ? undefined : cleanNote(options.note);
   if (options.note !== undefined && note === null) {
     return refusal({ code: ERROR_CODES.CONVERSATION_NOTE_INVALID, message: 'A note must be plain text with no links. Nothing was sent.', exitCode: 1, extra: { flow_id: id } }); // COPY-FLAG

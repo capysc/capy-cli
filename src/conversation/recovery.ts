@@ -42,7 +42,7 @@ export interface PendingQuestion {
   readonly goal: string;
   /** What the question asks, so a rerun that computes the same question does not send it twice. */
   readonly fingerprint: string;
-  readonly kind: 'form' | 'confirm';
+  readonly kind: 'form' | 'confirm' | 'secret';
   readonly fields: ReadonlyArray<Readonly<Record<string, unknown>>>;
 }
 

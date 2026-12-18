@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, generateKeyPairSync, privateDecrypt, type KeyObject } from 'node:crypto';
+import { generateKeyPairSync, privateDecrypt, type KeyObject } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { getGlobalCapyDir } from '../config/globalConfig';
+import { executable } from './installSupabase';
 import type { ConversationRun } from '../conversation/engine';
 import { challenge } from './vendorSession';
 
@@ -14,20 +14,6 @@ type Result = Readonly<{ kind: 'value'; value: string } | { kind: 'signed_out'|'
 const refused = { kind: 'refused' } as const;
 const signedOut = { kind: 'signed_out' } as const;
 
-// @supabase/cli-{darwin,linux}-arm64 3.6.0, verified against the npm archive integrity.
-// Never resolve a binary from the project, generated connector or vendor response.
-const pins = {
-  darwin: { size:119481648, sha256:'3c1fd3e4a828be85b775eacf38533f97bb4c5c60d3719cd904d8b6de5a2a8d19' },
-  linux: { size:144428024, sha256:'f714710699da82391fb5fd6c165c7992c656299553dcf8c025eebad2716f54f0' },
-} as const;
-const executable = () => {
-  const path = join(getGlobalCapyDir(), 'tools', 'supabase-3.6.0');
-  const pin = process.platform === 'linux' || process.platform === 'darwin' ? pins[process.platform] : null;
-  if (!pin || process.arch !== 'arm64' || !isAbsolute(path)) return null;
-  const info = lstatSync(path);
-  if (!info.isFile() || info.uid !== process.getuid?.() || info.mode & 0o022 || info.size !== pin.size) return null;
-  return createHash('sha256').update(readFileSync(path)).digest('hex') === pin.sha256 ? path : null;
-};
 const local = (path: string, directory: boolean) => {
   const s = lstatSync(path);
   return s.uid === process.getuid?.() && !(s.mode & 0o077)
@@ -53,7 +39,7 @@ export function openVendorReply(key: KeyObject, session: string, id: string, val
 }
 
 async function ask(run: Flow, login: Login, attempt: number, deadline: number) {
-  if (attempt > 3 || Date.now() >= deadline || run.state.pending || run.state.purpose !== 'setup') return null;
+  if (attempt > 3 || Date.now() >= deadline || run.state.pending || !['setup','add','edit'].includes(run.state.purpose)) return null;
   const keys = generateKeyPairSync('rsa',{modulusLength:2048});
   const modulus = keys.publicKey.export({format:'jwk'}).n;
   if (!modulus) return null;

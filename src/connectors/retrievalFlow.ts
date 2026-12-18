@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ConversationRun } from '../conversation/engine';
+import { chooseAccess, dashboardKey, dashboardSource, type Access } from './supabaseAccess';
 import { chooseProject } from './selectSupabase';
 import type { supabaseTool } from './supabaseTool';
 import { generate, type Plan, type Review } from './privatePlan';
@@ -18,12 +19,11 @@ export function mappings(names:readonly string[]):readonly Mapping[] {
   });
 }
 
-type Request = Readonly<{
+type Request = Access & Readonly<{
   binding:Location; projectName:string; revision:string; mode:Mode; names:readonly string[];
   existing?:Review;
-  valid:()=>Promise<boolean>;
   tool:()=>ReturnType<typeof supabaseTool>;
-  save:(plans:readonly Plan[], values:Readonly<Record<string,string>>)=>Promise<readonly string[]>;
+  save:(plans:readonly Plan[], values:Readonly<Record<string,string>>,method:'cli'|'dashboard')=>Promise<readonly string[]>;
 }>;
 
 async function confirm(run:Flow, deadline:number, goal:string, question:string, display:string, approve:string, scope:unknown) {
@@ -32,7 +32,8 @@ async function confirm(run:Flow, deadline:number, goal:string, question:string, 
   const fingerprint = createHash('sha256').update(JSON.stringify([id,scope,display])).digest('hex');
   const pending = {id,n,goal,fingerprint,kind:'confirm',fields:[]} as const;
   const elicitation = {kind:'confirm',question,display,approve,decline:'Cancel'};
-  await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:false,elicitation}},s=>({...s,pending}));
+  await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:false,elicitation,
+    ...(goal==='refine' && run.state.purpose==='edit' ? {fresh:true} : {})}},s=>({...s,pending}));
   const event = await run.next(deadline);
   if (event.kind !== 'answer' || event.question.fingerprint !== fingerprint || event.answer.turn !== id || Date.now() >= deadline) return false;
   run.update(s=>({...s,pending:null}));
@@ -44,7 +45,7 @@ export async function retrieve(run:Flow, req:Request, deadline:number) {
   const fields = mappings(names);
   const check = async () => {
     if (run.state.userId !== binding.owner || run.state.orgId !== binding.organization ||
-      run.state.projectId !== binding.project || run.state.purpose !== 'setup' || run.state.pending ||
+      run.state.projectId !== binding.project || run.state.purpose !== mode || run.state.pending ||
       !Number.isFinite(deadline) || Date.now() >= deadline || !await req.valid()) throw new Error('SCOPE_CHANGED');
   };
   await check();
@@ -56,7 +57,7 @@ export async function retrieve(run:Flow, req:Request, deadline:number) {
   const target = req.projectName+' / '+binding.branch;
   const steps = [
     {id:'find',name:original ? 'Verify the selected Supabase connector' : 'Set up a Supabase connector'},
-    {id:'connector',name:'Authenticate with Supabase'},
+    {id:'connector',name:'Choose how to access Supabase'},
     {id:'discover',name:'Choose a Supabase project'},
     {id:'refine',name:'Review variable mappings'},
     {id:'save',name:verb+' '+names.length+' variable'+(names.length === 1 ? '' : 's')+' in '+target},
@@ -79,28 +80,40 @@ export async function retrieve(run:Flow, req:Request, deadline:number) {
     [binding,revision,existing?.hash])) return cancel(0);
   await check();
   await progress(1,'started');
-  const tool = req.tool();
-  const available = tool.projects();
-  if (available === null && !await tool.authenticate(run,deadline)) throw new Error('SUPABASE_LOGIN_FAILED');
+  const method = await chooseAccess(run,deadline,req);
+  if (!method) return cancel(1);
   await check();
-  const projects = available ?? tool.projects();
-  const eligible = projects?.filter(p=>!original || p.ref === original.source);
-  if (!eligible?.length) throw new Error('NO_SOURCE');
-  await progress(2,'started');
-  const source = await chooseProject(run,eligible,deadline,'discover');
+  const tool = method === 'cli' ? req.tool() : null;
+  const source = await (async()=>{
+    if (!tool) {
+      await progress(2,'started');
+      return dashboardSource(run,deadline,original?.source);
+    }
+    const available = tool.projects();
+    if (available === null && !await tool.authenticate(run,deadline)) throw new Error('SUPABASE_LOGIN_FAILED');
+    await check();
+    const projects = available ?? tool.projects();
+    const eligible = projects?.filter(p=>!original || p.ref === original.source);
+    if (!eligible?.length) throw new Error('NO_SOURCE');
+    await progress(2,'started');
+    return chooseProject(run,eligible,deadline,'discover');
+  })();
   if (!source) return cancel(2);
   await check();
   const plans = fields.map(field=>generate({...binding,...field,id:original?.id ?? 'supabase',version:1,service:'supabase',
     templateRevision:revision,source,constraints:original?.constraints ?? {},preferences:original?.preferences ?? {}}));
   await progress(3,'started');
   const review = ['Supabase project '+source,...destination,
+    ...(tool ? [] : ['Dashboard entry. You are confirming this source. Keep cannot independently check the project of a pasted key.']),
     ...plans.map(p=>(p.field === 'url' ? 'Project URL' : 'Existing publishable key')+' → '+p.variable),
     mode === 'edit' ? 'Replace only the listed variables once.' : 'Create only missing variables once.',
     'No key rotation or deployment. The connector’s ongoing permissions stay the same.'];
-  if (!await confirm(run,deadline,'refine',verb+' these variables in Capy?',review.join('\n'),verb+' once',[mode,plans,existing?.hash])) return cancel(3);
+  if (!await confirm(run,deadline,'refine',verb+' these variables in Capy?',review.join('\n'),verb+' once',[mode,method,plans,existing?.hash])) return cancel(3);
   await progress(4,'started');
   await check();
-  const key = fields.some(f=>f.field === 'publishable') ? await tool.read(source,'publishable') : undefined;
+  const requested = fields.find(f=>f.field === 'publishable');
+  const key = !requested ? undefined : tool ? await tool.read(source,'publishable') :
+    await dashboardKey(run,deadline,source,requested.variable);
   if (key && key.kind !== 'value') throw new Error('SUPABASE_READ_FAILED');
   const values = Object.fromEntries(plans.map(p=>{
     if (p.field === 'url') return [p.variable,'https://'+source+'.supabase.co'] as const;
@@ -108,8 +121,8 @@ export async function retrieve(run:Flow, req:Request, deadline:number) {
     return [p.variable,key.value] as const;
   }));
   await check();
-  const saved = await req.save(plans,values);
-  return {code:'SAVED',saved,finish:async()=>{
+  const saved = await req.save(plans,values,method);
+  return {code:'SAVED',saved,method,finish:async()=>{
     await progress(4,'succeeded');
     const display = [target,...names.map(name=>name+(saved.includes(name) ? ' — saved' : ' — unchanged'))].join('\n');
     await run.send('turn',{v:1,turn:{kind:'display',id:'saved-'+run.nextNumber,display}});

@@ -19,7 +19,7 @@ import {
 } from '../crypto/conversationWire';
 import { takeHandoff } from './handoff';
 import { ConversationApiError, type ConversationApi, type Lease, type StoredRecord } from './api';
-import { decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
+import { decodeDashboardAnswer, decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
 import {
   capPending, CONVERSATION_CUT, MAX_CONVERSATION_OUTPUT_CHARS, MAX_CONVERSATION_OUTPUT_RECORDS, MAX_PIECE_CHARS, pieces, scrubbedOutput,
   type OutputChunk, type PendingOutput,
@@ -55,8 +55,8 @@ export interface OpenInput {
   readonly userId: string;
   readonly orgId: string;
   readonly projectId: string | null;
-  /** Only setup until MUST 4 and 5 (the Transport's protection, fresh-passkey turns) are built: it asks no secret. */
-  readonly purpose: 'setup';
+  /** Only project-bound add and edit may ask for a sealed dashboard value. */
+  readonly purpose: 'setup'|'add'|'edit';
   readonly transportId: string;
   readonly folder: string;
   readonly answers?: Readonly<Record<string, string>>;
@@ -77,7 +77,7 @@ export function conversationFingerprint(k: string): string {
 
 /** Creates the conversation at the service and saves its recovery file before anything else can use it. */
 export async function openConversation(deps: EngineDeps, input: OpenInput): Promise<ConversationState> {
-  if (input.purpose !== 'setup') throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
+  if (input.purpose !== 'setup' && (!input.projectId || !['add','edit'].includes(input.purpose))) throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
   const kLocal = deps.localRoot(input.orgId, input.userId);
   if (!kLocal) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
   const pair = newKeyPair();
@@ -128,7 +128,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
 
 export type Event =
   | { readonly kind: 'hello' }
-  | { readonly kind: 'answer'; readonly question: PendingQuestion; readonly answer: AnswerBody }
+  | { readonly kind: 'answer'; readonly question: PendingQuestion; readonly answer: AnswerBody; readonly secret?: true }
   | { readonly kind: 'ended'; readonly outcome: Outcome | 'expired'; readonly code?: string }
   | { readonly kind: 'timeout' };
 
@@ -348,7 +348,8 @@ export class ConversationRun {
         throw error;
       });
       for (const record of read.records) {
-        const event = await this.accept(record, read.pagePub);
+        const event = record.kind === 'secret-answer'
+          ? await this.dashboardAnswer(record) : await this.accept(record, read.pagePub);
         if (event !== null) return event;
       }
       if (read.records.length === 0 && read.state !== 'active') {
@@ -389,6 +390,30 @@ export class ConversationRun {
       else await ConversationRun.endUnleased(this.deps, this.current);
     }
     return event;
+  }
+
+  // Keep redacts a secret-answer after acknowledgment. Persist only its
+  // counters and ciphertext hash. A lost value must be entered again.
+  private async dashboardAnswer(record:StoredRecord):Promise<Event> {
+    const state = this.current;
+    const question = state.pending;
+    const name = question?.fields[0]?.name;
+    if (!['add','edit'].includes(state.purpose) || !state.projectId || !state.pagePub || !state.secretSince ||
+        question?.kind !== 'secret' || question.fields.length !== 1 || typeof name !== 'string' ||
+        record.direction !== 'p2c' || record.name !== '' || record.n < 2 ||
+        !acceptNumber(state.received,record.n) || !acceptAck(state.peerAck,record.ack,state.sent) ||
+        record.ack < question.n || (record.n >= 3 && !state.receivedHash)) return this.refuse();
+    try {
+      const prev = record.n >= 3 ? {prev:unb64u(state.receivedHash!)} : {};
+      const plaintext = openRecord(this.sessionKeys().p2c,{id:state.id,direction:'p2c',n:record.n,
+        ack:record.ack,kind:record.kind,name:'',...prev},record.record);
+      const answer = (() => {
+        try { return decodeDashboardAnswer(plaintext,question.id,name); }
+        finally { clean(plaintext); }
+      })();
+      this.save({...state,received:record.n,receivedHash:b64u(ackedHash(record.record)),peerAck:record.ack});
+      return {kind:'answer',secret:true,question,answer};
+    } catch { return this.refuse(); }
   }
 
   /** A record the service handed over. Anything that fails a check is a lying service: one generic failure. */

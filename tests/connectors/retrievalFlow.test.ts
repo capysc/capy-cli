@@ -36,25 +36,36 @@ test('find requires an intact approved same-user, same-project and branch connec
   } finally { rmSync(base,{recursive:true,force:true}); }
 });
 
-function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixture]:names) {
-  const state = {userId:binding.owner,orgId:binding.organization,projectId:binding.project,purpose:'setup',pending:null};
+function scenario(reuse:boolean,decline='',selected=source,requested=reuse?[fixture]:names,
+  route:'ready'|'install'|'dashboard'|'cancel'|'failed'|'tamper'|'ordinary'='ready') {
+  const state = {userId:binding.owner,orgId:binding.organization,projectId:binding.project,purpose:reuse?'edit':'add',pending:null};
   const send = mock(async (_kind:string,_body:any,_fn?:(s:unknown)=>any)=>1);
   const flow = {
     state,send,nextNumber:1,update:()=>undefined,
     next:async()=>{
       const [,body,fn]=send.mock.calls.at(-1)!;
       const {id,goal}=body.turn;
+      if (goal==='connector') {
+        const method = route==='failed' ? (install.mock.calls.length ? 'dashboard':'install') :
+          route==='tamper' || route==='ordinary' ? 'dashboard' : route;
+        return {kind:'answer',question:fn!(state).pending,answer:{turn:id,values:{method}}};
+      }
+      if (body.turn.secret) {
+        const key = route==='tamper' ? 'sb_secret_should_not_be_accepted' : sample;
+        return {kind:'answer',secret:route!=='ordinary',question:fn!(state).pending,answer:{turn:id,values:{[body.turn.elicitation.fields[0].name]:key}}};
+      }
       const answer = goal==='discover'?{turn:id,values:{source:selected}}:{turn:id,yes:decline!==goal};
       return {kind:'answer',question:fn!(state).pending,answer};
     },
   } as unknown as Parameters<typeof retrieve>[0];
+  const install = mock(async()=>route==='install');
   const authenticate = mock(async()=>true);
   const projects = mock(()=> !reuse && !authenticate.mock.calls.length ? null : [{ref:source,name:'source'},{ref:'x'.repeat(20),name:'other'}]);
   const read = mock(async()=>({kind:'value',value:sample} as const));
   const save = mock(async (_plans:unknown,values:Readonly<Record<string,string>>)=>Object.keys(values));
   const start = () => retrieve(flow,{binding,revision,mode:reuse?'edit':'add',names:requested,projectName:'fixture',
-    ...(reuse?{existing}:{}),tool:()=>({authenticate,projects,read}),valid:async()=>true,save},Date.now()+10000);
-  return {send,projects,read,save,start,authenticate};
+    ...(reuse?{existing}:{}),available:()=>route==='ready'||(route==='install'&&!!install.mock.calls.length),canInstall:()=>true,install,tool:()=>({authenticate,projects,read}),valid:async()=>true,save},Date.now()+10000);
+  return {send,projects,read,save,start,authenticate,install};
 }
 test('new connector authenticates, selects, refines and saves the two values once without displaying them',async()=>{
   const s=scenario(false);
@@ -165,4 +176,57 @@ test('encrypted add and edit each commit once with provenance and preserve the p
     expect(activeLock()).not.toContain(sample);
     expect(JSON.stringify(h.requests())).not.toContain(sample);
   });
+});
+
+test('installation follows connector verification and an explicit choice, then uses sign-in and discovery',async()=>{
+  const s=scenario(false,'',source,names,'install');
+  const result=await s.start();
+  expect(result).toMatchObject({code:'SAVED',method:'cli'});
+  expect(s.install).toHaveBeenCalledTimes(1);
+  expect(s.authenticate).toHaveBeenCalledTimes(1);
+  expect(s.read).toHaveBeenCalledTimes(1);
+  const turns=s.send.mock.calls.map(([,b])=>b.turn).filter(t=>t.kind==='question');
+  expect(turns.map(t=>t.goal)).toEqual(['find','connector','discover','refine']);
+  expect(turns[1].elicitation.fields[0].options.map((o:{readonly value:string})=>o.value)).toEqual(['install','dashboard','cancel']);
+});
+test('dashboard path and failed installation both preserve the source, with one private entry after approval',async()=>{
+  for (const route of ['dashboard','failed'] as const) {
+    const s=scenario(true,'',source,[fixture],route);
+    const result=await s.start();
+    expect(result).toMatchObject({code:'SAVED',method:'dashboard'});
+    if(result.code==='SAVED') await result.finish();
+    expect(s.install).toHaveBeenCalledTimes(route==='failed'?1:0);
+    expect(s.projects).not.toHaveBeenCalled();
+    expect(s.authenticate).not.toHaveBeenCalled();
+    expect(s.read).not.toHaveBeenCalled();
+    const questions=s.send.mock.calls.map(([,b])=>b.turn).filter(t=>t.kind==='question');
+    expect(questions.at(-2)).toMatchObject({goal:'refine',fresh:true});
+    expect(questions.at(-1)).toMatchObject({secret:true,elicitation:{kind:'secret',reveal:false}});
+    expect(questions.at(-1).elicitation.fields[0].find.url).toContain('/'+source+'/');
+    expect(JSON.stringify(s.send.mock.calls)).not.toContain(sample);
+    expect(s.save.mock.calls[0][1]).toEqual({[fixture]:sample});
+  }
+});
+test('manual URL derives from a valid project ref with neither a key prompt nor a provider call',async()=>{
+  const s=scenario(false,'',source,[names[0]],'dashboard');
+  await s.start();
+  expect(s.save.mock.calls[0][1]).toEqual({[names[0]]:'https://'+source+'.supabase.co'});
+  expect(s.send.mock.calls.some(([,b])=>b.turn.secret===true)).toBeFalse();
+  expect(s.projects).not.toHaveBeenCalled();
+});
+test('no tool access or save on declined connector, method, mapping or wrong source',async()=>{
+  for(const s of [scenario(true,'find',source,[fixture],'install'),scenario(true,'',source,[fixture],'cancel'),
+    scenario(true,'refine',source,[fixture],'dashboard'),scenario(true,'','x'.repeat(20),[fixture],'dashboard')]) {
+    expect((await s.start()).code).toBe('DECLINED');
+    expect(s.install).not.toHaveBeenCalled();
+    expect(s.read).not.toHaveBeenCalled();
+    expect(s.save).not.toHaveBeenCalled();
+  }
+});
+test('dashboard refuses privileged keys and replies from ordinary fields',async()=>{
+  for (const route of ['tamper','ordinary'] as const) {
+    const s=scenario(true,'',source,[fixture],route);
+    await expect(s.start()).rejects.toThrow('DASHBOARD_INPUT_INVALID');
+    expect(s.save).not.toHaveBeenCalled();
+  }
 });

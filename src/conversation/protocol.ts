@@ -14,7 +14,7 @@
  * Records carry no `name` (it would be visible to the service): it is always empty.
  *
  * Rules the page must keep too (increment 4 implements them against this file):
- *   - Context: `projectId` is '' when there is none; `purpose` is 'setup' (the only one until MUST 4 and 5 exist);
+ *   - Context: `projectId` is '' when there is none; `purpose` is 'setup', 'add' or 'edit';
  *     `transportId` is this device's, as `GET /flows/:id/conversation` returns it.
  *   - Padding: both sides pad the plaintext with spaces to a multiple of PAD_BLOCK.
  *   - Answers: every field of the question must be present, including ones with a default, and nothing else. A value
@@ -102,6 +102,22 @@ const decode = (plaintext: Buffer): Readonly<Record<string, unknown>> => {
     return refused();
   }
 };
+
+// A single typed value from Keep. Reject picks, recipes and responses for
+// any other binding. Never include the body or the value in an error.
+export function decodeDashboardAnswer(plaintext:Buffer,turn:string,name:string):AnswerBody {
+  const body = decode(plaintext);
+  keysOnly(body,['v','turn','values','entered']);
+  const values = record(body.values);
+  if (body.turn !== turn || Object.keys(values).length !== 1 || !Object.hasOwn(values,name)) return refused();
+  const text = values[name];
+  if (typeof text !== 'string' || !/^sb_publishable_[A-Za-z0-9_-]{16,256}$/.test(text)) return refused();
+  if (body.entered !== undefined) {
+    const entered = record(body.entered);
+    if (Object.keys(entered).length !== 1 || typeof entered[name] !== 'string' || entered[name] === 'existing') return refused();
+  }
+  return {v:1,turn,values:{[name]:text}};
+}
 
 export function decodeHello(plaintext: Buffer): HelloBody {
   const value = decode(plaintext);
