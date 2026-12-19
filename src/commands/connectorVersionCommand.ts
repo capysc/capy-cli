@@ -1,3 +1,4 @@
+import { selectionOf } from '../portable/configuration';
 import { writeFileSync } from 'node:fs';
 import type { Command } from 'commander';
 import { resolveActiveUrl } from '../config/profileConfig';
@@ -89,6 +90,8 @@ async function scoped(id: string, opts: Options, inspect: (path: string) => Prom
       hash: string;
       artifact: string;
       specText: string;
+      configuration?: unknown;
+      configuration_revision?: unknown;
     }>;
     const checked = parsePortable(data.artifact, data.specText);
     if (
@@ -103,7 +106,15 @@ async function scoped(id: string, opts: Options, inspect: (path: string) => Prom
         : checked.spec.label !== draft.service_name)
     )
       return fail('DEFINITION_UNAVAILABLE');
-    return checked;
+    return {
+      ...checked,
+      selection: () =>
+        selectionOf(
+          { id, organization: scope.org, release: checked },
+          data.configuration_revision,
+          data.configuration,
+        ),
+    };
   };
   return { draft, binding, download };
 }
@@ -313,12 +324,13 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
           const current = await scoped(id, opts, inspect);
           if (Object.entries(binding).some(([k, v]) => current.binding[k as keyof typeof binding] !== v))
             fail('CHECKOUT_REQUIRED');
-          await current.download(release.spec.version);
+          return (await current.download(release.spec.version)).selection();
         };
         return retrievePortable({
           id,
           binding,
           release,
+          selection: release.selection(),
           verify,
           mode: opts.mode,
           map: opts.map,
@@ -333,7 +345,8 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
       invoke(async () => {
         const opts = cmd.optsWithGlobals<Options>();
         const { download } = await scoped(id, opts, inspect);
-        const { spec, hash, artifact } = await download(Number(opts.definitionVersion));
+        const { spec, hash, artifact, selection } = await download(Number(opts.definitionVersion));
+        const source = selection();
         if (opts.out) {
           if (!opts.out.endsWith('.json')) return fail('FILE_UNAVAILABLE');
           try {
@@ -348,6 +361,8 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
           hash,
           version: spec.version,
           service: spec.service,
+          configuration: source.configuration,
+          configuration_revision: source.revision,
           executionAuthorized: false,
         };
       }),

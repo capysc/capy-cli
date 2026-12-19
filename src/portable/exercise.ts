@@ -49,7 +49,14 @@ function validResponse(verb: string, fields: readonly string[], output: unknown)
     return (
       Array.isArray(output) &&
       output.every(
-        (r: unknown) => record(r) && Object.keys(r).length === 2 && validText(r.id) && validText(r.label),
+        (r: unknown) =>
+          record(r) &&
+          validText(r.id) &&
+          validText(r.label) &&
+          (Object.keys(r).length === 2 ||
+            (Object.keys(r).length === 3 &&
+              typeof r.account_id === 'string' &&
+              /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(r.account_id))),
       ) &&
       new Set(output.map((r: Row) => r.id)).size === output.length
     );

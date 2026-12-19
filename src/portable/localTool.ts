@@ -32,7 +32,7 @@ type Grant = Readonly<{
   discover: readonly string[];
   read: readonly string[];
 }>;
-type Resource = Readonly<{ id: string; label: string }>;
+type Resource = import('./configuration').Source;
 const refuse = (): never => {
   throw new Error('RUNNER_UNAVAILABLE');
 };
@@ -162,7 +162,6 @@ export async function localTool(release: Portable, scope: Scope) {
       response: execute(discoverArgs),
     }) as readonly Resource[];
     if (
-      !rows.length ||
       rows.length > 50 ||
       rows.some((r) => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(r.id) || r.label.length > 200)
     )

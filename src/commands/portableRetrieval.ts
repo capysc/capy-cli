@@ -1,3 +1,4 @@
+import { sourceRecord, requestSourceSave, type Selection } from '../portable/configuration';
 import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
 import { conversationUrl, openConversation } from '../conversation/engine';
@@ -43,7 +44,8 @@ type Input = Readonly<{
   mode: Mode;
   map: readonly string[];
   json?: boolean;
-  verify: () => Promise<void>;
+  selection: Selection;
+  verify: () => Promise<Selection>;
 }>;
 
 export function mappings(mode: Mode, pairs: readonly string[]) {
@@ -124,6 +126,8 @@ export async function retrievePortable(input: Input) {
           'RUNNER_UNAVAILABLE',
           'CONVERSATION_NOT_OPENED',
           'SIGN_IN_FAILED',
+          'ACCOUNT_UNVERIFIED',
+          'SCOPE_CHANGED',
           'DISCOVERY_FAILED',
           'READ_FAILED',
         ].includes(error.message)
@@ -144,7 +148,7 @@ export async function selectSource(choices: readonly Choice[], choose: () => Pro
   return choices.find((c) => c.value === id) ?? cancel();
 }
 
-async function transfer(
+export async function transfer(
   input: Input,
   session: ReturnType<typeof leasedFlow>,
   tool: Awaited<ReturnType<typeof localTool>>,
@@ -213,9 +217,13 @@ async function transfer(
     organization: binding.organization,
     branch: binding.branch,
   };
-  const definition = { id, version };
+  const definition = {
+    id,
+    version,
+    ...(input.selection.configuration ? { account: input.selection.configuration.account_id } : {}),
+  };
   const previous = initial.keep.variables[names[0]]?.find((e) => e.branch === binding.branch)?.connector;
-  const expected = previous && previous.source !== 'discovery' ? previous.account_id : undefined;
+  const priorSource = previous && previous.source !== 'discovery' ? previous.account_id : undefined;
   if (
     previous?.definition_id &&
     (previous.definition_id !== id ||
@@ -223,8 +231,14 @@ async function transfer(
       previous.definition_version !== version)
   )
     reject('SCOPE_CHANGED');
-  if (expected && (previous?.provider !== service || previous.source !== fields[0].field))
+  if (priorSource && (previous?.provider !== service || previous.source !== fields[0].field))
     reject('SCOPE_CHANGED');
+  const { configuration, revision } = input.selection;
+  if (priorSource && configuration && priorSource !== configuration.resource_id) reject('SCOPE_CHANGED');
+  const expected = configuration?.resource_id ?? priorSource;
+  const requireCurrent = async (selection: Selection) => {
+    if (!isDeepStrictEqual(await verify(), selection)) reject('SCOPE_CHANGED');
+  };
   await progress(0);
   if (
     !(await confirm(
@@ -239,19 +253,53 @@ async function transfer(
     ))
   )
     cancel();
-  await verify();
+  await requireCurrent(input.selection);
   await progress(1);
   if (!(await tool.login(flow, deadline, check))) reject('SIGN_IN_FAILED');
   await progress(2);
   await check();
-  const projects = tool.discover();
-  const choices = projects
-    .filter((p) => !expected || p.id === expected)
-    .map((p) => ({ value: p.id, label: p.label }));
+  const discover = async (): Promise<ReturnType<typeof tool.discover>> => {
+    await check();
+    const rows = tool.discover();
+    const eligible = rows.filter(
+      (p) =>
+        (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
+    );
+    if (eligible.length) return eligible;
+    if (
+      !(await confirm(
+        flow,
+        deadline,
+        'discover',
+        'Sign in with another account?',
+        'The selected source is unavailable.',
+        'Sign in',
+        [binding, hash, input.selection],
+      ))
+    )
+      return cancel();
+    await requireCurrent(input.selection);
+    if (!(await tool.login(flow, deadline, check))) return reject('SIGN_IN_FAILED');
+    return discover();
+  };
+  const projects = await discover();
+  const choices = projects.map((p) => ({ value: p.id, label: p.label }));
   const selected = await selectSource(choices, () =>
     ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel, 'source', '^[A-Za-z0-9._-]{1,128}$', choices),
   );
   const source = selected.value;
+  const discovered = projects.find((p) => p.id === source);
+  if (!discovered?.account_id) return reject('ACCOUNT_UNVERIFIED');
+  const chosen =
+    configuration ??
+    sourceRecord({ id, organization: binding.organization, release }, revision + 1, discovered);
+  const active = { configuration: chosen, revision: chosen.revision };
+  if (!configuration) {
+    await check();
+    await requireCurrent(input.selection);
+    if (!(await requestSourceSave(flow, deadline, chosen, selected.label))) return cancel();
+    await requireCurrent(active);
+  }
   await progress(3);
   const save = async (base: ResolvedContext) => {
     await check();
@@ -283,12 +331,14 @@ async function transfer(
     )
       cancel();
     await check();
-    await verify();
+    await requireCurrent(active);
     const current = await snapshot();
     const seen = await checkedSnapshot(base, current, names);
     await progress(4);
-    return leased(async (active) => {
-      if (active.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
+    return leased(async (writer) => {
+      if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
+      const accessible = tool.discover().filter((r) => r.id === source && r.account_id === chosen.account_id);
+      if (accessible.length !== 1) return reject('SCOPE_CHANGED');
       const values = tool.read(source);
       const entries = values.flatMap(({ field, variable, value }) => {
         const action = classifyPipedWrite(current, variable, value);
@@ -314,6 +364,7 @@ async function transfer(
         ];
       });
       await check();
+      await requireCurrent(active);
       await checkedSnapshot(base, await snapshot(), names);
       if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
       return entries.map((e) => e.varName);
