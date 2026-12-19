@@ -143,52 +143,70 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
     about,
     listing: { ...about, branch: binding.branch },
   });
-  const run = await ConversationRun.start(deps.engine, state, 300).catch(async () => {
+  const id = 'version-' + hash.slice(0, 24);
+  // A transport lease lasts at most five minutes. Preserve the same conversation,
+  // review turn and deadline across leases while the person signs in or reads.
+  const waitOneLease = async () => {
+    const run = await ConversationRun.start(deps.engine, state, 300);
+    try {
+      const deadline = Math.min(Date.now() + 270000, Date.parse(state.endsAt));
+      if (!run.helloDone) {
+        const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
+        if (opened.kind === 'timeout' && Date.now() < Date.parse(state.openBy)) return null;
+        if (opened.kind !== 'hello') return fail('APPROVAL_UNAVAILABLE');
+      }
+      const goal = { id: 'definition', name: 'Review connector', status: 'started' } as const;
+      if (!run.state.pending) {
+        await run.send('turn', { v: 1, turn: { kind: 'goal', goal, goals: [goal] } });
+
+        const pending = {
+          id,
+          n: run.nextNumber,
+          kind: 'confirm',
+          fields: [],
+          goal: goal.id,
+          fingerprint: hash,
+        } as const;
+        await run.send('turn', { v: 1, turn: { kind: 'connector-version', id, proposal } }, (s) => ({
+          ...s,
+          pending,
+        }));
+      } else if (run.state.pending.id !== id || run.state.pending.fingerprint !== hash)
+        return fail('APPROVAL_UNAVAILABLE');
+      const event = await run.next(deadline);
+      if (event.kind === 'timeout' && Date.now() < Date.parse(state.endsAt)) return null;
+      if (
+        event.kind !== 'answer' ||
+        event.answer.turn !== id ||
+        event.question.fingerprint !== hash ||
+        !('yes' in event.answer)
+      )
+        return fail('APPROVAL_UNAVAILABLE');
+      run.update((s) => ({ ...s, pending: null }));
+      if (!event.answer.yes) return fail('DECLINED');
+      await download(spec.version);
+      const done = { ...goal, status: 'succeeded' } as const;
+      await run.send('turn', { v: 1, turn: { kind: 'goal', goal: done, goals: [done] } });
+      const ended = await run.end('succeeded', { definitionSaved: true, version: spec.version, hash });
+      return { ok: true, id: draft.id, version: spec.version, hash, ended, executionAuthorized: false };
+    } catch (error) {
+      const code = error instanceof Error && error.message === 'DECLINED' ? 'DECLINED' : 'APPROVAL_UNAVAILABLE';
+      await run.end(code === 'DECLINED' ? 'cancelled' : 'failed', undefined, code).catch(() => false);
+      throw error;
+    } finally {
+      await run.release();
+    }
+  };
+  const waitForDecision = async (): Promise<NonNullable<Awaited<ReturnType<typeof waitOneLease>>>> =>
+    (await waitOneLease()) ?? waitForDecision();
+  try {
+    await presentFlow(conversationUrl(deps.keepOrigin, state), { json: opts.json });
+  } catch {
     await deps.engine.api.cancel(state.id).catch(() => undefined);
     deps.engine.store.erase(state.userId, state.id);
     return fail('APPROVAL_UNAVAILABLE');
-  });
-  try {
-    await presentFlow(conversationUrl(deps.keepOrigin, state), { json: opts.json });
-    const deadline = Math.min(Date.now() + 285000, Date.parse(state.endsAt));
-    if ((await run.next(deadline)).kind !== 'hello') return fail('APPROVAL_UNAVAILABLE');
-    const goal = { id: 'definition', name: 'Review connector', status: 'started' } as const;
-    await run.send('turn', { v: 1, turn: { kind: 'goal', goal, goals: [goal] } });
-    const id = 'definition-' + run.nextNumber;
-    const pending = {
-      id,
-      n: run.nextNumber,
-      kind: 'confirm',
-      fields: [],
-      goal: goal.id,
-      fingerprint: hash,
-    } as const;
-    await run.send('turn', { v: 1, turn: { kind: 'connector-version', id, proposal } }, (s) => ({
-      ...s,
-      pending,
-    }));
-    const event = await run.next(deadline);
-    if (
-      event.kind !== 'answer' ||
-      event.answer.turn !== id ||
-      event.question.fingerprint !== hash ||
-      !('yes' in event.answer)
-    )
-      return fail('APPROVAL_UNAVAILABLE');
-    run.update((s) => ({ ...s, pending: null }));
-    if (!event.answer.yes) return fail('DECLINED');
-    await download(spec.version);
-    const done = { ...goal, status: 'succeeded' } as const;
-    await run.send('turn', { v: 1, turn: { kind: 'goal', goal: done, goals: [done] } });
-    const ended = await run.end('succeeded', { definitionSaved: true, version: spec.version, hash });
-    return { ok: true, id: draft.id, version: spec.version, hash, ended, executionAuthorized: false };
-  } catch (error) {
-    const code = error instanceof Error && error.message === 'DECLINED' ? 'DECLINED' : 'APPROVAL_UNAVAILABLE';
-    await run.end(code === 'DECLINED' ? 'cancelled' : 'failed', undefined, code).catch(() => false);
-    throw error;
-  } finally {
-    await run.release();
   }
+  return waitForDecision();
 }
 
 export function registerVersions(connector: Command, inspect: (path: string) => Promise<Folder>) {

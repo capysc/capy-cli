@@ -380,6 +380,7 @@ async function finishSetup(
 
 /** The keep.lock of a project with no secrets yet; the folder is linked and nothing is pulled. */
 function linkEmptyProject(deps: AgentSetupDeps, ctx: RunContext, project: ProjectRef, branch: string, isProtected: boolean): AgentOutcome {
+  deps.projectManager.writeSyncStateUserId(ctx.userId);
   deps.configureFolder(ctx.share);
   deps.fileManager.writeKeepFile({ version: '3.0', org_id: ctx.org.id, project_id: project.id, project_name: project.name, variables: {} });
   deps.projectManager.writeActiveBranch(branch);
