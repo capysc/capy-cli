@@ -136,6 +136,14 @@ export async function retrievePortable(input: Input) {
   }
 }
 
+type Choice = Readonly<{ value: string; label: string }>;
+export async function selectSource(choices: readonly Choice[], choose: () => Promise<string | null>) {
+  if (!choices.length) return reject('DISCOVERY_FAILED');
+  if (choices.length === 1) return choices[0];
+  const id = await choose();
+  return choices.find((c) => c.value === id) ?? cancel();
+}
+
 async function transfer(
   input: Input,
   session: ReturnType<typeof leasedFlow>,
@@ -240,17 +248,10 @@ async function transfer(
   const choices = projects
     .filter((p) => !expected || p.id === expected)
     .map((p) => ({ value: p.id, label: p.label }));
-  if (!choices.length) return reject('DISCOVERY_FAILED');
-  const source = await ask(
-    flow,
-    deadline,
-    'discover',
-    'Choose a ' + sourceLabel,
-    'source',
-    '^[A-Za-z0-9._-]{1,128}$',
-    choices,
+  const selected = await selectSource(choices, () =>
+    ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel, 'source', '^[A-Za-z0-9._-]{1,128}$', choices),
   );
-  if (!source || !choices.some((c) => c.value === source)) return cancel();
+  const source = selected.value;
   await progress(3);
   const save = async (base: ResolvedContext) => {
     await check();
@@ -268,7 +269,16 @@ async function transfer(
         display,
         verb,
         [binding, hash, mode, fields, source],
-        { ...facts, source, review: { method: 'cli', issue: false, fields } },
+        {
+          ...facts,
+          source,
+          review: {
+            method: 'cli',
+            issue: false,
+            fields,
+            ...(choices.length === 1 ? { sourceLabel: selected.label } : {}),
+          },
+        },
       ))
     )
       cancel();

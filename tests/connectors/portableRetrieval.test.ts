@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mappings } from '../../src/commands/portableRetrieval';
+import { mappings, selectSource } from '../../src/commands/portableRetrieval';
 import { approvedArgs } from '../../src/portable/localTool';
 import { challengeIn } from '../../src/portable/toolLogin';
 
@@ -66,4 +66,17 @@ test('never renew a finished flow or wait beyond its deadline', async () => {
       },
     ),
   ).toEqual({ kind: 'ended', outcome: 'cancelled' });
+});
+
+test('only one eligible source advances automatically, multiple wait for a valid answer', async () => {
+  const single = { value: 'a', label: 'First' };
+  const other = { value: 'b', label: 'Second' };
+  const neverAsk = async (): Promise<never> => {
+    throw Error('unexpected question');
+  };
+  expect(await selectSource([single], neverAsk)).toEqual(single);
+  expect(await selectSource([single, other], async () => 'b')).toEqual(other);
+  await expect(selectSource([single, other], async () => null)).rejects.toThrow();
+  await expect(selectSource([single, other], async () => 'unlisted')).rejects.toThrow();
+  await expect(selectSource([], neverAsk)).rejects.toThrow('DISCOVERY_FAILED');
 });
