@@ -15,6 +15,7 @@ import { FlowDeclined, resolveFlowConflicts } from '../connectors/resolveFlowCon
 import { retrievalFlowDetails } from '../connectors/flowListing';
 import { presentFlow } from '../connectors/presentFlow';
 import type { apiTool } from '../portable/apiTool';
+import { grantedAlternatives, type Scope } from '../portable/localTool';
 import { runnerFor } from '../portable/runnerFor';
 import type { Portable } from '../portable/exercise';
 import { location } from './connectorLocation';
@@ -47,6 +48,7 @@ type Input = Readonly<{
   json?: boolean;
   selection: Selection;
   verify: () => Promise<Selection>;
+  verifyCandidate?: (id: string) => Promise<Selection>;
 }>;
 
 export function mappings(mode: Mode, pairs: readonly string[]) {
@@ -73,7 +75,8 @@ export async function retrievePortable(input: Input) {
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   const names = fields.map((f) => f.variable);
-  const tool = await runnerFor(release, { id, binding, hash, version, mode, fields }).catch(() =>
+  const scope = { id, binding, hash, version, mode, fields };
+  const tool = await runnerFor(release, scope).catch(() =>
     reject('RUNNER_UNAVAILABLE'),
   );
   try {
@@ -124,7 +127,7 @@ export async function retrievePortable(input: Input) {
       const deadline = Math.min(tool.expires, Date.parse(state.endsAt));
       const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
       if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
-      return await transfer(input, session, tool, deadline);
+      return await transferWithChoice(input, session, tool, deadline, scope);
     } catch (error) {
       const result = await failRetrieval(run, error);
       if (
@@ -155,11 +158,64 @@ export async function selectSource(choices: readonly Choice[], choose: () => Pro
   return choices.find((c) => c.value === id) ?? cancel();
 }
 
+export async function matchingConnectors(
+  current: Selection,
+  ids: readonly string[],
+  verify: (id: string) => Promise<Selection>,
+) {
+  const saved = current.configuration;
+  if (!saved) return [];
+  const candidates = await Promise.all(ids.map(async id => {
+    const selection = await verify(id).catch(() => null);
+    const config = selection?.configuration;
+    if (!selection || !config || config.connector_id !== id || id === saved.connector_id ||
+        config.organization_id !== saved.organization_id || config.resource !== saved.resource ||
+        config.account_id !== saved.account_id || config.resource_id !== saved.resource_id ||
+        !isDeepStrictEqual(config.definition, saved.definition)) return [];
+    return [{ id, selection, verify: () => verify(id) }];
+  }));
+  return candidates.flat();
+}
+
+export async function transferWithChoice(
+  input: Input,
+  session: ReturnType<typeof leasedFlow>,
+  tool: Awaited<ReturnType<typeof runnerFor>>,
+  deadline: number,
+  scope: Scope,
+) {
+  const alternatives = input.mode === 'edit' && input.verifyCandidate && input.selection.configuration
+    ? await matchingConnectors(input.selection, grantedAlternatives(scope), input.verifyCandidate)
+    : [];
+  if (!alternatives.length) return transfer(input, session, tool, deadline);
+  const matches = [input, ...alternatives];
+  const options = matches.map(({ id }, index) => ({
+    value: id, label: (index === 0 ? 'Current · ' : '') + input.release.spec.label + ' · ' +
+      (matches.some(other => other.id !== id && other.id.endsWith(id.slice(-8))) ? id : id.slice(-8)),
+  }));
+  const choice = await ask(interactiveFlow(session.flow), deadline, 'find', 'Choose a connector',
+    'connector', '^[A-Za-z0-9._-]{1,128}$', options, undefined, input.id);
+  if (choice === input.id) return transfer(input, session, tool, deadline);
+  const selected = alternatives.find(entry => entry.id === choice);
+  if (!selected) return cancel();
+  tool.check();
+  if (!isDeepStrictEqual(await input.verify(), input.selection) ||
+      !isDeepStrictEqual(await selected.verify(), selected.selection)) return reject('SCOPE_CHANGED');
+  const alternate = await runnerFor(input.release, { ...scope, id: selected.id });
+  try {
+    return await transfer({ ...input, ...selected }, session, alternate,
+      Math.min(deadline, alternate.expires), input.id);
+  } finally {
+    alternate.cleanup();
+  }
+}
+
 export async function transfer(
   input: Input,
   session: ReturnType<typeof leasedFlow>,
   tool: Awaited<ReturnType<typeof runnerFor | typeof apiTool>>,
   deadline: number,
+  pinnedId = input.id,
 ) {
   const { id, binding, mode, release, verify } = input;
   const { hash, spec } = release;
@@ -242,7 +298,7 @@ export async function transfer(
   const priorSource = previous && previous.source !== 'discovery' ? previous.account_id : undefined;
   if (
     previous?.definition_id &&
-    (previous.definition_id !== id ||
+    (previous.definition_id !== pinnedId ||
       previous.definition_hash !== hash ||
       previous.definition_version !== version)
   )

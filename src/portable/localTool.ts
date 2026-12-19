@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, mkdtempSync, rmSync } from 'node:fs';
+import { readdirSync, lstatSync, readFileSync, realpathSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
@@ -52,8 +52,9 @@ function ownerPath(path: string, dir = false) {
 export function localGrant(scope: Scope) {
   if (!/^[a-f0-9]{64}$/.test(scope.hash)) return refuse();
   const dir = join(getGlobalCapyDir(), 'runner-grants');
-  const path = join(dir, scope.hash + '.json');
   ownerPath(dir, true);
+  const specific = scope.hash + '.' + scope.id + '.json';
+  const path = join(dir, readdirSync(dir).includes(specific) ? specific : scope.hash + '.json');
   ownerPath(path);
   const grant = JSON.parse(readFileSync(path, 'utf8')) as Grant;
   if (
@@ -74,6 +75,26 @@ export function localGrant(scope: Scope) {
   )
     return refuse();
   return grant;
+}
+
+// Only local grants nominate alternatives. A server listing cannot expand
+// the user's grant or cause an unapproved program to execute.
+export function grantedAlternatives(scope: Scope): readonly string[] {
+  if (scope.mode !== 'edit') return [];
+  const dir = join(getGlobalCapyDir(), 'runner-grants');
+  ownerPath(dir, true);
+  const prefix = scope.hash + '.';
+  return readdirSync(dir).flatMap(name => {
+    if (!name.startsWith(prefix) || !name.endsWith('.json')) return [];
+    const id = name.slice(prefix.length, -5);
+    if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || id === scope.id) return [];
+    try {
+      localGrant({ ...scope, id });
+      return [id];
+    } catch {
+      return [];
+    }
+  }).toSorted().slice(0, 9);
 }
 
 export function approvedArgs(expected: readonly string[], request: unknown, tool: string, resource?: string) {

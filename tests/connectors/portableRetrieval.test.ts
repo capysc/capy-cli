@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mappings, selectSource } from '../../src/commands/portableRetrieval';
+import { mappings, selectSource, matchingConnectors } from '../../src/commands/portableRetrieval';
 import { approvedArgs } from '../../src/portable/localTool';
 import { challengeIn } from '../../src/portable/toolLogin';
 
@@ -95,4 +95,29 @@ test('connector Add and Edit pin each destination and reject incompatible write 
   const both = { ...opts, map: [...opts.map, 'key=APP_KEY'] };
   expect(checkedRequest('add', ['APP_URL', 'APP_KEY'], both).map).toEqual(both.map);
   expect(() => checkedRequest('edit', ['APP_URL', 'APP_KEY'], both)).toThrow();
+});
+
+test('an alternate connector must independently verify the same tenant, resource, project organization and definition', async () => {
+  const configuration = {
+    configuration: 1, connector_id: 'primary', organization_id: 'org', revision: 1,
+    definition: { id: 'service', version: 1, hash: 'a'.repeat(64) },
+    account_id: 'tenant', resource: 'project', resource_id: 'app',
+  } as const;
+  const current = { revision: 1, configuration };
+  const choices = {
+    valid: {}, tenant: { account_id: 'wrong' }, org: { organization_id: 'wrong' },
+    resource: { resource: 'other' }, project: { resource_id: 'other' },
+    revision: { definition: { ...configuration.definition, version: 2 } },
+    substitution: { connector_id: 'primary' },
+  } as const;
+  const load = async (id: string) => {
+    if (id === 'denied') throw Error('DENIED');
+    if (id === 'empty') return { revision: 0, configuration: null };
+    return { revision: 1, configuration: {
+      ...configuration, connector_id: id, ...choices[id as keyof typeof choices],
+    } };
+  };
+  const ids = [...Object.keys(choices), 'primary', 'denied', 'empty'];
+  expect((await matchingConnectors(current, ids, load)).map(c => c.id)).toEqual(['valid']);
+  expect(await matchingConnectors({ revision: 0, configuration: null }, ids, load)).toEqual([]);
 });

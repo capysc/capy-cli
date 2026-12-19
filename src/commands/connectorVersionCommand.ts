@@ -245,8 +245,8 @@ export async function executeVersion(
   const { binding, download } = await scoped(id, opts, inspect);
   const release = await download(Number(opts.definitionVersion));
   const { retrievePortable } = await import('./portableRetrieval');
-  const verify = async () => {
-    const current = await scoped(id, opts, inspect);
+  const verify = async (candidate = id) => {
+    const current = await scoped(candidate, opts, inspect);
     if (Object.entries(binding).some(([k, v]) => current.binding[k as keyof typeof binding] !== v))
       fail('CHECKOUT_REQUIRED');
     return (await current.download(release.spec.version)).selection();
@@ -257,6 +257,7 @@ export async function executeVersion(
     release,
     selection: release.selection(),
     verify,
+    verifyCandidate: verify,
     mode,
     map,
     json: opts.json,
