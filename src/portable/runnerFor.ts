@@ -1,3 +1,4 @@
+import { oauthTool } from './oauthTool';
 import { spawnSync } from 'node:child_process';
 import { dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -23,6 +24,7 @@ export async function runnerFor(release: Portable, scope: Scope) {
   const grant = localGrant(scope);
   const route = release.spec.access.find(a => a.id === grant.access);
   if (route?.method !== 'api') return localTool(release, scope);
+  if (route.auth === 'tool_login') return oauthTool(release, scope, grant);
   if (scope.version !== release.spec.version || scope.hash !== release.hash ||
       route.auth !== 'ambient' || !('api' in grant) || !grant.api ||
       (scope.mode === 'configure' ? scope.fields.length !== 0 : scope.fields.length === 0)) return refuse();

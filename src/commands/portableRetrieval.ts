@@ -339,8 +339,7 @@ export async function transfer(
   const { id, binding, mode, release, verify } = input;
   const { hash, spec } = release;
   const { service, label, version } = spec;
-  const api = 'method' in tool ? tool : undefined;
-  const method = api ? 'api' : 'cli';
+
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   const names = fields.map((f) => f.variable);
   const { flow: run, leased } = session;
@@ -434,203 +433,211 @@ export async function transfer(
   )
     cancel();
   await requireCurrent(input.selection);
-  await progress(1);
-  if (!(await tool.login(flow, deadline, check))) reject('SIGN_IN_FAILED');
-  await progress(2);
-  await check();
-  const discover = async (): Promise<Awaited<ReturnType<typeof tool.discover>>> => {
-    await check();
-    const rows = await tool.discover();
-    const eligible = rows.filter(
-      (p) =>
-        (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
-    );
-    if (eligible.length) return eligible;
-    if (
-      !(await confirm(
-        flow,
-        deadline,
-        'discover',
-        'Sign in with another account?',
-        'The selected source is unavailable.',
-        'Sign in',
-        [binding, hash, input.selection],
-      ))
-    )
-      return cancel();
-    await requireCurrent(input.selection);
-    if (!(await tool.login(flow, deadline, check))) return reject('SIGN_IN_FAILED');
+  const login = async () => {
+    await progress(1);
+    return 'authenticate' in tool
+      ? tool.authenticate(flow, deadline, check).then(authorized => ({ authorized, revoke: authorized.revoke }))
+      : { authorized: tool, revoke: undefined };
+  };
+  type Session = Awaited<ReturnType<typeof login>>;
+  type Resources = Awaited<ReturnType<Session['authorized']['discover']>>;
+  const discover = async (): Promise<Session & { readonly projects: Resources }> => {
+    const session = await login();
+    const { authorized, revoke } = session;
+    try {
+      if (!(await authorized.login(flow, deadline, check))) reject('SIGN_IN_FAILED');
+      await progress(2);
+      await check();
+      const rows = await authorized.discover();
+      const projects = rows.filter(
+        (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
+      );
+      if (projects.length) return { ...session, projects };
+      if (!(await confirm(flow, deadline, 'discover', 'Sign in with another account?',
+        'The selected source is unavailable.', 'Sign in', [binding, hash, input.selection]))) return cancel();
+      await requireCurrent(input.selection);
+    } catch (error) {
+      await revoke?.();
+      throw error;
+    }
+    await revoke?.();
     return discover();
   };
-  const projects = await discover();
-  const choices = projects.map((p) => ({ value: p.id, label: p.label }));
-  const selected = await selectSource(choices, () =>
-    ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel, 'source', '^[A-Za-z0-9._-]{1,128}$', choices),
-  );
-  const source = selected.value;
-  const discovered = projects.find((p) => p.id === source);
-  if (!discovered?.account_id) return reject('ACCOUNT_UNVERIFIED');
-  const ready = async (): Promise<void> => {
-    if (!api) return;
-    await check();
-    await requireCurrent(input.selection);
-    const inspection = await api.inspect(discovered);
-    if (inspection.ready) return;
-    const details = inspection.records.map(record => JSON.stringify(record)).join('\n');
-    if (!(await confirm(flow, deadline, 'discover', 'Recheck requirements?', details || selected.label,
-      'Recheck', [binding, hash, discovered, inspection]))) return cancel();
-    return ready();
-  };
-  await ready();
-  const chosen =
-    configuration ??
-    sourceRecord({ id, organization: binding.organization, release }, revision + 1, discovered);
-  const active = { configuration: chosen, revision: chosen.revision };
-  if (!configuration) {
-    await check();
-    await requireCurrent(input.selection);
-    if (!(await requestSourceSave(flow, deadline, chosen, selected.label))) return cancel();
-    await requireCurrent(active);
-  }
-  if (mode === 'configure') {
-    await check();
-    await requireCurrent(active);
-    await progress(2, 'succeeded');
-    const ended = await run.end('succeeded', {
-      configurationSaved: true,
-      version,
-      revision: chosen.revision,
-      hash,
-    });
-    return {
-      ok: true,
-      code: configuration ? 'VERIFIED' : 'CONFIGURED',
-      id,
-      version,
-      hash,
-      revision: chosen.revision,
-      ended,
+  const { authorized, revoke, projects } = await discover();
+  const api = 'method' in authorized ? authorized : undefined;
+  const method = api ? 'api' : 'cli';
+  try {
+    const choices = projects.map((p) => ({ value: p.id, label: p.label }));
+    const selected = await selectSource(choices, () =>
+      ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel, 'source', '^[A-Za-z0-9._-]{1,128}$', choices),
+    );
+    const source = selected.value;
+    const discovered = projects.find((p) => p.id === source);
+    if (!discovered?.account_id) return reject('ACCOUNT_UNVERIFIED');
+    const ready = async (): Promise<void> => {
+      if (!api) return;
+      await check();
+      await requireCurrent(input.selection);
+      const inspection = await api.inspect(discovered);
+      if (inspection.ready) return;
+      const details = inspection.records.map(record => JSON.stringify(record)).join('\n');
+      if (!(await confirm(flow, deadline, 'discover', 'Recheck requirements?', details || selected.label,
+        'Recheck', [binding, hash, discovered, inspection]))) return cancel();
+      return ready();
     };
-  }
-  if (!initial) return reject('SCOPE_CHANGED');
-  await progress(3);
-  const emailFields = api ? spec.fields.filter(f => f.type === 'email' &&
-    fields.some(m => m.field === f.field)) : [];
-  const inputs = await emailFields.reduce(async (previous, field) => {
-    const values = await previous;
-    const value = await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
-      field.field, '^[^@\\s]{1,64}@[^@\\s]{1,189}$');
-    if (!value) return cancel();
-    if (!/^[^@\s]{1,64}@[^@\s]{1,189}$/.test(value)) return reject('INVALID_VARIABLES');
-    return { ...values, [field.field]: value };
-  }, Promise.resolve<Readonly<Record<string, string>>>({}));
-  const save = async (base: ResolvedContext) => {
-    await check();
-    const plan = await api?.prepare(discovered, mode, inputs);
-    const approval = plan?.approval;
-    if (approval && !(await confirm(flow, deadline, 'refine', 'Create a scoped credential?',
-      [selected.label, chosen.account_id, ...approval.scopes].join('\n'), 'Create',
-      [binding, hash, chosen, approval]))) return cancel();
-    const display = [
-      sourceLabel + ' ' + source,
-      target,
-      ...fields.map((f) => spec.fields.find((x) => x.field === f.field)!.label + ' → ' + f.variable),
-    ].join('\n');
-    if (
-      !(await confirm(
-        flow,
-        deadline,
-        'refine',
-        verb + ' these variables in Capy?',
-        display,
-        verb,
-        [binding, hash, mode, fields, source, inputs],
-        {
-          ...facts,
-          source,
-          review: {
-            method,
-            issue: !!approval,
-            fields,
-            ...(api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
-          },
-        },
-      ))
-    )
-      cancel();
-    await check();
-    await requireCurrent(active);
-    const current = await snapshot();
-    const seen = await checkedSnapshot(base, current, names);
-    await progress(4);
-    return leased(async (writer) => {
-      if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-      const accessible = (await tool.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
-      if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
-      const values = plan ? await plan.collect(approval) : 'read' in tool ? tool.read(source) : reject('READ_FAILED');
-      if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
-      const entries = values.flatMap(({ field, variable, value }) => {
-        const action = classifyPipedWrite(current, variable, value);
-        if (mode === 'add' && action !== 'created') reject('VARIABLE_EXISTS');
-        if (action === 'unchanged') return [];
-        return [
-          {
-            varName: variable,
-            value,
-            entry: {
-              provider: service,
-              label,
-              source: field,
-              account_id: source,
-              mode: method,
-              definition_id: id,
-              definition_version: version,
-              definition_hash: hash,
-              created_at: Math.floor(Date.now() / 1000),
-              fingerprint: 'hidden',
-            },
-          },
-        ];
-      });
+    await ready();
+    const chosen =
+      configuration ??
+      sourceRecord({ id, organization: binding.organization, release }, revision + 1, discovered);
+    const active = { configuration: chosen, revision: chosen.revision };
+    if (!configuration) {
+      await check();
+      await requireCurrent(input.selection);
+      if (!(await requestSourceSave(flow, deadline, chosen, selected.label))) return cancel();
+      await requireCurrent(active);
+    }
+    if (mode === 'configure') {
       await check();
       await requireCurrent(active);
-      await checkedSnapshot(base, await snapshot(), names);
-      if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
-      return entries.map((e) => e.varName);
-    });
-  };
-  const saved = await withFreshSnapshot(initial, save, async () => {
-    await sync();
-    const fresh = await snapshot();
-    if (
-      fresh.keep.project_name !== projectName ||
-      names.some(
-        (n) =>
-          !isDeepStrictEqual(
-            initial.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
-            fresh.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
-          ),
-      )
-    )
-      reject('SCOPE_CHANGED');
+      await progress(2, 'succeeded');
+      const ended = await run.end('succeeded', {
+        configurationSaved: true,
+        version,
+        revision: chosen.revision,
+        hash,
+      });
+      return {
+        ok: true,
+        code: configuration ? 'VERIFIED' : 'CONFIGURED',
+        id,
+        version,
+        hash,
+        revision: chosen.revision,
+        ended,
+      };
+    }
+    if (!initial) return reject('SCOPE_CHANGED');
     await progress(3);
-    return fresh;
-  });
-  const finish = async () => {
-    await progress(4, 'succeeded');
-    const display = [target, ...names.map((n) => n + (saved.includes(n) ? ' — saved' : ' — unchanged'))].join(
-      '\n',
-    );
-    await flow.send('turn', { v: 1, turn: { kind: 'display', id: 'saved-' + flow.nextNumber, display } });
-    return run.end('succeeded', {
-      saved,
-      provider: service,
-      mode,
-      method,
-      project: { name: projectName },
-      branch: { name: binding.branch },
+    const emailFields = api ? spec.fields.filter(f => f.type === 'email' &&
+      fields.some(m => m.field === f.field)) : [];
+    const inputs = await emailFields.reduce(async (previous, field) => {
+      const values = await previous;
+      const value = await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
+        field.field, '^[^@\\s]{1,64}@[^@\\s]{1,189}$');
+      if (!value) return cancel();
+      if (!/^[^@\s]{1,64}@[^@\s]{1,189}$/.test(value)) return reject('INVALID_VARIABLES');
+      return { ...values, [field.field]: value };
+    }, Promise.resolve<Readonly<Record<string, string>>>({}));
+    const save = async (base: ResolvedContext) => {
+      await check();
+      const plan = await api?.prepare(discovered, mode, inputs);
+      const approval = plan?.approval;
+      if (approval && !(await confirm(flow, deadline, 'refine', 'Create a scoped credential?',
+        [selected.label, chosen.account_id, ...approval.scopes].join('\n'), 'Create',
+        [binding, hash, chosen, approval]))) return cancel();
+      const display = [
+        sourceLabel + ' ' + source,
+        target,
+        ...fields.map((f) => spec.fields.find((x) => x.field === f.field)!.label + ' → ' + f.variable),
+      ].join('\n');
+      if (
+        !(await confirm(
+          flow,
+          deadline,
+          'refine',
+          verb + ' these variables in Capy?',
+          display,
+          verb,
+          [binding, hash, mode, fields, source, inputs],
+          {
+            ...facts,
+            source,
+            review: {
+              method,
+              issue: !!approval,
+              fields,
+              ...(api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
+            },
+          },
+        ))
+      )
+        cancel();
+      await check();
+      await requireCurrent(active);
+      const current = await snapshot();
+      const seen = await checkedSnapshot(base, current, names);
+      await progress(4);
+      return leased(async (writer) => {
+        if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
+        const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
+        if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
+        const values = plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
+        if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
+        const entries = values.flatMap(({ field, variable, value }) => {
+          const action = classifyPipedWrite(current, variable, value);
+          if (mode === 'add' && action !== 'created') reject('VARIABLE_EXISTS');
+          if (action === 'unchanged') return [];
+          return [
+            {
+              varName: variable,
+              value,
+              entry: {
+                provider: service,
+                label,
+                source: field,
+                account_id: source,
+                mode: method,
+                definition_id: id,
+                definition_version: version,
+                definition_hash: hash,
+                created_at: Math.floor(Date.now() / 1000),
+                fingerprint: 'hidden',
+              },
+            },
+          ];
+        });
+        await check();
+        await requireCurrent(active);
+        await checkedSnapshot(base, await snapshot(), names);
+        if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
+        return entries.map((e) => e.varName);
+      });
+    };
+    const saved = await withFreshSnapshot(initial, save, async () => {
+      await sync();
+      const fresh = await snapshot();
+      if (
+        fresh.keep.project_name !== projectName ||
+        names.some(
+          (n) =>
+            !isDeepStrictEqual(
+              initial.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
+              fresh.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
+            ),
+        )
+      )
+        reject('SCOPE_CHANGED');
+      await progress(3);
+      return fresh;
     });
-  };
-  const ended = await finish().catch(() => false);
-  return { ok: true, code: saved.length ? 'SAVED' : 'UNCHANGED', id, version, hash, saved, ended, mode };
+    const finish = async () => {
+      await progress(4, 'succeeded');
+      const display = [target, ...names.map((n) => n + (saved.includes(n) ? ' — saved' : ' — unchanged'))].join(
+        '\n',
+      );
+      await flow.send('turn', { v: 1, turn: { kind: 'display', id: 'saved-' + flow.nextNumber, display } });
+      return run.end('succeeded', {
+        saved,
+        provider: service,
+        mode,
+        method,
+        project: { name: projectName },
+        branch: { name: binding.branch },
+      });
+    };
+    const ended = await finish().catch(() => false);
+    return { ok: true, code: saved.length ? 'SAVED' : 'UNCHANGED', id, version, hash, saved, ended, mode };
+  } finally {
+    await revoke?.();
+  }
 }

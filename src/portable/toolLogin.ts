@@ -34,10 +34,12 @@ export function challengeIn(text: string, challenge: Challenge) {
     return { session, publicKey };
 }
 
-async function code(
+export async function code(
   run: Flow,
   provider: string,
-  challenge: NonNullable<ReturnType<typeof challengeIn>>,
+  challenge: NonNullable<ReturnType<typeof challengeIn>> | Readonly<{
+    protocol: 'oauth-pkce'; session: string; challenge: string; clientId: string; endpoint: string; scope: string;
+  }>,
   deadline: number,
 ) {
   if (run.state.pending || Date.now() >= deadline) return;
@@ -53,7 +55,8 @@ async function code(
     kind: 'form',
     fields: [{ name: 'sealed' }],
   } as const;
-  const turn = { kind: 'provider-auth', id, provider, ...challenge, modulus, attempt: 1 };
+  const oauth = 'protocol' in challenge;
+  const turn = { kind: 'provider-auth', id, provider, ...challenge, modulus, ...(oauth ? {} : { attempt: 1 }) };
   await run.send('turn', { v: 1, turn }, (s) => ({ ...s, pending }));
   const event = await run.next(deadline);
   if (
@@ -76,7 +79,8 @@ async function code(
     },
     Buffer.from(sealed, 'base64url'),
   ).toString('utf8');
-  return /^[A-Za-z0-9-]{4,32}$/.test(reply) ? reply : undefined;
+  const pattern = oauth ? /^[A-Za-z0-9._~-]{1,180}$/ : /^[A-Za-z0-9-]{4,32}$/;
+  return pattern.test(reply) ? reply : undefined;
 }
 
 // Only the pinned tool receives the answer. Terminal data never enters the

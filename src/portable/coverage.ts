@@ -12,6 +12,7 @@ export const runnerContract = {
     mint: 'Optional. Declare one secret field absent from read. The runner uses a saved credential first. Only Add may request separate creation approval and seal the result.',
   },
   api: {
+    login: 'An API using tool_login with oauth-pkce 1.0.0 declares its authorization endpoint in discover/login.challenge and register, token, revoke, JWKS, scope and signed account claim paths in args. The runner must independently pin this exact login and each GET.',
     auth: 'ambient', required: ['discover', 'inspect', 'read'], optional: ['mint'],
     request: 'Receive {phase,account_id,resource?}. Return {method:"GET",url}, or for mint {method:"POST",url,body} with string values. The trusted host checks the exact request.',
     response: 'Receive {phase,account_id,resource?,response,...inputs}. account_id comes from the customer runner session. resource is the selected {id,label,account_id}.',
@@ -35,8 +36,11 @@ export function runnerCoverage(release: Portable) {
     const read = byVerb('read').flatMap(op => op.fields);
     const minted = byVerb('mint').flatMap(op => op.fields);
     const required = method === 'api' ? runnerContract.api.required : runnerContract.cli.required;
+    const oauth = method === 'api' && route.auth === 'tool_login' && route.tool === 'oauth-pkce' &&
+      spec.tools.some(t => t.name === route.tool && t.exact === '1.0.0') && !byVerb('mint').length &&
+      read.every(field => spec.fields.some(f => f.field === field && f.type === 'email'));
     const problems = method === 'browser' ? ['GUIDANCE_ONLY'] : [
-      ...(route.auth === runnerContract[method].auth ? [] : ['AUTH_UNSUPPORTED']),
+      ...(oauth || route.auth === runnerContract[method].auth ? [] : ['AUTH_UNSUPPORTED']),
       ...required.filter(verb => byVerb(verb).length !== 1).map(verb => 'REQUIRE_ONE_' + verb.toUpperCase()),
       ...(ops.some(op => !implementations.some(i => i.operation === op.id && i.access === id &&
         i.handler.kind === 'script')) ? ['SCRIPT_REQUIRED'] : []),
