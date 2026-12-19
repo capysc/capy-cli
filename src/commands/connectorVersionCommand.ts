@@ -47,7 +47,7 @@ const readDir = (dir: string) => {
     return fail('INVALID_DEFINITION');
   }
 };
-async function scoped(id: string, opts: Options, inspect: (path: string) => Promise<Folder>) {
+async function scoped(id: string, opts: Pick<Options, 'checkout' | 'hash'>, inspect: (path: string) => Promise<Folder>) {
   if (resolveActiveUrl(true) !== origin || resolveKeepOrigin() !== 'https://staging-keep.capy.sc')
     return fail('STAGING_REQUIRED');
   if (!validId(id) || !validHash(opts.hash)) return fail('INVALID_DEFINITION');
@@ -238,6 +238,31 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
   return waitForDecision();
 }
 
+export async function executeVersion(
+  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json'>,
+  mode: 'add' | 'edit' | 'configure', map: readonly string[], inspect: (path: string) => Promise<Folder>,
+) {
+  const { binding, download } = await scoped(id, opts, inspect);
+  const release = await download(Number(opts.definitionVersion));
+  const { retrievePortable } = await import('./portableRetrieval');
+  const verify = async () => {
+    const current = await scoped(id, opts, inspect);
+    if (Object.entries(binding).some(([k, v]) => current.binding[k as keyof typeof binding] !== v))
+      fail('CHECKOUT_REQUIRED');
+    return (await current.download(release.spec.version)).selection();
+  };
+  return retrievePortable({
+    id,
+    binding,
+    release,
+    selection: release.selection(),
+    verify,
+    mode,
+    map,
+    json: opts.json,
+  });
+}
+
 export function registerVersions(connector: Command, inspect: (path: string) => Promise<Folder>) {
   const invoke = async (work: () => Promise<unknown>) => {
     try {
@@ -305,27 +330,7 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
       }),
     );
   const execute = (id: string, opts: Options, mode: 'add' | 'edit' | 'configure', map: readonly string[]) =>
-    invoke(async () => {
-      const { binding, download } = await scoped(id, opts, inspect);
-      const release = await download(Number(opts.definitionVersion));
-      const { retrievePortable } = await import('./portableRetrieval');
-      const verify = async () => {
-        const current = await scoped(id, opts, inspect);
-        if (Object.entries(binding).some(([k, v]) => current.binding[k as keyof typeof binding] !== v))
-          fail('CHECKOUT_REQUIRED');
-        return (await current.download(release.spec.version)).selection();
-      };
-      return retrievePortable({
-        id,
-        binding,
-        release,
-        selection: release.selection(),
-        verify,
-        mode,
-        map,
-        json: opts.json,
-      });
-    });
+    invoke(() => executeVersion(id, opts, mode, map, inspect));
   base(
     'configure',
     'Confirm a provider account and source in Keep without reading or writing application variables',

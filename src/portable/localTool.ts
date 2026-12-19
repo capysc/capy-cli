@@ -10,7 +10,7 @@ import { type Mapping } from '../connectors/connectorManifest';
 import { operationRunner, type Portable } from './exercise';
 import { terminalLogin, type Challenge } from './toolLogin';
 
-type Scope = Readonly<{
+export type Scope = Readonly<{
   binding: Location;
   id: string;
   hash: string;
@@ -49,7 +49,7 @@ function ownerPath(path: string, dir = false) {
 
 // The reviewed executable, argument templates and permission to use them
 // live only on the customer's machine. A downloaded artifact cannot grant access.
-function localGrant(scope: Scope) {
+export function localGrant(scope: Scope) {
   if (!/^[a-f0-9]{64}$/.test(scope.hash)) return refuse();
   const dir = join(getGlobalCapyDir(), 'runner-grants');
   const path = join(dir, scope.hash + '.json');

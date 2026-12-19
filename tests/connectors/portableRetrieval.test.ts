@@ -80,3 +80,19 @@ test('only one eligible source advances automatically, multiple wait for a valid
   await expect(selectSource([single, other], async () => 'unlisted')).rejects.toThrow();
   await expect(selectSource([], neverAsk)).rejects.toThrow('DISCOVERY_FAILED');
 });
+
+import { checkedRequest } from '../../src/commands/fromConnector';
+
+test('connector Add and Edit pin each destination and reject incompatible write flags', () => {
+  const opts = { from: 'binding', hash: 'f'.repeat(64), definitionVersion: '1', map: ['url=APP_URL'] };
+  for (const mode of ['add','edit'] as const) {
+    expect(checkedRequest(mode, ['APP_URL'], opts).id).toEqual(opts.from);
+    expect(() => checkedRequest(mode, ['OTHER'], opts)).toThrow();
+    for (const flag of [{ hash: 'x' }, { definitionVersion: '0' }, { dryRun: true },
+      { force: true }, { push: false }, { resolve: ['APP_URL=remote'] }, { pr: false }])
+      expect(() => checkedRequest(mode, ['APP_URL'], { ...opts, ...flag })).toThrow();
+  }
+  const both = { ...opts, map: [...opts.map, 'key=APP_KEY'] };
+  expect(checkedRequest('add', ['APP_URL', 'APP_KEY'], both).map).toEqual(both.map);
+  expect(() => checkedRequest('edit', ['APP_URL', 'APP_KEY'], both)).toThrow();
+});

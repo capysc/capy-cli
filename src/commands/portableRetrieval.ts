@@ -15,7 +15,7 @@ import { FlowDeclined, resolveFlowConflicts } from '../connectors/resolveFlowCon
 import { retrievalFlowDetails } from '../connectors/flowListing';
 import { presentFlow } from '../connectors/presentFlow';
 import type { apiTool } from '../portable/apiTool';
-import { localTool } from '../portable/localTool';
+import { runnerFor } from '../portable/runnerFor';
 import type { Portable } from '../portable/exercise';
 import { location } from './connectorLocation';
 import { resolveContext, writeImportedAndSync, type ResolvedContext } from './connectors/shared';
@@ -73,7 +73,7 @@ export async function retrievePortable(input: Input) {
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   const names = fields.map((f) => f.variable);
-  const tool = await localTool(release, { id, binding, hash, version, mode, fields }).catch(() =>
+  const tool = await runnerFor(release, { id, binding, hash, version, mode, fields }).catch(() =>
     reject('RUNNER_UNAVAILABLE'),
   );
   try {
@@ -158,7 +158,7 @@ export async function selectSource(choices: readonly Choice[], choose: () => Pro
 export async function transfer(
   input: Input,
   session: ReturnType<typeof leasedFlow>,
-  tool: Awaited<ReturnType<typeof localTool | typeof apiTool>>,
+  tool: Awaited<ReturnType<typeof runnerFor | typeof apiTool>>,
   deadline: number,
 ) {
   const { id, binding, mode, release, verify } = input;
@@ -354,9 +354,19 @@ export async function transfer(
   }
   if (!initial) return reject('SCOPE_CHANGED');
   await progress(3);
+  const emailFields = api ? spec.fields.filter(f => f.type === 'email' &&
+    fields.some(m => m.field === f.field)) : [];
+  const inputs = await emailFields.reduce(async (previous, field) => {
+    const values = await previous;
+    const value = await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
+      field.field, '^[^@\\s]{1,64}@[^@\\s]{1,189}$');
+    if (!value) return cancel();
+    if (!/^[^@\s]{1,64}@[^@\s]{1,189}$/.test(value)) return reject('INVALID_VARIABLES');
+    return { ...values, [field.field]: value };
+  }, Promise.resolve<Readonly<Record<string, string>>>({}));
   const save = async (base: ResolvedContext) => {
     await check();
-    const plan = await api?.prepare(discovered, mode);
+    const plan = await api?.prepare(discovered, mode, inputs);
     const approval = plan?.approval;
     if (approval && !(await confirm(flow, deadline, 'refine', 'Create a scoped credential?',
       [selected.label, chosen.account_id, ...approval.scopes].join('\n'), 'Create',
@@ -374,7 +384,7 @@ export async function transfer(
         verb + ' these variables in Capy?',
         display,
         verb,
-        [binding, hash, mode, fields, source],
+        [binding, hash, mode, fields, source, inputs],
         {
           ...facts,
           source,

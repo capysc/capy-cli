@@ -43,12 +43,12 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     const allowed = host.expected(operation(verb).id, resource);
     return isDeepStrictEqual(request, allowed) ? allowed : refuse();
   };
-  const query = async (verb: 'discover' | 'inspect' | 'read', resource?: Source) => {
+  const query = async (verb: 'discover' | 'inspect' | 'read', resource?: Source, inputs: Row = {}) => {
     const request = describe(verb, resource);
     if (request.method !== 'GET') return refuse();
     const response = await host.request(request);
     host.check();
-    return invoke(verb, access, { ...host.parameters, phase: 'response', account_id: account, resource, response });
+    return invoke(verb, access, { ...host.parameters, ...inputs, phase: 'response', account_id: account, resource, response });
   };
   const discover = async () => {
     const rows = await query('discover') as readonly Source[];
@@ -57,7 +57,10 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     return rows;
   };
   const inspect = async (resource: Source) => await query('inspect', resource) as Inspection;
-  const prepare = async (resource: Source, mode: 'add' | 'edit') => {
+  const prepare = async (resource: Source, mode: 'add' | 'edit', inputs: Readonly<Record<string, string>>) => {
+    const emails = fields.filter(m => release.spec.fields.some(f => f.field === m.field && f.type === 'email'));
+    if (emails.length !== Object.keys(inputs).length || emails.some(({field}) =>
+        !Object.hasOwn(inputs, field) || !/^[^@\s]+@[^@\s]+$/.test(inputs[field]))) return refuse();
     const read = operation('read');
     const missing = fields.filter(m => !read.fields.includes(m.field));
     if (missing.length > 1 || missing.some(m => !operation('mint').fields.includes(m.field))) return refuse();
@@ -69,7 +72,8 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
       : undefined;
     const collect = async (authorized?: Approval): Promise<readonly Value[]> => {
       if (!isDeepStrictEqual(authorized, approval) || !(await inspect(resource)).ready) return refuse();
-      const values = await query('read', resource) as Readonly<Record<string, string>>;
+      const values = await query('read', resource, inputs) as Readonly<Record<string, string>>;
+      if (emails.some(({field}) => inputs[field] !== values[field])) return refuse();
       const issue = async () => {
         if (!approval || !secret || approval.request.method !== 'POST' ||
             !isDeepStrictEqual(describe('mint', resource), approval.request) ||

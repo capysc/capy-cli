@@ -16,7 +16,7 @@ type Args = Readonly<{
   dryRun?: boolean;
   json?: boolean;
 }>;
-async function inspectFolder(dir: string) {
+export async function inspectFolder(dir: string) {
   const pm = new ProjectManager(dir);
   const state = await pm.detectProjectState();
   const keep = pm.readKeepFile();
