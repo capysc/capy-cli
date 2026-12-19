@@ -32,7 +32,10 @@ export type Spec = Readonly<{
 }>;
 type Handler =
   | Readonly<{ kind: 'script'; path: string }>
-  | Readonly<{ kind: 'projection'; columns: readonly Readonly<{ field: string }>[] }>;
+  | Readonly<{
+      kind: 'projection';
+      columns: readonly Readonly<{ field: string; from: string; key: string }>[];
+    }>;
 type Bundle = Readonly<{
   spec: Spec;
   generated: Readonly<{ spec_sha256: string; by: string }>;
@@ -57,6 +60,23 @@ export function parsePortable(artifact: string, specText: string) {
     Buffer.byteLength(artifact) + Buffer.byteLength(specText) > 30000
   )
     return refuse();
+  const accepted = parseArtifact(artifact);
+  if (
+    JSON.stringify(JSON.parse(specText)) !== JSON.stringify(accepted.spec) ||
+    digest(specText) !== accepted.specHash
+  )
+    return refuse();
+  return { ...accepted, specText };
+}
+
+// An exported release contains the spec inside the bundle and its source digest.
+// Only allow replay with an independently supplied digest of the complete artifact.
+export function parsePinnedRelease(artifact: string, hash: string) {
+  if (Buffer.byteLength(artifact) > 30000 || digest(artifact) !== hash) return refuse();
+  return parseArtifact(artifact);
+}
+
+function parseArtifact(artifact: string) {
   const parsed: unknown = JSON.parse(artifact);
   if (
     !object(parsed) ||
@@ -69,8 +89,6 @@ export function parsePortable(artifact: string, specText: string) {
   const { spec, implementations, generated } = definition;
   if (
     JSON.stringify({ bundle: definition, scripts }) !== artifact ||
-    JSON.stringify(JSON.parse(specText)) !== JSON.stringify(spec) ||
-    digest(specText) !== generated.spec_sha256 ||
     generated.by !== 'agent' ||
     spec.version > 2147483647
   )
@@ -78,7 +96,9 @@ export function parsePortable(artifact: string, specText: string) {
   const fields = spec.fields.map((f) => f.field);
   const tools = spec.tools.map((t) => t.name);
   const resources = spec.resources.map((r) => r.id);
-  if (![fields, tools, resources, spec.operations.map((o) => o.id), spec.access.map((a) => a.id)].every(unique))
+  if (
+    ![fields, tools, resources, spec.operations.map((o) => o.id), spec.access.map((a) => a.id)].every(unique)
+  )
     return refuse();
   for (const a of spec.access) {
     if ((a.method === 'cli' || a.auth === 'tool_login' || a.tool) && (!a.tool || !tools.includes(a.tool)))
@@ -130,5 +150,12 @@ export function parsePortable(artifact: string, specText: string) {
     )
   )
     return refuse();
-  return { spec, hash: digest(artifact), artifact, specText };
+  return {
+    spec,
+    hash: digest(artifact),
+    artifact,
+    specHash: generated.spec_sha256,
+    implementations,
+    scripts: scripts as Readonly<Record<string, string>>,
+  };
 }

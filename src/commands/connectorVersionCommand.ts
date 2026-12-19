@@ -6,7 +6,7 @@ import { ConversationRun, conversationUrl, openConversation } from '../conversat
 import { presentFlow } from '../connectors/presentFlow';
 import { registry, verifyFolders, validId } from '../connectors/draftRegistry';
 import { parsePortable } from '../portable/definition';
-import { packDirectory } from '../portable/package';
+import { packDirectory, readFixtures, exerciseSource } from '../portable/package';
 import schema from '../portable/connector.schema.json';
 import bundleSchema from '../portable/bundle.schema.json';
 import { location } from './connectorLocation';
@@ -14,6 +14,7 @@ import { realConversationDeps } from './setupConversation';
 
 const origin = 'https://staging-api.capy.sc';
 const codes = {
+  EXERCISE_FAILED: 'Check synthetic cases, coverage, digest and handler outputs.',
   INVALID_DEFINITION: 'Check the v2 directory, implementation coverage and spec digest.',
   STAGING_REQUIRED: 'Use the staging CLI and staging Keep.',
   CHECKOUT_REQUIRED: 'Check the draft and every selected project and branch.',
@@ -94,7 +95,9 @@ async function scoped(id: string, opts: Options, inspect: (path: string) => Prom
       checked.spec.version !== version ||
       data.hash !== opts.hash ||
       checked.hash !== opts.hash ||
-      (draft.service_id ? checked.spec.service !== draft.service_id : checked.spec.label !== draft.service_name)
+      (draft.service_id
+        ? checked.spec.service !== draft.service_id
+        : checked.spec.label !== draft.service_name)
     )
       return fail('DEFINITION_UNAVAILABLE');
     return checked;
@@ -128,7 +131,9 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
     !identity ||
     identity.userId !== binding.owner ||
     identity.orgId !== binding.organization ||
-    deps.engine.store.list(identity.userId).some((s) => s.folder === deps.folder && s.orgId === identity.orgId)
+    deps.engine.store
+      .list(identity.userId)
+      .some((s) => s.folder === deps.folder && s.orgId === identity.orgId)
   )
     return fail('APPROVAL_UNAVAILABLE');
   const about = {
@@ -190,7 +195,8 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
       const ended = await run.end('succeeded', { definitionSaved: true, version: spec.version, hash });
       return { ok: true, id: draft.id, version: spec.version, hash, ended, executionAuthorized: false };
     } catch (error) {
-      const code = error instanceof Error && error.message === 'DECLINED' ? 'DECLINED' : 'APPROVAL_UNAVAILABLE';
+      const code =
+        error instanceof Error && error.message === 'DECLINED' ? 'DECLINED' : 'APPROVAL_UNAVAILABLE';
       await run.end(code === 'DECLINED' ? 'cancelled' : 'failed', undefined, code).catch(() => false);
       throw error;
     } finally {
@@ -239,6 +245,23 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
         return { ok: true, hash, version: spec.version, service: spec.service, offline: true };
       }),
     );
+  connector
+    .command('exercise <source>')
+    .description('Check portable discover and read handlers with synthetic cases, without provider access')
+    .requiredOption('--cases <json>')
+    .requiredOption('--hash <sha256>')
+    .option('--json')
+    .action((dir: string, opts: Readonly<{ cases: string; hash: string }>) =>
+      invoke(async () => {
+        try {
+          const definition = exerciseSource(dir, opts.hash);
+          const { exercise } = await import('../portable/exercise');
+          return { ok: true, ...(await exercise(definition, opts.hash, readFixtures(opts.cases))) };
+        } catch {
+          return fail('EXERCISE_FAILED');
+        }
+      }),
+    );
   const base = (verb: string, description: string) =>
     connector
       .command(verb + ' <id>')
@@ -274,7 +297,14 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
             return fail('FILE_UNAVAILABLE');
           }
         }
-        return { ok: true, id, hash, version: spec.version, service: spec.service, executionAuthorized: false };
+        return {
+          ok: true,
+          id,
+          hash,
+          version: spec.version,
+          service: spec.service,
+          executionAuthorized: false,
+        };
       }),
     );
 }

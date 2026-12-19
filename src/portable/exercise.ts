@@ -1,0 +1,177 @@
+import { isDeepStrictEqual } from 'node:util';
+import { newQuickJSWASMModuleFromVariant, Scope, type QuickJSWASMModule } from 'quickjs-emscripten-core';
+import variant from '@jitl/quickjs-singlefile-cjs-release-sync';
+import { type parsePinnedRelease } from './definition';
+
+type Portable = ReturnType<typeof parsePinnedRelease>;
+type Row = Readonly<Record<string, unknown>>;
+const record = (value: unknown): value is Row =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+const reject = (): never => {
+  throw new Error('EXERCISE_FAILED');
+};
+
+// A new VM for each call. No host imports, filesystem, network, process, tool execution or console.
+// Only the result string crosses back. Guest exceptions and return data are never logged.
+function evaluate(wasm: QuickJSWASMModule, source: string, input: Row) {
+  const until = performance.now() + 150;
+  return Scope.withScope((scope) => {
+    const runtime = scope.manage(
+      wasm.newRuntime({
+        memoryLimitBytes: 4 * 1024 * 1024,
+        maxStackSizeBytes: 128 * 1024,
+        interruptHandler: () => performance.now() >= until,
+        moduleLoader: (name) => (name === 'operation.mjs' ? source : { error: new Error('IMPORT_DENIED') }),
+      }),
+    );
+    const vm = scope.manage(runtime.newContext());
+    const program = [
+      "import operation from 'operation.mjs'",
+      'const input = JSON.parse(' + JSON.stringify(JSON.stringify(input)) + ')',
+      'const call = () => { try { return { output: operation(input) } } catch { return { rejected: true } } }',
+      'export default JSON.stringify(call())',
+    ].join('\n');
+    const result = scope.manage(vm.evalCode(program, 'fixture.mjs', { type: 'module' }));
+    if (result.error || performance.now() >= until) return reject();
+    const value = scope.manage(vm.getProp(result.value, 'default'));
+    if (vm.typeof(value) !== 'string') return reject();
+    const text = vm.getString(value);
+    if (Buffer.byteLength(text) > 65536) return reject();
+    const data: unknown = JSON.parse(text);
+    if (!record(data)) return reject();
+    return data;
+  });
+}
+
+const validText = (s: unknown) => typeof s === 'string' && s.length > 0 && !/[\p{C}]/u.test(s);
+function validResponse(verb: string, fields: readonly string[], output: unknown) {
+  if (verb === 'discover')
+    return (
+      Array.isArray(output) &&
+      output.every(
+        (r: unknown) => record(r) && Object.keys(r).length === 2 && validText(r.id) && validText(r.label),
+      ) &&
+      new Set(output.map((r: Row) => r.id)).size === output.length
+    );
+  return (
+    record(output) &&
+    Object.keys(output).length === fields.length &&
+    fields.every((field) => Object.hasOwn(output, field) && validText(output[field]))
+  );
+}
+
+export async function exercise(portable: Portable, hash: string, fixtures: unknown) {
+  if (portable.hash !== hash || !Array.isArray(fixtures) || !fixtures.length || fixtures.length > 128)
+    return reject();
+  const { spec, implementations, scripts } = portable;
+  const wasm = await newQuickJSWASMModuleFromVariant(variant);
+  const deadline = performance.now() + 5000;
+  const passed = fixtures.map((example: unknown) => {
+    if (performance.now() >= deadline || !record(example) || !record(example.input)) return reject();
+    const { operation, access, input } = example;
+    const op = spec.operations.find((o) => o.id === operation);
+    const handler = implementations.find((i) => i.operation === operation && i.access === access)?.handler;
+    if (!op || !handler || !['discover', 'read'].includes(op.verb) || !op.access.includes(String(access)))
+      return reject();
+    const { phase } = input;
+    if (phase !== 'request' && phase !== 'response' && phase !== 'login') return reject();
+    const negative = example.reject === true;
+    if (negative === Object.hasOwn(example, 'expected') || (negative && phase !== 'response'))
+      return reject();
+    const args = { ...input, access };
+    const result =
+      handler.kind === 'script'
+        ? evaluate(wasm, scripts[handler.path], args)
+        : project(handler.columns, input);
+    if (negative) {
+      if (result.rejected !== true) return reject();
+    } else {
+      const route = spec.access.find((a) => a.id === access);
+      if (!route) return reject();
+      const checked = phase === 'response' ? result.output : request(spec, route, phase, result.output);
+      if (!Object.hasOwn(result, 'output') || !isDeepStrictEqual(checked, example.expected)) return reject();
+      if (phase === 'response' && !validResponse(op.verb, op.fields, result.output)) return reject();
+      if (phase !== 'response' && !record(result.output)) return reject();
+    }
+    return { operation, access, phase, negative };
+  });
+  for (const { operation, access, handler } of implementations) {
+    const cases = passed.filter((c) => c.operation === operation && c.access === access);
+    if (
+      !cases.some((c) => c.phase === 'response' && !c.negative) ||
+      !cases.some((c) => c.negative) ||
+      (handler.kind === 'script' && !cases.some((c) => c.phase === 'request'))
+    )
+      return reject();
+  }
+  return {
+    hash,
+    implementations: implementations.length,
+    cases: passed.length,
+    offline: true,
+    executionAuthorized: false,
+  };
+}
+
+function project(
+  columns: readonly Readonly<{ field: string; from: string; key: string }>[],
+  input: Row,
+): Row {
+  if (input.phase !== 'response') return reject();
+  const entries = columns.map(({ field, from, key }) => {
+    const row = input[from];
+    return [field, record(row) && Object.hasOwn(row, key) ? row[key] : undefined] as const;
+  });
+  return entries.every(([, v]) => validText(v))
+    ? { output: Object.fromEntries(entries) }
+    : { rejected: true };
+}
+
+// Check inert descriptions only. No tool is invoked and no request is sent.
+function request(
+  spec: Portable['spec'],
+  route: Portable['spec']['access'][number],
+  phase: string,
+  value: unknown,
+) {
+  if (!record(value)) return reject();
+  const allowed = (text: unknown) => {
+    if (typeof text !== 'string' || !validText(text)) return false;
+    const url = new URL(text);
+    return (
+      url.protocol === 'https:' &&
+      !url.port &&
+      !url.username &&
+      !url.password &&
+      !url.hash &&
+      spec.hosts.includes(url.hostname)
+    );
+  };
+  if (phase === 'login' || route.method === 'cli') {
+    if (phase === 'login' && (route.auth !== 'tool_login' || !allowed(value.challenge))) return reject();
+    if (
+      !route.tool ||
+      value.tool !== route.tool ||
+      !Array.isArray(value.args) ||
+      !value.args.every(validText)
+    )
+      return reject();
+    return value;
+  }
+  if (!allowed(value.url)) return reject();
+  if (route.method === 'browser') return guidance(value);
+  if (value.method !== 'GET' || Object.keys(value).length !== 2) return reject();
+  return value;
+}
+
+// Keep owns wording. Compare the destination and guided fields only.
+function guidance(value: unknown) {
+  if (
+    !record(value) ||
+    !record(value.line) ||
+    !Object.keys(value.line).length ||
+    !Object.values(value.line).every(validText)
+  )
+    return reject();
+  return { ...value, line: Object.keys(value.line).toSorted() };
+}
