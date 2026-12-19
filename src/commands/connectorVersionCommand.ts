@@ -1,3 +1,4 @@
+import { inlineDefinitionStep } from './inlineDefinitionStep';
 import { runnerContract, runnerCoverage } from '../portable/coverage';
 import { selectionOf } from '../portable/configuration';
 import { writeFileSync } from 'node:fs';
@@ -153,22 +154,27 @@ export const definitionStep = { id: 'definition', name: 'Create a connector' } a
 // This step never opens or closes a conversation. Its caller owns the parent flow.
 export async function reviewVersion(
   run: ReviewFlow, deadline: number, proposal: ReturnType<typeof packageProposal>['proposal'],
-  upcoming: readonly Readonly<{ id: string; name: string }>[] = [],
+  inline?: Readonly<{
+    use: Readonly<{ mode: 'add' | 'edit'; organization: string; project: string; branch: string }>;
+    fingerprint: string;
+    upcoming: readonly Readonly<{ id: string; name: string }>[];
+  }>,
 ) {
-  const { hash } = proposal;
-  const id = 'version-' + hash.slice(0, 24);
-  const goal = { ...definitionStep, status: 'started' } as const;
+  const fingerprint = inline?.fingerprint ?? proposal.hash;
+  const id = 'version-' + fingerprint.slice(0, 24);
+  const goal = { ...(inline ? inlineDefinitionStep : definitionStep), status: 'started' } as const;
+  const upcoming = inline?.upcoming ?? [];
   if (!run.state.pending) {
     const goals = [goal, ...upcoming.map(step => ({ ...step, status: 'pending' as const }))];
     await run.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } });
-    const pending = { id, n: run.nextNumber, kind: 'confirm', fields: [], goal: goal.id, fingerprint: hash } as const;
-    await run.send('turn', { v: 1, turn: { kind: 'connector-version', id, proposal } }, s => ({ ...s, pending }));
-  } else if (run.state.pending.id !== id || run.state.pending.fingerprint !== hash)
+    const pending = { id, n: run.nextNumber, kind: 'confirm', fields: [], goal: goal.id, fingerprint } as const;
+    await run.send('turn', { v: 1, turn: { kind: 'connector-version', id, proposal, ...(inline ? { use: inline.use } : {}) } }, s => ({ ...s, pending }));
+  } else if (run.state.pending.id !== id || run.state.pending.fingerprint !== fingerprint)
     return fail('APPROVAL_UNAVAILABLE');
   const event = await run.next(deadline);
   if (event.kind === 'timeout') return null;
   if (event.kind !== 'answer' || event.secret || event.answer.turn !== id ||
-      event.question.fingerprint !== hash || !('yes' in event.answer) || Date.now() >= deadline)
+      event.question.fingerprint !== fingerprint || !('yes' in event.answer) || Date.now() >= deadline)
     return fail('APPROVAL_UNAVAILABLE');
   run.update(s => ({ ...s, pending: null }));
   return event.answer.yes;

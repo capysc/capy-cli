@@ -30,13 +30,13 @@ const original3 = await import('../../../src/commands/retrieveCommand');
 mock.module('../../../src/commands/retrieveCommand', () => ({ ...original3,
   checkedSnapshot: async () => ({}), withFreshSnapshot: async (base: unknown, save: (base: unknown) => unknown) => save(base),
 }));
-const { transfer } = await import('../../../src/commands/portableRetrieval');
+const { transfer, approveForTransfer } = await import('../../../src/commands/portableRetrieval');
 type Turn = Readonly<{ kind: string; id: string; goal: string; elicitation?: Readonly<{ display: string }> }>;
 type Pending = Readonly<{ pending: Readonly<{ id: string; fingerprint: string }> }>;
 async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'team' | 'read' | 'uncertain', cancel = false, fresh = false) {
   const mode = stage === 'read' ? 'edit' : 'add';
   const mapping = mode === 'edit' ? { field: 'domain_id', variable: 'RESEND_DOMAIN_ID' } : { field:'sending', variable:'RESEND_API_KEY' };
-  const state = { id: 'one-flow', purpose: mode, pending: null };
+  const state = { id: 'one-flow', userId:binding.owner, orgId:binding.organization, projectId:binding.project, purpose: mode, pending: null };
   const send = mock(async (_kind: string, _body: Readonly<{ turn: Turn }>, _update?: (s: typeof state) => Pending) => undefined);
   const turns = () => send.mock.calls.map(c => c[1].turn);
   const end = mock(async () => true);
@@ -73,7 +73,11 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
     };
   });
   const session = { flow, leased: async (operation: (flow: unknown) => unknown) => operation(flow) };
-  const result = transfer(input as never, session as never, { authenticate, check: () => undefined } as never, Date.now()+60000);
+  const proposal = { id, revision:1, artifact:'fixture', hash, bindings:[{project_id:binding.project}] };
+  const prepared = fresh ? await approveForTransfer({ ...input, proposal,
+    reload: async () => ({ ...release, artifact:proposal.artifact, selection:()=>input.selection }) } as never,
+    flow as never, Date.now()+60000) : input;
+  const result = transfer(prepared as never, session as never, { authenticate, check: () => undefined } as never, Date.now()+60000);
   if (cancel) await expect(result).rejects.toBeInstanceOf(FlowDeclined);
   else expect((await result).code).toBe('SAVED');
   expect(write.mock.calls.length-before).toBe(cancel ? 0 : 1);
@@ -82,12 +86,15 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
   expect(revoked).toHaveBeenCalledTimes((cancel ? 1 : 2)-(stage === 'signin' ? 1 : 0));
   expect(turns().filter(t => t.kind === 'connector-configuration')).toHaveLength(fresh ? 1 : 0);
   const questions = turns().filter(t => t.kind === 'question');
-  expect(questions.filter(t => t.goal === 'find')).toHaveLength(1);
+  expect(turns().filter(t => t.kind === 'connector-version')).toHaveLength(fresh ? 1 : 0);
+  expect(questions.filter(t => t.goal === 'find')).toHaveLength(fresh ? 0 : 1);
+  if (fresh) expect(JSON.stringify(turns())).not.toContain('"find"');
   expect(questions.filter(t => t.id.startsWith('access-retry-'))).toHaveLength(stage === 'uncertain' ? 2 : 1);
   expect(questions.filter(t => t.goal === 'refine')).toHaveLength((stage === 'issue' || stage === 'uncertain' ? 2 : 0) + (cancel ? 0 : 2));
   expect(JSON.stringify(turns())).not.toContain('test-only');
 }
 await scenario('read');
+await scenario('read', false, true);
 await scenario('uncertain', true);
 await scenario('discover');
 await scenario('signin');

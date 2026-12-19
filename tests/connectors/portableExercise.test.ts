@@ -140,14 +140,18 @@ test.each(['add','edit'] as const)('%s can compose a version review without clos
   const selection = { configuration:null, revision:0 };
   const saved = { ...release, selection:()=>selection };
   const input = { id, release, binding, mode, map:opts.map, proposal, verify:async()=>selection, reload:async()=>saved };
-  const turn = 'version-' + hash.slice(0,24);
-  const flow = (yes:boolean, fingerprint=hash): Parameters<typeof approveForTransfer>[1] => ({
-    state: { purpose:mode, projectId:'project', orgId:'org', userId:'user', pending:null } as ConversationState,
+  const key = digest(JSON.stringify(['flow',id,binding.owner,binding.organization,binding.project,binding.branch,
+    mode,hash,1,opts.map,null]));
+  const turn = 'version-' + key.slice(0,24);
+  const flow = (yes:boolean, fingerprint=key): Parameters<typeof approveForTransfer>[1] => ({
+    state: { id:'flow', purpose:mode, projectId:'project', orgId:'org', userId:'user', pending:null } as ConversationState,
     nextNumber:3,
     send:async (_kind,body) => {
       const value = body as {readonly turn:{readonly kind:string}};
       if (value.turn.kind==='goal') expect(body).toMatchObject({turn:{goal:{id:'definition',status:'started'}}});
-      else expect(body).toEqual({v:1,turn:{kind:'connector-version',id:turn,proposal}});
+      else expect(body).toEqual({v:1,turn:{kind:'connector-version',id:turn,proposal,
+        use:{mode,organization:'org',project:'project',branch:'development'}}});
+      expect(JSON.stringify(body)).not.toContain('"find"');
       return 3;
     },
     next:async()=>({ kind:'answer', question:{id:turn,n:3,goal:'definition',fingerprint,kind:'confirm',fields:[]},
@@ -158,19 +162,25 @@ test.each(['add','edit'] as const)('%s can compose a version review without clos
   const deadline = Date.now()+30000;
   const result = await approveForTransfer(input,flow(true),deadline);
   expect(result.release).toBe(saved);
-  expect(result.createdInFlow).toBe(true);
+  expect(result.inlineApproval).toBe(key);
   const scope = {id,binding,hash,version:1,mode,fields:[{field:'url',variable:'APP_URL'}]};
   const unavailable = {
     ...flow(true),
     send:async (_kind:unknown,body:unknown) => {
       const value = body as {readonly turn:{readonly kind:string}};
-      if (value.turn.kind==='goal') expect(body).toMatchObject({turn:{goal:{id:'find'}}});
-      else expect(body).toMatchObject({turn:{goal:'find',elicitation:{approve:'Wait for access',decline:'Cancel'}}});
+      if (value.turn.kind==='goal') expect(body).toMatchObject({turn:{goal:{id:'connector'}}});
+      else expect(body).toMatchObject({turn:{goal:'connector',elicitation:{approve:'Wait for access',decline:'Cancel'}}});
       return 3;
     },
     next:async ():Promise<never>=>{throw Error('waiting for access decision')},
   };
   await expect(waitForAccess(result,scope,unavailable,deadline)).rejects.toThrow('waiting for access decision');
+  for (const changed of [{binding:{...binding,branch:'other'}},{id:'other'},{map:['url=OTHER']},
+    {mode:mode==='edit'?'add' as const:'edit' as const}]) {
+    await expect(waitForAccess({...result,...changed},scope,unavailable,deadline)).rejects.toThrow('SCOPE_CHANGED');
+  }
+  await expect(approveForTransfer({...input,proposal:{...proposal,bindings:[{project_id:'elsewhere'}]}},
+    flow(true),deadline)).rejects.toThrow('SCOPE_CHANGED');
   const reused = { id, binding, release:saved, mode, map:opts.map, selection, verify:input.verify };
   const existingFlow = {
     ...unavailable,

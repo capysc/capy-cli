@@ -20,7 +20,8 @@ import { retrievalFlowDetails } from '../connectors/flowListing';
 import { presentFlow } from '../connectors/presentFlow';
 import type { apiTool } from '../portable/apiTool';
 import { localGrant, type Scope } from '../portable/localTool';
-import { definitionStep, reviewVersion } from './connectorVersionCommand';
+import { inlineDefinitionStep } from './inlineDefinitionStep';
+import { reviewVersion } from './connectorVersionCommand';
 import { runnerCoverage } from '../portable/coverage';
 import { runnerFor } from '../portable/runnerFor';
 import type { Portable } from '../portable/exercise';
@@ -54,7 +55,7 @@ type Input = Readonly<{
   emailDomain?: readonly string[];
   json?: boolean;
   selection: Selection;
-  createdInFlow?: boolean;
+  inlineApproval?: string;
   alternative?: readonly string[];
   createNew?: (requestId: string) => Promise<Creation>;
   verify: () => Promise<Selection>;
@@ -79,10 +80,29 @@ export function mappings(mode: Mode, pairs: readonly string[]) {
   return fields;
 }
 
-type Creation = Omit<Input, 'selection' | 'createNew' | 'alternative'> & Readonly<{
+type Creation = Omit<Input, 'selection' | 'createNew' | 'alternative' | 'inlineApproval'> & Readonly<{
   proposal: Parameters<typeof reviewVersion>[2];
   reload: () => Promise<Portable & Readonly<{ selection: () => Selection }>>;
 }>;
+
+// Bind this decision to the current conversation and exact proposed transfer.
+// A saved version alone never counts as approval for a different Add or Edit.
+function approvalKey(input: Input | Creation, flow: string) {
+  const { id, binding, release, map, emailDomain, mode } = input;
+  return createHash('sha256').update(JSON.stringify([
+    flow, id, binding.owner, binding.organization, binding.project, binding.branch,
+    mode, release.hash, release.spec.version, map, emailDomain,
+  ])).digest('hex');
+}
+
+function transferPlan(input: Input, flow: string) {
+  const inline = input.inlineApproval !== undefined;
+  if (inline && (input.mode === 'configure' || input.inlineApproval !== approvalKey(input, flow)))
+    return reject('SCOPE_CHANGED');
+  const steps = transferSteps(input.release, input.mode, input.map.length);
+  const completed = inline ? [{ ...inlineDefinitionStep, status: 'succeeded' as const }] : [];
+  return { inline, steps, completed, upcoming: inline ? steps.slice(1) : steps };
+}
 
 function routesFor(scope: Scope, release: Portable) {
   return runnerCoverage(release).routes.filter(route => !route.problems.length &&
@@ -105,12 +125,11 @@ function hasAccess(scope: Scope, release: Portable) {
 export async function waitForAccess(
   input: Input, scope: Scope, run: ReturnType<typeof leasedFlow>['flow'], deadline: number,
 ): Promise<void> {
+  const { upcoming, completed } = transferPlan(input, run.state.id);
   if (hasAccess(scope, input.release)) return;
   const flow = interactiveFlow(run);
-  const steps = transferSteps(input.release, input.mode, scope.fields.length);
-  const goal = { ...steps[0], status: 'started' } as const;
-  const completed = input.createdInFlow ? [{ ...definitionStep, status: 'succeeded' as const }] : [];
-  const goals = [...completed, goal, ...steps.slice(1).map(step => ({ ...step, status: 'pending' as const }))];
+  const goal = { ...upcoming[0], status: 'started' } as const;
+  const goals = [...completed, goal, ...upcoming.slice(1).map(step => ({ ...step, status: 'pending' as const }))];
   const scopeDigest = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
   const localGoal = { ...goal, code: 'RUNNER_AUTHORIZATION_REQUIRED', result: { scopeDigest } };
   await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } },
@@ -171,14 +190,21 @@ export async function approveForTransfer(
   if (input.mode === 'configure' || run.state.purpose !== input.mode ||
       run.state.projectId !== input.binding.project || run.state.orgId !== input.binding.organization ||
       run.state.userId !== input.binding.owner || input.proposal.id !== input.id ||
-      input.proposal.hash !== input.release.hash) return reject('SCOPE_CHANGED');
-  const steps = transferSteps(input.release, input.mode, input.map.length);
-  const approved = await reviewVersion(interactiveFlow(run), deadline, input.proposal, steps);
+      input.proposal.hash !== input.release.hash ||
+      !input.proposal.bindings.some(b => b.project_id === input.binding.project)) return reject('SCOPE_CHANGED');
+  const { organization, project, branch } = input.binding;
+  const fingerprint = approvalKey(input, run.state.id);
+  const upcoming = transferSteps(input.release, input.mode, input.map.length).slice(1);
+  const approved = await reviewVersion(interactiveFlow(run), deadline, input.proposal, {
+    use: { mode: input.mode, organization, project, branch }, fingerprint, upcoming,
+  });
   if (!approved) return cancel();
   const saved = await input.reload();
   if (saved.hash !== input.release.hash || saved.spec.version !== input.release.spec.version ||
       saved.artifact !== input.proposal.artifact || Date.now() >= deadline) return reject('SCOPE_CHANGED');
-  return { ...input, release: saved, selection: saved.selection(), createdInFlow: true };
+  const selection = saved.selection();
+  if (selection.configuration || selection.revision !== 0) return reject('SCOPE_CHANGED');
+  return { ...input, release: saved, selection, inlineApproval: fingerprint };
 }
 
 export async function retrievePortable(input: Input | Creation) {
@@ -389,9 +415,8 @@ export async function transfer(
   };
   const verb = mode === 'add' ? 'Add' : 'Replace';
   const sourceLabel = resourceLabel(release);
-  const steps = transferSteps(release, mode, names.length);
-  const completed = input.createdInFlow ? [{ ...definitionStep, status: 'succeeded' as const }] : [];
-  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, steps, completed);
+  const { inline, steps, upcoming, completed } = transferPlan(input, run.state.id);
+  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, upcoming, completed);
   const synced = mode === 'configure' ? false : await sync();
   const snapshot = async () => {
     const ctx = await context();
@@ -419,7 +444,7 @@ export async function transfer(
       turn: {
         kind: 'goal',
         goal: goals[index],
-        goals: [...completed, ...(synced ? [{ ...syncGoal, status: 'succeeded' }] : []), ...goals],
+        goals: [...completed, ...(synced ? [{ ...syncGoal, status: 'succeeded' }] : []), ...goals.slice(inline ? 1 : 0)],
       },
     });
   };
@@ -451,23 +476,25 @@ export async function transfer(
   const requireCurrent = async (selection: Selection) => {
     if (!isDeepStrictEqual(await verify(), selection)) reject('SCOPE_CHANGED');
   };
-  await progress(0);
-  if (
-    !(await confirm(
-      flow,
-      deadline,
-      'find',
-      'Use this connector?',
-      [
-        label + ' v' + version,
-        ...(mode === 'configure' ? [] : [target]),
-      ].join('\n'),
-      'Use this connector',
-      [binding, hash, definition],
-      mode === 'configure' ? undefined : { ...facts, definition, ...(expected ? { source: expected } : {}) },
-    ))
-  )
-    cancel();
+  if (!inline) {
+    await progress(0);
+    if (
+      !(await confirm(
+        flow,
+        deadline,
+        'find',
+        'Use this connector?',
+        [
+          label + ' v' + version,
+          ...(mode === 'configure' ? [] : [target]),
+        ].join('\n'),
+        'Use this connector',
+        [binding, hash, definition],
+        mode === 'configure' ? undefined : { ...facts, definition, ...(expected ? { source: expected } : {}) },
+      ))
+    )
+      cancel();
+  }
   await requireCurrent(input.selection);
   const validate = async (current: Selection) => {
     await check();
