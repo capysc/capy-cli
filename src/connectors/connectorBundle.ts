@@ -19,16 +19,17 @@ export type Bundle = Readonly<{
   read: readonly Rule[];
 }>;
 type Json = Readonly<Record<string, unknown>>;
-export type Pair = Readonly<{ project_id: string; branch: string }>;
+export type ProjectBinding = Readonly<{ project_id: string }>;
+type OperationTarget = ProjectBinding & Readonly<{ branch: string }>;
 export type Draft = Readonly<{
   id: string;
   org_id: string;
   service_id: string | null;
   service_name: string;
   intent_revision: number;
-  bindings: readonly Pair[];
+  bindings: readonly ProjectBinding[];
 }>;
-type Binding = Pair & Readonly<{ runtime: 'browser' | 'server'; variables: readonly string[] }>;
+type Binding = OperationTarget & Readonly<{ runtime: 'browser' | 'server'; variables: readonly string[] }>;
 export type Bindings = Readonly<{
   connector_id: string;
   org_id: string;
@@ -130,7 +131,13 @@ export function parseBundle(data: unknown): Bundle {
 const sha = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 export const bundleHash = (b: Bundle) => sha(parseBundle(b));
 
-export function parsePair(data: unknown, at: string): Pair {
+export function parseProjectBinding(data: unknown, at: string): ProjectBinding {
+  if (!isObject(data) || typeof data.project_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(data.project_id))
+    return invalid(at + '/project_id', 'Use the exact project ID from the paired checkout.');
+  return { project_id: data.project_id };
+}
+
+function parseOperationTarget(data: unknown, at: string): OperationTarget {
   if (
     !isObject(data) ||
     typeof data.branch !== 'string' ||
@@ -140,7 +147,7 @@ export function parsePair(data: unknown, at: string): Pair {
     data.branch.endsWith('/')
   )
     return invalid(at + '/branch', 'Provide the explicit Capy branch.');
-  return { project_id: plain(data.project_id, at + '/project_id'), branch: data.branch };
+  return { ...parseProjectBinding(data, at), branch: data.branch };
 }
 export function parseDraft(data: unknown): Draft {
   if (
@@ -157,9 +164,9 @@ export function parseDraft(data: unknown): Draft {
     /[\p{C}]/u.test(data.service_name)
   )
     return invalid('/', 'Use the full connector draft returned by Keep.');
-  const bindings = data.bindings.map((p: unknown, i: number) => parsePair(p, '/bindings/' + i));
+  const bindings = data.bindings.map((p: unknown, i: number) => parseProjectBinding(p, '/bindings/' + i));
   if (new Set(bindings.map((p) => p.project_id)).size !== bindings.length)
-    return invalid('/bindings', 'Select a single explicit branch per project.');
+    return invalid('/bindings', 'Select each project once.');
   return {
     id: plain(data.id, '/id'),
     org_id: plain(data.org_id, '/org_id'),
@@ -191,9 +198,9 @@ export function parseBindings(data: unknown, b: Bundle, draft: Draft): Bindings 
   const projects = v.projects.map((value: unknown, i: number): Binding => {
     const at = '/projects/' + i;
     const p = object(value, ['project_id', 'branch', 'runtime', 'variables'], at);
-    const pair = parsePair(p, at);
-    if (!d.bindings.some((a) => a.project_id === pair.project_id && a.branch === pair.branch))
-      return invalid(at + '/branch', 'Match both project and Capy branch to the draft.');
+    const target = parseOperationTarget(p, at);
+    if (!d.bindings.some((a) => a.project_id === target.project_id))
+      return invalid(at + '/project_id', 'Select a project from the draft.');
     if (p.runtime !== 'browser' && p.runtime !== 'server')
       return invalid(at + '/runtime', 'Identify the actual consumer from code.');
     if (!Array.isArray(p.variables) || !p.variables.every((x: unknown) => typeof x === 'string'))
@@ -217,7 +224,7 @@ export function parseBindings(data: unknown, b: Bundle, draft: Draft): Bindings 
       )
     )
       return invalid(at + '/variables', 'Remove server-only fields from this browser binding.');
-    return { ...pair, runtime: p.runtime, variables: [...p.variables] };
+    return { ...target, runtime: p.runtime, variables: [...p.variables] };
   });
   if (new Set(projects.map((p) => p.project_id)).size !== projects.length)
     return invalid('/projects', 'Each project needs its own binding.');
@@ -282,7 +289,7 @@ export const approvalHash = ({ owner, account, project_id }: Principal, bindings
 export type Host = Readonly<{
   current: () => Promise<
     Readonly<
-      Pair &
+      OperationTarget &
         Principal & {
           org_id: string;
           runtime: Binding['runtime'];

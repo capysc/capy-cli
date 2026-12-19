@@ -15,7 +15,7 @@ const sampleDraft = (b: Bundle): Draft => ({
   intent_revision: 1,
   service_id: b.manifest.service,
   service_name: b.manifest.label,
-  bindings: [{ project_id: 'app', branch: 'development' }],
+  bindings: [{ project_id: 'app' }],
 });
 const samplePrivate = (b: Bundle, d: Draft) => ({
   connector_id: d.id,

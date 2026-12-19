@@ -15,7 +15,7 @@
       ]
     },
     {
-      "project_id": "api-fixture",
+      "project_id": "unselected-project",
       "branch": "development",
       "runtime": "server",
       "variables": [

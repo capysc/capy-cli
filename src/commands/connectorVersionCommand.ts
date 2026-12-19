@@ -23,7 +23,7 @@ const codes = {
   EXERCISE_FAILED: 'Check synthetic cases, coverage, digest and handler outputs.',
   INVALID_DEFINITION: 'Check the v2 directory, implementation coverage and spec digest.',
   STAGING_REQUIRED: 'Use the staging CLI and staging Keep.',
-  CHECKOUT_REQUIRED: 'Check the draft and every selected project and branch.',
+  CHECKOUT_REQUIRED: 'Check the draft and the checkout for every selected project.',
   APPROVAL_UNAVAILABLE: 'Check the paired device and active Keep conversations.',
   DEFINITION_UNAVAILABLE: 'Check the approved version, permissions and digest in Connections.',
   DECLINED: 'Approval declined.',

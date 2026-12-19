@@ -1,14 +1,14 @@
-import { parseDraft, parsePair, type Draft, type Pair } from './connectorBundle';
+import { parseDraft, parseProjectBinding, type Draft, type ProjectBinding } from './connectorBundle';
 
 export const draftErrors = {
-  DRAFT_INVALID: 'Use a valid service, draft ID, explicit project@branch pairs and a stable request UUID.',
+  DRAFT_INVALID: 'Use a valid service, draft ID, project IDs and a stable request UUID.',
   DRAFT_UNAVAILABLE: 'The draft registry is unavailable. Check staging and retry with the same request ID.',
   DRAFT_FORBIDDEN: 'Check your organization and access to every selected project in Keep.',
   DRAFT_STALE: 'Refresh the draft in Keep and review its latest scope.',
-  DRAFT_MISMATCH: 'Check the signed-in organization, project, service and Capy branch.',
+  DRAFT_MISMATCH: 'Check the signed-in organization, project and service.',
   DRAFT_UNVERIFIED: 'The response did not match the request. Reconcile in Keep before retrying.',
   CHECKOUT_REQUIRED:
-    'Open the paired project folders and include each with --checkout. Do not infer the Capy branch from Git.',
+    'Open the paired project folders and include each with --checkout. Verify each folder with capy info --json.',
   NOT_SIGNED_IN: 'Sign in to the selected Capy organization and resume this draft.',
   STAGING_REQUIRED: 'Use the staging CLI and the matching staging Keep origin.',
   FILE_EXISTS: 'Choose a new output path. The existing file was preserved.',
@@ -19,16 +19,16 @@ export const reject = (code: DraftCode): never => {
   throw new Error(code);
 };
 type Scope = Readonly<{ org: string; owner: string }>;
-type Checkout = Pair & Scope;
-type Create = Readonly<{ service_id: string | null; service_name?: string; bindings: readonly Pair[] }>;
+type Checkout = ProjectBinding & Scope;
+type Create = Readonly<{ service_id: string | null; service_name?: string; bindings: readonly ProjectBinding[] }>;
 export const validId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(value);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const same = (x: Pair, y: Pair) => x.project_id === y.project_id && x.branch === y.branch;
-export const sameTargets = (a: readonly Pair[], b: readonly Pair[]) =>
+const same = (x: ProjectBinding, y: ProjectBinding) => x.project_id === y.project_id;
+export const sameTargets = (a: readonly ProjectBinding[], b: readonly ProjectBinding[]) =>
   a.length === b.length && a.every((x) => b.some((y) => same(x, y)));
 
-export function verifyFolders(scope: Scope, folders: readonly Checkout[], selected: readonly Pair[]) {
+export function verifyFolders(scope: Scope, folders: readonly Checkout[], selected: readonly ProjectBinding[]) {
   if (
     !folders.length ||
     folders.some((f) => f.org !== scope.org || f.owner !== scope.owner || !selected.some((p) => same(p, f)))
@@ -50,10 +50,8 @@ export function createIntent(service: string, other: string | undefined, pairs: 
   )
     return reject('DRAFT_INVALID');
   const bindings = pairs.map((input) => {
-    const [project_id, branch, ...rest] = input.split('@');
-    if (rest.length) return reject('DRAFT_INVALID');
     try {
-      return parsePair({ project_id, branch }, '/bindings');
+      return parseProjectBinding({ project_id: input }, '/bindings');
     } catch {
       return reject('DRAFT_INVALID');
     }

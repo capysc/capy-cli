@@ -164,8 +164,8 @@ export function registerRegistry(connector: Command, guide: readonly string[]) {
     .description('Register one draft without granting access. Check list before creating.')
     .option('--name <name>', 'freeform service name for other')
     .requiredOption(
-      '--binding <project-id@branch>',
-      'project.id from capy info --json and explicit Capy branch, repeat per folder',
+      '--binding <project-id>',
+      'project.id from capy info --json, repeat per project',
       append,
     )
     .option('--checkout <directory>', 'paired codebase, repeat for every selected project', append)

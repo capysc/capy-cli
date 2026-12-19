@@ -133,7 +133,7 @@ test('authorization is rechecked after discovery and read, with no extra request
   expect(unknown).toHaveBeenCalledTimes(1);
 });
 
-test('agent gets the right file, pointer and remedy for bad dependencies, branch and browser secrets', () => {
+test('agent gets the right file, pointer and remedy for bad dependencies, project and browser secrets', () => {
   const run = (file: string, extra: readonly string[] = []) => {
     const result = spawnSync(
       'node',
@@ -153,12 +153,12 @@ test('agent gets the right file, pointer and remedy for bad dependencies, branch
     file: 'bad-dependency.json',
     location: '/manifest/dependencies/0',
   });
-  for (const file of ['browser-secret.json', 'browser-direct-secret.json', 'wrong-branch.json']) {
+  for (const file of ['browser-secret.json', 'browser-direct-secret.json', 'wrong-project.json']) {
     const error = run('bundle.json', ['--draft', 'draft.json', '--bindings', file]);
     expect(error).toMatchObject({
       file,
       code: 'INVALID_MANIFEST',
-      location: file.startsWith('wrong') ? '/projects/1/branch' : '/projects/0/variables',
+      location: file.startsWith('wrong') ? '/projects/1/project_id' : '/projects/0/variables',
     });
     expect(error.remedy.length).toBeGreaterThan(5);
   }
@@ -234,8 +234,8 @@ test('one staging CLI accepts all three synthetic bundles and rejects incorrect 
         browserSecretRejected: true,
       },
     });
-    expect(run('bundle.json', [...args, 'wrong-branch.json'], 1)).toMatchObject({
-      file: 'wrong-branch.json',
+    expect(run('bundle.json', [...args, 'wrong-project.json'], 1)).toMatchObject({
+      file: 'wrong-project.json',
       code: 'INVALID_MANIFEST',
     });
     if (service !== 'sampledb')

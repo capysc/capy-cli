@@ -10,7 +10,7 @@ Start with the customer's feature request. The staging CLI includes the same ins
 
 ## Create or reuse a connector on staging
 
-Use the installed staging build from a paired checkout. Pass arguments directly. For multiple checkouts repeat each project and branch pair and its directory. Check the active identity, organization, project ID and branch in every directory. Stop on a mismatch.
+Use the installed staging build from a paired checkout. Pass arguments directly. For multiple checkouts repeat each project ID and its paired directory. Check the active identity, organization, project ID and branch in every directory. Stop on a mismatch.
 
 ```text
 capy info --json
@@ -19,7 +19,7 @@ capy connector list --json
 capy kb SERVICE --json
 ```
 
-Match definitions to drafts by ID and compare their full scope. Fetch an approved match using the reviewed digest. For an unfinished draft use `capy connector setup ID --checkout DIR --json`. If neither exists, run `capy connector create SERVICE --binding PROJECT_ID@BRANCH --checkout DIR --request-id UUID --json`. Use the same request ID on retry. A draft records intent only. An unknown hosted project does not block this step.
+Match definitions to drafts by ID and compare their full scope. Fetch an approved match using the reviewed digest. For an unfinished draft use `capy connector setup ID --checkout DIR --json`. If neither exists, run `capy connector create SERVICE --binding PROJECT_ID --checkout DIR --request-id UUID --json`. Use the same request ID on retry. A draft records intent only. An unknown hosted project does not block this step.
 
 ## Generate and verify a portable version
 

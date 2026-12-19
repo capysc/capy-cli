@@ -18,7 +18,7 @@ For one trial, open [Sampledb](../tests/connectors/examples/sampledb), [Samplema
 capy connector check invalid-permission.json --json
 capy connector check bundle.json --json
 capy connector test bundle.json --draft draft.json --bindings bindings.json --fixture fixture.json --json
-capy connector test bundle.json --draft draft.json --bindings wrong-branch.json --fixture fixture.json --json
+capy connector test bundle.json --draft draft.json --bindings wrong-project.json --fixture fixture.json --json
 ```
 
 Every fixture checks wrong branch, account changes, cross-project grant replay, stale approval, revocation, duplicate discovery, missing output and browser exposure. Approvals pin the complete draft, the verified provider account and one destination. The runner also rechecks scope after the read and refuses unexpected fields. The independent host contracts describe normalized columns for these exercises. They do not assert real vendor response formats.

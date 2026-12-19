@@ -6,7 +6,7 @@
   "source": "demo-source",
   "projects": [
     {
-      "project_id": "notifications-fixture",
+      "project_id": "unselected-project",
       "branch": "different-branch",
       "runtime": "server",
       "variables": [
