@@ -32,7 +32,7 @@ for (const mode of ['add','edit'] as const) {
     expect((await f.execute()).id).toBe(id);
     expect(f.createNew).not.toHaveBeenCalled();
     expect(f.send.mock.calls[1]![1]).toMatchObject({ turn: { goal: 'find', elicitation: { fields: [
-      { default: id, options: [{ value: id }, { value: 'create-new', label: 'Create a connector' }] },
+      { default: id, options: [{ value: id, label: 'Resend', description: mode === 'edit' ? 'Current connector' : 'Suggested connector' }, { value: 'create-new', label: 'Create a connector' }] },
     ] } } });
   });
   test(mode + ' creates only after the explicit choice, bound to this conversation', async () => {

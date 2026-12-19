@@ -321,11 +321,10 @@ export async function chooseTransfer(
   if (!alternatives.length && !createNew) return input;
   const matches = [input, ...alternatives];
   const options = matches.map(({ id, selection: current }, index) => {
-    const config = current.configuration ?? reject('SCOPE_CHANGED');
-    const suffix = matches.some(other => other.id !== id && other.id.endsWith(id.slice(-8))) ? id : id.slice(-8);
-    return { value: id, label: (index === 0 ? (mode === 'edit' ? 'Current · ' : 'Suggested · ') : '') +
-      release.spec.label + ' · ' + suffix, description: 'Account ' + config.account_id + ' · ' +
-      config.resource + ' ' + config.resource_id };
+    if (!current.configuration) return reject('SCOPE_CHANGED');
+    // The value binds the answer. Keep joins it to the project's authenticated directory for display.
+    return { value: id, label: release.spec.label,
+      ...(index === 0 ? { description: mode === 'edit' ? 'Current connector' : 'Suggested connector' } : {}) };
   });
   const steps = transferSteps(release, mode, input.map.length);
   const goal = { ...steps[0], name: 'Choose a connector', status: 'started' } as const;
@@ -406,7 +405,7 @@ export async function transfer(
     return ctx;
   };
   const initial = mode === 'configure' ? undefined : await snapshot();
-  const projectName = initial?.keep.project_name ?? binding.project;
+  const projectName = initial?.keep.project_name ?? 'Current project';
   const target = projectName + ' / ' + binding.branch;
   const progress = async (index: number, status: 'started' | 'succeeded' = 'started') => {
     const goals = steps.map((step, i) => ({
@@ -459,7 +458,6 @@ export async function transfer(
       'Use this connector?',
       [
         label + ' v' + version,
-        ...(configuration ? [configuration.account_id, configuration.resource_id] : []),
         ...(mode === 'configure' ? [] : [target]),
       ].join('\n'),
       'Use this connector',
@@ -587,10 +585,10 @@ export async function transfer(
       const plan = await api?.prepare(discovered, mode, inputs);
       const approval = plan?.approval;
       if (approval && !(await confirm(flow, deadline, 'refine', 'Create a scoped credential?',
-        [selected.label, chosen.account_id, ...approval.scopes].join('\n'), 'Create',
+        [selected.label, ...approval.scopes].join('\n'), 'Create',
         [binding, hash, chosen, approval]))) return cancel();
       const display = [
-        sourceLabel + ' ' + source,
+        sourceLabel + ' ' + selected.label,
         target,
         ...fields.map((f) => spec.fields.find((x) => x.field === f.field)!.label + ' → ' + f.variable),
       ].join('\n');
