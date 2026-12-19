@@ -52,12 +52,13 @@ async function choose(run:Flow,deadline:number,rows:readonly SourceConflict[],of
 // Keep decisions in memory. Only the CLI's normal conflict gate can consume
 // them, atomically bound to the exact folder, branch and compared versions.
 export async function resolveFlowConflicts(conversation:Flow,deadline:number,branch:string,valid:Check,
-  devMode=true,sync:typeof syncFolder=syncFolder,upcoming:readonly Readonly<{id:string;name:string}>[]=[]) {
+  devMode=true,sync:typeof syncFolder=syncFolder,upcoming:readonly Readonly<{id:string;name:string}>[]=[],
+  completed:readonly Readonly<{id:string;name:string;status:'succeeded'}>[]=[]) {
   const run=interactiveFlow(conversation);
   const progress=async (status:'started'|'succeeded'|'cancelled')=>{
     const goal={...syncGoal,status};
     await run.send('turn',{v:1,turn:{kind:'goal',goal,
-      goals:[goal,...upcoming.map(step=>({...step,status:'pending'}))]}});
+      goals:[...completed,goal,...upcoming.map(step=>({...step,status:'pending'}))]}});
   };
   const check=async ()=>{
     if (run.state.pending || !await valid()) throw new Error('SCOPE_CHANGED');

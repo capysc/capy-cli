@@ -116,3 +116,64 @@ test('remote tool discovery must demonstrate its login exchange alongside discov
   }
   expect((await exercise(parsed, parsed.hash, [...examples, fixture('login', login)])).cases).toBe(4);
 });
+
+import { approveForTransfer, waitForAccess } from '../../src/commands/portableRetrieval';
+import { FlowDeclined } from '../../src/connectors/resolveFlowConflicts';
+import { checkedRequest } from '../../src/commands/fromConnector';
+import type { ConversationState } from '../../src/conversation/recovery';
+
+test.each(['add','edit'] as const)('%s can compose a version review without closing the parent', async mode => {
+  const service = { ...spec, operations: [{ ...spec.operations[0], verb:'discover', fields:[] }] };
+  const specText = JSON.stringify(service);
+  const artifact = JSON.stringify({
+    bundle: { ...bundle, spec:service, generated:{ by:'agent', spec_sha256:digest(specText) } },
+    scripts: { 'ops/read.mjs': code },
+  });
+  const release = parsePortable(artifact,specText);
+  const { hash } = release;
+  const id = 'draft';
+  const binding = { owner:'user', organization:'org', project:'project', branch:'development' };
+  const proposal = { id, revision:1, hash, artifact, specText, bindings:[{project_id:'project',branch:'development'}] };
+  const opts = { from:id, definitionVersion:'1', hash, map:['url=APP_URL'], createConnector:'private' };
+  expect(checkedRequest(mode,['APP_URL'],opts).createConnector).toBe('private');
+  expect(() => checkedRequest(mode,['APP_URL'],{...opts,createConnector:''})).toThrow();
+  const selection = { configuration:null, revision:0 };
+  const saved = { ...release, selection:()=>selection };
+  const input = { id, release, binding, mode, map:opts.map, proposal, verify:async()=>selection, reload:async()=>saved };
+  const turn = 'version-' + hash.slice(0,24);
+  const flow = (yes:boolean, fingerprint=hash): Parameters<typeof approveForTransfer>[1] => ({
+    state: { purpose:mode, projectId:'project', orgId:'org', userId:'user', pending:null } as ConversationState,
+    nextNumber:3,
+    send:async (_kind,body) => {
+      const value = body as {readonly turn:{readonly kind:string}};
+      if (value.turn.kind==='goal') expect(body).toMatchObject({turn:{goal:{id:'definition',status:'started'}}});
+      else expect(body).toEqual({v:1,turn:{kind:'connector-version',id:turn,proposal}});
+      return 3;
+    },
+    next:async()=>({ kind:'answer', question:{id:turn,n:3,goal:'definition',fingerprint,kind:'confirm',fields:[]},
+      answer:{v:1,turn,yes} }),
+    update:()=>undefined,
+    end:async()=>{throw Error('premature end')},
+  });
+  const deadline = Date.now()+30000;
+  const result = await approveForTransfer(input,flow(true),deadline);
+  expect(result.release).toBe(saved);
+  expect(result.createdInFlow).toBe(true);
+  const scope = {id,binding,hash,version:1,mode,fields:[{field:'url',variable:'APP_URL'}]};
+  const unavailable = {
+    ...flow(true),
+    send:async (_kind:unknown,body:unknown) => {
+      const value = body as {readonly turn:{readonly kind:string}};
+      if (value.turn.kind==='goal') expect(body).toMatchObject({turn:{goal:{id:'find'}}});
+      else expect(body).toMatchObject({turn:{goal:'find',elicitation:{approve:'Retry',decline:'Cancel'}}});
+      return 3;
+    },
+    next:async ():Promise<never>=>{throw Error('waiting for access decision')},
+  };
+  await expect(waitForAccess(result,scope,unavailable,deadline)).rejects.toThrow('waiting for access decision');
+  const never = async ():Promise<never>=>{throw Error('unexpected download')};
+  await expect(approveForTransfer({...input,reload:never},flow(false),deadline)).rejects.toBeInstanceOf(FlowDeclined);
+  await expect(approveForTransfer({...input,reload:never},flow(true,'wrong'),deadline)).rejects.toThrow('APPROVAL_UNAVAILABLE');
+  await expect(approveForTransfer({...input,reload:async()=>({...saved,artifact:'wrong'})},flow(true),deadline)).rejects.toThrow('SCOPE_CHANGED');
+  await expect(approveForTransfer({...input,binding:{...binding,project:'other'}},flow(true),deadline)).rejects.toThrow('SCOPE_CHANGED');
+});

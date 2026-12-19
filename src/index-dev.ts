@@ -358,7 +358,8 @@ program
   .command('edit [name]')
   // COPY-FLAG — minimal-neutral; names the two modes.
   .description('Inspect and edit secrets in an interactive TUI, or set one variable from a piped value')
-  .option('--from <id>', 'retrieve from an approved connector')
+  .option('--from <id>', 'connector or draft ID')
+  .option('--create-connector <directory>', 'review an unpublished connector in this same Keep flow')
   .option('--definition-version <number>', 'approved connector version')
   .option('--hash <sha256>', 'approved connector digest')
   .option('--map <field=VARIABLE>', 'map one approved field per variable', (v: string, prev: readonly string[] = []) => [...prev, v])
@@ -379,7 +380,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (name, options, command) => {
-    if (['from', 'definitionVersion', 'hash', 'map', 'checkout'].some(key => options[key] !== undefined)) {
+    if (['from', 'createConnector', 'definitionVersion', 'hash', 'map', 'checkout'].some(key => options[key] !== undefined)) {
       const { fromConnector } = await import('./commands/fromConnector');
       return fromConnector('edit', name ? [name] : [], command.optsWithGlobals());
     }
@@ -1259,7 +1260,8 @@ program
 program
   .command('add <vars...>')
   .description('Add one or more secret values to the project (encrypts + syncs)')
-  .option('--from <id>', 'retrieve from an approved connector')
+  .option('--from <id>', 'connector or draft ID')
+  .option('--create-connector <directory>', 'review an unpublished connector in this same Keep flow')
   .option('--definition-version <number>', 'approved connector version')
   .option('--hash <sha256>', 'approved connector digest')
   .option('--map <field=VARIABLE>', 'map one approved field per variable', (v: string, prev: readonly string[] = []) => [...prev, v])
@@ -1281,7 +1283,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (varNames, options, command) => {
-    if (['from', 'definitionVersion', 'hash', 'map', 'checkout'].some(key => options[key] !== undefined)) {
+    if (['from', 'createConnector', 'definitionVersion', 'hash', 'map', 'checkout'].some(key => options[key] !== undefined)) {
       const { fromConnector } = await import('./commands/fromConnector');
       return fromConnector('add', varNames, command.optsWithGlobals());
     }

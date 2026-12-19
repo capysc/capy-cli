@@ -36,6 +36,7 @@ type Folder = Readonly<{ org: string; owner: string; project_id: string; branch:
 type Options = Readonly<{
   checkout?: readonly string[];
   directory: string;
+  createConnector?: string;
   hash: string;
   definitionVersion: string;
   out?: string;
@@ -64,7 +65,7 @@ async function scoped(id: string, opts: Pick<Options, 'checkout' | 'hash'>, insp
     !folders.some((f) => f.project_id === binding.project && f.branch === binding.branch)
   )
     return fail('CHECKOUT_REQUIRED');
-  const download = async (version: number) => {
+  const findVersion = async (version: number) => {
     const current = await location(origin, true);
     if (Object.entries(binding).some(([key, v]) => current.binding[key as keyof typeof binding] !== v))
       return fail('CHECKOUT_REQUIRED');
@@ -84,6 +85,8 @@ async function scoped(id: string, opts: Pick<Options, 'checkout' | 'hash'>, insp
         signal: AbortSignal.timeout(15000),
       },
     );
+    if (response.status === 404 && (await response.json() as { readonly code?: string })?.code === 'SPEC_NOT_FOUND')
+      return null;
     if (!response.ok) return fail('DEFINITION_UNAVAILABLE');
     const data = (await response.json()) as Readonly<{
       id: string;
@@ -118,12 +121,14 @@ async function scoped(id: string, opts: Pick<Options, 'checkout' | 'hash'>, insp
         ),
     };
   };
-  return { draft, binding, download };
+  const download = async (version: number) => (await findVersion(version)) ?? fail('DEFINITION_UNAVAILABLE');
+  return { draft, binding, download, findVersion };
 }
 
-async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Options) {
-  const { draft, binding, download } = context;
-  const { artifact, specText, hash, spec } = readDir(opts.directory);
+type Context = Awaited<ReturnType<typeof scoped>>;
+function packageProposal(draft: Context['draft'], opts: Pick<Options, 'hash' | 'directory'>) {
+  const release = readDir(opts.directory);
+  const { artifact, specText, hash, spec } = release;
   if (
     hash !== opts.hash ||
     (draft.service_id ? spec.service !== draft.service_id : spec.label !== draft.service_name)
@@ -137,6 +142,39 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
     specText,
     hash,
   };
+  return { release, proposal };
+}
+
+type ReviewFlow = Pick<ConversationRun, 'state' | 'nextNumber' | 'send' | 'next' | 'update'>;
+export const definitionStep = { id: 'definition', name: 'Create a connector' } as const;
+
+// This step never opens or closes a conversation. Its caller owns the parent flow.
+export async function reviewVersion(
+  run: ReviewFlow, deadline: number, proposal: ReturnType<typeof packageProposal>['proposal'],
+  upcoming: readonly Readonly<{ id: string; name: string }>[] = [],
+) {
+  const { hash } = proposal;
+  const id = 'version-' + hash.slice(0, 24);
+  const goal = { ...definitionStep, status: 'started' } as const;
+  if (!run.state.pending) {
+    const goals = [goal, ...upcoming.map(step => ({ ...step, status: 'pending' as const }))];
+    await run.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } });
+    const pending = { id, n: run.nextNumber, kind: 'confirm', fields: [], goal: goal.id, fingerprint: hash } as const;
+    await run.send('turn', { v: 1, turn: { kind: 'connector-version', id, proposal } }, s => ({ ...s, pending }));
+  } else if (run.state.pending.id !== id || run.state.pending.fingerprint !== hash)
+    return fail('APPROVAL_UNAVAILABLE');
+  const event = await run.next(deadline);
+  if (event.kind === 'timeout') return null;
+  if (event.kind !== 'answer' || event.secret || event.answer.turn !== id ||
+      event.question.fingerprint !== hash || !('yes' in event.answer) || Date.now() >= deadline)
+    return fail('APPROVAL_UNAVAILABLE');
+  run.update(s => ({ ...s, pending: null }));
+  return event.answer.yes;
+}
+
+async function propose(context: Context, opts: Options) {
+  const { draft, binding, download } = context;
+  const { proposal, release: { hash, spec } } = packageProposal(draft, opts);
   const deps = await realConversationDeps({
     apiUrl: origin,
     devMode: true,
@@ -164,7 +202,6 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
     about,
     listing: { ...about, branch: binding.branch },
   });
-  const id = 'version-' + hash.slice(0, 24);
   // A transport lease lasts at most five minutes. Preserve the same conversation,
   // review turn and deadline across leases while the person signs in or reads.
   const waitOneLease = async () => {
@@ -181,37 +218,12 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
           return fail('CONVERSATION_NOT_OPENED');
         if (opened.kind !== 'hello') return fail('APPROVAL_UNAVAILABLE');
       }
-      const goal = { id: 'definition', name: 'Review connector', status: 'started' } as const;
-      if (!run.state.pending) {
-        await run.send('turn', { v: 1, turn: { kind: 'goal', goal, goals: [goal] } });
-
-        const pending = {
-          id,
-          n: run.nextNumber,
-          kind: 'confirm',
-          fields: [],
-          goal: goal.id,
-          fingerprint: hash,
-        } as const;
-        await run.send('turn', { v: 1, turn: { kind: 'connector-version', id, proposal } }, (s) => ({
-          ...s,
-          pending,
-        }));
-      } else if (run.state.pending.id !== id || run.state.pending.fingerprint !== hash)
-        return fail('APPROVAL_UNAVAILABLE');
-      const event = await run.next(deadline);
-      if (event.kind === 'timeout' && Date.now() < Date.parse(state.endsAt)) return null;
-      if (
-        event.kind !== 'answer' ||
-        event.answer.turn !== id ||
-        event.question.fingerprint !== hash ||
-        !('yes' in event.answer)
-      )
-        return fail('APPROVAL_UNAVAILABLE');
-      run.update((s) => ({ ...s, pending: null }));
-      if (!event.answer.yes) return fail('DECLINED');
+      const approved = await reviewVersion(run, deadline, proposal);
+      if (approved === null && Date.now() < Date.parse(state.endsAt)) return null;
+      if (approved === null) return fail('APPROVAL_UNAVAILABLE');
+      if (!approved) return fail('DECLINED');
       await download(spec.version);
-      const done = { ...goal, status: 'succeeded' } as const;
+      const done = { ...definitionStep, status: 'succeeded' } as const;
       await run.send('turn', { v: 1, turn: { kind: 'goal', goal: done, goals: [done] } });
       const ended = await run.end('succeeded', { definitionSaved: true, version: spec.version, hash });
       return { ok: true, id: draft.id, version: spec.version, hash, ended, executionAuthorized: false };
@@ -241,29 +253,28 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
 }
 
 export async function executeVersion(
-  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json'>,
+  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'createConnector'>,
   mode: 'add' | 'edit' | 'configure', map: readonly string[], inspect: (path: string) => Promise<Folder>,
 ) {
-  const { binding, download } = await scoped(id, opts, inspect);
-  const release = await download(Number(opts.definitionVersion));
+  const context = await scoped(id, opts, inspect);
+  const { binding, draft } = context;
+  const version = Number(opts.definitionVersion);
   const { retrievePortable } = await import('./portableRetrieval');
-  const verify = async (candidate = id) => {
+  const recheck = async (candidate = id) => {
     const current = await scoped(candidate, opts, inspect);
-    if (Object.entries(binding).some(([k, v]) => current.binding[k as keyof typeof binding] !== v))
-      fail('CHECKOUT_REQUIRED');
-    return (await current.download(release.spec.version)).selection();
+    if (Object.entries(binding).some(([key, v]) => current.binding[key as keyof typeof binding] !== v) ||
+        (candidate === id && current.draft.intent_revision !== draft.intent_revision))
+      return fail('CHECKOUT_REQUIRED');
+    return current.download(version);
   };
-  return retrievePortable({
-    id,
-    binding,
-    release,
-    selection: release.selection(),
-    verify,
-    verifyCandidate: verify,
-    mode,
-    map,
-    json: opts.json,
-  });
+  const verify = async (candidate = id) => (await recheck(candidate)).selection();
+  const base = { id, binding, verify, verifyCandidate: verify, mode, map, json: opts.json };
+  const saved = await context.findVersion(version);
+  if (saved) return retrievePortable({ ...base, release: saved, selection: saved.selection(), reviewAccess: !!opts.createConnector });
+  if (mode === 'configure' || !opts.createConnector) return fail('DEFINITION_UNAVAILABLE');
+  const { release, proposal } = packageProposal(draft, { hash: opts.hash, directory: opts.createConnector });
+  if (release.spec.version !== version) return fail('INVALID_DEFINITION');
+  return retrievePortable({ ...base, release, proposal, reload: () => recheck() });
 }
 
 export function registerVersions(connector: Command, inspect: (path: string) => Promise<Folder>) {

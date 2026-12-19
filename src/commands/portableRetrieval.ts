@@ -15,7 +15,9 @@ import { FlowDeclined, resolveFlowConflicts } from '../connectors/resolveFlowCon
 import { retrievalFlowDetails } from '../connectors/flowListing';
 import { presentFlow } from '../connectors/presentFlow';
 import type { apiTool } from '../portable/apiTool';
-import { grantedAlternatives, type Scope } from '../portable/localTool';
+import { grantedAlternatives, localGrant, type Scope } from '../portable/localTool';
+import { definitionStep, reviewVersion } from './connectorVersionCommand';
+import { runnerCoverage } from '../portable/coverage';
 import { runnerFor } from '../portable/runnerFor';
 import type { Portable } from '../portable/exercise';
 import { location } from './connectorLocation';
@@ -47,6 +49,8 @@ type Input = Readonly<{
   map: readonly string[];
   json?: boolean;
   selection: Selection;
+  createdInFlow?: boolean;
+  reviewAccess?: boolean;
   verify: () => Promise<Selection>;
   verifyCandidate?: (id: string) => Promise<Selection>;
 }>;
@@ -69,16 +73,75 @@ export function mappings(mode: Mode, pairs: readonly string[]) {
   return fields;
 }
 
-export async function retrievePortable(input: Input) {
+type Creation = Omit<Input, 'selection'> & Readonly<{
+  proposal: Parameters<typeof reviewVersion>[2];
+  reload: () => Promise<Portable & Readonly<{ selection: () => Selection }>>;
+}>;
+
+function routesFor(scope: Scope, release: Portable) {
+  return runnerCoverage(release).routes.filter(route => !route.problems.length &&
+    scope.fields.every(m => route.fields.includes(m.field)) &&
+    !(route.method === 'api' && scope.fields.some(m => /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(m.variable))));
+}
+
+function hasAccess(scope: Scope, release: Portable) {
+  try {
+    const grant = localGrant(scope);
+    return routesFor(scope, release).some(route => route.id === grant.access);
+  } catch {
+    return false;
+  }
+}
+
+// A version can be approved without a provider grant. Never create a grant
+// here. A retry checks the same folder, saved selection and exact action.
+export async function waitForAccess(
+  input: Input, scope: Scope, run: ReturnType<typeof leasedFlow>['flow'], deadline: number,
+): Promise<void> {
+  if (hasAccess(scope, input.release)) return;
+  const flow = interactiveFlow(run);
+  const steps = transferSteps(input.release, input.mode, scope.fields.length);
+  const goal = { ...steps[0], status: 'started' } as const;
+  const completed = input.createdInFlow ? [{ ...definitionStep, status: 'succeeded' as const }] : [];
+  const goals = [...completed, goal, ...steps.slice(1).map(step => ({ ...step, status: 'pending' as const }))];
+  await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } });
+  const retry = await confirm(flow, deadline, goal.id, 'Check for provider access?',
+    'The connector is saved. This runner needs separate authorization for ' + input.release.spec.label +
+    '. No variables have changed. Retry after access is granted or cancel to finish later.',
+    'Retry', scope);
+  if (!retry) return cancel();
+  if (!isDeepStrictEqual(input.selection, await input.verify())) return reject('SCOPE_CHANGED');
+  return waitForAccess(input, scope, run, deadline);
+}
+
+// No proposed program runs before Keep approves it and the service returns
+// that same version. Only static route coverage is checked before review.
+export async function approveForTransfer(
+  input: Creation, run: ReturnType<typeof leasedFlow>['flow'], deadline: number,
+): Promise<Input> {
+  if (input.mode === 'configure' || run.state.purpose !== input.mode ||
+      run.state.projectId !== input.binding.project || run.state.orgId !== input.binding.organization ||
+      run.state.userId !== input.binding.owner || input.proposal.id !== input.id ||
+      input.proposal.hash !== input.release.hash) return reject('SCOPE_CHANGED');
+  const steps = transferSteps(input.release, input.mode, input.map.length);
+  const approved = await reviewVersion(interactiveFlow(run), deadline, input.proposal, steps);
+  if (!approved) return cancel();
+  const saved = await input.reload();
+  if (saved.hash !== input.release.hash || saved.spec.version !== input.release.spec.version ||
+      saved.artifact !== input.proposal.artifact || Date.now() >= deadline) return reject('SCOPE_CHANGED');
+  return { ...input, release: saved, selection: saved.selection(), createdInFlow: true };
+}
+
+export async function retrievePortable(input: Input | Creation) {
   const { id, binding, mode, release } = input;
   const { hash, spec } = release;
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   const names = fields.map((f) => f.variable);
   const scope = { id, binding, hash, version, mode, fields };
-  const tool = await runnerFor(release, scope).catch(() =>
-    reject('RUNNER_UNAVAILABLE'),
-  );
+  const deferred = 'proposal' in input || input.reviewAccess;
+  if (deferred && !routesFor(scope, release).length) return reject('RUNNER_UNAVAILABLE');
+  const tool = deferred ? undefined : await runnerFor(release, scope).catch(() => reject('RUNNER_UNAVAILABLE'));
   try {
     const deps = await realConversationDeps({
       apiUrl: origin,
@@ -124,10 +187,20 @@ export async function retrievePortable(input: Input) {
     const session = leasedFlow(deps.engine, state);
     const run = session.flow;
     try {
-      const deadline = Math.min(tool.expires, Date.parse(state.endsAt));
+      const deadline = Math.min(tool?.expires ?? Infinity, Date.parse(state.endsAt));
       const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
       if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
-      return await transferWithChoice(input, session, tool, deadline, scope);
+      if ('proposal' in input || input.reviewAccess) {
+        const approved = 'proposal' in input ? await approveForTransfer(input, run, deadline) : input;
+        await waitForAccess(approved, scope, run, deadline);
+        const authorized = await runnerFor(approved.release, scope).catch(() => reject('RUNNER_UNAVAILABLE'));
+        try {
+          return await transferWithChoice(approved, session, authorized, Math.min(deadline, authorized.expires), scope);
+        } finally {
+          authorized.cleanup();
+        }
+      }
+      return await transferWithChoice(input, session, tool ?? reject('RUNNER_UNAVAILABLE'), deadline, scope);
     } catch (error) {
       const result = await failRetrieval(run, error);
       if (
@@ -146,7 +219,7 @@ export async function retrievePortable(input: Input) {
       return result;
     }
   } finally {
-    tool.cleanup();
+    tool?.cleanup();
   }
 }
 
@@ -210,6 +283,25 @@ export async function transferWithChoice(
   }
 }
 
+function resourceLabel({ spec }: Portable) {
+  const discover = spec.operations.find(op => op.verb === 'discover');
+  const resource = spec.resources.find(row => row.id === discover?.resource);
+  if (!resource) return reject('INVALID_DEFINITION');
+  return spec.label + ' ' + resource.label.toLowerCase();
+}
+
+function transferSteps(release: Portable, mode: Input['mode'], count: number) {
+  const { label } = release.spec;
+  const source = resourceLabel(release);
+  if (mode === 'configure') return [
+    { id: 'find', name: 'Review ' + label },
+    { id: 'connector', name: 'Sign in to ' + label },
+    { id: 'discover', name: 'Confirm ' + source },
+  ] as const;
+  const verb = mode === 'add' ? 'Add' : 'Replace';
+  return retrievalSteps(label, source, verb + ' ' + count + ' variable' + (count === 1 ? '' : 's'), true);
+}
+
 export async function transfer(
   input: Input,
   session: ReturnType<typeof leasedFlow>,
@@ -233,25 +325,10 @@ export async function transfer(
     tool.check();
   };
   const verb = mode === 'add' ? 'Add' : 'Replace';
-  const resource = spec.resources.find(
-    (r) => r.id === spec.operations.find((o) => o.verb === 'discover')?.resource,
-  );
-  if (!resource) return reject('INVALID_DEFINITION');
-  const sourceLabel = label + ' ' + resource.label.toLowerCase();
-  const steps =
-    mode === 'configure'
-      ? [
-          { id: 'find', name: 'Review ' + label },
-          { id: 'connector', name: 'Sign in to ' + label },
-          { id: 'discover', name: 'Confirm ' + sourceLabel },
-        ]
-      : retrievalSteps(
-          label,
-          sourceLabel,
-          verb + ' ' + names.length + ' variable' + (names.length === 1 ? '' : 's'),
-          true,
-        );
-  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, steps);
+  const sourceLabel = resourceLabel(release);
+  const steps = transferSteps(release, mode, names.length);
+  const completed = input.createdInFlow ? [{ ...definitionStep, status: 'succeeded' as const }] : [];
+  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, steps, completed);
   const synced = mode === 'configure' ? false : await sync();
   const snapshot = async () => {
     const ctx = await context();
@@ -279,7 +356,7 @@ export async function transfer(
       turn: {
         kind: 'goal',
         goal: goals[index],
-        goals: synced ? [{ ...syncGoal, status: 'succeeded' }, ...goals] : goals,
+        goals: [...completed, ...(synced ? [{ ...syncGoal, status: 'succeeded' }] : []), ...goals],
       },
     });
   };

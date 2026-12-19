@@ -4,6 +4,7 @@ import { mappings } from './portableRetrieval';
 
 type Options = Readonly<{
   from?: string;
+  createConnector?: string;
   hash?: string;
   definitionVersion?: string;
   map?: readonly string[];
@@ -20,13 +21,13 @@ type Options = Readonly<{
 
 export function checkedRequest(mode: 'add' | 'edit', names: readonly string[], opts: Options) {
   const { from, hash, definitionVersion, map } = opts;
-  if (!from || !hash || !definitionVersion || !map || !/^[1-9][0-9]*$/.test(definitionVersion) ||
+  if ((opts.createConnector !== undefined && !opts.createConnector.trim()) || !from || !hash || !definitionVersion || !map || !/^[1-9][0-9]*$/.test(definitionVersion) ||
       !Number.isSafeInteger(Number(definitionVersion)) || !/^[a-f0-9]{64}$/.test(hash) ||
       names.length !== map.length || opts.force || opts.push === false || opts.dryRun ||
       opts.conflict || opts.resolve?.length || opts.pr !== undefined || opts.prBase ||
       mappings(mode, map).some((field, index) => field.variable !== names[index]))
     throw Error('INVALID_VARIABLES');
-  return { id: from, hash, definitionVersion, map, checkout: opts.checkout, json: opts.json };
+  return { id: from, createConnector: opts.createConnector, hash, definitionVersion, map, checkout: opts.checkout, json: opts.json };
 }
 
 export async function fromConnector(mode: 'add' | 'edit', names: readonly string[], opts: Options) {
