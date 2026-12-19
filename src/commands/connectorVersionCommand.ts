@@ -270,7 +270,7 @@ export async function executeVersion(
   const verify = async (candidate = id) => (await recheck(candidate)).selection();
   const base = { id, binding, verify, verifyCandidate: verify, mode, map, json: opts.json };
   const saved = await context.findVersion(version);
-  if (saved) return retrievePortable({ ...base, release: saved, selection: saved.selection(), reviewAccess: !!opts.createConnector });
+  if (saved) return retrievePortable({ ...base, release: saved, selection: saved.selection() });
   if (mode === 'configure' || !opts.createConnector) return fail('DEFINITION_UNAVAILABLE');
   const { release, proposal } = packageProposal(draft, { hash: opts.hash, directory: opts.createConnector });
   if (release.spec.version !== version) return fail('INVALID_DEFINITION');

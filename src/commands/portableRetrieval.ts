@@ -1,7 +1,8 @@
 import { sourceRecord, requestSourceSave, type Selection } from '../portable/configuration';
 import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
-import { conversationUrl, openConversation } from '../conversation/engine';
+import { createHash } from 'node:crypto';
+import { ConversationStop, conversationUrl, openConversation } from '../conversation/engine';
 import { ask } from '../connectors/dashboardInput';
 import {
   confirm,
@@ -50,7 +51,6 @@ type Input = Readonly<{
   json?: boolean;
   selection: Selection;
   createdInFlow?: boolean;
-  reviewAccess?: boolean;
   verify: () => Promise<Selection>;
   verifyCandidate?: (id: string) => Promise<Selection>;
 }>;
@@ -94,7 +94,8 @@ function hasAccess(scope: Scope, release: Portable) {
 }
 
 // A version can be approved without a provider grant. Never create a grant
-// here. A retry checks the same folder, saved selection and exact action.
+// here. Record the request in local recovery so the owner can attach a
+// grant to this exact action. Keep receives only the working line.
 export async function waitForAccess(
   input: Input, scope: Scope, run: ReturnType<typeof leasedFlow>['flow'], deadline: number,
 ): Promise<void> {
@@ -104,14 +105,38 @@ export async function waitForAccess(
   const goal = { ...steps[0], status: 'started' } as const;
   const completed = input.createdInFlow ? [{ ...definitionStep, status: 'succeeded' as const }] : [];
   const goals = [...completed, goal, ...steps.slice(1).map(step => ({ ...step, status: 'pending' as const }))];
-  await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } });
-  const retry = await confirm(flow, deadline, goal.id, 'Check for provider access?',
-    'The connector is saved. This runner needs separate authorization for ' + input.release.spec.label +
-    '. No variables have changed. Retry after access is granted or cancel to finish later.',
-    'Retry', scope);
-  if (!retry) return cancel();
+  const scopeDigest = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+  const localGoal = { ...goal, code: 'RUNNER_AUTHORIZATION_REQUIRED', result: { scopeDigest } };
+  await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } },
+    state => ({ ...state, goals: [localGoal] }));
+  const label = input.release.spec.label;
+  const wait = await confirm(flow, deadline, goal.id, 'Wait for ' + label + ' access?',
+    'The connector is saved. Ask the person running this setup to authorize ' + label +
+    ' on this device. Waiting does not grant access. You can also cancel and continue later.',
+    'Wait for access', scope);
+  if (!wait) return cancel();
+  const waiting = { ...goal, working: 'Waiting for runner authorization. This step will continue automatically.' };
+  await flow.send('turn', { v: 1, turn: { kind: 'goal', goal: waiting,
+    goals: goals.map(step => step.id === goal.id ? waiting : step) } });
+  await waitForGrant(run, deadline, () => hasAccess(scope, input.release));
   if (!isDeepStrictEqual(input.selection, await input.verify())) return reject('SCOPE_CHANGED');
-  return waitForAccess(input, scope, run, deadline);
+  await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } },
+    state => ({ ...state, goals: [] }));
+}
+
+// Long-poll for cancellation between local grant checks without appending
+// identical questions or extending the conversation deadline.
+export async function waitForGrant(
+  run: Pick<ReturnType<typeof leasedFlow>['flow'], 'next'>, deadline: number, available: () => boolean,
+): Promise<void> {
+  const now = Date.now();
+  if (!Number.isFinite(deadline) || now >= deadline) throw new ConversationStop('CONVERSATION_EXPIRED', false);
+  if (available()) return;
+  const event = await run.next(Math.min(deadline, now + 5000));
+  if (event.kind === 'ended')
+    throw new ConversationStop(event.outcome === 'expired' ? 'CONVERSATION_EXPIRED' : 'CONVERSATION_ENDED', true);
+  if (event.kind !== 'timeout') return reject('SCOPE_CHANGED');
+  return waitForGrant(run, deadline, available);
 }
 
 // No proposed program runs before Keep approves it and the service returns
@@ -139,7 +164,9 @@ export async function retrievePortable(input: Input | Creation) {
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   const names = fields.map((f) => f.variable);
   const scope = { id, binding, hash, version, mode, fields };
-  const deferred = 'proposal' in input || input.reviewAccess;
+  // A saved template and a new proposal use the same Add/Edit access step.
+  // Standalone configuration still requires an already authorized runner.
+  const deferred = mode !== 'configure' || 'proposal' in input;
   if (deferred && !routesFor(scope, release).length) return reject('RUNNER_UNAVAILABLE');
   const tool = deferred ? undefined : await runnerFor(release, scope).catch(() => reject('RUNNER_UNAVAILABLE'));
   try {
@@ -190,7 +217,7 @@ export async function retrievePortable(input: Input | Creation) {
       const deadline = Math.min(tool?.expires ?? Infinity, Date.parse(state.endsAt));
       const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
       if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
-      if ('proposal' in input || input.reviewAccess) {
+      if (deferred) {
         const approved = 'proposal' in input ? await approveForTransfer(input, run, deadline) : input;
         await waitForAccess(approved, scope, run, deadline);
         const authorized = await runnerFor(approved.release, scope).catch(() => reject('RUNNER_UNAVAILABLE'));
