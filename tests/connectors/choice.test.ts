@@ -1,11 +1,12 @@
 import { expect, test, mock } from 'bun:test';
 import { chooseTransfer } from '../../src/commands/portableRetrieval';
+import { retrievalSteps } from '../../src/connectors/retrievalEngine';
 import { checkedRequest } from '../../src/commands/fromConnector';
 
 const id = '10000000-0000-4000-8000-000000000001';
 const alternative = '10000000-0000-4000-8000-000000000002';
 const binding = { project: 'project', organization: 'org', owner: 'actor', branch: 'development' };
-const release = { hash: 'a'.repeat(64), spec: { label: 'Resend', version: 1,
+const release = { hash: 'a'.repeat(64), spec: { service: 'resend', label: 'Resend', version: 1,
   resources: [{ id: 'domain', label: 'Domain' }], operations: [{ verb: 'discover', resource: 'domain' }] } };
 const state = { id: 'flow', userId: 'actor', projectId: 'project', orgId: 'org' };
 const configured = (connector_id: string, account_id = 'team') => ({
@@ -31,6 +32,9 @@ for (const mode of ['add','edit'] as const) {
     const f = fixture(mode,id);
     expect((await f.execute()).id).toBe(id);
     expect(f.createNew).not.toHaveBeenCalled();
+    expect(f.send.mock.calls[0]![1]).toMatchObject({ turn: { goals: expect.arrayContaining([
+      { id: 'connector', name: 'Access Resend', status: 'pending' },
+    ]) } });
     expect(f.send.mock.calls[1]![1]).toMatchObject({ turn: { goal: 'find', elicitation: { fields: [
       { default: id, options: [{ value: id, label: 'Resend', description: mode === 'edit' ? 'Current connector' : 'Suggested connector' }, { value: 'create-new', label: 'Create a connector' }] },
     ] } } });
@@ -55,6 +59,11 @@ test('Add can choose another configured tenant, Edit preserves the existing sour
   expect((await fixture('add',alternative,'other',true).execute()).id).toBe(alternative);
   await expect(fixture('edit',alternative,'other',true).execute()).rejects.toThrow();
 });
+test('access titles use the service identity and preserve other providers’ wording', () => {
+  const steps = retrievalSteps({ service: 'supabase', label: 'Supabase' }, 'project', 'Save');
+  expect(steps[1]).toEqual({ id: 'connector', name: 'Choose how to access Supabase' });
+});
+
 test('alternate IDs must be explicit, distinct and valid', () => {
   const opts = { from:id, hash:release.hash, definitionVersion:'1', map:['outbound=OUT'] };
   expect(checkedRequest('add',['OUT'],{...opts,alternative:[alternative]}).alternative).toEqual([alternative]);

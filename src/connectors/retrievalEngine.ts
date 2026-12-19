@@ -21,11 +21,11 @@ export type Provider = Readonly<{
 }>;
 
 export const syncGoal = {id:'sync',name:'Resolve conflicting variables'} as const;
-export function retrievalSteps(label:string,sourceLabel:string,save:string,existing?:boolean) {
+export function retrievalSteps({service,label}:Pick<Manifest,'service'|'label'>,sourceLabel:string,save:string,existing?:boolean) {
   return [
     {id:'find',name:existing===undefined ? 'Choose a '+label+' connector' :
       existing ? 'Verify the selected '+label+' connector' : 'Set up a '+label+' connector'},
-    {id:'connector',name:'Choose how to access '+label},
+    {id:'connector',name:service === 'resend' ? 'Access Resend' : 'Choose how to access '+label},
     {id:'discover',name:'Choose a '+sourceLabel},
     {id:'refine',name:'Review variable mappings'},
     {id:'save',name:save},
@@ -108,7 +108,7 @@ export async function retrieveWith(provider:Provider,conversation:Flow, req:Requ
     original.project !== binding.project || original.branch !== binding.branch || original.constraints.testOnly)) throw new Error('SCOPE_CHANGED');
   const verb = mode === 'add' ? 'Add' : 'Replace';
   const target = req.projectName+' / '+binding.branch;
-  const steps = retrievalSteps(label,sourceLabel,verb+' '+names.length+' variable'+(names.length === 1 ? '' : 's')+' in '+target,!!original);
+  const steps = retrievalSteps(manifest,sourceLabel,verb+' '+names.length+' variable'+(names.length === 1 ? '' : 's')+' in '+target,!!original);
   const progress = async (index:number,status:'started'|'succeeded'|'cancelled') => {
     const goals = steps.map((step,i)=>({...step,status:i < index ? 'succeeded' as const : i === index ? status : 'pending' as const}));
     await run.send('turn',{v:1,turn:{kind:'goal',goal:goals[index],

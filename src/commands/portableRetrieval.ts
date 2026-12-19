@@ -360,7 +360,7 @@ function transferSteps(release: Portable, mode: Input['mode'], count: number) {
     { id: 'discover', name: 'Confirm ' + source },
   ] as const;
   const verb = mode === 'add' ? 'Add' : 'Replace';
-  return retrievalSteps(label, source, verb + ' ' + count + ' variable' + (count === 1 ? '' : 's'), true);
+  return retrievalSteps(release.spec, source, verb + ' ' + count + ' variable' + (count === 1 ? '' : 's'), true);
 }
 
 export async function transfer(
