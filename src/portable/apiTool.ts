@@ -1,0 +1,94 @@
+import { isDeepStrictEqual } from 'node:util';
+import { operationRunner, type Portable } from './exercise';
+import type { Source } from './configuration';
+import type { localTool } from './localTool';
+
+type Local = Awaited<ReturnType<typeof localTool>>;
+type Row = Readonly<Record<string, unknown>>;
+type Mapping = Readonly<{ field: string; variable: string }>;
+type Value = Mapping & Readonly<{ value: string }>;
+type Request = Readonly<{ method: 'GET' | 'POST'; url: string; body?: Readonly<Record<string, string>> }>;
+type Approval = Readonly<{ request: Request; scopes: readonly string[] }>;
+type Inspection = Readonly<{ ready: boolean; records: readonly Row[] }>;
+
+// The local host owns authentication, exact allowed requests and sealed handles.
+// Neither the backend nor the provider program can supply or change the grant.
+export type ApiHost = Readonly<{
+  access: string;
+  account: string;
+  hash: string;
+  check: () => void;
+  login: Local['login'];
+  expected: (operation: string, resource?: Source) => Request;
+  request: (approved: Request) => Promise<unknown>;
+  saved: (resource: Source, field: string) => Promise<string | null>;
+  seal: (resource: Source, field: string, value: string) => Promise<void>;
+  parameters: Row;
+}>;
+const refuse = (): never => { throw Error('SCOPE_CHANGED'); };
+
+export async function apiTool(release: Portable, host: ApiHost, fields: readonly Mapping[]) {
+  const invoke = await operationRunner(release);
+  const { access, account } = host;
+  const route = release.spec.access.find(a => a.id === access);
+  if (!account || route?.method !== 'api' || route.auth === 'none' || host.hash !== release.hash) return refuse();
+  const operation = (verb: string) => {
+    const found = release.spec.operations.filter(o => o.verb === verb && o.access.includes(access));
+    return found.length === 1 ? found[0] : refuse();
+  };
+  const describe = (verb: 'discover' | 'inspect' | 'read' | 'mint', resource?: Source) => {
+    host.check();
+    if (resource && resource.account_id !== account) return refuse();
+    const request = invoke(verb, access, { phase: 'request', resource, account_id: account });
+    const allowed = host.expected(operation(verb).id, resource);
+    return isDeepStrictEqual(request, allowed) ? allowed : refuse();
+  };
+  const query = async (verb: 'discover' | 'inspect' | 'read', resource?: Source) => {
+    const request = describe(verb, resource);
+    if (request.method !== 'GET') return refuse();
+    const response = await host.request(request);
+    host.check();
+    return invoke(verb, access, { ...host.parameters, phase: 'response', account_id: account, resource, response });
+  };
+  const discover = async () => {
+    const rows = await query('discover') as readonly Source[];
+    if (rows.length > 100 || rows.some(row => row.account_id !== account ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(row.id) || row.label.length > 200)) return refuse();
+    return rows;
+  };
+  const inspect = async (resource: Source) => await query('inspect', resource) as Inspection;
+  const prepare = async (resource: Source, mode: 'add' | 'edit') => {
+    const read = operation('read');
+    const missing = fields.filter(m => !read.fields.includes(m.field));
+    if (missing.length > 1 || missing.some(m => !operation('mint').fields.includes(m.field))) return refuse();
+    const secret = missing[0];
+    const existing = secret ? await host.saved(resource, secret.field) : null;
+    if (secret && !existing && mode !== 'add') return refuse();
+    const approval: Approval | undefined = secret && !existing
+      ? { request: describe('mint', resource), scopes: operation('mint').scopes }
+      : undefined;
+    const collect = async (authorized?: Approval): Promise<readonly Value[]> => {
+      if (!isDeepStrictEqual(authorized, approval) || !(await inspect(resource)).ready) return refuse();
+      const values = await query('read', resource) as Readonly<Record<string, string>>;
+      const issue = async () => {
+        if (!approval || !secret || approval.request.method !== 'POST' ||
+            !isDeepStrictEqual(describe('mint', resource), approval.request) ||
+            await host.saved(resource, secret.field) !== null) return refuse();
+        host.check();
+        const response = await host.request(approval.request);
+        const output = invoke('mint', access, { phase: 'response', resource, response }) as Readonly<Record<string, string>>;
+        const value = output[secret.field];
+        await host.seal(resource, secret.field, value);
+        return value;
+      };
+      const credential = approval ? await issue() : existing;
+      return fields.map(m => {
+        const value = m.field === secret?.field ? credential : values[m.field];
+        if (!value || /[\r\n\0]/.test(value)) return refuse();
+        return { ...m, value };
+      });
+    };
+    return { approval, collect };
+  };
+  return { method: 'api' as const, check: host.check, login: host.login, discover, inspect, prepare };
+}

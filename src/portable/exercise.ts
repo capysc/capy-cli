@@ -45,6 +45,18 @@ function evaluate(wasm: QuickJSWASMModule, source: string, input: Row) {
 
 const validText = (s: unknown) => typeof s === 'string' && s.length > 0 && !/[\p{C}]/u.test(s);
 function validResponse(verb: string, fields: readonly string[], output: unknown) {
+  if (verb === 'inspect') {
+    if (!record(output) || Object.keys(output).length !== 2 || typeof output.ready !== 'boolean' ||
+        !Array.isArray(output.records) || output.records.length > 64 ||
+        (output.ready && output.records.length > 0)) return false;
+    return output.records.every((entry: unknown) =>
+      record(entry) && Object.keys(entry).length > 0 && Object.keys(entry).length <= 12 &&
+      Object.entries(entry).every(([key, value]) =>
+        /^[a-z][a-z0-9_]{0,39}$/.test(key) &&
+        (Number.isSafeInteger(value) || (typeof value === 'string' && value.length <= 2048 && validText(value))),
+      ),
+    );
+  }
   if (verb === 'discover')
     return (
       Array.isArray(output) &&
@@ -71,7 +83,7 @@ function validResponse(verb: string, fields: readonly string[], output: unknown)
 // This boundary only describes I/O. The runner must authorize each request separately.
 export async function operationRunner(portable: Portable) {
   const wasm = await newQuickJSWASMModuleFromVariant(variant);
-  return (verb: 'discover' | 'read', access: string, input: Row) => {
+  return (verb: 'discover' | 'read' | 'inspect' | 'mint', access: string, input: Row) => {
     const route = portable.spec.access.find((a) => a.id === access);
     const ops = portable.spec.operations.filter((o) => o.verb === verb && o.access.includes(access));
     if (!route || ops.length !== 1) return reject();
@@ -87,7 +99,7 @@ export async function operationRunner(portable: Portable) {
       if (!validResponse(verb, op.fields, result.output)) return reject();
       return result.output;
     }
-    return request(portable.spec, route, String(phase), result.output);
+    return request(portable.spec, route, String(phase), result.output, verb);
   };
 }
 
@@ -102,7 +114,7 @@ export async function exercise(portable: Portable, hash: string, fixtures: unkno
     const { operation, access, input } = example;
     const op = spec.operations.find((o) => o.id === operation);
     const handler = implementations.find((i) => i.operation === operation && i.access === access)?.handler;
-    if (!op || !handler || !['discover', 'read'].includes(op.verb) || !op.access.includes(String(access)))
+    if (!op || !handler || !['discover', 'read', 'inspect', 'mint'].includes(op.verb) || !op.access.includes(String(access)))
       return reject();
     const { phase } = input;
     if (phase !== 'request' && phase !== 'response' && phase !== 'login') return reject();
@@ -119,7 +131,7 @@ export async function exercise(portable: Portable, hash: string, fixtures: unkno
     } else {
       const route = spec.access.find((a) => a.id === access);
       if (!route) return reject();
-      const checked = phase === 'response' ? result.output : request(spec, route, phase, result.output);
+      const checked = phase === 'response' ? result.output : request(spec, route, phase, result.output, op.verb);
       if (!Object.hasOwn(result, 'output') || !isDeepStrictEqual(checked, example.expected)) return reject();
       if (phase === 'response' && !validResponse(op.verb, op.fields, result.output)) return reject();
       if (phase !== 'response' && !record(result.output)) return reject();
@@ -164,6 +176,7 @@ function request(
   route: Portable['spec']['access'][number],
   phase: string,
   value: unknown,
+  verb: string,
 ) {
   if (!record(value)) return reject();
   const allowed = (text: unknown) => {
@@ -178,6 +191,17 @@ function request(
       spec.hosts.includes(url.hostname)
     );
   };
+  // A mint handler can describe a request, never send it. Authentication,
+  // policy matching and separate approval remain the runner's responsibility.
+  if (verb === 'mint') {
+    if (phase !== 'request' || route.method !== 'api' || !allowed(value.url) ||
+        value.method !== 'POST' || Object.keys(value).length !== 3 || !record(value.body) ||
+        !Object.keys(value.body).length || Object.keys(value.body).length > 32 ||
+        !Object.entries(value.body).every(([k,v]) =>
+          /^[a-z][a-z0-9_]{0,62}$/.test(k) && typeof v === 'string' && v.length <= 256 && validText(v)))
+      return reject();
+    return value;
+  }
   if (phase === 'login' || route.method === 'cli') {
     if (phase === 'login' && (route.auth !== 'tool_login' || !allowed(value.challenge))) return reject();
     if (

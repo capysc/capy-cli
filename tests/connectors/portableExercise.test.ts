@@ -70,3 +70,21 @@ test('a synthetic expectation cannot authorize a different host', async () => {
   ];
   await expect(exercise(wrong, wrong.hash, swapped)).rejects.toThrow('EXERCISE_FAILED');
 });
+
+test('mint describes an inert API request and refuses arbitrary request options or methods', async () => {
+  const { operationRunner } = await import('../../src/portable/exercise');
+  const definition = { ...spec, operations: [{ ...spec.operations[0], verb: 'mint' }] };
+  const content = JSON.stringify(definition);
+  const parsed = parsePortable(JSON.stringify({
+    bundle: { ...bundle, spec: definition, generated: { by: 'agent', spec_sha256: digest(content) } },
+    scripts: { 'ops/read.mjs': 'export default ({proposal}) => proposal' },
+  }), content);
+  const run = await operationRunner(parsed);
+  const request = (proposal: unknown) => run('mint', 'api', { phase: 'request', proposal });
+  const ok = { method: 'POST', url: 'https://api.example.test/keys', body: { scope: 'selected' } };
+  expect(request(ok)).toEqual(ok);
+  for (const change of [
+    { method: 'GET' }, { url: 'https://untrusted.invalid' }, { headers: {} }, { body: {} },
+    { body: { scope: ['all'] } }, { body: { scope: 'bad\nvalue' } },
+  ]) expect(() => request({ ...ok, ...change })).toThrow();
+});

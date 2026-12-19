@@ -270,7 +270,7 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
     );
   connector
     .command('exercise <source>')
-    .description('Check portable discover and read handlers with synthetic cases, without provider access')
+    .description('Check portable operations with synthetic cases, without provider access')
     .requiredOption('--cases <json>')
     .requiredOption('--hash <sha256>')
     .option('--json')

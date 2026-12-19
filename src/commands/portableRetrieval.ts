@@ -14,6 +14,7 @@ import {
 import { FlowDeclined, resolveFlowConflicts } from '../connectors/resolveFlowConflicts';
 import { retrievalFlowDetails } from '../connectors/flowListing';
 import { presentFlow } from '../connectors/presentFlow';
+import type { apiTool } from '../portable/apiTool';
 import { localTool } from '../portable/localTool';
 import type { Portable } from '../portable/exercise';
 import { location } from './connectorLocation';
@@ -157,12 +158,14 @@ export async function selectSource(choices: readonly Choice[], choose: () => Pro
 export async function transfer(
   input: Input,
   session: ReturnType<typeof leasedFlow>,
-  tool: Awaited<ReturnType<typeof localTool>>,
+  tool: Awaited<ReturnType<typeof localTool | typeof apiTool>>,
   deadline: number,
 ) {
   const { id, binding, mode, release, verify } = input;
   const { hash, spec } = release;
   const { service, label, version } = spec;
+  const api = 'method' in tool ? tool : undefined;
+  const method = api ? 'api' : 'cli';
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   const names = fields.map((f) => f.variable);
   const { flow: run, leased } = session;
@@ -275,9 +278,9 @@ export async function transfer(
   if (!(await tool.login(flow, deadline, check))) reject('SIGN_IN_FAILED');
   await progress(2);
   await check();
-  const discover = async (): Promise<ReturnType<typeof tool.discover>> => {
+  const discover = async (): Promise<Awaited<ReturnType<typeof tool.discover>>> => {
     await check();
-    const rows = tool.discover();
+    const rows = await tool.discover();
     const eligible = rows.filter(
       (p) =>
         (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
@@ -307,6 +310,18 @@ export async function transfer(
   const source = selected.value;
   const discovered = projects.find((p) => p.id === source);
   if (!discovered?.account_id) return reject('ACCOUNT_UNVERIFIED');
+  const ready = async (): Promise<void> => {
+    if (!api) return;
+    await check();
+    await requireCurrent(input.selection);
+    const inspection = await api.inspect(discovered);
+    if (inspection.ready) return;
+    const details = inspection.records.map(record => JSON.stringify(record)).join('\n');
+    if (!(await confirm(flow, deadline, 'discover', 'Recheck requirements?', details || selected.label,
+      'Recheck', [binding, hash, discovered, inspection]))) return cancel();
+    return ready();
+  };
+  await ready();
   const chosen =
     configuration ??
     sourceRecord({ id, organization: binding.organization, release }, revision + 1, discovered);
@@ -341,6 +356,11 @@ export async function transfer(
   await progress(3);
   const save = async (base: ResolvedContext) => {
     await check();
+    const plan = await api?.prepare(discovered, mode);
+    const approval = plan?.approval;
+    if (approval && !(await confirm(flow, deadline, 'refine', 'Create a scoped credential?',
+      [selected.label, chosen.account_id, ...approval.scopes].join('\n'), 'Create',
+      [binding, hash, chosen, approval]))) return cancel();
     const display = [
       sourceLabel + ' ' + source,
       target,
@@ -359,10 +379,10 @@ export async function transfer(
           ...facts,
           source,
           review: {
-            method: 'cli',
-            issue: false,
+            method,
+            issue: !!approval,
             fields,
-            ...(choices.length === 1 ? { sourceLabel: selected.label } : {}),
+            ...(api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
           },
         },
       ))
@@ -375,9 +395,10 @@ export async function transfer(
     await progress(4);
     return leased(async (writer) => {
       if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-      const accessible = tool.discover().filter((r) => r.id === source && r.account_id === chosen.account_id);
-      if (accessible.length !== 1) return reject('SCOPE_CHANGED');
-      const values = tool.read(source);
+      const accessible = (await tool.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
+      if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
+      const values = plan ? await plan.collect(approval) : 'read' in tool ? tool.read(source) : reject('READ_FAILED');
+      if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
       const entries = values.flatMap(({ field, variable, value }) => {
         const action = classifyPipedWrite(current, variable, value);
         if (mode === 'add' && action !== 'created') reject('VARIABLE_EXISTS');
@@ -391,7 +412,7 @@ export async function transfer(
               label,
               source: field,
               account_id: source,
-              mode: 'cli',
+              mode: method,
               definition_id: id,
               definition_version: version,
               definition_hash: hash,
@@ -435,7 +456,7 @@ export async function transfer(
       saved,
       provider: service,
       mode,
-      method: 'cli',
+      method,
       project: { name: projectName },
       branch: { name: binding.branch },
     });
