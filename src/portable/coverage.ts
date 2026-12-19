@@ -1,0 +1,55 @@
+import type { Portable } from './exercise';
+
+// This describes the installed executor. It never probes sessions, signs in,
+// executes source or authorizes a grant.
+export const runnerContract = {
+  version: 1,
+  limits: 'All automated operations must use one access ID, one resource kind and synchronous script handlers. No network, imports, files or process in handlers.',
+  phases: {
+    discover: 'On response return an array of unique {id,label,account_id}. Use authenticated identity. Manual text cannot establish ownership.',
+    inspect: 'On response return {ready:boolean,records:[]}. When blocked, include only outstanding non-secret records as flat string or integer properties. Ready implies empty records.',
+    read: 'Return exactly the declared fields as nonempty strings. Read email inputs by field ID on the response phase and validate against the verified resource. Never return a management credential.',
+    mint: 'Optional. Declare one secret field absent from read. The runner uses a saved credential first. Only Add may request separate creation approval and seal the result.',
+  },
+  api: {
+    auth: 'ambient', required: ['discover', 'inspect', 'read'], optional: ['mint'],
+    request: 'Receive {phase,account_id,resource?}. Return {method:"GET",url}, or for mint {method:"POST",url,body} with string values. The trusted host checks the exact request.',
+    response: 'Receive {phase,account_id,resource?,response,...inputs}. account_id comes from the customer runner session. resource is the selected {id,label,account_id}.',
+    variables: 'Server destinations only. No public framework prefixes. Use a customer-controlled authenticated host. No client_sealed executor in this build.',
+  },
+  cli: {
+    auth: 'tool_login', required: ['discover', 'read'], fields: 'public only',
+    login: 'Discover handles phase login. Return {tool,args,challenge,reply:"sealed_verification_code"} matching an independently pinned remote login grant. No localhost callback.',
+    request: 'Return {tool,args} with string arguments. Discovery receives response. Read receives resource:{id} and response. Never use an implicit linked project.',
+  },
+  browser: 'Manual guidance can accompany a template. This executor cannot use browser answers as an authenticated source.',
+} as const;
+
+export function runnerCoverage(release: Portable) {
+  const { spec, implementations } = release;
+  const routes = spec.access.map(route => {
+    const { method, id } = route;
+    const ops = spec.operations.filter(op => op.access.includes(id));
+    const byVerb = (verb: string) => ops.filter(op => op.verb === verb);
+    const read = byVerb('read').flatMap(op => op.fields);
+    const minted = byVerb('mint').flatMap(op => op.fields);
+    const required = method === 'api' ? runnerContract.api.required : runnerContract.cli.required;
+    const problems = method === 'browser' ? ['GUIDANCE_ONLY'] : [
+      ...(route.auth === runnerContract[method].auth ? [] : ['AUTH_UNSUPPORTED']),
+      ...required.filter(verb => byVerb(verb).length !== 1).map(verb => 'REQUIRE_ONE_' + verb.toUpperCase()),
+      ...(ops.some(op => !implementations.some(i => i.operation === op.id && i.access === id &&
+        i.handler.kind === 'script')) ? ['SCRIPT_REQUIRED'] : []),
+      ...(new Set(ops.map(op => op.resource)).size !== 1 ? ['RESOURCE_MISMATCH'] : []),
+      ...(method === 'cli' && spec.fields.some(f => f.exposure !== 'public') ? ['CLI_REQUIRES_PUBLIC_FIELDS'] : []),
+      ...(method === 'api' && byVerb('mint').length &&
+        (byVerb('mint').length !== 1 || minted.length !== 1 || read.includes(minted[0]) ||
+          !spec.fields.some(f => f.field === minted[0] && f.type === 'secret' && f.exposure === 'server'))
+        ? ['REQUIRE_ONE_SCOPED_SECRET'] : []),
+    ];
+    const fields = problems.length ? [] : [...read, ...(method === 'api' ? minted : [])];
+    return { id, method, problems, fields };
+  });
+  const completeRoutes = routes.filter(route => !route.problems.length &&
+    spec.fields.every(f => route.fields.includes(f.field))).map(route => route.id);
+  return { completeRoutes, routes, executionAuthorized: false, check: 'static' } as const;
+}

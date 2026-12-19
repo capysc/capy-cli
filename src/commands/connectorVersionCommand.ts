@@ -1,3 +1,4 @@
+import { runnerContract, runnerCoverage } from '../portable/coverage';
 import { selectionOf } from '../portable/configuration';
 import { writeFileSync } from 'node:fs';
 import type { Command } from 'commander';
@@ -282,7 +283,7 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
     .description('Print the v2 definition and bundle schemas')
     .option('--json')
     .action(() => {
-      console.log(JSON.stringify({ schema, bundleSchema }));
+      console.log(JSON.stringify({ schema, bundleSchema, runner: runnerContract }));
     });
   connector
     .command('package <directory>')
@@ -290,8 +291,9 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
     .option('--json')
     .action((dir) =>
       invoke(async () => {
-        const { spec, hash } = readDir(dir);
-        return { ok: true, hash, version: spec.version, service: spec.service, offline: true };
+        const release = readDir(dir);
+        const { spec, hash } = release;
+        return { ok: true, hash, version: spec.version, service: spec.service, offline: true, runner: runnerCoverage(release) };
       }),
     );
   connector
@@ -305,7 +307,7 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
         try {
           const definition = exerciseSource(dir, opts.hash);
           const { exercise } = await import('../portable/exercise');
-          return { ok: true, ...(await exercise(definition, opts.hash, readFixtures(opts.cases))) };
+          return { ok: true, runner: runnerCoverage(definition), ...(await exercise(definition, opts.hash, readFixtures(opts.cases))) };
         } catch {
           return fail('EXERCISE_FAILED');
         }
