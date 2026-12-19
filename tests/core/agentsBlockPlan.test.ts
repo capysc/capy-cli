@@ -64,6 +64,7 @@ describe('AGENTS_BLOCK', () => {
         '- `capy users`, `capy projects`, `capy secrets` and `capy invite` need no project folder. `ORG_SELECTION_REQUIRED` means the account is in several organizations and the folder names none: it returns an `elicitation` asking which, so ask the human and never pick one yourself.',
         '- Never print, log, or commit secret values.',
         '- Never put a value in a command argument, an `echo`, or a heredoc — it would land in your context and the shell history.',
+        '- After a successful direct Add or Edit, include a specific offer in the final reply to verify that the app uses the new setting. State what was saved and what remains untested. Offer a check without external effects when possible. Wait for the user to accept before starting optional verification.',
         '<!-- capy:agents:end -->',
       ].join('\n'),
     );
