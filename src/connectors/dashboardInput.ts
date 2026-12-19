@@ -3,10 +3,10 @@ import type { ConversationRun } from '../conversation/engine';
 type Flow = Pick<ConversationRun,'state'|'send'|'nextNumber'|'next'|'update'>;
 type Choice = Readonly<{value:string;label:string;description?:string}>;
 
-export async function ask(run:Flow,deadline:number,goal:string,question:string,name:string,pattern:string,options?:readonly Choice[], conflict?:Readonly<Record<string,unknown>>, preferred?:string) {
+export async function ask(run:Flow,deadline:number,goal:string,question:string,name:string,pattern:string,options?:readonly Choice[], conflict?:Readonly<Record<string,unknown>>, preferred?:string, emailHint?:string) {
   const n = run.nextNumber;
   const id = name+'-'+n;
-  const field = {name,type:'string',pattern,...(options ? {options} : {}),
+  const field = {name,type:emailHint ? 'email' : 'string',pattern,...(emailHint ? {description:emailHint} : {}),...(options ? {options} : {}),
     ...(preferred && options?.some(o=>o.value===preferred) ? {default:preferred} : {})};
   const pending = {id,n,kind:'form',goal,fields:[{name}],fingerprint:id} as const;
   const elicitation = {kind:'form',question,fields:[field]};

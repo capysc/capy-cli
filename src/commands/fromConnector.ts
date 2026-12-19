@@ -8,6 +8,7 @@ type Options = Readonly<{
   hash?: string;
   definitionVersion?: string;
   map?: readonly string[];
+  emailDomain?: readonly string[];
   checkout?: readonly string[];
   force?: boolean;
   push?: boolean;
@@ -27,7 +28,7 @@ export function checkedRequest(mode: 'add' | 'edit', names: readonly string[], o
       opts.conflict || opts.resolve?.length || opts.pr !== undefined || opts.prBase ||
       mappings(mode, map).some((field, index) => field.variable !== names[index]))
     throw Error('INVALID_VARIABLES');
-  return { id: from, createConnector: opts.createConnector, hash, definitionVersion, map, checkout: opts.checkout, json: opts.json };
+  return { id: from, createConnector: opts.createConnector, hash, definitionVersion, map, ...(opts.emailDomain ? { emailDomain: opts.emailDomain } : {}), checkout: opts.checkout, json: opts.json };
 }
 
 export async function fromConnector(mode: 'add' | 'edit', names: readonly string[], opts: Options) {

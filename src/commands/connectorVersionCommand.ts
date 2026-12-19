@@ -37,6 +37,7 @@ type Options = Readonly<{
   checkout?: readonly string[];
   directory: string;
   createConnector?: string;
+  emailDomain?: readonly string[];
   hash: string;
   definitionVersion: string;
   out?: string;
@@ -253,7 +254,7 @@ async function propose(context: Context, opts: Options) {
 }
 
 export async function executeVersion(
-  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'createConnector'>,
+  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'createConnector' | 'emailDomain'>,
   mode: 'add' | 'edit' | 'configure', map: readonly string[], inspect: (path: string) => Promise<Folder>,
 ) {
   const context = await scoped(id, opts, inspect);
@@ -268,7 +269,7 @@ export async function executeVersion(
     return current.download(version);
   };
   const verify = async (candidate = id) => (await recheck(candidate)).selection();
-  const base = { id, binding, verify, verifyCandidate: verify, mode, map, json: opts.json };
+  const base = { id, binding, verify, verifyCandidate: verify, mode, map, emailDomain: opts.emailDomain, json: opts.json };
   const saved = await context.findVersion(version);
   if (saved) return retrievePortable({ ...base, release: saved, selection: saved.selection() });
   if (mode === 'configure' || !opts.createConnector) return fail('DEFINITION_UNAVAILABLE');

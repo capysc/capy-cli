@@ -1,3 +1,4 @@
+import { checkDomainFields, checkedEmail, emailRule } from '../portable/domainEmail';
 import { sourceRecord, requestSourceSave, type Selection } from '../portable/configuration';
 import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
@@ -48,6 +49,7 @@ type Input = Readonly<{
   release: Portable;
   mode: Mode | 'configure';
   map: readonly string[];
+  emailDomain?: readonly string[];
   json?: boolean;
   selection: Selection;
   createdInFlow?: boolean;
@@ -162,6 +164,7 @@ export async function retrievePortable(input: Input | Creation) {
   const { hash, spec } = release;
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
+  checkDomainFields(spec, fields, input.emailDomain);
   const names = fields.map((f) => f.variable);
   const scope = { id, binding, hash, version, mode, fields };
   // A saved template and a new proposal use the same Add/Edit access step.
@@ -341,6 +344,7 @@ export async function transfer(
   const { service, label, version } = spec;
 
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
+  checkDomainFields(spec, fields, input.emailDomain);
   const names = fields.map((f) => f.variable);
   const { flow: run, leased } = session;
   const flow = interactiveFlow(run);
@@ -467,6 +471,7 @@ export async function transfer(
   const api = 'method' in authorized ? authorized : undefined;
   const method = api ? 'api' : 'cli';
   try {
+    if (input.emailDomain?.length && !api) return reject('INVALID_VARIABLES');
     const choices = projects.map((p) => ({ value: p.id, label: p.label }));
     const selected = await selectSource(choices, () =>
       ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel, 'source', '^[A-Za-z0-9._-]{1,128}$', choices),
@@ -522,11 +527,12 @@ export async function transfer(
       fields.some(m => m.field === f.field)) : [];
     const inputs = await emailFields.reduce(async (previous, field) => {
       const values = await previous;
+      const domain = input.emailDomain?.includes(field.field) ? selected.label : undefined;
+      const rule = emailRule(domain);
       const value = await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
-        field.field, '^[^@\\s]{1,64}@[^@\\s]{1,189}$');
+        field.field, rule.pattern, undefined, undefined, undefined, rule.hint);
       if (!value) return cancel();
-      if (!/^[^@\s]{1,64}@[^@\s]{1,189}$/.test(value)) return reject('INVALID_VARIABLES');
-      return { ...values, [field.field]: value };
+      return { ...values, [field.field]: checkedEmail(value, domain) };
     }, Promise.resolve<Readonly<Record<string, string>>>({}));
     const save = async (base: ResolvedContext) => {
       await check();
