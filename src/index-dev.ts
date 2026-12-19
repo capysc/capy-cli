@@ -357,12 +357,12 @@ program
 program
   .command('edit [name]')
   // COPY-FLAG — minimal-neutral; names the two modes.
-  .description('Inspect and edit secrets in an interactive TUI, or set one variable from a piped value')
+  .description('Edit secrets interactively or replace one value from a connector or stdin')
   .option('--from <id>', 'connector or draft ID')
   .option('--create-connector <directory>', 'review an unpublished connector in this same Keep flow')
-  .option('--definition-version <number>', 'approved connector version')
-  .option('--hash <sha256>', 'approved connector digest')
-  .option('--map <field=VARIABLE>', 'map one approved field per variable', (v: string, prev: readonly string[] = []) => [...prev, v])
+  .option('--definition-version <number>', 'exact version from fetch or package')
+  .option('--hash <sha256>', 'exact digest from fetch or package')
+  .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--checkout <directory>', 'paired checkout, repeat for all selected projects', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--no-push', 'piped value: write .env only; do not push to Capy')
   .option('--json', 'emit machine-readable JSON instead of the human UI (piped value)')
@@ -618,7 +618,7 @@ program
   });
 
 import { registerFactory } from './commands/connectorFactoryCommand';
-registerFactory(program.command('connector').description('Author and check connectors or manage staging drafts'));
+registerFactory(program.command('connector').description('Run capy connector guide --json to choose or create a connector for Add or Edit'));
 
 program
   .command('kb [ref]')
@@ -1259,12 +1259,12 @@ program
 
 program
   .command('add <vars...>')
-  .description('Add one or more secret values to the project (encrypts + syncs)')
+  .description('Add project variables from a connector or local input (encrypts + syncs)')
   .option('--from <id>', 'connector or draft ID')
   .option('--create-connector <directory>', 'review an unpublished connector in this same Keep flow')
-  .option('--definition-version <number>', 'approved connector version')
-  .option('--hash <sha256>', 'approved connector digest')
-  .option('--map <field=VARIABLE>', 'map one approved field per variable', (v: string, prev: readonly string[] = []) => [...prev, v])
+  .option('--definition-version <number>', 'exact version from fetch or package')
+  .option('--hash <sha256>', 'exact digest from fetch or package')
+  .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--checkout <directory>', 'paired checkout, repeat for all selected projects', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--no-push', 'write to .env only; do not push to Capy')
   .option('-f, --force', 'overwrite existing values without prompting')
