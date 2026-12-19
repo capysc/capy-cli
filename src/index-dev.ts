@@ -364,6 +364,7 @@ program
   .option('--hash <sha256>', 'exact digest from fetch or package')
   .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--email-domain <field>', 'require this mapped email input to use the selected domain, repeat per input', (v: string, prev: readonly string[] = []) => [...prev, v])
+  .option('--alternative <id>', 'offer another compatible saved connector, repeat per candidate', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--checkout <directory>', 'paired checkout, repeat for all selected projects', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--no-push', 'piped value: write .env only; do not push to Capy')
   .option('--json', 'emit machine-readable JSON instead of the human UI (piped value)')
@@ -381,7 +382,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (name, options, command) => {
-    if (['from', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'checkout'].some(key => options[key] !== undefined)) {
+    if (['from', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
       const { fromConnector } = await import('./commands/fromConnector');
       return fromConnector('edit', name ? [name] : [], command.optsWithGlobals());
     }
@@ -1267,6 +1268,7 @@ program
   .option('--hash <sha256>', 'exact digest from fetch or package')
   .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--email-domain <field>', 'require this mapped email input to use the selected domain, repeat per input', (v: string, prev: readonly string[] = []) => [...prev, v])
+  .option('--alternative <id>', 'offer another compatible saved connector, repeat per candidate', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--checkout <directory>', 'paired checkout, repeat for all selected projects', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--no-push', 'write to .env only; do not push to Capy')
   .option('-f, --force', 'overwrite existing values without prompting')
@@ -1285,7 +1287,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (varNames, options, command) => {
-    if (['from', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'checkout'].some(key => options[key] !== undefined)) {
+    if (['from', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
       const { fromConnector } = await import('./commands/fromConnector');
       return fromConnector('add', varNames, command.optsWithGlobals());
     }

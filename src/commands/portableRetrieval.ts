@@ -17,7 +17,7 @@ import { FlowDeclined, resolveFlowConflicts } from '../connectors/resolveFlowCon
 import { retrievalFlowDetails } from '../connectors/flowListing';
 import { presentFlow } from '../connectors/presentFlow';
 import type { apiTool } from '../portable/apiTool';
-import { grantedAlternatives, localGrant, type Scope } from '../portable/localTool';
+import { localGrant, type Scope } from '../portable/localTool';
 import { definitionStep, reviewVersion } from './connectorVersionCommand';
 import { runnerCoverage } from '../portable/coverage';
 import { runnerFor } from '../portable/runnerFor';
@@ -53,6 +53,8 @@ type Input = Readonly<{
   json?: boolean;
   selection: Selection;
   createdInFlow?: boolean;
+  alternative?: readonly string[];
+  createNew?: (requestId: string) => Promise<Creation>;
   verify: () => Promise<Selection>;
   verifyCandidate?: (id: string) => Promise<Selection>;
 }>;
@@ -75,7 +77,7 @@ export function mappings(mode: Mode, pairs: readonly string[]) {
   return fields;
 }
 
-type Creation = Omit<Input, 'selection'> & Readonly<{
+type Creation = Omit<Input, 'selection' | 'createNew' | 'alternative'> & Readonly<{
   proposal: Parameters<typeof reviewVersion>[2];
   reload: () => Promise<Portable & Readonly<{ selection: () => Selection }>>;
 }>;
@@ -111,6 +113,24 @@ export async function waitForAccess(
   const localGoal = { ...goal, code: 'RUNNER_AUTHORIZATION_REQUIRED', result: { scopeDigest } };
   await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } },
     state => ({ ...state, goals: [localGoal] }));
+  // A supervising launcher can attach a separate grant for this exact selection.
+  // Neither the page answer nor the request notification authorizes a provider.
+  if (input.json && process.env.CAPY_STAGING_GRANT_HANDOFF === '1') {
+    console.error(JSON.stringify({ code: 'RUNNER_AUTHORIZATION_REQUIRED', flow: run.state.id,
+      connector: input.id, scopeDigest }));
+    const until = Math.min(deadline, Date.now() + 15000);
+    const available = async (): Promise<boolean> => {
+      if (hasAccess(scope, input.release)) return true;
+      if (Date.now() >= until) return false;
+      await new Promise(resolve => setTimeout(resolve, 400));
+      return available();
+    };
+    if (await available()) {
+      if (!isDeepStrictEqual(input.selection, await input.verify()) || Date.now() >= deadline) return reject('SCOPE_CHANGED');
+      await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } }, state => ({ ...state, goals: [] }));
+      return;
+    }
+  }
   const label = input.release.spec.label;
   const wait = await confirm(flow, deadline, goal.id, 'Wait for ' + label + ' access?',
     'The connector is saved. Ask the person running this setup to authorize ' + label +
@@ -221,16 +241,18 @@ export async function retrievePortable(input: Input | Creation) {
       const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
       if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
       if (deferred) {
-        const approved = 'proposal' in input ? await approveForTransfer(input, run, deadline) : input;
-        await waitForAccess(approved, scope, run, deadline);
-        const authorized = await runnerFor(approved.release, scope).catch(() => reject('RUNNER_UNAVAILABLE'));
+        const picked = 'proposal' in input ? input : await chooseTransfer(input, run, deadline, scope);
+        const approved = 'proposal' in picked ? await approveForTransfer(picked, run, deadline) : picked;
+        const selectedScope = { ...scope, id: approved.id };
+        await waitForAccess(approved, selectedScope, run, deadline);
+        const authorized = await runnerFor(approved.release, selectedScope).catch(() => reject('RUNNER_UNAVAILABLE'));
         try {
-          return await transferWithChoice(approved, session, authorized, Math.min(deadline, authorized.expires), scope);
+          return await transfer(approved, session, authorized, Math.min(deadline, authorized.expires), input.id);
         } finally {
           authorized.cleanup();
         }
       }
-      return await transferWithChoice(input, session, tool ?? reject('RUNNER_UNAVAILABLE'), deadline, scope);
+      return await transfer(input, session, tool ?? reject('RUNNER_UNAVAILABLE'), deadline);
     } catch (error) {
       const result = await failRetrieval(run, error);
       if (
@@ -265,6 +287,7 @@ export async function matchingConnectors(
   current: Selection,
   ids: readonly string[],
   verify: (id: string) => Promise<Selection>,
+  mode: Mode = 'edit',
 ) {
   const saved = current.configuration;
   if (!saved) return [];
@@ -273,44 +296,53 @@ export async function matchingConnectors(
     const config = selection?.configuration;
     if (!selection || !config || config.connector_id !== id || id === saved.connector_id ||
         config.organization_id !== saved.organization_id || config.resource !== saved.resource ||
-        config.account_id !== saved.account_id || config.resource_id !== saved.resource_id ||
+        (mode === 'edit' && (config.account_id !== saved.account_id || config.resource_id !== saved.resource_id)) ||
         !isDeepStrictEqual(config.definition, saved.definition)) return [];
     return [{ id, selection, verify: () => verify(id) }];
   }));
   return candidates.flat();
 }
 
-export async function transferWithChoice(
-  input: Input,
-  session: ReturnType<typeof leasedFlow>,
-  tool: Awaited<ReturnType<typeof runnerFor>>,
-  deadline: number,
-  scope: Scope,
-) {
-  const alternatives = input.mode === 'edit' && input.verifyCandidate && input.selection.configuration
-    ? await matchingConnectors(input.selection, grantedAlternatives(scope), input.verifyCandidate)
-    : [];
-  if (!alternatives.length) return transfer(input, session, tool, deadline);
+// The agent nominates candidates. A picker answer only selects the definition
+// to review. Provider authority is checked separately against the selected ID.
+export async function chooseTransfer(
+  input: Input, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope,
+): Promise<Input | Creation> {
+  const { createNew, selection, mode, release } = input;
+  if (mode === 'configure' || !selection.configuration) return input;
+  if (scope.mode !== mode || scope.id !== input.id || scope.hash !== release.hash ||
+      scope.version !== release.spec.version || !isDeepStrictEqual(scope.binding, input.binding) ||
+      run.state.purpose !== mode || run.state.userId !== input.binding.owner ||
+      run.state.projectId !== input.binding.project || run.state.orgId !== input.binding.organization)
+    return reject('SCOPE_CHANGED');
+  const nominated = [...new Set(input.alternative ?? [])];
+  const alternatives = input.verifyCandidate
+    ? await matchingConnectors(selection, nominated, input.verifyCandidate, mode) : [];
+  if (!alternatives.length && !createNew) return input;
   const matches = [input, ...alternatives];
-  const options = matches.map(({ id }, index) => ({
-    value: id, label: (index === 0 ? 'Current · ' : '') + input.release.spec.label + ' · ' +
-      (matches.some(other => other.id !== id && other.id.endsWith(id.slice(-8))) ? id : id.slice(-8)),
-  }));
-  const choice = await ask(interactiveFlow(session.flow), deadline, 'find', 'Choose a connector',
-    'connector', '^[A-Za-z0-9._-]{1,128}$', options, undefined, input.id);
-  if (choice === input.id) return transfer(input, session, tool, deadline);
+  const options = matches.map(({ id, selection: current }, index) => {
+    const config = current.configuration ?? reject('SCOPE_CHANGED');
+    const suffix = matches.some(other => other.id !== id && other.id.endsWith(id.slice(-8))) ? id : id.slice(-8);
+    return { value: id, label: (index === 0 ? (mode === 'edit' ? 'Current · ' : 'Suggested · ') : '') +
+      release.spec.label + ' · ' + suffix, description: 'Account ' + config.account_id + ' · ' +
+      config.resource + ' ' + config.resource_id };
+  });
+  const steps = transferSteps(release, mode, input.map.length);
+  const goal = { ...steps[0], name: 'Choose a connector', status: 'started' } as const;
+  const goals = [goal, ...steps.slice(1).map(step => ({ ...step, status: 'pending' as const }))];
+  const flow = interactiveFlow(run);
+  await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } });
+  const create = { value: 'create-new', label: 'Create a connector',
+    description: 'Review a new ' + release.spec.label + ' connector for this project and sign in separately.' };
+  const choice = await ask(flow, deadline, 'find', 'Which connector do you want to use?',
+    'connector', '^[A-Za-z0-9._-]{1,128}$', createNew ? [...options, create] : options, undefined, input.id);
+  if (!choice) return cancel();
+  if (!isDeepStrictEqual(await input.verify(), selection)) return reject('SCOPE_CHANGED');
+  if (choice === input.id) return input;
+  if (choice === create.value && createNew) return createNew(run.state.id);
   const selected = alternatives.find(entry => entry.id === choice);
-  if (!selected) return cancel();
-  tool.check();
-  if (!isDeepStrictEqual(await input.verify(), input.selection) ||
-      !isDeepStrictEqual(await selected.verify(), selected.selection)) return reject('SCOPE_CHANGED');
-  const alternate = await runnerFor(input.release, { ...scope, id: selected.id });
-  try {
-    return await transfer({ ...input, ...selected }, session, alternate,
-      Math.min(deadline, alternate.expires), input.id);
-  } finally {
-    alternate.cleanup();
-  }
+  if (!selected || !isDeepStrictEqual(await selected.verify(), selected.selection)) return reject('SCOPE_CHANGED');
+  return { ...input, ...selected };
 }
 
 function resourceLabel({ spec }: Portable) {
@@ -437,13 +469,29 @@ export async function transfer(
   )
     cancel();
   await requireCurrent(input.selection);
-  const login = async () => {
+  const attemptLogin = async () => {
     await progress(1);
     return 'authenticate' in tool
       ? tool.authenticate(flow, deadline, check).then(authorized => ({ authorized, revoke: authorized.revoke }))
       : { authorized: tool, revoke: undefined };
   };
-  type Session = Awaited<ReturnType<typeof login>>;
+  type Session = Awaited<ReturnType<typeof attemptLogin>>;
+  const login = async (): Promise<Session> => {
+    try {
+      return await attemptLogin();
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'SIGN_IN_FAILED' || flow.state.pending ||
+          Date.now() >= deadline || !('authenticate' in tool)) throw error;
+      await check();
+      await requireCurrent(input.selection);
+      if (!(await confirm(flow, deadline, 'connector', 'Try signing in again?',
+        'Sign-in did not finish. You can retry with this connector. No settings were changed.',
+        'Retry sign-in', [binding, hash, definition]))) return cancel();
+      await check();
+      await requireCurrent(input.selection);
+      return login();
+    }
+  };
   type Resources = Awaited<ReturnType<Session['authorized']['discover']>>;
   const discover = async (): Promise<Session & { readonly projects: Resources }> => {
     const session = await login();

@@ -6,7 +6,7 @@ import { resolveActiveUrl } from '../config/profileConfig';
 import { resolveKeepOrigin } from '../config/keepOrigin';
 import { ConversationRun, conversationUrl, openConversation } from '../conversation/engine';
 import { presentFlow } from '../connectors/presentFlow';
-import { registry, verifyFolders, validId } from '../connectors/draftRegistry';
+import { createIntent, registry, verifyFolders, validId } from '../connectors/draftRegistry';
 import { parsePortable } from '../portable/definition';
 import { packDirectory, readFixtures, exerciseSource } from '../portable/package';
 import schema from '../portable/connector.schema.json';
@@ -38,6 +38,7 @@ type Options = Readonly<{
   directory: string;
   createConnector?: string;
   emailDomain?: readonly string[];
+  alternative?: readonly string[];
   hash: string;
   definitionVersion: string;
   out?: string;
@@ -254,7 +255,7 @@ async function propose(context: Context, opts: Options) {
 }
 
 export async function executeVersion(
-  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'createConnector' | 'emailDomain'>,
+  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'createConnector' | 'emailDomain' | 'alternative'>,
   mode: 'add' | 'edit' | 'configure', map: readonly string[], inspect: (path: string) => Promise<Folder>,
 ) {
   const context = await scoped(id, opts, inspect);
@@ -271,7 +272,35 @@ export async function executeVersion(
   const verify = async (candidate = id) => (await recheck(candidate)).selection();
   const base = { id, binding, verify, verifyCandidate: verify, mode, map, emailDomain: opts.emailDomain, json: opts.json };
   const saved = await context.findVersion(version);
-  if (saved) return retrievePortable({ ...base, release: saved, selection: saved.selection() });
+  if (saved) {
+    // Selecting creation is the only action that allocates a draft. The original
+    // connector, account, project bindings and runner grant remain untouched.
+    const createNew = async (requestId: string) => {
+      const fresh = await location(origin, true);
+      if (Object.entries(binding).some(([k,v]) => fresh.binding[k as keyof typeof binding] !== v))
+        return fail('CHECKOUT_REQUIRED');
+      const token = await fresh.auth.getValidToken();
+      if (!token) return fail('CHECKOUT_REQUIRED');
+      const intent = createIntent(draft.service_id ?? 'other', draft.service_id ? undefined : draft.service_name,
+        [binding.project]);
+      const created = await registry({ org: binding.organization, owner: binding.owner }, token.access_token)
+        .create(intent, requestId);
+      if (created.id === id) return fail('INVALID_DEFINITION');
+      const load = async () => {
+        const current = await scoped(created.id, { hash: opts.hash, checkout: [process.cwd()] }, inspect);
+        if (current.draft.intent_revision !== created.intent_revision ||
+            Object.entries(binding).some(([k,v]) => current.binding[k as keyof typeof binding] !== v))
+          return fail('CHECKOUT_REQUIRED');
+        return current;
+      };
+      if (await (await load()).findVersion(version)) return fail('INVALID_DEFINITION');
+      const reload = async () => (await load()).download(version);
+      const { artifact, specText, hash } = saved;
+      return { ...base, id: created.id, release: saved, reload, verify: async () => (await reload()).selection(),
+        proposal: { id: created.id, revision: created.intent_revision, bindings: created.bindings, artifact, specText, hash } };
+    };
+    return retrievePortable({ ...base, release: saved, selection: saved.selection(), alternative: opts.alternative, createNew });
+  }
   if (mode === 'configure' || !opts.createConnector) return fail('DEFINITION_UNAVAILABLE');
   const { release, proposal } = packageProposal(draft, { hash: opts.hash, directory: opts.createConnector });
   if (release.spec.version !== version) return fail('INVALID_DEFINITION');

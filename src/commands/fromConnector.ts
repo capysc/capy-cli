@@ -4,6 +4,7 @@ import { mappings } from './portableRetrieval';
 
 type Options = Readonly<{
   from?: string;
+  alternative?: readonly string[];
   createConnector?: string;
   hash?: string;
   definitionVersion?: string;
@@ -24,11 +25,13 @@ export function checkedRequest(mode: 'add' | 'edit', names: readonly string[], o
   const { from, hash, definitionVersion, map } = opts;
   if ((opts.createConnector !== undefined && !opts.createConnector.trim()) || !from || !hash || !definitionVersion || !map || !/^[1-9][0-9]*$/.test(definitionVersion) ||
       !Number.isSafeInteger(Number(definitionVersion)) || !/^[a-f0-9]{64}$/.test(hash) ||
+      (opts.alternative && (opts.alternative.length > 9 || new Set(opts.alternative).size !== opts.alternative.length ||
+        opts.alternative.some(id => id === from || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)))) ||
       names.length !== map.length || opts.force || opts.push === false || opts.dryRun ||
       opts.conflict || opts.resolve?.length || opts.pr !== undefined || opts.prBase ||
       mappings(mode, map).some((field, index) => field.variable !== names[index]))
     throw Error('INVALID_VARIABLES');
-  return { id: from, createConnector: opts.createConnector, hash, definitionVersion, map, ...(opts.emailDomain ? { emailDomain: opts.emailDomain } : {}), checkout: opts.checkout, json: opts.json };
+  return { id: from, ...(opts.alternative ? { alternative: opts.alternative } : {}), createConnector: opts.createConnector, hash, definitionVersion, map, ...(opts.emailDomain ? { emailDomain: opts.emailDomain } : {}), checkout: opts.checkout, json: opts.json };
 }
 
 export async function fromConnector(mode: 'add' | 'edit', names: readonly string[], opts: Options) {
