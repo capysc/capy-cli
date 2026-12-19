@@ -14,6 +14,9 @@ import type { AuthFailureReason as ScreenAuthFailureReason } from '../ui/screens
  *     FACTS of what was actually delivered live here, in keep.lock.
  */
 export interface ConnectorMetadata {
+  readonly definition_id?: string;
+  readonly definition_version?: number;
+  readonly definition_hash?: string;
   /** Provider name registered in connectors/registry.ts (e.g. 'stripe'). */
   provider: string;
   /** How the credential was obtained — provider-specific semantics. */

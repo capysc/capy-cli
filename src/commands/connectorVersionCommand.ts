@@ -14,6 +14,9 @@ import { realConversationDeps } from './setupConversation';
 
 const origin = 'https://staging-api.capy.sc';
 const codes = {
+  RUNNER_UNAVAILABLE: 'Check the local tool grant, approved mappings and executable digest.',
+  INVALID_VARIABLES: 'Check the selected fields, variable names and mode.',
+  CONVERSATION_NOT_OPENED: 'Restart the request and open the new Keep link before its deadline.',
   EXERCISE_FAILED: 'Check synthetic cases, coverage, digest and handler outputs.',
   INVALID_DEFINITION: 'Check the v2 directory, implementation coverage and spec digest.',
   STAGING_REQUIRED: 'Use the staging CLI and staging Keep.',
@@ -158,6 +161,11 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
       if (!run.helloDone) {
         const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
         if (opened.kind === 'timeout' && Date.now() < Date.parse(state.openBy)) return null;
+        if (
+          (opened.kind === 'ended' && opened.code === 'CONVERSATION_NOT_OPENED') ||
+          (opened.kind === 'timeout' && Date.now() >= Date.parse(state.openBy))
+        )
+          return fail('CONVERSATION_NOT_OPENED');
         if (opened.kind !== 'hello') return fail('APPROVAL_UNAVAILABLE');
       }
       const goal = { id: 'definition', name: 'Review connector', status: 'started' } as const;
@@ -206,7 +214,11 @@ async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Option
   const waitForDecision = async (): Promise<NonNullable<Awaited<ReturnType<typeof waitOneLease>>>> =>
     (await waitOneLease()) ?? waitForDecision();
   try {
-    await presentFlow(conversationUrl(deps.keepOrigin, state), { json: opts.json });
+    await presentFlow(conversationUrl(deps.keepOrigin, state), {
+      json: opts.json,
+      openBy: state.openBy,
+      endsAt: state.endsAt,
+    });
   } catch {
     await deps.engine.api.cancel(state.id).catch(() => undefined);
     deps.engine.store.erase(state.userId, state.id);
@@ -279,6 +291,39 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
       invoke(async () => {
         const opts = cmd.optsWithGlobals<Options>();
         return propose(await scoped(id, opts, inspect), opts);
+      }),
+    );
+  base('retrieve', 'Use a saved connector with a locally authorized runner and review the write in Keep')
+    .requiredOption('--definition-version <number>')
+    .requiredOption('--mode <mode>', 'add or edit')
+    .requiredOption(
+      '--map <field=VARIABLE>',
+      'repeat per destination variable',
+      (value: string, prev: readonly string[] = []) => [...prev, value],
+    )
+    .action((id: string, _opts: unknown, cmd: Command) =>
+      invoke(async () => {
+        const opts = cmd.optsWithGlobals<
+          Options & Readonly<{ mode: 'add' | 'edit'; map: readonly string[] }>
+        >();
+        const { binding, download } = await scoped(id, opts, inspect);
+        const release = await download(Number(opts.definitionVersion));
+        const { retrievePortable } = await import('./portableRetrieval');
+        const verify = async () => {
+          const current = await scoped(id, opts, inspect);
+          if (Object.entries(binding).some(([k, v]) => current.binding[k as keyof typeof binding] !== v))
+            fail('CHECKOUT_REQUIRED');
+          await current.download(release.spec.version);
+        };
+        return retrievePortable({
+          id,
+          binding,
+          release,
+          verify,
+          mode: opts.mode,
+          map: opts.map,
+          json: opts.json,
+        });
       }),
     );
   base('fetch', 'Verify an approved version without running it')

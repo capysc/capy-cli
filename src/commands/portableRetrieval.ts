@@ -1,0 +1,342 @@
+import { isDeepStrictEqual } from 'node:util';
+import { ConversationRun, conversationUrl, openConversation } from '../conversation/engine';
+import { ask } from '../connectors/dashboardInput';
+import {
+  confirm,
+  interactiveFlow,
+  retrievalSteps,
+  syncGoal,
+  type Location,
+  type Mode,
+} from '../connectors/retrievalEngine';
+import { FlowDeclined, resolveFlowConflicts } from '../connectors/resolveFlowConflicts';
+import { retrievalFlowDetails } from '../connectors/flowListing';
+import { presentFlow } from '../connectors/presentFlow';
+import { localTool } from '../portable/localTool';
+import type { Portable } from '../portable/exercise';
+import { location } from './connectorLocation';
+import { resolveContext, writeImportedAndSync, type ResolvedContext } from './connectors/shared';
+import { variableExists, classifyPipedWrite } from './pipedWrite';
+import { checkedSnapshot, failRetrieval, waitForPage, withFreshSnapshot } from './retrieveCommand';
+import { realConversationDeps } from './setupConversation';
+
+const origin = 'https://staging-api.capy.sc';
+const reject = (code: string): never => {
+  throw new Error(code);
+};
+const cancel = (): never => {
+  throw new FlowDeclined();
+};
+const context = () =>
+  resolveContext({
+    apiUrl: origin,
+    devMode: true,
+    interactive: false,
+    json: true,
+    refuse: () => reject('DESTINATION_UNAVAILABLE'),
+  });
+type Input = Readonly<{
+  binding: Location;
+  id: string;
+  release: Portable;
+  mode: Mode;
+  map: readonly string[];
+  json?: boolean;
+  verify: () => Promise<void>;
+}>;
+
+export function mappings(mode: Mode, pairs: readonly string[]) {
+  const fields = pairs.map((pair) => {
+    const [field, variable, ...extra] = pair.split('=');
+    if (extra.length || !field || !variable || !/^[A-Z][A-Z0-9_]{0,127}$/.test(variable))
+      reject('INVALID_VARIABLES');
+    return { field, variable };
+  });
+  if (
+    !['add', 'edit'].includes(mode) ||
+    !fields.length ||
+    fields.length > (mode === 'edit' ? 1 : 12) ||
+    new Set(fields.map((f) => f.variable)).size !== fields.length ||
+    new Set(fields.map((f) => f.field)).size !== fields.length
+  )
+    reject('INVALID_VARIABLES');
+  return fields;
+}
+
+export async function retrievePortable(input: Input) {
+  const { id, binding, mode, release } = input;
+  const { hash, spec } = release;
+  const { label, version } = spec;
+  const fields = mappings(mode, input.map);
+  const names = fields.map((f) => f.variable);
+  const tool = await localTool(release, { id, binding, hash, version, mode, fields }).catch(() =>
+    reject('RUNNER_UNAVAILABLE'),
+  );
+  try {
+    const deps = await realConversationDeps({
+      apiUrl: origin,
+      devMode: true,
+      setup: async () => reject('APPROVAL_UNAVAILABLE'),
+    });
+    const identity = await deps.identity();
+    if (
+      !identity ||
+      identity.orgId !== binding.organization ||
+      identity.userId !== binding.owner ||
+      deps.engine.store
+        .list(identity.userId)
+        .some((s) => s.folder === deps.folder && s.orgId === identity.orgId)
+    )
+      return reject('APPROVAL_UNAVAILABLE');
+    const state = await openConversation(deps.engine, {
+      ...identity,
+      projectId: binding.project,
+      folder: deps.folder,
+      purpose: mode,
+      ...retrievalFlowDetails(mode, label, binding.branch, names),
+    });
+    try {
+      await presentFlow(conversationUrl(deps.keepOrigin, state), {
+        json: input.json,
+        openBy: state.openBy,
+        endsAt: state.endsAt,
+      });
+      if (!(await waitForPage(deps.engine, state.id, Date.parse(state.openBy))))
+        reject('CONVERSATION_NOT_OPENED');
+    } catch (error) {
+      await deps.engine.api.cancel(state.id).catch(() => undefined);
+      deps.engine.store.erase(state.userId, state.id);
+      throw error;
+    }
+    const run = await ConversationRun.start(deps.engine, state, 300);
+    try {
+      const deadline = Math.min(Date.now() + 270000, Date.parse(state.endsAt));
+      const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
+      if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
+      return await transfer(input, run, tool, deadline);
+    } catch (error) {
+      const result = await failRetrieval(run, error);
+      if (
+        error instanceof Error &&
+        [
+          'RUNNER_UNAVAILABLE',
+          'CONVERSATION_NOT_OPENED',
+          'SIGN_IN_FAILED',
+          'DISCOVERY_FAILED',
+          'READ_FAILED',
+        ].includes(error.message)
+      )
+        return { ...result, code: error.message };
+      return result;
+    } finally {
+      await run.release();
+    }
+  } finally {
+    tool.cleanup();
+  }
+}
+
+async function transfer(
+  input: Input,
+  run: ConversationRun,
+  tool: Awaited<ReturnType<typeof localTool>>,
+  deadline: number,
+) {
+  const { id, binding, mode, release, verify } = input;
+  const { hash, spec } = release;
+  const { service, label, version } = spec;
+  const fields = mappings(mode, input.map);
+  const names = fields.map((f) => f.variable);
+  const flow = interactiveFlow(run);
+  const valid = async () =>
+    isDeepStrictEqual(binding, (await location(origin, true)).binding) && Date.now() < deadline;
+  const check = async () => {
+    if (flow.state.pending || !(await valid())) reject('SCOPE_CHANGED');
+    tool.check();
+  };
+  const verb = mode === 'add' ? 'Add' : 'Replace';
+  const resource = spec.resources.find(
+    (r) => r.id === spec.operations.find((o) => o.verb === 'discover')?.resource,
+  );
+  if (!resource) return reject('INVALID_DEFINITION');
+  const sourceLabel = label + ' ' + resource.label.toLowerCase();
+  const steps = retrievalSteps(
+    label,
+    sourceLabel,
+    verb + ' ' + names.length + ' variable' + (names.length === 1 ? '' : 's'),
+    true,
+  );
+  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, steps);
+  const synced = await sync();
+  const snapshot = async () => {
+    const ctx = await context();
+    if (
+      ctx.orgId !== binding.organization ||
+      ctx.projectId !== binding.project ||
+      ctx.userId !== binding.owner ||
+      ctx.branch !== binding.branch
+    )
+      return reject('SCOPE_CHANGED');
+    if (names.some((n) => variableExists(ctx, n) !== (mode === 'edit')))
+      reject(mode === 'add' ? 'VARIABLE_EXISTS' : 'VARIABLE_MISSING');
+    return ctx;
+  };
+  const initial = await snapshot();
+  const projectName = initial.keep.project_name;
+  const target = projectName + ' / ' + binding.branch;
+  const progress = async (index: number, status: 'started' | 'succeeded' = 'started') => {
+    const goals = steps.map((step, i) => ({
+      ...step,
+      status: i < index ? 'succeeded' : i === index ? status : 'pending',
+    }));
+    await flow.send('turn', {
+      v: 1,
+      turn: {
+        kind: 'goal',
+        goal: goals[index],
+        goals: synced ? [{ ...syncGoal, status: 'succeeded' }, ...goals] : goals,
+      },
+    });
+  };
+  const facts = {
+    service,
+    project: binding.project,
+    organization: binding.organization,
+    branch: binding.branch,
+  };
+  const definition = { id, version };
+  const previous = initial.keep.variables[names[0]]?.find((e) => e.branch === binding.branch)?.connector;
+  const expected = previous && previous.source !== 'discovery' ? previous.account_id : undefined;
+  if (
+    previous?.definition_id &&
+    (previous.definition_id !== id ||
+      previous.definition_hash !== hash ||
+      previous.definition_version !== version)
+  )
+    reject('SCOPE_CHANGED');
+  if (expected && (previous?.provider !== service || previous.source !== fields[0].field))
+    reject('SCOPE_CHANGED');
+  await progress(0);
+  if (
+    !(await confirm(
+      flow,
+      deadline,
+      'find',
+      'Use this connector?',
+      label + ' v' + version + '\n' + target,
+      'Use this connector',
+      [binding, hash, definition],
+      { ...facts, definition, ...(expected ? { source: expected } : {}) },
+    ))
+  )
+    cancel();
+  await verify();
+  await progress(1);
+  if (!(await tool.login(flow, deadline, check))) reject('SIGN_IN_FAILED');
+  await progress(2);
+  await check();
+  const projects = tool.discover();
+  const choices = projects
+    .filter((p) => !expected || p.id === expected)
+    .map((p) => ({ value: p.id, label: p.label }));
+  if (!choices.length) return reject('DISCOVERY_FAILED');
+  const source = await ask(
+    flow,
+    deadline,
+    'discover',
+    'Choose a ' + sourceLabel,
+    'source',
+    '^[A-Za-z0-9._-]{1,128}$',
+    choices,
+  );
+  if (!source || !choices.some((c) => c.value === source)) return cancel();
+  await progress(3);
+  const save = async (base: ResolvedContext) => {
+    await check();
+    const display = [
+      sourceLabel + ' ' + source,
+      target,
+      ...fields.map((f) => spec.fields.find((x) => x.field === f.field)!.label + ' → ' + f.variable),
+    ].join('\n');
+    if (
+      !(await confirm(
+        flow,
+        deadline,
+        'refine',
+        verb + ' these variables in Capy?',
+        display,
+        verb,
+        [binding, hash, mode, fields, source],
+        { ...facts, source, review: { method: 'cli', issue: false, fields } },
+      ))
+    )
+      cancel();
+    await check();
+    await verify();
+    const current = await snapshot();
+    const seen = await checkedSnapshot(base, current, names);
+    await progress(4);
+    const values = tool.read(source);
+    const entries = values.flatMap(({ field, variable, value }) => {
+      const action = classifyPipedWrite(current, variable, value);
+      if (mode === 'add' && action !== 'created') reject('VARIABLE_EXISTS');
+      if (action === 'unchanged') return [];
+      return [
+        {
+          varName: variable,
+          value,
+          entry: {
+            provider: service,
+            label,
+            source: field,
+            account_id: source,
+            mode: 'cli',
+            definition_id: id,
+            definition_version: version,
+            definition_hash: hash,
+            created_at: Math.floor(Date.now() / 1000),
+            fingerprint: 'hidden',
+          },
+        },
+      ];
+    });
+    await check();
+    await checkedSnapshot(base, await snapshot(), names);
+    if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
+    return entries.map((e) => e.varName);
+  };
+  const saved = await withFreshSnapshot(initial, save, async () => {
+    await sync();
+    const fresh = await snapshot();
+    if (
+      fresh.keep.project_name !== projectName ||
+      names.some(
+        (n) =>
+          !isDeepStrictEqual(
+            initial.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
+            fresh.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
+          ),
+      )
+    )
+      reject('SCOPE_CHANGED');
+    await progress(3);
+    return fresh;
+  });
+  const finish = async () => {
+    await progress(4, 'succeeded');
+    const display = [target, ...names.map((n) => n + (saved.includes(n) ? ' — saved' : ' — unchanged'))].join(
+      '\n',
+    );
+    await flow.send('turn', { v: 1, turn: { kind: 'display', id: 'saved-' + flow.nextNumber, display } });
+    return run.end('succeeded', {
+      saved,
+      provider: service,
+      mode,
+      method: 'cli',
+      project: { name: projectName },
+      branch: { name: binding.branch },
+    });
+  };
+  const ended = await finish().catch(() => false);
+  return { ok: true, code: saved.length ? 'SAVED' : 'UNCHANGED', id, version, hash, saved, ended, mode };
+}

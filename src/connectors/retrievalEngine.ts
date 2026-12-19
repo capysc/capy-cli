@@ -45,6 +45,7 @@ export type Request = Readonly<{
 // The fallback transcript and the actual approval are identical on every client.
 type ConnectorFacts = Readonly<{
   service:string; project:string; organization:string; branch:string;
+  definition?:Readonly<{id:string;version:number}>;
   existing?:Readonly<{id:string;version:number;variable:string}>; source?:string;
   review?:Readonly<{method:'cli'|'api'|'dashboard'; issue:boolean; fields:readonly Mapping[]}>;
 }>;

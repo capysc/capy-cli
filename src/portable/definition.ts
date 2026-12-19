@@ -25,8 +25,8 @@ export type Spec = Readonly<{
   version: number;
   hosts: readonly string[];
   tools: readonly Readonly<{ name: string; exact: string }>[];
-  resources: readonly Readonly<{ id: string }>[];
-  fields: readonly Readonly<{ field: string; exposure: string }>[];
+  resources: readonly Readonly<{ id: string; label: string }>[];
+  fields: readonly Readonly<{ field: string; exposure: string; label: string; type: string }>[];
   access: readonly Access[];
   operations: readonly Operation[];
 }>;

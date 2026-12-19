@@ -3,7 +3,7 @@ import { newQuickJSWASMModuleFromVariant, Scope, type QuickJSWASMModule } from '
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync';
 import { type parsePinnedRelease } from './definition';
 
-type Portable = ReturnType<typeof parsePinnedRelease>;
+export type Portable = ReturnType<typeof parsePinnedRelease>;
 type Row = Readonly<Record<string, unknown>>;
 const record = (value: unknown): value is Row =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -58,6 +58,30 @@ function validResponse(verb: string, fields: readonly string[], output: unknown)
     Object.keys(output).length === fields.length &&
     fields.every((field) => Object.hasOwn(output, field) && validText(output[field]))
   );
+}
+
+// Live and offline calls share the same isolated evaluator and output checks.
+// This boundary only describes I/O. The runner must authorize each request separately.
+export async function operationRunner(portable: Portable) {
+  const wasm = await newQuickJSWASMModuleFromVariant(variant);
+  return (verb: 'discover' | 'read', access: string, input: Row) => {
+    const route = portable.spec.access.find((a) => a.id === access);
+    const ops = portable.spec.operations.filter((o) => o.verb === verb && o.access.includes(access));
+    if (!route || ops.length !== 1) return reject();
+    const [op] = ops;
+    const handler = portable.implementations.find(
+      (i) => i.operation === op.id && i.access === access,
+    )?.handler;
+    const phase = input.phase;
+    if (handler?.kind !== 'script' || !['response', 'request', 'login'].includes(String(phase)))
+      return reject();
+    const result = evaluate(wasm, portable.scripts[handler.path], { ...input, access });
+    if (phase === 'response') {
+      if (!validResponse(verb, op.fields, result.output)) return reject();
+      return result.output;
+    }
+    return request(portable.spec, route, String(phase), result.output);
+  };
 }
 
 export async function exercise(portable: Portable, hash: string, fixtures: unknown) {
