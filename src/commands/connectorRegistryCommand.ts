@@ -50,11 +50,14 @@ async function perform(verb: 'list' | 'create' | 'setup', arg: string, opts: Arg
   const client = registry(scope, token.access_token);
   if (verb === 'list') {
     const drafts = await client.list();
-    const response = await fetch(origin + '/orgs/' + encodeURIComponent(scope.org) + '/connector-definitions', {
-      headers: { Authorization: 'Bearer ' + token.access_token },
-      redirect: 'error',
-      signal: AbortSignal.timeout(15000),
-    });
+    const response = await fetch(
+      origin + '/orgs/' + encodeURIComponent(scope.org) + '/connector-definitions',
+      {
+        headers: { Authorization: 'Bearer ' + token.access_token },
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000),
+      },
+    );
     if (!response.ok) return reject('DRAFT_UNAVAILABLE');
     const data = (await response.json()) as Readonly<{
       org_id: string;
@@ -64,10 +67,11 @@ async function perform(verb: 'list' | 'create' | 'setup', arg: string, opts: Arg
         hash: string;
         status: string;
         provider: string;
+        configuration?: unknown;
       }>[];
     }>;
     if (data.org_id !== scope.org || !Array.isArray(data.specs)) return reject('DRAFT_UNVERIFIED');
-    const definitions = data.specs.map(({ id, version, hash, status, provider }) => {
+    const definitions = data.specs.map(({ id, version, hash, status, provider, configuration }) => {
       const draft = drafts.find((d) => d.id === id);
       if (
         !draft ||
@@ -79,7 +83,35 @@ async function perform(verb: 'list' | 'create' | 'setup', arg: string, opts: Arg
         version < 1
       )
         return reject('DRAFT_UNVERIFIED');
-      return { id, version, hash, provider, status };
+      if (configuration == null) return { id, version, hash, provider, status, configured: false };
+      if (
+        typeof configuration !== 'object' ||
+        !('connector_id' in configuration) ||
+        configuration.connector_id !== id ||
+        !('organization_id' in configuration) ||
+        configuration.organization_id !== scope.org ||
+        !('revision' in configuration) ||
+        typeof configuration.revision !== 'number' ||
+        !Number.isSafeInteger(configuration.revision) ||
+        configuration.revision < 1 ||
+        !('definition' in configuration) ||
+        !configuration.definition ||
+        typeof configuration.definition !== 'object' ||
+        !('version' in configuration.definition) ||
+        configuration.definition.version !== version ||
+        !('hash' in configuration.definition) ||
+        configuration.definition.hash !== hash
+      )
+        return reject('DRAFT_UNVERIFIED');
+      return {
+        id,
+        version,
+        hash,
+        provider,
+        status,
+        configured: true,
+        configuration_revision: configuration.revision,
+      };
     });
     return { ok: true, drafts, definitions };
   }

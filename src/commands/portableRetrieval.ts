@@ -41,7 +41,7 @@ type Input = Readonly<{
   binding: Location;
   id: string;
   release: Portable;
-  mode: Mode;
+  mode: Mode | 'configure';
   map: readonly string[];
   json?: boolean;
   selection: Selection;
@@ -70,7 +70,7 @@ export async function retrievePortable(input: Input) {
   const { id, binding, mode, release } = input;
   const { hash, spec } = release;
   const { label, version } = spec;
-  const fields = mappings(mode, input.map);
+  const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   const names = fields.map((f) => f.variable);
   const tool = await localTool(release, { id, binding, hash, version, mode, fields }).catch(() =>
     reject('RUNNER_UNAVAILABLE'),
@@ -91,12 +91,18 @@ export async function retrievePortable(input: Input) {
         .some((s) => s.folder === deps.folder && s.orgId === identity.orgId)
     )
       return reject('APPROVAL_UNAVAILABLE');
+    const about = {
+      title: 'Configure ' + label,
+      description: 'Select and save the source for this connector.',
+    };
     const state = await openConversation(deps.engine, {
       ...identity,
       projectId: binding.project,
       folder: deps.folder,
-      purpose: mode,
-      ...retrievalFlowDetails(mode, label, binding.branch, names),
+      purpose: mode === 'configure' ? 'setup' : mode,
+      ...(mode === 'configure'
+        ? { about, listing: { ...about, branch: binding.branch } }
+        : retrievalFlowDetails(mode, label, binding.branch, names)),
     });
     try {
       await presentFlow(conversationUrl(deps.keepOrigin, state), {
@@ -157,7 +163,7 @@ export async function transfer(
   const { id, binding, mode, release, verify } = input;
   const { hash, spec } = release;
   const { service, label, version } = spec;
-  const fields = mappings(mode, input.map);
+  const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   const names = fields.map((f) => f.variable);
   const { flow: run, leased } = session;
   const flow = interactiveFlow(run);
@@ -173,14 +179,21 @@ export async function transfer(
   );
   if (!resource) return reject('INVALID_DEFINITION');
   const sourceLabel = label + ' ' + resource.label.toLowerCase();
-  const steps = retrievalSteps(
-    label,
-    sourceLabel,
-    verb + ' ' + names.length + ' variable' + (names.length === 1 ? '' : 's'),
-    true,
-  );
+  const steps =
+    mode === 'configure'
+      ? [
+          { id: 'find', name: 'Review ' + label },
+          { id: 'connector', name: 'Sign in to ' + label },
+          { id: 'discover', name: 'Confirm ' + sourceLabel },
+        ]
+      : retrievalSteps(
+          label,
+          sourceLabel,
+          verb + ' ' + names.length + ' variable' + (names.length === 1 ? '' : 's'),
+          true,
+        );
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, steps);
-  const synced = await sync();
+  const synced = mode === 'configure' ? false : await sync();
   const snapshot = async () => {
     const ctx = await context();
     if (
@@ -194,8 +207,8 @@ export async function transfer(
       reject(mode === 'add' ? 'VARIABLE_EXISTS' : 'VARIABLE_MISSING');
     return ctx;
   };
-  const initial = await snapshot();
-  const projectName = initial.keep.project_name;
+  const initial = mode === 'configure' ? undefined : await snapshot();
+  const projectName = initial?.keep.project_name ?? binding.project;
   const target = projectName + ' / ' + binding.branch;
   const progress = async (index: number, status: 'started' | 'succeeded' = 'started') => {
     const goals = steps.map((step, i) => ({
@@ -222,7 +235,7 @@ export async function transfer(
     version,
     ...(input.selection.configuration ? { account: input.selection.configuration.account_id } : {}),
   };
-  const previous = initial.keep.variables[names[0]]?.find((e) => e.branch === binding.branch)?.connector;
+  const previous = initial?.keep.variables[names[0]]?.find((e) => e.branch === binding.branch)?.connector;
   const priorSource = previous && previous.source !== 'discovery' ? previous.account_id : undefined;
   if (
     previous?.definition_id &&
@@ -246,10 +259,14 @@ export async function transfer(
       deadline,
       'find',
       'Use this connector?',
-      label + ' v' + version + '\n' + target,
+      [
+        label + ' v' + version,
+        ...(configuration ? [configuration.account_id, configuration.resource_id] : []),
+        ...(mode === 'configure' ? [] : [target]),
+      ].join('\n'),
       'Use this connector',
       [binding, hash, definition],
-      { ...facts, definition, ...(expected ? { source: expected } : {}) },
+      mode === 'configure' ? undefined : { ...facts, definition, ...(expected ? { source: expected } : {}) },
     ))
   )
     cancel();
@@ -300,6 +317,27 @@ export async function transfer(
     if (!(await requestSourceSave(flow, deadline, chosen, selected.label))) return cancel();
     await requireCurrent(active);
   }
+  if (mode === 'configure') {
+    await check();
+    await requireCurrent(active);
+    await progress(2, 'succeeded');
+    const ended = await run.end('succeeded', {
+      configurationSaved: true,
+      version,
+      revision: chosen.revision,
+      hash,
+    });
+    return {
+      ok: true,
+      code: configuration ? 'VERIFIED' : 'CONFIGURED',
+      id,
+      version,
+      hash,
+      revision: chosen.revision,
+      ended,
+    };
+  }
+  if (!initial) return reject('SCOPE_CHANGED');
   await progress(3);
   const save = async (base: ResolvedContext) => {
     await check();

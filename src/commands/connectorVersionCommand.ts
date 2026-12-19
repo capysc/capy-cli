@@ -304,6 +304,36 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
         return propose(await scoped(id, opts, inspect), opts);
       }),
     );
+  const execute = (id: string, opts: Options, mode: 'add' | 'edit' | 'configure', map: readonly string[]) =>
+    invoke(async () => {
+      const { binding, download } = await scoped(id, opts, inspect);
+      const release = await download(Number(opts.definitionVersion));
+      const { retrievePortable } = await import('./portableRetrieval');
+      const verify = async () => {
+        const current = await scoped(id, opts, inspect);
+        if (Object.entries(binding).some(([k, v]) => current.binding[k as keyof typeof binding] !== v))
+          fail('CHECKOUT_REQUIRED');
+        return (await current.download(release.spec.version)).selection();
+      };
+      return retrievePortable({
+        id,
+        binding,
+        release,
+        selection: release.selection(),
+        verify,
+        mode,
+        map,
+        json: opts.json,
+      });
+    });
+  base(
+    'configure',
+    'Confirm a provider account and source in Keep without reading or writing application variables',
+  )
+    .requiredOption('--definition-version <number>')
+    .action((id: string, _opts: unknown, cmd: Command) =>
+      execute(id, cmd.optsWithGlobals<Options>(), 'configure', []),
+    );
   base('retrieve', 'Use a saved connector with a locally authorized runner and review the write in Keep')
     .requiredOption('--definition-version <number>')
     .requiredOption('--mode <mode>', 'add or edit')
@@ -312,32 +342,13 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
       'repeat per destination variable',
       (value: string, prev: readonly string[] = []) => [...prev, value],
     )
-    .action((id: string, _opts: unknown, cmd: Command) =>
-      invoke(async () => {
-        const opts = cmd.optsWithGlobals<
-          Options & Readonly<{ mode: 'add' | 'edit'; map: readonly string[] }>
-        >();
-        const { binding, download } = await scoped(id, opts, inspect);
-        const release = await download(Number(opts.definitionVersion));
-        const { retrievePortable } = await import('./portableRetrieval');
-        const verify = async () => {
-          const current = await scoped(id, opts, inspect);
-          if (Object.entries(binding).some(([k, v]) => current.binding[k as keyof typeof binding] !== v))
-            fail('CHECKOUT_REQUIRED');
-          return (await current.download(release.spec.version)).selection();
-        };
-        return retrievePortable({
-          id,
-          binding,
-          release,
-          selection: release.selection(),
-          verify,
-          mode: opts.mode,
-          map: opts.map,
-          json: opts.json,
-        });
-      }),
-    );
+    .action((id: string, _opts: unknown, cmd: Command) => {
+      const opts = cmd.optsWithGlobals<
+        Options & Readonly<{ mode: 'add' | 'edit'; map: readonly string[] }>
+      >();
+      if (opts.mode !== 'add' && opts.mode !== 'edit') return invoke(async () => fail('INVALID_VARIABLES'));
+      return execute(id, opts, opts.mode, opts.map);
+    });
   base('fetch', 'Verify an approved version without running it')
     .requiredOption('--definition-version <number>')
     .option('--out <file>')

@@ -15,7 +15,7 @@ type Scope = Readonly<{
   id: string;
   hash: string;
   version: number;
-  mode: Mode;
+  mode: Mode | 'configure';
   fields: readonly Mapping[];
 }>;
 type Grant = Readonly<{
@@ -103,7 +103,9 @@ export async function localTool(release: Portable, scope: Scope) {
     route.tool !== grant.tool ||
     route.auth !== 'tool_login' ||
     !spec.tools.some((t) => t.name === grant.tool && t.exact === grant.version) ||
-    spec.fields.some((f) => f.exposure !== 'public') ||
+    (scope.mode === 'configure'
+      ? scope.fields.length !== 0
+      : spec.fields.some((f) => f.exposure !== 'public')) ||
     !scope.fields.every((m) => spec.fields.some((f) => f.field === m.field))
   )
     return refuse();
@@ -169,6 +171,7 @@ export async function localTool(release: Portable, scope: Scope) {
     return rows;
   };
   const read = (id: string) => {
+    if (scope.mode === 'configure') return refuse();
     const resource = { id };
     const request = invoke('read', grant.access, { phase: 'request', resource });
     const response = execute(approvedArgs(grant.read, request, grant.tool, id));
