@@ -51,7 +51,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
   const {spec} = release;
   const route = spec.access.find(a => a.id === grant.access);
   if (release.hash !== scope.hash || scope.version !== spec.version || scope.mode === 'configure' ||
-      !scope.fields.length || scope.fields.some(m => !spec.fields.some(f => f.field === m.field && f.type === 'email' &&
+      !scope.fields.length || scope.fields.some(m => !spec.fields.some(f => f.field === m.field && (f.type === 'email' || f.type === 'text') &&
         f.exposure === 'server') || /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(m.variable)) ||
       route?.method !== 'api' || route.auth !== 'tool_login' || route.tool !== 'oauth-pkce' ||
       grant.tool !== route.tool || grant.version !== '1.0.0' || grant.file !== process.execPath ||

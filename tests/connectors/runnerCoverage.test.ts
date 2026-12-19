@@ -35,3 +35,22 @@ test('a static route needs every operation on the same supported path', () => {
   }] };
   expect(runnerCoverage({ ...release, spec }).completeRoutes).toEqual([]);
 });
+
+test('OAuth accepts server text from an authenticated read without enabling public, secret or mint operations', () => {
+  const coverage = (type: string, exposure: string, mint = false) => {
+    const release = example('ambient', ['discover', 'inspect', 'read', ...(mint ? ['mint'] : [])]);
+    const spec = {
+      ...release.spec,
+      access: [{ ...release.spec.access[0], auth: 'tool_login', tool: 'oauth-pkce' }],
+      tools: [{ name: 'oauth-pkce', exact: '1.0.0' }],
+      fields: [{ ...release.spec.fields[0], type, exposure }],
+    };
+    return runnerCoverage({ ...release, spec });
+  };
+  expect(coverage('text', 'server').completeRoutes).toEqual(['management']);
+  expect(coverage('email', 'server').completeRoutes).toEqual(['management']);
+  expect(coverage('text', 'server').executionAuthorized).toBe(false);
+  expect(coverage('text', 'public').completeRoutes).toEqual([]);
+  expect(coverage('secret', 'server').completeRoutes).toEqual([]);
+  expect(coverage('text', 'server', true).completeRoutes).toEqual([]);
+});
