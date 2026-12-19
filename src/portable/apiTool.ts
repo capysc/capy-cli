@@ -1,3 +1,4 @@
+import { savedFields } from './savedFields';
 import { isDeepStrictEqual } from 'node:util';
 import { operationRunner, type Portable } from './exercise';
 import type { Source } from './configuration';
@@ -21,6 +22,7 @@ export type ApiHost = Readonly<{
   login: Local['login'];
   expected: (operation: string, resource?: Source) => Request;
   request: (approved: Request) => Promise<unknown>;
+  savedFields?: readonly string[];
   saved: (resource: Source, field: string) => Promise<string | null>;
   seal: (resource: Source, field: string, value: string) => Promise<void>;
   parameters: Row;
@@ -62,6 +64,9 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     if (emails.length !== Object.keys(inputs).length || emails.some(({field}) =>
         !Object.hasOwn(inputs, field) || !/^[^@\s]+@[^@\s]+$/.test(inputs[field]))) return refuse();
     const read = operation('read');
+    const declared = savedFields(release.spec, read);
+    const sealed = fields.filter(m => declared.includes(m.field));
+    if (sealed.some(m => !host.savedFields?.includes(m.field))) return refuse();
     const missing = fields.filter(m => !read.fields.includes(m.field));
     if (missing.length > 1 || missing.some(m => !operation('mint').fields.includes(m.field))) return refuse();
     const secret = missing[0];
@@ -74,6 +79,13 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
       if (!isDeepStrictEqual(authorized, approval) || !(await inspect(resource)).ready) return refuse();
       const values = await query('read', resource, inputs) as Readonly<Record<string, string>>;
       if (emails.some(({field}) => inputs[field] !== values[field])) return refuse();
+      const credentials = new Map(await Promise.all(sealed.map(async ({ field }) => {
+        host.check();
+        const value = await host.saved(resource, field);
+        host.check();
+        if (!value || /[\r\n\0]/.test(value)) return refuse();
+        return [field, value] as const;
+      })));
       const issue = async () => {
         if (!approval || !secret || approval.request.method !== 'POST' ||
             !isDeepStrictEqual(describe('mint', resource), approval.request) ||
@@ -87,8 +99,9 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
         return value;
       };
       const credential = approval ? await issue() : existing;
+      host.check();
       return fields.map(m => {
-        const value = m.field === secret?.field ? credential : values[m.field];
+        const value = m.field === secret?.field ? credential : credentials.get(m.field) ?? values[m.field];
         if (!value || /[\r\n\0]/.test(value)) return refuse();
         return { ...m, value };
       });

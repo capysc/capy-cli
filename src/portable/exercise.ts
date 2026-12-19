@@ -1,3 +1,4 @@
+import { scriptFields } from './savedFields';
 import { isDeepStrictEqual } from 'node:util';
 import { newQuickJSWASMModuleFromVariant, Scope, type QuickJSWASMModule } from 'quickjs-emscripten-core';
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync';
@@ -96,7 +97,7 @@ export async function operationRunner(portable: Portable) {
       return reject();
     const result = evaluate(wasm, portable.scripts[handler.path], { ...input, access });
     if (phase === 'response') {
-      if (!validResponse(verb, op.fields, result.output)) return reject();
+      if (!validResponse(verb, scriptFields(portable.spec, op), result.output)) return reject();
       return result.output;
     }
     return request(portable.spec, route, String(phase), result.output, verb);
@@ -133,7 +134,7 @@ export async function exercise(portable: Portable, hash: string, fixtures: unkno
       if (!route) return reject();
       const checked = phase === 'response' ? result.output : request(spec, route, phase, result.output, op.verb);
       if (!Object.hasOwn(result, 'output') || !isDeepStrictEqual(checked, example.expected)) return reject();
-      if (phase === 'response' && !validResponse(op.verb, op.fields, result.output)) return reject();
+      if (phase === 'response' && !validResponse(op.verb, scriptFields(spec, op), result.output)) return reject();
       if (phase !== 'response' && !record(result.output)) return reject();
     }
     return { operation, access, phase, negative };

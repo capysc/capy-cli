@@ -9,6 +9,7 @@ type Request = ReturnType<ApiHost['expected']>;
 type Policy = Readonly<{
   account: string;
   requests: Readonly<Record<string, Request>>;
+  savedFields?: readonly string[];
   parameters: Readonly<Record<string, string>>;
 }>;
 const refuse = (): never => { throw Error('RUNNER_UNAVAILABLE'); };
@@ -50,6 +51,7 @@ export async function runnerFor(release: Portable, scope: Scope) {
   };
   const host: ApiHost = {
     access: route.id, account: policy.account, hash: scope.hash, parameters: policy.parameters, check,
+    savedFields: Array.isArray(policy.savedFields) ? policy.savedFields : [],
     login: async (_flow, _deadline, validate) => {
       await validate();
       return call('session', null) === true;

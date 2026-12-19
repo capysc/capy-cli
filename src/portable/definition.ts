@@ -1,4 +1,5 @@
 // Schemas pinned from capysc/capy-connectors 032171b. Validate bytes, never load a module.
+import { savedFields } from './savedFields';
 import Ajv from 'ajv';
 import { createHash } from 'node:crypto';
 import connector from './connector.schema.json';
@@ -106,6 +107,7 @@ function parseArtifact(artifact: string) {
     if (a.method !== 'cli' && !spec.hosts.length) return refuse();
   }
   for (const op of spec.operations) {
+    savedFields(spec, op);
     const order = op.access.map((key) =>
       ['api', 'cli', 'browser'].indexOf(spec.access.find((a) => a.id === key)?.method ?? ''),
     );
@@ -129,7 +131,7 @@ function parseArtifact(artifact: string) {
       const op = spec.operations.find((o) => o.id === operation);
       if (
         !op ||
-        op.verb !== 'read' ||
+        op.verb !== 'read' || savedFields(spec, op).length > 0 ||
         !same(
           handler.columns.map((c) => c.field),
           op.fields,

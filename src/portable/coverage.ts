@@ -15,6 +15,7 @@ export const runnerContract = {
     auth: 'ambient', required: ['discover', 'inspect', 'read'], optional: ['mint'],
     request: 'Receive {phase,account_id,resource?}. Return {method:"GET",url}, or for mint {method:"POST",url,body} with string values. The trusted host checks the exact request.',
     response: 'Receive {phase,account_id,resource?,response,...inputs}. account_id comes from the customer runner session. resource is the selected {id,label,account_id}.',
+    saved: 'For an existing sealed application credential declare a server secret field in read.fields and runner:saved:FIELD in read.scopes. Omit that field from script output. The trusted host must explicitly grant and supply it for the selected account and resource. No creation or management session fallback.',
     variables: 'Server destinations only. No public framework prefixes. Use a customer-controlled authenticated host. No client_sealed executor in this build.',
   },
   cli: {
