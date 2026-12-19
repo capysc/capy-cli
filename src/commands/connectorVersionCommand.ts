@@ -30,7 +30,7 @@ type Options = Readonly<{
   checkout?: readonly string[];
   directory: string;
   hash: string;
-  version: string;
+  definitionVersion: string;
   out?: string;
   json?: boolean;
 }>;
@@ -259,13 +259,13 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
       }),
     );
   base('fetch', 'Verify an approved version without running it')
-    .requiredOption('--version <number>')
+    .requiredOption('--definition-version <number>')
     .option('--out <file>')
     .action((id: string, _opts: unknown, cmd: Command) =>
       invoke(async () => {
         const opts = cmd.optsWithGlobals<Options>();
         const { download } = await scoped(id, opts, inspect);
-        const { spec, hash, artifact } = await download(Number(opts.version));
+        const { spec, hash, artifact } = await download(Number(opts.definitionVersion));
         if (opts.out) {
           if (!opts.out.endsWith('.json')) return fail('FILE_UNAVAILABLE');
           try {
