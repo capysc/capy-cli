@@ -30,3 +30,40 @@ test('only a complete challenge on the pinned origin produces a Keep handoff', (
   expect(challengeIn(url.replace('example.test', 'other.test'), route)).toBeUndefined();
   expect(challengeIn(url + '&s=' + session, route)).toBeUndefined();
 });
+
+import { waitForAnswer } from '../../src/portable/leasedFlow';
+test('waiting through a lease boundary preserves the real deadline and accepts the next event', async () => {
+  const times = [0, 240000, 240000][Symbol.iterator]();
+  const event = await waitForAnswer(
+    550000,
+    () => times.next().value ?? 550000,
+    async (until) =>
+      until === 240000
+        ? { kind: 'timeout' }
+        : until === 480000
+          ? { kind: 'hello' }
+          : Promise.reject(new Error('unexpected wait')),
+  );
+  expect(event.kind).toBe('hello');
+});
+test('never renew a finished flow or wait beyond its deadline', async () => {
+  expect(
+    await waitForAnswer(
+      12000,
+      () => 12000,
+      async () => {
+        throw Error();
+      },
+    ),
+  ).toEqual({ kind: 'timeout' });
+  expect(
+    await waitForAnswer(
+      42000,
+      () => 100,
+      async (until) => {
+        expect(until).toBe(42000);
+        return { kind: 'ended', outcome: 'cancelled' };
+      },
+    ),
+  ).toEqual({ kind: 'ended', outcome: 'cancelled' });
+});

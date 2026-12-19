@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { ConversationRun, conversationUrl, openConversation } from '../conversation/engine';
+import { leasedFlow } from '../portable/leasedFlow';
+import { conversationUrl, openConversation } from '../conversation/engine';
 import { ask } from '../connectors/dashboardInput';
 import {
   confirm,
@@ -108,12 +109,13 @@ export async function retrievePortable(input: Input) {
       deps.engine.store.erase(state.userId, state.id);
       throw error;
     }
-    const run = await ConversationRun.start(deps.engine, state, 300);
+    const session = leasedFlow(deps.engine, state);
+    const run = session.flow;
     try {
-      const deadline = Math.min(Date.now() + 270000, Date.parse(state.endsAt));
+      const deadline = Math.min(tool.expires, Date.parse(state.endsAt));
       const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
       if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
-      return await transfer(input, run, tool, deadline);
+      return await transfer(input, session, tool, deadline);
     } catch (error) {
       const result = await failRetrieval(run, error);
       if (
@@ -128,8 +130,6 @@ export async function retrievePortable(input: Input) {
       )
         return { ...result, code: error.message };
       return result;
-    } finally {
-      await run.release();
     }
   } finally {
     tool.cleanup();
@@ -138,7 +138,7 @@ export async function retrievePortable(input: Input) {
 
 async function transfer(
   input: Input,
-  run: ConversationRun,
+  session: ReturnType<typeof leasedFlow>,
   tool: Awaited<ReturnType<typeof localTool>>,
   deadline: number,
 ) {
@@ -147,6 +147,7 @@ async function transfer(
   const { service, label, version } = spec;
   const fields = mappings(mode, input.map);
   const names = fields.map((f) => f.variable);
+  const { flow: run, leased } = session;
   const flow = interactiveFlow(run);
   const valid = async () =>
     isDeepStrictEqual(binding, (await location(origin, true)).binding) && Date.now() < deadline;
@@ -276,34 +277,37 @@ async function transfer(
     const current = await snapshot();
     const seen = await checkedSnapshot(base, current, names);
     await progress(4);
-    const values = tool.read(source);
-    const entries = values.flatMap(({ field, variable, value }) => {
-      const action = classifyPipedWrite(current, variable, value);
-      if (mode === 'add' && action !== 'created') reject('VARIABLE_EXISTS');
-      if (action === 'unchanged') return [];
-      return [
-        {
-          varName: variable,
-          value,
-          entry: {
-            provider: service,
-            label,
-            source: field,
-            account_id: source,
-            mode: 'cli',
-            definition_id: id,
-            definition_version: version,
-            definition_hash: hash,
-            created_at: Math.floor(Date.now() / 1000),
-            fingerprint: 'hidden',
+    return leased(async (active) => {
+      if (active.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
+      const values = tool.read(source);
+      const entries = values.flatMap(({ field, variable, value }) => {
+        const action = classifyPipedWrite(current, variable, value);
+        if (mode === 'add' && action !== 'created') reject('VARIABLE_EXISTS');
+        if (action === 'unchanged') return [];
+        return [
+          {
+            varName: variable,
+            value,
+            entry: {
+              provider: service,
+              label,
+              source: field,
+              account_id: source,
+              mode: 'cli',
+              definition_id: id,
+              definition_version: version,
+              definition_hash: hash,
+              created_at: Math.floor(Date.now() / 1000),
+              fingerprint: 'hidden',
+            },
           },
-        },
-      ];
+        ];
+      });
+      await check();
+      await checkedSnapshot(base, await snapshot(), names);
+      if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
+      return entries.map((e) => e.varName);
     });
-    await check();
-    await checkedSnapshot(base, await snapshot(), names);
-    if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
-    return entries.map((e) => e.varName);
   };
   const saved = await withFreshSnapshot(initial, save, async () => {
     await sync();

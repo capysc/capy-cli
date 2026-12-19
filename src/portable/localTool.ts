@@ -184,6 +184,7 @@ export async function localTool(release: Portable, scope: Scope) {
   };
   return {
     check,
+    expires: grant.expires,
     cleanup,
     discover,
     read,
