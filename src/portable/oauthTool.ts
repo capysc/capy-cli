@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { apiTool, type ApiHost } from './apiTool';
 import { operationRunner, type Portable } from './exercise';
 import { localGrant, type Scope } from './localTool';
+import { issuedCredential } from './issuedCredential';
 import { code } from './toolLogin';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -50,14 +51,19 @@ async function request(url: string, options: RequestInit = {}) {
 export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
   const {spec} = release;
   const route = spec.access.find(a => a.id === grant.access);
+  const mint = spec.operations.find(op => op.verb === 'mint' && op.access.includes(grant.access));
+  const secret = mint?.fields.length === 1 ? mint.fields[0] : undefined;
   if (release.hash !== scope.hash || scope.version !== spec.version || scope.mode === 'configure' ||
-      !scope.fields.length || scope.fields.some(m => !spec.fields.some(f => f.field === m.field && (f.type === 'email' || f.type === 'text') &&
+      !scope.fields.length || scope.fields.some(m => !spec.fields.some(f => f.field === m.field && (f.type === 'email' || f.type === 'text' || (f.type === 'secret' && f.field === secret)) &&
         f.exposure === 'server') || /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(m.variable)) ||
       route?.method !== 'api' || route.auth !== 'tool_login' || route.tool !== 'oauth-pkce' ||
       grant.tool !== route.tool || grant.version !== '1.0.0' || grant.file !== process.execPath ||
       !spec.tools.some(t => t.name === route.tool && t.exact === grant.version) || !('api' in grant)) return stop();
   const policy = row(grant.api);
   const requests = row(policy.requests);
+  const mintPolicy = secret && scope.fields.some(m => m.field === secret) ? row(policy.issuance) : undefined;
+  if (mintPolicy && (mintPolicy.operation !== mint?.id || mintPolicy.field !== secret ||
+      !isDeepStrictEqual(mintPolicy.scopes, mint?.scopes) || scope.mode !== 'add')) return stop();
   const invoke = await operationRunner(release);
   const login = invoke('discover',route.id,{phase:'login'});
   const endpoint = grant.challenge.base;
@@ -106,10 +112,22 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
         check();
         if (Date.now() >= Math.min(deadline,expires)) stop('SIGN_IN_FAILED');
       };
+      const proposal = (resource: Parameters<ApiHost['saved']>[0]) => {
+        if (!mintPolicy || !secret || resource.account_id !== account || !identifier(resource.id) ||
+            resource.id === '.' || resource.id === '..' || typeof mintPolicy.url !== 'string' ||
+            !mintPolicy.url.startsWith(issuer + '/') || new URL(mintPolicy.url).href !== mintPolicy.url)
+          return stop();
+        const fields = Object.entries(row(mintPolicy.body));
+        if (!fields.some(([,v]) => v === '{resource}')) return stop();
+        const body = Object.fromEntries(fields.map(([k,v]) =>
+          [k, v === '{resource}' ? resource.id : typeof v === 'string' ? v : stop()]));
+        return { method: 'POST', url: mintPolicy.url, body } as const;
+      };
       const host: ApiHost = {
         account,access:route.id,hash:release.hash,parameters:{},check:active,
         login:async (_run,_until,valid) => { await valid(); active(); return true; },
         expected:(op,resource) => {
+          if (op === mint?.id && resource) return proposal(resource);
           const template = row(field(requests,op));
           if (template.method !== 'GET' || typeof template.url !== 'string' || !template.url.startsWith(issuer+'/')) return stop();
           const url = template.url.includes('{resource}') ? template.url.replaceAll('{resource}',
@@ -123,7 +141,26 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
           const response = await request(req.url,{headers:{Authorization:'Bearer '+access}});
           return response.json();
         },
-        saved:async()=>stop(), seal:async()=>stop(),
+        saved:async (resource, name) => {
+          active();
+          if (!mintPolicy || name !== secret || resource.account_id !== account) return stop();
+          return issuedCredential(scope, resource, name).read();
+        },
+        issue:async (resource, name, approved) => {
+          active();
+          if (!mintPolicy || name !== secret || !isDeepStrictEqual(approved, proposal(resource))) return stop();
+          return issuedCredential(scope, resource, name).create(async () => {
+            active();
+            const response = await request(approved.url, {
+              method:'POST', headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
+              body:JSON.stringify(approved.body),
+            });
+            const output = invoke('mint', route.id, {phase:'response',account_id:account,resource,response:await response.json()});
+            const value = row(output)[name];
+            return typeof value === 'string' ? value : stop();
+          });
+        },
+        seal:async()=>stop(),
       };
       return {...await apiTool(release,host,scope.fields),revoke};
     } catch (error) {

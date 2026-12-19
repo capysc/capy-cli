@@ -37,7 +37,7 @@ export function runnerCoverage(release: Portable) {
     const minted = byVerb('mint').flatMap(op => op.fields);
     const required = method === 'api' ? runnerContract.api.required : runnerContract.cli.required;
     const oauth = method === 'api' && route.auth === 'tool_login' && route.tool === 'oauth-pkce' &&
-      spec.tools.some(t => t.name === route.tool && t.exact === '1.0.0') && !byVerb('mint').length &&
+      spec.tools.some(t => t.name === route.tool && t.exact === '1.0.0') &&
       read.every(field => spec.fields.some(f => f.field === field && f.exposure === 'server' && (f.type === 'email' || f.type === 'text')));
     const problems = method === 'browser' ? ['GUIDANCE_ONLY'] : [
       ...(oauth || route.auth === runnerContract[method].auth ? [] : ['AUTH_UNSUPPORTED']),

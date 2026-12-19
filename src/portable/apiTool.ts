@@ -22,6 +22,7 @@ export type ApiHost = Readonly<{
   login: Local['login'];
   expected: (operation: string, resource?: Source) => Request;
   request: (approved: Request) => Promise<unknown>;
+  issue?: (resource: Source, field: string, approved: Request) => Promise<string>;
   savedFields?: readonly string[];
   saved: (resource: Source, field: string) => Promise<string | null>;
   seal: (resource: Source, field: string, value: string) => Promise<void>;
@@ -91,6 +92,7 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
             !isDeepStrictEqual(describe('mint', resource), approval.request) ||
             await host.saved(resource, secret.field) !== null) return refuse();
         host.check();
+        if (host.issue) return host.issue(resource, secret.field, approval.request);
         const response = await host.request(approval.request);
         host.check();
         const output = invoke('mint', access, { phase: 'response', account_id: account, resource, response }) as Readonly<Record<string, string>>;

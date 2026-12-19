@@ -97,7 +97,12 @@ export async function operationRunner(portable: Portable) {
       return reject();
     const result = evaluate(wasm, portable.scripts[handler.path], { ...input, access });
     if (phase === 'response') {
-      if (!validResponse(verb, scriptFields(portable.spec, op), result.output)) return reject();
+      const fields = scriptFields(portable.spec, op);
+      const required = verb === 'read' && route.tool === 'oauth-pkce'
+        ? fields.filter(name => Object.hasOwn(input, name) ||
+          !portable.spec.fields.some(f => f.field === name && f.type === 'email'))
+        : fields;
+      if (!validResponse(verb, required, result.output)) return reject();
       return result.output;
     }
     return request(portable.spec, route, String(phase), result.output, verb);
