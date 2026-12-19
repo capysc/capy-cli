@@ -19,7 +19,7 @@ export const runnerContract = {
   },
   cli: {
     auth: 'tool_login', required: ['discover', 'read'], fields: 'public only',
-    login: 'Discover handles phase login. Return {tool,args,challenge,reply:"sealed_verification_code"} matching an independently pinned remote login grant. No localhost callback.',
+    login: 'Discover requires a positive login exercise with input {phase:"login"}. Return {tool,args,challenge:"https://example.test/authorize",reply:"sealed_verification_code"}. Replace the example with the exact HTTPS URL string on an allowed host. No query, fragment or localhost callback. Match the pinned grant.',
     request: 'Return {tool,args} with string arguments. Discovery receives response. Read receives resource:{id} and response. Never use an implicit linked project.',
   },
   browser: 'Manual guidance can accompany a template. This executor cannot use browser answers as an authenticated source.',

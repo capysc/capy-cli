@@ -80,7 +80,8 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
             await host.saved(resource, secret.field) !== null) return refuse();
         host.check();
         const response = await host.request(approval.request);
-        const output = invoke('mint', access, { phase: 'response', resource, response }) as Readonly<Record<string, string>>;
+        host.check();
+        const output = invoke('mint', access, { phase: 'response', account_id: account, resource, response }) as Readonly<Record<string, string>>;
         const value = output[secret.field];
         await host.seal(resource, secret.field, value);
         return value;

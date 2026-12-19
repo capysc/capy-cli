@@ -88,3 +88,31 @@ test('mint describes an inert API request and refuses arbitrary request options 
     { body: { scope: ['all'] } }, { body: { scope: 'bad\nvalue' } },
   ]) expect(() => request({ ...ok, ...change })).toThrow();
 });
+
+test('remote tool discovery must demonstrate its login exchange alongside discovery', async () => {
+  const definition = {
+    ...spec,
+    tools: [{ name: 'demo', exact: '1.2.3' }],
+    access: [{ id: 'cli', method: 'cli', auth: 'tool_login', tool: 'demo' }],
+    operations: [{ ...spec.operations[0], id: 'discover', verb: 'discover', fields: [], access: ['cli'] }],
+  };
+  const sourceText = JSON.stringify(definition);
+  const route = { operation: 'discover', access: 'cli' };
+  const parsed = parsePortable(JSON.stringify({
+    bundle: { spec: definition, generated: { by: 'agent', spec_sha256: digest(sourceText) },
+      implementations: [{ ...route, handler: { kind: 'script', path: 'ops/discover.mjs' } }] },
+    scripts: { 'ops/discover.mjs': 'export default ({result}) => { if (!result) throw Error(); return result }' },
+  }), sourceText);
+  const fixture = (phase: string, result: unknown) => ({ ...route, input: { phase, result }, expected: result });
+  const examples = [
+    fixture('request', { tool: 'demo', args: ['list'] }),
+    fixture('response', [{ id: 'one', label: 'One', account_id: 'org' }]),
+    { ...route, input: { phase: 'response' }, reject: true },
+  ];
+  await expect(exercise(parsed, parsed.hash, examples)).rejects.toThrow('LOGIN_CASE_REQUIRED');
+  const login = { tool: 'demo', args: ['login'], challenge: 'https://api.example.test/login', reply: 'sealed_verification_code' };
+  for (const challenge of [{ host: 'api.example.test' }, login.challenge + '?x=1', 'https://wrong.invalid/login']) {
+    await expect(exercise(parsed, parsed.hash, [...examples, fixture('login', { ...login, challenge })])).rejects.toThrow();
+  }
+  expect((await exercise(parsed, parsed.hash, [...examples, fixture('login', login)])).cases).toBe(4);
+});

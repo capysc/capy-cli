@@ -140,6 +140,9 @@ export async function exercise(portable: Portable, hash: string, fixtures: unkno
   });
   for (const { operation, access, handler } of implementations) {
     const cases = passed.filter((c) => c.operation === operation && c.access === access);
+    const login = spec.access.some(a => a.id === access && a.method === 'cli' && a.auth === 'tool_login') &&
+      spec.operations.some(o => o.id === operation && o.verb === 'discover');
+    if (login && !cases.some(c => c.phase === 'login')) throw Error('LOGIN_CASE_REQUIRED');
     if (
       !cases.some((c) => c.phase === 'response' && !c.negative) ||
       !cases.some((c) => c.negative) ||
@@ -203,7 +206,9 @@ function request(
     return value;
   }
   if (phase === 'login' || route.method === 'cli') {
-    if (phase === 'login' && (route.auth !== 'tool_login' || !allowed(value.challenge))) return reject();
+    if (phase === 'login' && (verb !== 'discover' || route.auth !== 'tool_login' ||
+        typeof value.challenge !== 'string' || !allowed(value.challenge) || /[?#]/.test(value.challenge) ||
+        value.reply !== 'sealed_verification_code')) return reject();
     if (
       !route.tool ||
       value.tool !== route.tool ||

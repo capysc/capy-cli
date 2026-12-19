@@ -19,6 +19,7 @@ const codes = {
   RUNNER_UNAVAILABLE: 'Check the local tool grant, approved mappings and executable digest.',
   INVALID_VARIABLES: 'Check the selected fields, variable names and mode.',
   CONVERSATION_NOT_OPENED: 'Restart the request and open the new Keep link before its deadline.',
+  LOGIN_CASE_REQUIRED: 'Exercise discover with phase login and the exact HTTPS challenge URL string.',
   EXERCISE_FAILED: 'Check synthetic cases, coverage, digest and handler outputs.',
   INVALID_DEFINITION: 'Check the v2 directory, implementation coverage and spec digest.',
   STAGING_REQUIRED: 'Use the staging CLI and staging Keep.',
@@ -308,7 +309,8 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
           const definition = exerciseSource(dir, opts.hash);
           const { exercise } = await import('../portable/exercise');
           return { ok: true, runner: runnerCoverage(definition), ...(await exercise(definition, opts.hash, readFixtures(opts.cases))) };
-        } catch {
+        } catch (error) {
+          if (error instanceof Error && error.message === 'LOGIN_CASE_REQUIRED') return fail('LOGIN_CASE_REQUIRED');
           return fail('EXERCISE_FAILED');
         }
       }),
