@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Portable Capy operation bundle v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "spec",
+    "implementations",
+    "generated"
+  ],
+  "properties": {
+    "spec": {
+      "$ref": "connector.schema.json"
+    },
+    "implementations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operation",
+          "access",
+          "handler"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+          },
+          "access": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+          },
+          "handler": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "script"
+                  },
+                  "path": {
+                    "type": "string",
+                    "pattern": "^ops/[a-z][a-z0-9_-]{0,62}\\.mjs$"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "columns"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "projection"
+                  },
+                  "columns": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "field",
+                        "from",
+                        "key"
+                      ],
+                      "properties": {
+                        "field": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+                        },
+                        "from": {
+                          "enum": [
+                            "resource",
+                            "response",
+                            "protected_input"
+                          ]
+                        },
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200,
+                          "pattern": "^[^\\x00-\\x1F\\x7F]+$"
+                        }
+                      }
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "generated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "spec_sha256",
+        "by"
+      ],
+      "properties": {
+        "spec_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "by": {
+          "enum": [
+            "agent",
+            "maintainer"
+          ]
+        },
+        "brain_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\x00-\\x1F\\x7F]+$"
+        }
+      }
+    }
+  }
+}

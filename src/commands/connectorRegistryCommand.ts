@@ -1,3 +1,4 @@
+import { registerVersions } from './connectorVersionCommand';
 import type { Command } from 'commander';
 import { writeFileSync } from 'node:fs';
 import { ProjectManager } from '../core/projectManager';
@@ -47,7 +48,41 @@ async function perform(verb: 'list' | 'create' | 'setup', arg: string, opts: Arg
   if (!token) return reject('NOT_SIGNED_IN');
   const scope = { org: binding.organization, owner: binding.owner };
   const client = registry(scope, token.access_token);
-  if (verb === 'list') return { ok: true, drafts: await client.list() };
+  if (verb === 'list') {
+    const drafts = await client.list();
+    const response = await fetch(origin + '/orgs/' + encodeURIComponent(scope.org) + '/connector-definitions', {
+      headers: { Authorization: 'Bearer ' + token.access_token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) return reject('DRAFT_UNAVAILABLE');
+    const data = (await response.json()) as Readonly<{
+      org_id: string;
+      specs: readonly Readonly<{
+        id: string;
+        version: number;
+        hash: string;
+        status: string;
+        provider: string;
+      }>[];
+    }>;
+    if (data.org_id !== scope.org || !Array.isArray(data.specs)) return reject('DRAFT_UNVERIFIED');
+    const definitions = data.specs.map(({ id, version, hash, status, provider }) => {
+      const draft = drafts.find((d) => d.id === id);
+      if (
+        !draft ||
+        (draft.service_id && draft.service_id !== provider) ||
+        status !== 'approved' ||
+        typeof hash !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(hash) ||
+        !Number.isSafeInteger(version) ||
+        version < 1
+      )
+        return reject('DRAFT_UNVERIFIED');
+      return { id, version, hash, provider, status };
+    });
+    return { ok: true, drafts, definitions };
+  }
   const folders = await Promise.all((opts.checkout ?? [process.cwd()]).map(inspectFolder));
   if (!folders.some((f) => f.project_id === binding.project && f.branch === binding.branch))
     return reject('DRAFT_MISMATCH');
@@ -71,6 +106,7 @@ async function perform(verb: 'list' | 'create' | 'setup', arg: string, opts: Arg
 }
 
 export function registerRegistry(connector: Command, guide: readonly string[]) {
+  registerVersions(connector, inspectFolder);
   const append = (input: string, previous: readonly string[] = []) => [...previous, input];
   const invoke = async (verb: 'list' | 'create' | 'setup', arg: string, cmd: Command) => {
     const opts = cmd.optsWithGlobals<Args>();
@@ -88,7 +124,7 @@ export function registerRegistry(connector: Command, guide: readonly string[]) {
   };
   connector
     .command('list')
-    .description('List organization connector drafts without credentials')
+    .description('List connector drafts and approved versions without credentials')
     .option('--json')
     .action((_opts, cmd) => invoke('list', '', cmd));
   connector

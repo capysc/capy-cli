@@ -1,0 +1,262 @@
+import { writeFileSync } from 'node:fs';
+import type { Command } from 'commander';
+import { resolveActiveUrl } from '../config/profileConfig';
+import { resolveKeepOrigin } from '../config/keepOrigin';
+import { ConversationRun, conversationUrl, openConversation } from '../conversation/engine';
+import { presentFlow } from '../connectors/presentFlow';
+import { registry, verifyFolders, validId } from '../connectors/draftRegistry';
+import { parsePortable } from '../portable/definition';
+import { packDirectory } from '../portable/package';
+import schema from '../portable/connector.schema.json';
+import bundleSchema from '../portable/bundle.schema.json';
+import { location } from './connectorLocation';
+import { realConversationDeps } from './setupConversation';
+
+const origin = 'https://staging-api.capy.sc';
+const codes = {
+  INVALID_DEFINITION: 'Check the v2 directory, implementation coverage and spec digest.',
+  STAGING_REQUIRED: 'Use the staging CLI and staging Keep.',
+  CHECKOUT_REQUIRED: 'Check the draft and every selected project and branch.',
+  APPROVAL_UNAVAILABLE: 'Check the paired device and active Keep conversations.',
+  DEFINITION_UNAVAILABLE: 'Check the approved version, permissions and digest in Connections.',
+  DECLINED: 'Approval declined.',
+  FILE_UNAVAILABLE: 'Choose an unused JSON path.',
+} as const;
+const fail = (code: keyof typeof codes): never => {
+  throw new Error(code);
+};
+type Folder = Readonly<{ org: string; owner: string; project_id: string; branch: string }>;
+type Options = Readonly<{
+  checkout?: readonly string[];
+  directory: string;
+  hash: string;
+  version: string;
+  out?: string;
+  json?: boolean;
+}>;
+const validHash = (hash: string) => /^[a-f0-9]{64}$/.test(hash);
+const readDir = (dir: string) => {
+  try {
+    return packDirectory(dir);
+  } catch {
+    return fail('INVALID_DEFINITION');
+  }
+};
+async function scoped(id: string, opts: Options, inspect: (path: string) => Promise<Folder>) {
+  if (resolveActiveUrl(true) !== origin || resolveKeepOrigin() !== 'https://staging-keep.capy.sc')
+    return fail('STAGING_REQUIRED');
+  if (!validId(id) || !validHash(opts.hash)) return fail('INVALID_DEFINITION');
+  const { auth, binding } = await location(origin, true, true);
+  const scope = { org: binding.organization, owner: binding.owner };
+  const token = await auth.getValidToken();
+  if (!token) return fail('CHECKOUT_REQUIRED');
+  const draft = await registry(scope, token.access_token).get(id);
+  const folders = await Promise.all((opts.checkout ?? [process.cwd()]).map(inspect));
+  if (
+    verifyFolders(scope, folders, draft.bindings).length ||
+    !folders.some((f) => f.project_id === binding.project && f.branch === binding.branch)
+  )
+    return fail('CHECKOUT_REQUIRED');
+  const download = async (version: number) => {
+    const current = await location(origin, true);
+    if (Object.entries(binding).some(([key, v]) => current.binding[key as keyof typeof binding] !== v))
+      return fail('CHECKOUT_REQUIRED');
+    const fresh = await current.auth.getValidToken();
+    if (!fresh || !Number.isSafeInteger(version) || version < 1) return fail('DEFINITION_UNAVAILABLE');
+    const response = await fetch(
+      origin +
+        '/orgs/' +
+        encodeURIComponent(scope.org) +
+        '/connector-definitions/' +
+        encodeURIComponent(id) +
+        '/' +
+        version,
+      {
+        headers: { Authorization: 'Bearer ' + fresh.access_token },
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    if (!response.ok) return fail('DEFINITION_UNAVAILABLE');
+    const data = (await response.json()) as Readonly<{
+      id: string;
+      version: number;
+      org_id: string;
+      hash: string;
+      artifact: string;
+      specText: string;
+    }>;
+    const checked = parsePortable(data.artifact, data.specText);
+    if (
+      data.org_id !== scope.org ||
+      data.id !== id ||
+      data.version !== version ||
+      checked.spec.version !== version ||
+      data.hash !== opts.hash ||
+      checked.hash !== opts.hash ||
+      (draft.service_id ? checked.spec.service !== draft.service_id : checked.spec.label !== draft.service_name)
+    )
+      return fail('DEFINITION_UNAVAILABLE');
+    return checked;
+  };
+  return { draft, binding, download };
+}
+
+async function propose(context: Awaited<ReturnType<typeof scoped>>, opts: Options) {
+  const { draft, binding, download } = context;
+  const { artifact, specText, hash, spec } = readDir(opts.directory);
+  if (
+    hash !== opts.hash ||
+    (draft.service_id ? spec.service !== draft.service_id : spec.label !== draft.service_name)
+  )
+    return fail('INVALID_DEFINITION');
+  const proposal = {
+    id: draft.id,
+    revision: draft.intent_revision,
+    bindings: draft.bindings,
+    artifact,
+    specText,
+    hash,
+  };
+  const deps = await realConversationDeps({
+    apiUrl: origin,
+    devMode: true,
+    setup: async () => fail('APPROVAL_UNAVAILABLE'),
+  });
+  const identity = await deps.identity();
+  if (
+    !identity ||
+    identity.userId !== binding.owner ||
+    identity.orgId !== binding.organization ||
+    deps.engine.store.list(identity.userId).some((s) => s.folder === deps.folder && s.orgId === identity.orgId)
+  )
+    return fail('APPROVAL_UNAVAILABLE');
+  const about = {
+    title: 'Create a connector',
+    description: 'Review the generated operations before saving this version. Provider access is separate.',
+  };
+  const state = await openConversation(deps.engine, {
+    ...identity,
+    projectId: binding.project,
+    purpose: 'setup',
+    folder: deps.folder,
+    about,
+    listing: { ...about, branch: binding.branch },
+  });
+  const run = await ConversationRun.start(deps.engine, state, 300).catch(async () => {
+    await deps.engine.api.cancel(state.id).catch(() => undefined);
+    deps.engine.store.erase(state.userId, state.id);
+    return fail('APPROVAL_UNAVAILABLE');
+  });
+  try {
+    await presentFlow(conversationUrl(deps.keepOrigin, state), { json: opts.json });
+    const deadline = Math.min(Date.now() + 285000, Date.parse(state.endsAt));
+    if ((await run.next(deadline)).kind !== 'hello') return fail('APPROVAL_UNAVAILABLE');
+    const goal = { id: 'definition', name: 'Review connector', status: 'started' } as const;
+    await run.send('turn', { v: 1, turn: { kind: 'goal', goal, goals: [goal] } });
+    const id = 'definition-' + run.nextNumber;
+    const pending = {
+      id,
+      n: run.nextNumber,
+      kind: 'confirm',
+      fields: [],
+      goal: goal.id,
+      fingerprint: hash,
+    } as const;
+    await run.send('turn', { v: 1, turn: { kind: 'connector-version', id, proposal } }, (s) => ({
+      ...s,
+      pending,
+    }));
+    const event = await run.next(deadline);
+    if (
+      event.kind !== 'answer' ||
+      event.answer.turn !== id ||
+      event.question.fingerprint !== hash ||
+      !('yes' in event.answer)
+    )
+      return fail('APPROVAL_UNAVAILABLE');
+    run.update((s) => ({ ...s, pending: null }));
+    if (!event.answer.yes) return fail('DECLINED');
+    await download(spec.version);
+    const done = { ...goal, status: 'succeeded' } as const;
+    await run.send('turn', { v: 1, turn: { kind: 'goal', goal: done, goals: [done] } });
+    const ended = await run.end('succeeded', { definitionSaved: true, version: spec.version, hash });
+    return { ok: true, id: draft.id, version: spec.version, hash, ended, executionAuthorized: false };
+  } catch (error) {
+    const code = error instanceof Error && error.message === 'DECLINED' ? 'DECLINED' : 'APPROVAL_UNAVAILABLE';
+    await run.end(code === 'DECLINED' ? 'cancelled' : 'failed', undefined, code).catch(() => false);
+    throw error;
+  } finally {
+    await run.release();
+  }
+}
+
+export function registerVersions(connector: Command, inspect: (path: string) => Promise<Folder>) {
+  const invoke = async (work: () => Promise<unknown>) => {
+    try {
+      console.log(JSON.stringify(await work()));
+    } catch (error) {
+      const code =
+        error instanceof Error && Object.hasOwn(codes, error.message)
+          ? (error.message as keyof typeof codes)
+          : 'DEFINITION_UNAVAILABLE';
+      console.log(JSON.stringify({ ok: false, code, remedy: codes[code] }));
+      process.exit(1);
+    }
+  };
+  connector
+    .command('standard')
+    .description('Print the v2 definition and bundle schemas')
+    .option('--json')
+    .action(() => {
+      console.log(JSON.stringify({ schema, bundleSchema }));
+    });
+  connector
+    .command('package <directory>')
+    .description('Validate portable source and compute its digest without execution')
+    .option('--json')
+    .action((dir) =>
+      invoke(async () => {
+        const { spec, hash } = readDir(dir);
+        return { ok: true, hash, version: spec.version, service: spec.service, offline: true };
+      }),
+    );
+  const base = (verb: string, description: string) =>
+    connector
+      .command(verb + ' <id>')
+      .description(description)
+      .requiredOption('--hash <sha256>', 'exact reviewed digest')
+      .option(
+        '--checkout <directory>',
+        'paired checkout, repeat per selected project',
+        (value: string, prev: readonly string[] = []) => [...prev, value],
+      )
+      .option('--json');
+  base('propose', 'Review a version in Keep and verify the stored bytes')
+    .requiredOption('--directory <directory>')
+    .action((id: string, _opts: unknown, cmd: Command) =>
+      invoke(async () => {
+        const opts = cmd.optsWithGlobals<Options>();
+        return propose(await scoped(id, opts, inspect), opts);
+      }),
+    );
+  base('fetch', 'Verify an approved version without running it')
+    .requiredOption('--version <number>')
+    .option('--out <file>')
+    .action((id: string, _opts: unknown, cmd: Command) =>
+      invoke(async () => {
+        const opts = cmd.optsWithGlobals<Options>();
+        const { download } = await scoped(id, opts, inspect);
+        const { spec, hash, artifact } = await download(Number(opts.version));
+        if (opts.out) {
+          if (!opts.out.endsWith('.json')) return fail('FILE_UNAVAILABLE');
+          try {
+            writeFileSync(opts.out, artifact, { flag: 'wx', mode: 0o600 });
+          } catch {
+            return fail('FILE_UNAVAILABLE');
+          }
+        }
+        return { ok: true, id, hash, version: spec.version, service: spec.service, executionAuthorized: false };
+      }),
+    );
+}
