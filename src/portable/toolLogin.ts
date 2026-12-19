@@ -1,3 +1,4 @@
+import { ProviderFailure } from './providerFailure';
 import { generateKeyPairSync, privateDecrypt } from 'node:crypto';
 import { EventEmitter, on } from 'node:events';
 import { stripVTControlCharacters } from 'node:util';
@@ -79,6 +80,8 @@ export async function code(
     },
     Buffer.from(sealed, 'base64url'),
   ).toString('utf8');
+  if (oauth && (reply === '!denied' || reply === '!scope' || reply === '!unavailable'))
+    throw new ProviderFailure(reply === '!scope' ? 'scope' : reply === '!denied' ? 'denied' : 'unavailable', 'signin');
   const pattern = oauth ? /^[A-Za-z0-9._~-]{1,180}$/ : /^[A-Za-z0-9-]{4,32}$/;
   return pattern.test(reply) ? reply : undefined;
 }

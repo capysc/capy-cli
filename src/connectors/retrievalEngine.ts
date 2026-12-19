@@ -49,9 +49,9 @@ type ConnectorFacts = Readonly<{
   existing?:Readonly<{id:string;version:number;variable:string}>; source?:string;
   review?:Readonly<{sourceLabel?:string;method:'cli'|'api'|'dashboard'; issue:boolean; fields:readonly Mapping[]}>;
 }>;
-export async function confirm(run:Flow, deadline:number, goal:string, question:string, display:string, approve:string, scope:unknown, connector?:ConnectorFacts) {
+export async function confirm(run:Flow, deadline:number, goal:string, question:string, display:string, approve:string, scope:unknown, connector?:ConnectorFacts, prefix?:'access-retry') {
   const n = run.nextNumber;
-  const id = goal+'-'+n;
+  const id = (prefix ?? goal)+'-'+n;
   const fingerprint = createHash('sha256').update(JSON.stringify(connector ? [id,scope,display,connector] : [id,scope,display])).digest('hex');
   const pending = {id,n,goal,fingerprint,kind:'confirm',fields:[]} as const;
   const elicitation = {kind:'confirm',question,display,approve,decline:'Cancel'};

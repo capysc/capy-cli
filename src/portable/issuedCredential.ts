@@ -1,8 +1,9 @@
 import { createHash, hkdfSync } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getGlobalCapyDir, readLocalRoot } from '../config/globalConfig';
 import { Encryptor } from '../crypto/encryptor';
+import { rejectedIssue, UnconfirmedIssue } from './providerFailure';
 import type { Scope } from './localTool';
 import type { Source } from './configuration';
 
@@ -26,8 +27,11 @@ export function issuedCredential(scope: Scope, source: Source, field: string) {
     return refuse();
   const file = join(dir, digest);
   const intent = file + '.requested';
-  const read = () => {
-    if (!existsSync(file)) return existsSync(intent) ? refuse() : null;
+  const read = (): string | null => {
+    if (!existsSync(file)) {
+      if (existsSync(intent)) throw new UnconfirmedIssue(() => existsSync(file) && read() !== null);
+      return null;
+    }
     const info = lstatSync(file);
     if (!info.isFile() || info.uid !== stat.uid || (info.mode & 0o077) || info.nlink !== 1 ||
         info.size > 65536 || !existsSync(intent)) return refuse();
@@ -36,10 +40,20 @@ export function issuedCredential(scope: Scope, source: Source, field: string) {
   const create = async (send: () => Promise<string>) => {
     if (scope.mode !== 'add' || read() !== null) return refuse();
     writeFileSync(intent, 'requested', { flag: 'wx', mode: 0o600, flush: true });
-    const value = await send();
-    if (!value || /[\r\n\0]/.test(value)) return refuse();
-    writeFileSync(file, Encryptor.encrypt(value, key), { flag: 'wx', mode: 0o600, flush: true });
-    return read() === value ? value : refuse();
+    try {
+      const value = await send();
+      if (!value || /[\r\n\0]/.test(value)) return refuse();
+      writeFileSync(file, Encryptor.encrypt(value, key), { flag: 'wx', mode: 0o600, flush: true });
+      return read() === value ? value : refuse();
+    } catch (error) {
+      if (rejectedIssue(error) && !existsSync(file)) {
+        unlinkSync(intent);
+        throw error;
+      }
+      // A timeout, malformed success, or interrupted write could mean the key
+      // already exists. Keep the exclusive intent and allow local rechecks only.
+      throw new UnconfirmedIssue(() => existsSync(file) && read() !== null);
+    }
   };
   return { read, create };
 }

@@ -21,7 +21,7 @@ export type ApiHost = Readonly<{
   check: () => void;
   login: Local['login'];
   expected: (operation: string, resource?: Source) => Request;
-  request: (approved: Request) => Promise<unknown>;
+  request: (approved: Request, stage: 'discover' | 'inspect' | 'read' | 'issue') => Promise<unknown>;
   issue?: (resource: Source, field: string, approved: Request) => Promise<string>;
   savedFields?: readonly string[];
   saved: (resource: Source, field: string) => Promise<string | null>;
@@ -49,7 +49,7 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
   const query = async (verb: 'discover' | 'inspect' | 'read', resource?: Source, inputs: Row = {}) => {
     const request = describe(verb, resource);
     if (request.method !== 'GET') return refuse();
-    const response = await host.request(request);
+    const response = await host.request(request, verb);
     host.check();
     return invoke(verb, access, { ...host.parameters, ...inputs, phase: 'response', account_id: account, resource, response });
   };
@@ -93,7 +93,7 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
             await host.saved(resource, secret.field) !== null) return refuse();
         host.check();
         if (host.issue) return host.issue(resource, secret.field, approval.request);
-        const response = await host.request(approval.request);
+        const response = await host.request(approval.request, 'issue');
         host.check();
         const output = invoke('mint', access, { phase: 'response', account_id: account, resource, response }) as Readonly<Record<string, string>>;
         const value = output[secret.field];

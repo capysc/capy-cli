@@ -4,6 +4,7 @@ import { apiTool, type ApiHost } from './apiTool';
 import { operationRunner, type Portable } from './exercise';
 import { localGrant, type Scope } from './localTool';
 import { issuedCredential } from './issuedCredential';
+import { ProviderFailure, providerResponse, type ProviderStage } from './providerFailure';
 import { code } from './toolLogin';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -39,11 +40,10 @@ export function authenticatedAccount(token: string, jwks: unknown, issuer: strin
 }
 
 const form = (values: Readonly<Record<string,string>>) => ({method:'POST',body:new URLSearchParams(values)});
-async function request(url: string, options: RequestInit = {}) {
+async function request(url: string, options: RequestInit = {}, stage: ProviderStage = 'signin') {
   const response = await fetch(url, {...options,redirect:'error',signal:AbortSignal.timeout(15000),
-    headers:{'User-Agent':'Capy-Connector/1.0', ...options.headers}});
-  if (!response.ok) return stop('SIGN_IN_FAILED');
-  return response;
+    headers:{'User-Agent':'Capy-Connector/1.0', ...options.headers}}).catch(() => { throw new ProviderFailure('unavailable', stage); });
+  return providerResponse(response, stage);
 }
 
 // Implement the same discover/login contract as terminal tools. Connector code
@@ -103,14 +103,15 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
       })).catch(()=>console.error(JSON.stringify({code:'OAUTH_REVOCATION_UNCONFIRMED'})));
     };
     try {
+      if (token.scope !== undefined && token.scope !== permission) throw new ProviderFailure('scope', 'signin');
       const access = token.access_token;
       if (typeof access !== 'string' || typeof token.token_type !== 'string' || token.token_type.toLowerCase() !== 'bearer' ||
-          typeof refresh !== 'string' || !refresh || (token.scope !== undefined && token.scope !== permission)) return stop('SIGN_IN_FAILED');
+          typeof refresh !== 'string' || !refresh) return stop('SIGN_IN_FAILED');
       await guard();
       const {account,expires} = authenticatedAccount(access,await (await request(keyset)).json(),issuer,clientId,paths);
       const active = () => {
         check();
-        if (Date.now() >= Math.min(deadline,expires)) stop('SIGN_IN_FAILED');
+        if (Date.now() >= Math.min(deadline,expires)) throw new ProviderFailure('expired', 'signin');
       };
       const proposal = (resource: Parameters<ApiHost['saved']>[0]) => {
         if (!mintPolicy || !secret || resource.account_id !== account || !identifier(resource.id) ||
@@ -135,11 +136,11 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
           if (new URL(url).href !== url) return stop();
           return {method:'GET',url};
         },
-        request:async req => {
+        request:async (req, stage) => {
           active();
-          if (req.method !== 'GET' || !req.url.startsWith(issuer+'/')) return stop();
-          const response = await request(req.url,{headers:{Authorization:'Bearer '+access}});
-          return response.json();
+          if (stage === 'issue' || req.method !== 'GET' || !req.url.startsWith(issuer+'/')) return stop();
+          const response = await request(req.url,{headers:{Authorization:'Bearer '+access}}, stage);
+          return response.json().catch(() => { throw new ProviderFailure('unavailable', stage); });
         },
         saved:async (resource, name) => {
           active();
@@ -154,7 +155,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
             const response = await request(approved.url, {
               method:'POST', headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
               body:JSON.stringify(approved.body),
-            });
+            }, 'issue');
             const output = invoke('mint', route.id, {phase:'response',account_id:account,resource,response:await response.json()});
             const value = row(output)[name];
             return typeof value === 'string' ? value : stop();
