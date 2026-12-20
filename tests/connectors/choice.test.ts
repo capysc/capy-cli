@@ -1,5 +1,5 @@
 import { expect, test, mock } from 'bun:test';
-import { chooseTransfer } from '../../src/commands/portableRetrieval';
+import { chooseTransfer, transferPlan } from '../../src/commands/portableRetrieval';
 import { retrievalSteps } from '../../src/connectors/retrievalEngine';
 import { checkedRequest } from '../../src/commands/fromConnector';
 
@@ -10,7 +10,7 @@ const release = { hash: 'a'.repeat(64), spec: { service: 'resend', label: 'Resen
   resources: [{ id: 'domain', label: 'Domain' }], operations: [{ verb: 'discover', resource: 'domain' }] } };
 const state = { id: 'flow', userId: 'actor', projectId: 'project', orgId: 'org' };
 const configured = (connector_id: string, account_id = 'team') => ({
-  revision: 1, configuration: { configuration: 1, connector_id, organization_id: binding.organization,
+  revision: 1, configuration: { configuration: 1, revision: 1, connector_id, organization_id: binding.organization,
     resource: 'domain', account_id, resource_id: 'source', definition: { id: 'resend', version: 1, hash: release.hash } },
 });
 function fixture(mode: 'add'|'edit', value: string, account = 'team', extra = false, stale = false) {
@@ -70,3 +70,25 @@ test('alternate IDs must be explicit, distinct and valid', () => {
   for (const ids of [[id],['create-new'],[alternative,alternative]])
     expect(() => checkedRequest('add',['OUT'],{...opts,alternative:ids})).toThrow();
 });
+
+for (const mode of ['add','edit'] as const) {
+  for(const chosen of [id,alternative]){
+    test(mode + ' one saved choice proceeds to access, retaining source and write reviews ' + (chosen === id ? 'current' : 'alternative'), async () => {
+      const pick = fixture(mode,chosen,'team',true);
+      const result = await pick.execute();
+      if ('proposal' in result) throw Error('unexpected creation');
+      const plan = transferPlan(result, state.id);
+      expect(plan.selected).toBe(true);
+      expect(plan.completed).toEqual([{id:'find',name:'Choose a connector',status:'succeeded'}]);
+      expect(plan.upcoming.map(g=>g.id)).toEqual(['connector','discover','refine','save']);
+      expect(pick.send.mock.calls[1]![1]).toMatchObject({turn:{connectorChoices:{
+        service:'resend', project:'project', branch:'development',fields:[{field:'outbound',variable:'OUT'}],
+        configurations:[{connector_id:id},{connector_id:alternative}]
+      }}});
+      expect(()=>transferPlan(result,'different')).toThrow('SCOPE_CHANGED');
+      expect(()=>transferPlan({...result,map:['other=OUT']},state.id)).toThrow('SCOPE_CHANGED');
+      expect(()=>transferPlan({...result,selection:{...result.selection,revision:42}},state.id)).toThrow('SCOPE_CHANGED');
+      expect(transferPlan({...result,pickerApproval:undefined},state.id).selected).toBe(false);
+    });
+  }
+}

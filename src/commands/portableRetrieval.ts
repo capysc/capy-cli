@@ -56,6 +56,7 @@ type Input = Readonly<{
   json?: boolean;
   selection: Selection;
   inlineApproval?: string;
+  pickerApproval?: string;
   alternative?: readonly string[];
   createNew?: (requestId: string) => Promise<Creation>;
   verify: () => Promise<Selection>;
@@ -80,7 +81,7 @@ export function mappings(mode: Mode, pairs: readonly string[]) {
   return fields;
 }
 
-type Creation = Omit<Input, 'selection' | 'createNew' | 'alternative' | 'inlineApproval'> & Readonly<{
+type Creation = Omit<Input, 'selection' | 'createNew' | 'alternative' | 'inlineApproval' | 'pickerApproval'> & Readonly<{
   proposal: Parameters<typeof reviewVersion>[2];
   reload: () => Promise<Portable & Readonly<{ selection: () => Selection }>>;
 }>;
@@ -95,13 +96,21 @@ function approvalKey(input: Input | Creation, flow: string) {
   ])).digest('hex');
 }
 
-function transferPlan(input: Input, flow: string) {
+const pickerStep = { id: 'find', name: 'Choose a connector' } as const;
+const pickerKey = (input: Input, flow: string) =>
+  createHash('sha256').update(JSON.stringify([approvalKey(input, flow), input.selection])).digest('hex');
+
+export function transferPlan(input: Input, flow: string) {
   const inline = input.inlineApproval !== undefined;
   if (inline && (input.mode === 'configure' || input.inlineApproval !== approvalKey(input, flow)))
     return reject('SCOPE_CHANGED');
   const steps = transferSteps(input.release, input.mode, input.map.length);
-  const completed = inline ? [{ ...inlineDefinitionStep, status: 'succeeded' as const }] : [];
-  return { inline, steps, completed, upcoming: inline ? steps.slice(1) : steps };
+  const picked = input.pickerApproval !== undefined;
+  if (picked && (inline || input.mode === 'configure' || !input.selection.configuration ||
+      input.pickerApproval !== pickerKey(input, flow))) return reject('SCOPE_CHANGED');
+  const selected = inline || picked;
+  const completed = selected ? [{ ...(inline ? inlineDefinitionStep : pickerStep), status: 'succeeded' as const }] : [];
+  return { selected, steps, completed, upcoming: selected ? steps.slice(1) : steps };
 }
 
 function routesFor(scope: Scope, release: Portable) {
@@ -331,8 +340,8 @@ export async function matchingConnectors(
   return candidates.flat();
 }
 
-// The agent nominates candidates. A picker answer only selects the definition
-// to review. Provider authority is checked separately against the selected ID.
+// A saved choice authorizes this selection once. Provider access, source
+// verification, issuance and writes still use their independent checks.
 export async function chooseTransfer(
   input: Input, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope,
 ): Promise<Input | Creation> {
@@ -348,6 +357,17 @@ export async function chooseTransfer(
     ? await matchingConnectors(selection, nominated, input.verifyCandidate, mode) : [];
   if (!alternatives.length && !createNew) return input;
   const matches = [input, ...alternatives];
+  const { organization, project, branch } = input.binding;
+  const connectorChoices = {
+    organization, project, branch, service: release.spec.service, fields: mappings(mode, input.map),
+    configurations: matches.map(({ id, selection: current }) => {
+      const config = current.configuration;
+      if (!config || config.connector_id !== id || config.organization_id !== organization ||
+          config.definition.hash !== release.hash || config.definition.version !== release.spec.version ||
+          current.revision !== config.revision) return reject('SCOPE_CHANGED');
+      return config;
+    }),
+  };
   const options = matches.map(({ id, selection: current }, index) => {
     if (!current.configuration) return reject('SCOPE_CHANGED');
     // The value binds the answer. Keep joins it to the project's authenticated directory for display.
@@ -355,21 +375,22 @@ export async function chooseTransfer(
       ...(index === 0 ? { description: mode === 'edit' ? 'Current connector' : 'Suggested connector' } : {}) };
   });
   const steps = transferSteps(release, mode, input.map.length);
-  const goal = { ...steps[0], name: 'Choose a connector', status: 'started' } as const;
+  const goal = { ...pickerStep, status: 'started' } as const;
   const goals = [goal, ...steps.slice(1).map(step => ({ ...step, status: 'pending' as const }))];
   const flow = interactiveFlow(run);
   await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } });
   const create = { value: 'create-new', label: 'Create a connector',
     description: 'Review a new ' + release.spec.label + ' connector for this project and sign in separately.' };
   const choice = await ask(flow, deadline, 'find', 'Which connector do you want to use?',
-    'connector', '^[A-Za-z0-9._-]{1,128}$', createNew ? [...options, create] : options, undefined, input.id);
+    'connector', '^[A-Za-z0-9._-]{1,128}$', createNew ? [...options, create] : options, undefined, input.id, undefined, connectorChoices);
   if (!choice) return cancel();
   if (!isDeepStrictEqual(await input.verify(), selection)) return reject('SCOPE_CHANGED');
-  if (choice === input.id) return input;
+  if (choice === input.id) return { ...input, pickerApproval: pickerKey(input, run.state.id) };
   if (choice === create.value && createNew) return createNew(run.state.id);
   const selected = alternatives.find(entry => entry.id === choice);
   if (!selected || !isDeepStrictEqual(await selected.verify(), selected.selection)) return reject('SCOPE_CHANGED');
-  return { ...input, ...selected };
+  const picked = { ...input, ...selected };
+  return { ...picked, pickerApproval: pickerKey(picked, run.state.id) };
 }
 
 function resourceLabel({ spec }: Portable) {
@@ -415,7 +436,7 @@ export async function transfer(
   };
   const verb = mode === 'add' ? 'Add' : 'Replace';
   const sourceLabel = resourceLabel(release);
-  const { inline, steps, upcoming, completed } = transferPlan(input, run.state.id);
+  const { selected: alreadySelected, steps, upcoming, completed } = transferPlan(input, run.state.id);
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, upcoming, completed);
   const synced = mode === 'configure' ? false : await sync();
   const snapshot = async () => {
@@ -444,7 +465,7 @@ export async function transfer(
       turn: {
         kind: 'goal',
         goal: goals[index],
-        goals: [...completed, ...(synced ? [{ ...syncGoal, status: 'succeeded' }] : []), ...goals.slice(inline ? 1 : 0)],
+        goals: [...completed, ...(synced ? [{ ...syncGoal, status: 'succeeded' }] : []), ...goals.slice(alreadySelected ? 1 : 0)],
       },
     });
   };
@@ -476,7 +497,7 @@ export async function transfer(
   const requireCurrent = async (selection: Selection) => {
     if (!isDeepStrictEqual(await verify(), selection)) reject('SCOPE_CHANGED');
   };
-  if (!inline) {
+  if (!alreadySelected) {
     await progress(0);
     if (
       !(await confirm(
