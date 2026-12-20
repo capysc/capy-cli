@@ -247,7 +247,7 @@ async function propose(context: Context, opts: Options) {
   const waitForDecision = async (): Promise<NonNullable<Awaited<ReturnType<typeof waitOneLease>>>> =>
     (await waitOneLease()) ?? waitForDecision();
   try {
-    await presentFlow(conversationUrl(deps.keepOrigin, state), {
+    await presentFlow(conversationUrl(deps.keepOrigin, state, deps.engine.localRoot), {
       json: opts.json,
       openBy: state.openBy,
       endsAt: state.endsAt,

@@ -136,6 +136,7 @@ const SHAPES: ReadonlyArray<{ readonly pattern: RegExp; readonly keep?: (match: 
   { pattern: /\b([Bb]earer)\s+[A-Za-z0-9._~+/=-]{8,}/g, keep: (_m, scheme) => `${scheme} ${REDACTED}` },
   { pattern: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, keep: (_m, scheme) => `${scheme}${REDACTED}@` },
   // The conversation pin in a Keep link's fragment.
+  { pattern: /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.v1\.[A-Za-z0-9_-]{80}/g, keep: () => REDACTED },
   { pattern: /#k=[A-Za-z0-9_-]{20,}/g, keep: () => `#k=${REDACTED}` },
   // `NAME=value` and `"NAME": "value"` for names that say they hold a secret.
   {

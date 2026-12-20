@@ -35,7 +35,7 @@ export async function interactiveStep(deps: Dependencies, request: Request) {
     const start = async () => {
       try {
         const stop = await request.present({
-          url:conversationUrl(keepOrigin,state), fingerprint:conversationFingerprint(state.k), expiresAt:state.openBy,
+          url:conversationUrl(keepOrigin,state,engine.localRoot), fingerprint:conversationFingerprint(state.k), expiresAt:state.openBy,
         });
         try {
           return {run:await ConversationRun.start(engine,state,300),stop};

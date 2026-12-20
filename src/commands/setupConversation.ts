@@ -283,7 +283,7 @@ function linkRefusal(state: ConversationState, goals: readonly Goal[], deps: Con
       flow_id: state.id,
       elicitation: {
         kind: 'link',
-        url: conversationUrl(deps.keepOrigin, state),
+        url: conversationUrl(deps.keepOrigin, state, deps.engine.localRoot),
         code: fingerprint,
         fingerprint,
         purpose: 'conversation',

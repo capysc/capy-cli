@@ -1,3 +1,4 @@
+import { validSealedLocator } from '../conversation/sealedLink';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fstatSync, writeSync } from 'node:fs';
@@ -49,7 +50,10 @@ type Handoff = ReturnType<typeof selectHandoff>;
 function verifyTarget(target:string) {
   const url = new URL(target);
   if(url.origin!=='https://staging-keep.capy.sc' || url.pathname!=='/flow/conversation'
-    || url.username || url.password || !url.searchParams.get('f') || !url.hash.startsWith('#k=')) return unavailable();
+    || url.username || url.password) return unavailable();
+  const value = url.searchParams.get('f');
+  if (!value || url.search !== '?f=' + value) return unavailable();
+  if (validSealedLocator(value) ? url.hash !== '' : value.includes('.') || !url.hash.startsWith('#k=')) return unavailable();
 }
 export function privateEntry(target:string, config:Handoff) {
   verifyTarget(target);

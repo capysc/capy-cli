@@ -17,6 +17,7 @@ import {
   acceptAck, acceptNumber, ackedHash, authKey, b64u, handoffTag, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
   sessionKeys, tagsEqual, unb64u, type ConversationContext, type ConversationKeyPair, type SessionKeys,
 } from '../crypto/conversationWire';
+import { sealedLinkOrigin, sealedLocator, type LinkState } from './sealedLink';
 import { takeHandoff } from './handoff';
 import { ConversationApiError, type ConversationApi, type FlowListing, type Lease, type StoredRecord } from './api';
 import { type DashboardValidator, decodeDashboardAnswer, decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
@@ -68,8 +69,13 @@ export interface OpenInput {
   readonly listing?: FlowListing;
 }
 
-/** The link the person opens: the pin rides in the fragment, which the service never sees. */
-export function conversationUrl(keepOrigin: string, state: Pick<ConversationState, 'id' | 'k'>): string {
+/** Roll out encrypted, fragment-free navigation only on the paired staging deployment. */
+export function conversationUrl(keepOrigin: string, state: LinkState, localRoot: EngineDeps['localRoot']): string {
+  if (keepOrigin === sealedLinkOrigin) {
+    const root = localRoot(state.orgId, state.userId);
+    if (!root) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
+    return keepOrigin + '/flow/conversation?f=' + sealedLocator(state, root);
+  }
   return `${keepOrigin}/flow/conversation?f=${encodeURIComponent(state.id)}#k=${state.k}`;
 }
 

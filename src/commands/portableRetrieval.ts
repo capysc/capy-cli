@@ -250,7 +250,7 @@ export async function retrievePortable(input: Input | Creation) {
         : retrievalFlowDetails(mode, label, binding.branch, names)),
     });
     try {
-      await presentFlow(conversationUrl(deps.keepOrigin, state), {
+      await presentFlow(conversationUrl(deps.keepOrigin, state, deps.engine.localRoot), {
         json: input.json,
         openBy: state.openBy,
         endsAt: state.endsAt,
