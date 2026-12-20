@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { conversationUrl } from '../../src/conversation/engine';
-import { sealedLinkOrigin, validSealedLocator } from '../../src/conversation/sealedLink';
+import { sealOpeningPin, sealedLinkOrigin, validSealedLocator } from '../../src/conversation/sealedLink';
 import { scrub } from '../../src/utils/scrub';
 import { privateEntry } from '../../src/connectors/tailnetHandoff';
 import { randomBytes } from 'node:crypto';
@@ -19,6 +19,10 @@ for (const purpose of ['edit','add','setup']) {
     expect(url.href).not.toContain(state.k);
     expect(url.href).not.toContain(root.toString('base64url'));
     expect(url.href).not.toEqual(make());
+    const saved = sealOpeningPin({ ...state, purpose }, root);
+    expect(validSealedLocator(state.id + '.v1.' + saved)).toBe(true);
+    expect(saved).not.toContain(state.k);
+    expect(f).not.toContain(saved);
     expect(scrub(url.href)).not.toContain(f);
     expect(()=>conversationUrl(sealedLinkOrigin,{...state,purpose},()=>null)).toThrow();
     expect(conversationUrl('https://keep.example',{...state,purpose},()=>root)).toContain('#k='+state.k);

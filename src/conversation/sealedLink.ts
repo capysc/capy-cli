@@ -9,6 +9,10 @@ export const sealedLinkOrigin = 'https://staging-keep.capy.sc';
 // A versioned navigation handle only. No credential, task data or unlock
 // material is included. Keep has to unlock the same Transport to verify it.
 export function sealedLocator(state: LinkState, root: Uint8Array): string {
+  return state.id + '.v1.' + sealOpeningPin(state, root);
+}
+
+export function sealOpeningPin(state: LinkState, root: Uint8Array): string {
   const { id, userId, orgId, projectId, purpose, transportId } = state;
   const pin = unb64u(state.k);
   if (pin.length !== 32 || root.length !== 32 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))
@@ -19,7 +23,7 @@ export function sealedLocator(state: LinkState, root: Uint8Array): string {
   const cipher = createCipheriv('aes-256-gcm', Buffer.from(key), nonce);
   cipher.setAAD(aad);
   const ciphertext = Buffer.concat([cipher.update(pin), cipher.final()]);
-  return id + '.v1.' + b64u(Buffer.concat([nonce, ciphertext, cipher.getAuthTag()]));
+  return b64u(Buffer.concat([nonce, ciphertext, cipher.getAuthTag()]));
 }
 
 export const validSealedLocator = (value: string | null): boolean =>

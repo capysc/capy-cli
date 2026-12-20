@@ -47,7 +47,7 @@ export interface ConversationApi {
   readonly release: (id: string, leaseId: string) => Promise<void>;
   readonly cancel: (id: string) => Promise<void>;
   /** Registers the hash of the page's write proof (from K_local) before the link is shown. */
-  readonly pageAuth: (id: string, pageAuth: string) => Promise<void>;
+  readonly pageAuth: (id: string, pageAuth: string, opening?: Readonly<{ sealedLink: string; openBy: string }>) => Promise<void>;
   /** CAP-983: registers the pairing tab's handoff tag; answers whether that tab is waiting to open the conversation. */
   readonly handoff: (id: string, tag: string) => Promise<{ readonly opensInKeep: boolean }>;
   /** `stored` covers a resend of a record the service already has. */
@@ -108,7 +108,12 @@ export function conversationApi(call: Call): ConversationApi {
     },
     release: async (id, leaseId) => { await ok('DELETE', `/${id}/lease`, undefined, { 'x-capy-lease-id': leaseId }); },
     cancel: async (id) => { await ok('POST', `/${id}/conversation/cancel`); },
-    pageAuth: async (id, pageAuth) => { await ok('POST', `/${id}/page-auth`, { page_auth: pageAuth }); },
+    pageAuth: async (id, pageAuth, opening) => {
+      await ok('POST', `/${id}/page-auth`, {
+        page_auth: pageAuth,
+        ...(opening ? { sealed_link: opening.sealedLink, open_by: opening.openBy } : {}),
+      });
+    },
     handoff: async (id, tag) => {
       const data = await ok('POST', `/${id}/handoff`, { handoff_tag: tag });
       return { opensInKeep: data.opens_in_keep === true };

@@ -17,7 +17,8 @@ import {
   acceptAck, acceptNumber, ackedHash, authKey, b64u, handoffTag, pageWriteHash, cliTag, helloKey, helloTag, newKeyPair, openRecord, pinFor, sealRecord,
   sessionKeys, tagsEqual, unb64u, type ConversationContext, type ConversationKeyPair, type SessionKeys,
 } from '../crypto/conversationWire';
-import { sealedLinkOrigin, sealedLocator, type LinkState } from './sealedLink';
+import { resolveKeepOrigin } from '../config/keepOrigin';
+import { sealOpeningPin, sealedLinkOrigin, sealedLocator, type LinkState } from './sealedLink';
 import { takeHandoff } from './handoff';
 import { ConversationApiError, type ConversationApi, type FlowListing, type Lease, type StoredRecord } from './api';
 import { type DashboardValidator, decodeDashboardAnswer, decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
@@ -103,9 +104,21 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
     await deps.api.cancel(created.id).catch(() => undefined);
     throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
   }
+  const endsAt = new Date(Math.min(serviceEndsAt, startedAt + LIFETIME_SECONDS * 1000)).toISOString();
+  const openBy = new Date(Math.min(serviceOpenBy, Date.parse(endsAt), startedAt + OPEN_SECONDS * 1000)).toISOString();
+  const pin = pinFor(created.id, pair.publicKey);
+  const link: LinkState = {
+    id: created.id, userId: input.userId, orgId: input.orgId, projectId: input.projectId ?? '', purpose: input.purpose,
+    transportId: input.transportId, k: b64u(pin),
+  };
   // Only a holder of K_local can write as the page: the service checks the page's proof against this hash.
   try {
-    await deps.api.pageAuth(created.id, pageWriteHash(kLocal, created.id, pinFor(created.id, pair.publicKey)));
+    const hash = pageWriteHash(kLocal, created.id, pin);
+    if (resolveKeepOrigin() === sealedLinkOrigin) {
+      await deps.api.pageAuth(created.id, hash, { sealedLink: sealOpeningPin(link, kLocal), openBy });
+    } else {
+      await deps.api.pageAuth(created.id, hash);
+    }
   } catch {
     await deps.api.cancel(created.id).catch(() => undefined);
     throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
@@ -121,11 +134,8 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
     })();
     return (await deps.api.handoff(created.id, tag).catch(() => ({ opensInKeep: false }))).opensInKeep;
   })();
-  const endsAt = new Date(Math.min(serviceEndsAt, startedAt + LIFETIME_SECONDS * 1000)).toISOString();
-  const openBy = new Date(Math.min(serviceOpenBy, Date.parse(endsAt), startedAt + OPEN_SECONDS * 1000)).toISOString();
   const state: ConversationState = {
-    v: 1, id: created.id, userId: input.userId, orgId: input.orgId, projectId: input.projectId ?? '', purpose: input.purpose,
-    transportId: input.transportId, k: b64u(pinFor(created.id, pair.publicKey)), cliPrivate: b64u(pair.privateKey),
+    v: 1, ...link, cliPrivate: b64u(pair.privateKey),
     cliPub: b64u(pair.publicKey), pagePub: null, unlock: null, protection: null, openBy, endsAt,
     folder: input.folder, sent: 0, received: 0, peerAck: 0, outbox: [], goals: [], pending: null, answers: input.answers ?? {},
     secretSince: null, ...(input.about ? { about: input.about } : {}), ...(opensInKeep ? { opensInKeep: true } : {}),
