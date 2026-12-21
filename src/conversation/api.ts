@@ -41,6 +41,7 @@ export interface FlowListing {
 }
 
 export interface ConversationApi {
+  readonly reportIdentity?: (id: string, identity: import('../portable/sourceIdentity').SourceIdentity) => Promise<void>;
   readonly create: (input: { readonly cliPub: string; readonly transportId: string; readonly purpose: string; readonly projectId: string | null; readonly listing?: FlowListing }) => Promise<{ readonly id: string; readonly openBy: string; readonly endsAt: string }>;
   readonly info: (id: string) => Promise<ConversationInfo>;
   readonly lease: (id: string, waitSeconds: number) => Promise<Lease>;
@@ -108,6 +109,7 @@ export function conversationApi(call: Call): ConversationApi {
     },
     release: async (id, leaseId) => { await ok('DELETE', `/${id}/lease`, undefined, { 'x-capy-lease-id': leaseId }); },
     cancel: async (id) => { await ok('POST', `/${id}/conversation/cancel`); },
+    reportIdentity: async (id, identity) => { await ok('POST', `/${id}/conversation/identity`, identity, undefined, 5000); },
     pageAuth: async (id, pageAuth, opening) => {
       await ok('POST', `/${id}/page-auth`, {
         page_auth: pageAuth,

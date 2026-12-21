@@ -17,6 +17,8 @@ const token = (claims: Readonly<Record<string, unknown>>) => {
 const account = (jwt: string) => authenticatedAccount(jwt, keys, issuer, 'client', ['team_id', 'team.id']);
 test('OAuth binds the session to a signed account and rejects conflicting or missing identities', () => {
   expect(account(token({ team:{ id:'right' } }))).toEqual({account:'right',expires:exp*1000});
+  expect(account(token({ team:{ id:'right',name:'Example team' } }))).toMatchObject({accountLabel:'Example team'});
+  expect(account(token({team_id:'right',name:'Other user'}))).not.toHaveProperty('accountLabel');
   for (const extra of [{team:{id:'wrong'}},{client_id:'wrong'},{iss:'https://other.example'},{exp:1}])
     expect(() => account(token({team_id:'right', ...extra}))).toThrow('ACCOUNT_UNVERIFIED');
   expect(() => account(token({email:'name@example.com'}))).toThrow('ACCOUNT_UNVERIFIED');

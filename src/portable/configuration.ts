@@ -5,7 +5,7 @@ import type { interactiveFlow } from '../connectors/retrievalEngine';
 // Wire schema capysc/capy-connectors 80dafff. Never infer a configured
 // source from a project variable, local session or approved template.
 type Target = Readonly<{ id: string; organization: string; release: Portable }>;
-export type Source = Readonly<{ id: string; label: string; account_id?: string }>;
+export type Source = Readonly<{ id: string; label: string; account_id?: string; account_label?: string }>;
 export type Selection = Readonly<{ revision: number; configuration: ReturnType<typeof sourceRecord> | null }>;
 const invalid = (): never => {
   throw Error('SCOPE_CHANGED');

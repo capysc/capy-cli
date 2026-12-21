@@ -36,7 +36,11 @@ export function authenticatedAccount(token: string, jwks: unknown, issuer: strin
       typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp) || claims.exp * 1000 <= Date.now() ||
       (claims.nbf !== undefined && (typeof claims.nbf !== 'number' || claims.nbf * 1000 > Date.now())))
     return stop('ACCOUNT_UNVERIFIED');
-  return {account, expires: claims.exp * 1000};
+  // Signed display names are hints only. Only the verified team identifier binds access.
+  const team = field(claims.team,'id') === account ? field(claims.team,'name') : undefined;
+  const label = team ?? (claims.team_id === account ? claims.team_name : undefined)
+    ?? (claims.teamId === account ? claims.teamName : undefined);
+  return {account, expires: claims.exp * 1000, ...(typeof label === 'string' ? {accountLabel:label} : {})};
 }
 
 const form = (values: Readonly<Record<string,string>>) => ({method:'POST',body:new URLSearchParams(values)});
@@ -108,7 +112,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
       if (typeof access !== 'string' || typeof token.token_type !== 'string' || token.token_type.toLowerCase() !== 'bearer' ||
           typeof refresh !== 'string' || !refresh) return stop('SIGN_IN_FAILED');
       await guard();
-      const {account,expires} = authenticatedAccount(access,await (await request(keyset)).json(),issuer,clientId,paths);
+      const {account,expires,accountLabel} = authenticatedAccount(access,await (await request(keyset)).json(),issuer,clientId,paths);
       const active = () => {
         check();
         if (Date.now() >= Math.min(deadline,expires)) throw new ProviderFailure('expired', 'signin');
@@ -163,7 +167,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
         },
         seal:async()=>stop(),
       };
-      return {...await apiTool(release,host,scope.fields),revoke};
+      return {...await apiTool(release,host,scope.fields),accountLabel,revoke};
     } catch (error) {
       await revoke();
       throw error;

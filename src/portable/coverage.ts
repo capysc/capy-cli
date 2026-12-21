@@ -6,7 +6,7 @@ export const runnerContract = {
   version: 1,
   limits: 'All automated operations must use one access ID, one resource kind and synchronous script handlers. No network, imports, files or process in handlers.',
   phases: {
-    discover: 'On response return an array of unique {id,label,account_id}. Use authenticated identity. Manual text cannot establish ownership.',
+    discover: 'On response return an array of unique {id,label,account_id,account_label?}. Use only the provider’s resource name for label. Include account_label only when authenticated discovery provides a readable account or organization name. Never include opaque IDs or secrets in either label. Use authenticated identity to establish ownership. Manual text cannot establish ownership.',
     inspect: 'On response return {ready:boolean,records:[]}. When blocked, include only outstanding non-secret records as flat string or integer properties. Ready implies empty records.',
     read: 'Return exactly the declared fields as nonempty strings. Read email inputs by field ID on the response phase and validate against the verified resource. Never return a management credential.',
     mint: 'Optional. Declare one secret field absent from read. The runner uses a saved credential first. Only Add may request separate creation approval and seal the result.',

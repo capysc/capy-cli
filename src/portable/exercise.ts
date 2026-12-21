@@ -67,7 +67,8 @@ function validResponse(verb: string, fields: readonly string[], output: unknown)
           validText(r.id) &&
           validText(r.label) &&
           (Object.keys(r).length === 2 ||
-            (Object.keys(r).length === 3 &&
+            ((Object.keys(r).length === 3 ||
+                (Object.keys(r).length === 4 && validText(r.account_label))) &&
               typeof r.account_id === 'string' &&
               /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(r.account_id))),
       ) &&

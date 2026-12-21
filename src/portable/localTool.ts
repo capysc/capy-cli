@@ -1,3 +1,4 @@
+import { projectDisplay } from './sourceIdentity';
 import { createHash } from 'node:crypto';
 import { readdirSync, lstatSync, readFileSync, realpathSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
@@ -180,16 +181,17 @@ export async function localTool(release: Portable, scope: Scope) {
     return JSON.parse(result.stdout) as unknown;
   };
   const discover = () => {
+    const response = execute(discoverArgs);
     const rows = invoke('discover', grant.access, {
       phase: 'response',
-      response: execute(discoverArgs),
+      response,
     }) as readonly Resource[];
     if (
       rows.length > 50 ||
       rows.some((r) => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(r.id) || r.label.length > 200)
     )
       return refuse();
-    return rows;
+    return grant.tool === 'supabase' ? rows.map(source => projectDisplay(source, response)) : rows;
   };
   const read = (id: string) => {
     if (scope.mode === 'configure') return refuse();

@@ -22,6 +22,8 @@ import type { apiTool } from '../portable/apiTool';
 import { localGrant, type Scope } from '../portable/localTool';
 import { inlineDefinitionStep } from './inlineDefinitionStep';
 import { reviewVersion } from './connectorVersionCommand';
+import { sourceIdentity } from '../portable/sourceIdentity';
+import type { ConversationApi } from '../conversation/api';
 import { runnerCoverage } from '../portable/coverage';
 import { runnerFor } from '../portable/runnerFor';
 import type { Portable } from '../portable/exercise';
@@ -271,7 +273,7 @@ export async function retrievePortable(input: Input | Creation) {
       deps.engine.store.erase(state.userId, state.id);
       throw error;
     }
-    const session = leasedFlow(deps.engine, state);
+    const session = { ...leasedFlow(deps.engine, state), reportIdentity: deps.engine.api.reportIdentity };
     const run = session.flow;
     try {
       const deadline = Math.min(tool?.expires ?? Infinity, Date.parse(state.endsAt));
@@ -414,7 +416,7 @@ function transferSteps(release: Portable, mode: Input['mode'], count: number) {
 
 export async function transfer(
   input: Input,
-  session: ReturnType<typeof leasedFlow>,
+  session: ReturnType<typeof leasedFlow> & Pick<ConversationApi, 'reportIdentity'>,
   tool: Awaited<ReturnType<typeof runnerFor | typeof apiTool>>,
   deadline: number,
   pinnedId = input.id,
@@ -580,6 +582,15 @@ export async function transfer(
         if (!(await requestSourceSave(flow, deadline, chosen, selected.label))) return cancel();
         await requireCurrent(active);
       }
+      // Identity is display-only. Losing the metadata response must never repeat a provider or Keep write.
+      const flowId = run.state.id;
+      const remember = async (used: boolean) => {
+        const identity = sourceIdentity(chosen, discovered, used,
+          'accountLabel' in authorized ? authorized.accountLabel : undefined);
+        if (identity && session.reportIdentity)
+          await session.reportIdentity(flowId, identity).catch(() => undefined);
+      };
+      await remember(false);
       if (mode === 'configure') {
         await check();
         await requireCurrent(active);
@@ -707,6 +718,7 @@ export async function transfer(
           await progress(3);
           return fresh;
         });
+        await remember(true);
         const finish = async () => {
           await progress(4, 'succeeded');
           const display = [target, ...names.map((n) => n + (saved.includes(n) ? ' — saved' : ' — unchanged'))].join(
