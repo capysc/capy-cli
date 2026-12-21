@@ -121,3 +121,25 @@ for (const status of [500,408,400,undefined]) {
   await expect(pending.create(send)).rejects.toBeInstanceOf(UnconfirmedIssue);
   expect(send).toHaveBeenCalledTimes(1);
 }
+
+// Replacements have a separate idempotency record for the saved version.
+// The initial key must neither be silently reused nor overwritten.
+const replacement = (replaceHash: string | undefined) => issuedCredential({
+  id, binding, version: 1, hash, mode: 'edit', fields: [{ field:'sending', variable:'RESEND_API_KEY' }],
+}, source, 'sending', replaceHash);
+const first = record('RESEND_API_KEY');
+await first.create(async () => 'original');
+expect(() => replacement(undefined)).toThrow('ISSUANCE_RECONCILIATION_REQUIRED');
+const nextKey = mock(async () => 'replacement');
+const prior = 'a'.repeat(16);
+expect(replacement(prior).read()).toBeNull();
+expect(await replacement(prior).create(nextKey)).toBe('replacement');
+expect(replacement(prior).read()).toBe('replacement');
+await expect(replacement(prior).create(nextKey)).rejects.toThrow('ISSUANCE_RECONCILIATION_REQUIRED');
+expect(nextKey).toHaveBeenCalledTimes(1);
+expect(first.read()).toBe('original');
+const transient = mock(async () => { throw new ProviderFailure('unavailable','issue',500); });
+const updated = 'b'.repeat(16);
+await expect(replacement(updated).create(transient)).rejects.toBeInstanceOf(UnconfirmedIssue);
+await expect(replacement(updated).create(transient)).rejects.toBeInstanceOf(UnconfirmedIssue);
+expect(transient).toHaveBeenCalledTimes(1);

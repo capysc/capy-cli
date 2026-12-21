@@ -627,7 +627,9 @@ export async function transfer(
       try {
         const save = async (base: ResolvedContext) => {
           await check();
-          const plan = await api?.prepare(discovered, mode, inputs);
+          const priorHash = mode === 'edit' && priorSource && previous?.definition_id === pinnedId
+            ? base.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash : undefined;
+          const plan = await api?.prepare(discovered, mode, inputs, priorHash);
           const approval = plan?.approval;
           if (approval && !(await confirm(flow, deadline, 'refine', 'Create a scoped credential?',
             [selected.label, ...approval.scopes].join('\n'), 'Create',
@@ -652,6 +654,7 @@ export async function transfer(
                 review: {
                   method,
                   issue: !!approval,
+                  ...(plan?.sealed ? {sealed:true} : {}),
                   fields,
                   ...(api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
                 },

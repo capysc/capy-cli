@@ -66,8 +66,16 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
   const policy = row(grant.api);
   const requests = row(policy.requests);
   const mintPolicy = secret && scope.fields.some(m => m.field === secret) ? row(policy.issuance) : undefined;
+  const replaceHash = mintPolicy?.replaceHash;
+  if (mintPolicy && scope.mode === 'edit' &&
+      (spec.service !== 'resend' || secret !== 'sending' || scope.fields.length !== 1 ||
+       mintPolicy.url !== 'https://api.resend.com/api-keys' || mintPolicy.operation !== 'issue' ||
+       !isDeepStrictEqual(mintPolicy.scopes, ['api-keys:create:sending_access']) ||
+       !isDeepStrictEqual(mintPolicy.body, {name:row(mintPolicy.body).name,permission:'sending_access',domain_id:'{resource}'}) ||
+       typeof replaceHash !== 'string' || !/^[a-f0-9]{16}$/.test(replaceHash))) return stop();
   if (mintPolicy && (mintPolicy.operation !== mint?.id || mintPolicy.field !== secret ||
-      !isDeepStrictEqual(mintPolicy.scopes, mint?.scopes) || scope.mode !== 'add')) return stop();
+      !isDeepStrictEqual(mintPolicy.scopes, mint?.scopes) || (scope.mode === 'add' && replaceHash !== undefined))) return stop();
+  const replacement = typeof replaceHash === 'string' ? replaceHash : undefined;
   const invoke = await operationRunner(release);
   const login = invoke('discover',route.id,{phase:'login'});
   const endpoint = grant.challenge.base;
@@ -129,7 +137,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
         return { method: 'POST', url: mintPolicy.url, body } as const;
       };
       const host: ApiHost = {
-        account,access:route.id,hash:release.hash,parameters:{},check:active,
+        account,access:route.id,hash:release.hash,parameters:{},check:active,replaceHash:replacement,
         login:async (_run,_until,valid) => { await valid(); active(); return true; },
         expected:(op,resource) => {
           if (op === mint?.id && resource) return proposal(resource);
@@ -149,12 +157,12 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
         saved:async (resource, name) => {
           active();
           if (!mintPolicy || name !== secret || resource.account_id !== account) return stop();
-          return issuedCredential(scope, resource, name).read();
+          return issuedCredential(scope, resource, name, replacement).read();
         },
         issue:async (resource, name, approved) => {
           active();
           if (!mintPolicy || name !== secret || !isDeepStrictEqual(approved, proposal(resource))) return stop();
-          return issuedCredential(scope, resource, name).create(async () => {
+          return issuedCredential(scope, resource, name, replacement).create(async () => {
             active();
             const response = await request(approved.url, {
               method:'POST', headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},

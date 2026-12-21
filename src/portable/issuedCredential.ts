@@ -11,13 +11,19 @@ const refuse = (): never => { throw Error('ISSUANCE_RECONCILIATION_REQUIRED'); }
 
 // An exclusive intent survives timeout, invalid replies and interrupted saves.
 // Never replay an ambiguous creation. The credential itself is sealed separately.
-export function issuedCredential(scope: Scope, source: Source, field: string) {
+export function issuedCredential(scope: Scope, source: Source, field: string, replaceHash?: string) {
   const { owner, organization, project, branch } = scope.binding;
   const mapping = scope.fields.find(m => m.field === field);
   const root = readLocalRoot(organization, owner);
   if (!mapping || !root) return refuse();
+  // A replacement is a new operation for the exact version being replaced.
+  // Reopening that operation must reuse the sealed result or stop on uncertainty.
+  const replacement = scope.mode === 'edit' && scope.fields.length === 1 &&
+    typeof replaceHash === 'string' && /^[a-f0-9]{16}$/.test(replaceHash);
+  if (!replacement && (scope.mode !== 'add' || replaceHash !== undefined)) return refuse();
   const context = JSON.stringify(['capy.runner.issued.v1', owner, organization, project, branch,
-    scope.id, scope.version, scope.hash, source.account_id, source.id, field, mapping.variable]);
+    scope.id, scope.version, scope.hash, source.account_id, source.id, field, mapping.variable,
+    ...(replacement ? ['replace', replaceHash] : [])]);
   const digest = createHash('sha256').update(context).digest('hex');
   const key = Buffer.from(hkdfSync('sha256', root, Buffer.alloc(0), context, 32)).toString('base64');
   const dir = join(getGlobalCapyDir(), 'issued-credentials');
@@ -38,7 +44,7 @@ export function issuedCredential(scope: Scope, source: Source, field: string) {
     return Encryptor.decrypt(readFileSync(file, 'utf8'), key) || refuse();
   };
   const create = async (send: () => Promise<string>) => {
-    if (scope.mode !== 'add' || read() !== null) return refuse();
+    if (read() !== null) return refuse();
     writeFileSync(intent, 'requested', { flag: 'wx', mode: 0o600, flush: true });
     try {
       const value = await send();

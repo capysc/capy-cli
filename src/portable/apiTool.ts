@@ -22,6 +22,7 @@ export type ApiHost = Readonly<{
   login: Local['login'];
   expected: (operation: string, resource?: Source) => Request;
   request: (approved: Request, stage: 'discover' | 'inspect' | 'read' | 'issue') => Promise<unknown>;
+  replaceHash?: string;
   issue?: (resource: Source, field: string, approved: Request) => Promise<string>;
   savedFields?: readonly string[];
   saved: (resource: Source, field: string) => Promise<string | null>;
@@ -60,7 +61,7 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     return rows;
   };
   const inspect = async (resource: Source) => await query('inspect', resource) as Inspection;
-  const prepare = async (resource: Source, mode: 'add' | 'edit', inputs: Readonly<Record<string, string>>) => {
+  const prepare = async (resource: Source, mode: 'add' | 'edit', inputs: Readonly<Record<string, string>>, priorHash?: string) => {
     const emails = fields.filter(m => release.spec.fields.some(f => f.field === m.field && f.type === 'email'));
     if (emails.length !== Object.keys(inputs).length || emails.some(({field}) =>
         !Object.hasOwn(inputs, field) || !/^[^@\s]+@[^@\s]+$/.test(inputs[field]))) return refuse();
@@ -71,8 +72,11 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     const missing = fields.filter(m => !read.fields.includes(m.field));
     if (missing.length > 1 || missing.some(m => !operation('mint').fields.includes(m.field))) return refuse();
     const secret = missing[0];
+    const replacement = host.replaceHash !== undefined;
+    if (replacement && (mode !== 'edit' || !host.issue || !secret || fields.length !== 1 ||
+      priorHash !== host.replaceHash || !/^[a-f0-9]{16}$/.test(host.replaceHash))) return refuse();
     const existing = secret ? await host.saved(resource, secret.field) : null;
-    if (secret && !existing && mode !== 'add') return refuse();
+    if (secret && !existing && mode !== 'add' && !replacement) return refuse();
     const approval: Approval | undefined = secret && !existing
       ? { request: describe('mint', resource), scopes: operation('mint').scopes }
       : undefined;
@@ -108,7 +112,7 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
         return { ...m, value };
       });
     };
-    return { approval, collect };
+    return { approval, collect, sealed: !!existing };
   };
   return { method: 'api' as const, check: host.check, login: host.login, discover, inspect, prepare };
 }

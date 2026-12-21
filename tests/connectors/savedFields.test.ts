@@ -66,3 +66,40 @@ test('saved fields must be distinct, declared server secrets on an ambient API r
   }
   expect(() => savedFields(release.spec, { ...op, verb: 'mint' })).toThrow('INVALID_SAVED_FIELD');
 });
+
+test('Resend Add and explicitly granted Edit require sending-key approval and recover a completed issuance', async () => {
+  const { mock } = await import('bun:test');
+  const key = {field:'sending', variable:'RESEND_API_KEY'};
+  const domain = {field:'domain_id', variable:'RESEND_VERIFIED_DOMAIN_ID'};
+  const mintRequest = {method:'POST',url:'https://fixture.test/api-keys',body:{permission:'sending_access',domain_id:source.id}} as const;
+  const read = {...op,fields:[domain.field],scopes:['domains:read']};
+  const mint = {...op,id:'issue',verb:'mint',fields:[key.field],scopes:['api-keys:create:sending_access']};
+  const spec = {...release.spec,service:'resend',fields:[
+    {...release.spec.fields[0],field:domain.field}, {...release.spec.fields[1],field:key.field},
+  ],operations:[read,inspect,mint]};
+  const pkg = {...release,spec,implementations:[...release.implementations,
+    {operation:'issue',access:'api',handler:{kind:'script',path:'issue'}}],
+    scripts:{...release.scripts,issue:'export default () => '+JSON.stringify(mintRequest).replace(/^(.+)$/, '($1)')}};
+  const issue = mock(async ()=>'synthetic');
+  const grant: ApiHost = {...host,issue,expected:op=>op==='issue'?mintRequest:request,
+    saved:async()=>null, request:async()=>({domain_id:source.id})};
+  const add = await (await apiTool(pkg,grant,[domain,key])).prepare(source,'add',{});
+  expect(add.approval?.request).toEqual(mintRequest);
+  await expect(add.collect()).rejects.toThrow();
+  expect(issue).not.toHaveBeenCalled();
+  expect(await add.collect(add.approval)).toEqual([{...domain,value:source.id},{...key,value:'synthetic'}]);
+  const original = '1'.repeat(16);
+  const edit = (runner: ApiHost, hash=original) => apiTool(pkg,runner,[key]).then(api=>api.prepare(source,'edit',{},hash));
+  await expect(edit(grant)).rejects.toThrow();
+  const auth = {...grant,replaceHash:original};
+  await expect(edit(auth,'2'.repeat(16))).rejects.toThrow();
+  const plan = await edit(auth);
+  await expect(plan.collect()).rejects.toThrow();
+  expect(issue).toHaveBeenCalledTimes(1);
+  expect(await plan.collect(plan.approval)).toEqual([{...key,value:'synthetic'}]);
+  const recovered = await edit({...auth,saved:async()=>'synthetic'});
+  expect(recovered.sealed).toBe(true);
+  expect(recovered.approval).toBeUndefined();
+  expect(await recovered.collect()).toEqual([{...key,value:'synthetic'}]);
+  expect(issue).toHaveBeenCalledTimes(2);
+});
