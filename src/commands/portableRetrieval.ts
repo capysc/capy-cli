@@ -294,7 +294,10 @@ export async function retrievePortable(input: Input | Creation) {
       deps.engine.store.erase(state.userId, state.id);
       throw error;
     }
-    const session = { ...leasedFlow(deps.engine, state), reportIdentity: deps.engine.api.reportIdentity };
+    const protectedEngine = {...deps.engine,validateDashboardValue:(turn:string,name:string,value:string) =>
+      /^guided-[0-9]+$/.test(turn) && fields.length===1 && fields[0].variable===name &&
+      value.length>0 && value.length<=512 && !/[\r\n\0]/.test(value)};
+    const session = { ...leasedFlow(protectedEngine, state), reportIdentity: deps.engine.api.reportIdentity };
     const run = session.flow;
     try {
       const deadline = Math.min(tool?.expires ?? Infinity, Date.parse(state.endsAt));
@@ -562,7 +565,8 @@ export async function transfer(
     };
     const { authorized, revoke } = await login();
     const api = 'method' in authorized ? authorized : undefined;
-    const method = api ? 'api' : 'cli';
+    const guided = 'guide' in authorized ? authorized : undefined;
+    const method = guided ? 'dashboard' : api ? 'api' : 'cli';
     try {
       if (!(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
       await progress(2);
@@ -651,6 +655,7 @@ export async function transfer(
           const priorHash = mode === 'edit' && priorSource && previous?.definition_id === pinnedId
             ? base.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash : undefined;
           const plan = await api?.prepare(discovered, mode, inputs, priorHash);
+          const guidedValues = await guided?.guide(flow,deadline,discovered,()=>validate(active));
           const approval = plan?.approval;
           if (approval && !(await confirm(flow, deadline, { goal: 'refine', action: 'issue' }, 'Create a scoped credential?',
             [selected.label, ...approval.scopes].join('\n'), 'Create',
@@ -677,7 +682,7 @@ export async function transfer(
                   issue: !!approval,
                   ...(plan?.sealed ? {sealed:true} : {}),
                   fields,
-                  ...(api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
+                  ...(guided || api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
                 },
               },
             ))
@@ -693,7 +698,7 @@ export async function transfer(
             const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
             if (!accessible.length) throw new ProviderFailure('source', 'discover');
             if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
-            const values = plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
+            const values = guidedValues ?? (plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED'));
             if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
             const entries = values.flatMap(({ field, variable, value }) => {
               const action = classifyPipedWrite(current, variable, value);
