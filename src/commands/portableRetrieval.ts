@@ -567,11 +567,18 @@ export async function transfer(
     const api = 'method' in authorized ? authorized : undefined;
     const guided = 'guide' in authorized ? authorized : undefined;
     const method = guided ? 'dashboard' : api ? 'api' : 'cli';
+    // A selected account-scoped binding pins the destination, never access.
+    // The guided credential must prove that exact identity before review and write.
+    const savedTarget = guided && mode !== 'configure' && configuration &&
+      configuration.account_id === configuration.resource_id
+      ? { id: configuration.resource_id, account_id: configuration.account_id,
+          label: pinnedLabel ?? 'Saved ' + sourceLabel }
+      : undefined;
     try {
-      if (!(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
+      if (!savedTarget && !(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
       await progress(2);
       await validate(selection);
-      const rows = await authorized.discover();
+      const rows = savedTarget ? [savedTarget] : await authorized.discover();
       const projects = rows.filter(
         (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
       );
@@ -613,7 +620,8 @@ export async function transfer(
       // Identity is display-only. Losing the metadata response must never repeat a provider or Keep write.
       const flowId = run.state.id;
       const remember = async (used: boolean) => {
-        const identity = sourceIdentity(chosen, discovered, used,
+        if (savedTarget && !used) return;
+        const identity = sourceIdentity(chosen, savedTarget ? { ...discovered, label: '' } : discovered, used,
           'accountLabel' in authorized ? authorized.accountLabel : undefined);
         if (identity && session.reportIdentity)
           await session.reportIdentity(flowId, identity).catch(() => undefined);
@@ -658,7 +666,7 @@ export async function transfer(
           const priorHash = mode === 'edit' && priorSource && previous?.definition_id === pinnedId
             ? base.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash : undefined;
           const plan = await api?.prepare(discovered, mode, inputs, priorHash);
-          const guidedValues = await guided?.guide(flow,deadline,discovered,()=>validate(active));
+          const handoff = await guided?.guide(flow, deadline, discovered, () => validate(active));
           const approval = plan?.approval;
           if (approval && !(await confirm(flow, deadline, { goal: 'refine', action: 'issue' }, 'Create a scoped credential?',
             [selected.label, ...approval.scopes].join('\n'), 'Create',
@@ -698,10 +706,14 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-            const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
-            if (!accessible.length) throw new ProviderFailure('source', 'discover');
-            if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
-            const values = guidedValues ?? (plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED'));
+            if (handoff && chosen.account_id === source) {
+              await handoff.recheck();
+            } else {
+              const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
+              if (!accessible.length) throw new ProviderFailure('source', 'discover');
+              if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
+            }
+            const values = handoff?.values ?? (plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED'));
             if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
             const entries = values.flatMap(({ field, variable, value }) => {
               const action = classifyPipedWrite(current, variable, value);

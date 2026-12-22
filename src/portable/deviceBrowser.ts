@@ -158,16 +158,22 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     const value = event.answer.values[mapping.variable];
     if (!value || !value.startsWith(String(policy.prefix)) || !/^[A-Za-z0-9]{8,240}$/.test(value.slice(String(policy.prefix).length)))
       throw new ProviderFailure('scope','inspect');
-    const response = await fetch(probe.url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(15000),
-      headers:{Authorization:'Bearer '+value}}).catch(()=>{ throw new ProviderFailure('unavailable','inspect'); });
-    const account = row(await (await providerResponse(response,'inspect')).json());
+    const url = probe.url;
+    const recheck = async () => {
+      check();
+      const response = await fetch(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(15000),
+        headers:{Authorization:'Bearer '+value}}).catch(()=>{ throw new ProviderFailure('unavailable','inspect'); });
+      const account = row(await (await providerResponse(response,'inspect')).json());
+      // Only identity facts enter the sandbox, never the credential or account details.
+      if (account.id!==resource.account_id) throw new ProviderFailure('scope','inspect');
+      const result = row(invoke('inspect',route.verify.id,{phase:'response',resource,
+        response:{object:account.object,id:account.id}}));
+      if (result.ready!==true) throw new ProviderFailure('scope','inspect');
+      check();
+    };
+    await recheck();
     await validate();
-    // Only identity facts enter the sandbox, never the credential or account details.
-    if (account.id!==resource.account_id) throw new ProviderFailure('scope','inspect');
-    const result = row(invoke('inspect',route.verify.id,{phase:'response',resource,
-      response:{object:account.object,id:account.id}}));
-    if (result.ready!==true || account.id!==resource.account_id) throw new ProviderFailure('scope','inspect');
-    return [{...mapping,value}];
+    return {values:[{...mapping,value}],recheck};
   };
   return {guide,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
 }

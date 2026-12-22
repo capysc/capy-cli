@@ -42,7 +42,9 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
     };
     await validate();
     await ctx.accessStep();
+    const retryKey = ctx.resetSession && error instanceof ProviderFailure && error.stage === 'inspect';
     const message = error instanceof UnconfirmedIssue ? ambiguousIssueCopy(ctx.label)
+      : retryKey ? { question: 'Check the key again?', detail: 'Capy could not verify this key for the selected source. Check the account and key permissions.', action: 'Enter key again' }
       : recoveryCopy(ctx.label, error.reason, error.stage, error.status, ctx.resource);
     const ask = async (): Promise<void> => {
       await validate();
@@ -52,7 +54,7 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
       if (error instanceof UnconfirmedIssue && !error.saved()) return ask();
     };
     await ask();
-    ctx.resetSession?.();
+    if (!retryKey) ctx.resetSession?.();
     return withAccessRecovery(ctx, next, attempt);
   }
 }
