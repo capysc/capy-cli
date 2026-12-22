@@ -36,7 +36,7 @@ test('never retries scope/identity failures, pending answers, expired deadlines 
   }
 });
 
-test('one Add survives failed access and rechecks the pinned source, approvals and exclusive issue intent', () => {
+test('Add recovers provider access and Edit requires fresh approval only for the overwrite', () => {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'capy-retry-'));
   try {
     writeFileSync(join(home,'marker'),'isolated');

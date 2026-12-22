@@ -49,13 +49,18 @@ type ConnectorFacts = Readonly<{
   existing?:Readonly<{id:string;version:number;variable:string}>; source?:string;
   review?:Readonly<{sourceLabel?:string;method:'cli'|'api'|'dashboard'; issue:boolean; fields:readonly Mapping[]}>;
 }>;
-export async function confirm(run:Flow, deadline:number, goal:string, question:string, display:string, approve:string, scope:unknown, connector?:ConnectorFacts, prefix?:'access-retry') {
+// Issuance is a separate consent within the mapping step. Collection waits
+// for the subsequent variable review, which still requires a fresh unlock on Edit.
+type ConfirmationStep = string | Readonly<{ goal: 'refine'; action: 'issue' }>;
+export async function confirm(run:Flow, deadline:number, step:ConfirmationStep, question:string, display:string, approve:string, scope:unknown, connector?:ConnectorFacts, prefix?:'access-retry') {
+  const goal = typeof step === 'string' ? step : step.goal;
   const n = run.nextNumber;
   const id = (prefix ?? goal)+'-'+n;
   const fingerprint = createHash('sha256').update(JSON.stringify(connector ? [id,scope,display,connector] : [id,scope,display])).digest('hex');
   const pending = {id,n,goal,fingerprint,kind:'confirm',fields:[]} as const;
   const elicitation = {kind:'confirm',question,display,approve,decline:'Cancel'};
-  const fresh = (goal==='refine' && run.state.purpose==='edit') ||
+  const issuance = typeof step !== 'string' && step.action === 'issue';
+  const fresh = (goal==='refine' && run.state.purpose==='edit' && !issuance) ||
     ((goal==='sync' || goal==='save') && run.state.purpose!=='setup');
   await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:false,elicitation,
     ...(fresh ? {fresh:true} : {}),...(connector ? {connector} : {})}},s=>({...s,pending}));

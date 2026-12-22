@@ -652,7 +652,7 @@ export async function transfer(
             ? base.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash : undefined;
           const plan = await api?.prepare(discovered, mode, inputs, priorHash);
           const approval = plan?.approval;
-          if (approval && !(await confirm(flow, deadline, 'refine', 'Create a scoped credential?',
+          if (approval && !(await confirm(flow, deadline, { goal: 'refine', action: 'issue' }, 'Create a scoped credential?',
             [selected.label, ...approval.scopes].join('\n'), 'Create',
             [binding, hash, chosen, approval]))) return cancel();
           const display = [

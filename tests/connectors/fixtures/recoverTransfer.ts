@@ -19,7 +19,12 @@ const selection = { revision: 1, configuration: { configuration: 1, connector_id
   definition: { id: 'resend', version: 1, hash } } };
 const write = mock(async () => undefined);
 const destination = { orgId: 'org', projectId: 'project', userId: 'user', branch: 'development',
-  keep: { variables: { RESEND_DOMAIN_ID: [{ branch:'development' }] }, project_name: 'Quill' }, localPlaintext: {} };
+  keep: { variables: {
+    RESEND_DOMAIN_ID: [{ branch:'development' }],
+    EXISTING_KEY: [{ branch: binding.branch, value_hash: 'a'.repeat(16), connector: {
+      provider: 'resend', source: 'sending', account_id: source.id, definition_id: id, definition_hash: hash, definition_version: 1,
+    } }],
+  }, project_name: 'Quill' }, localPlaintext: {} };
 const original0 = await import('../../../src/commands/connectorLocation');
 mock.module('../../../src/commands/connectorLocation', () => ({ ...original0, location: async () => ({ binding }) }));
 const original1 = await import('../../../src/commands/connectors/shared');
@@ -31,11 +36,14 @@ mock.module('../../../src/commands/retrieveCommand', () => ({ ...original3,
   checkedSnapshot: async () => ({}), withFreshSnapshot: async (base: unknown, save: (base: unknown) => unknown) => save(base),
 }));
 const { transfer, approveForTransfer } = await import('../../../src/commands/portableRetrieval');
-type Turn = Readonly<{ kind: string; id: string; goal: string; elicitation?: Readonly<{ display: string }> }>;
+type Turn = Readonly<{ kind: string; id: string; goal: string; fresh?: true; elicitation?: Readonly<{ display: string; approve: string }> }>;
 type Pending = Readonly<{ pending: Readonly<{ id: string; fingerprint: string }> }>;
-async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'team' | 'read' | 'uncertain', cancel = false, fresh = false) {
-  const mode = stage === 'read' ? 'edit' : 'add';
-  const mapping = mode === 'edit' ? { field: 'domain_id', variable: 'RESEND_DOMAIN_ID' } : { field:'sending', variable:'RESEND_API_KEY' };
+async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'team' | 'read' | 'uncertain' | 'replace',
+  decline: boolean | 'Create' | 'Replace' = false, fresh = false) {
+  const cancel = decline !== false;
+  const mode = stage === 'read' || stage === 'replace' ? 'edit' : 'add';
+  const mapping = stage === 'read' ? { field: 'domain_id', variable: 'RESEND_DOMAIN_ID' }
+    : { field: 'sending', variable: stage === 'replace' ? 'EXISTING_KEY' : 'RESEND_API_KEY' };
   const state = { id: 'one-flow', userId:binding.owner, orgId:binding.organization, projectId:binding.project, purpose: mode, pending: null };
   const send = mock(async (_kind: string, _body: Readonly<{ turn: Turn }>, _update?: (s: typeof state) => Pending) => undefined);
   const turns = () => send.mock.calls.map(c => c[1].turn);
@@ -45,12 +53,16 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
       const update = send.mock.calls.at(-1)?.[2];
       if (!update) throw Error('expected pending question');
       const question = update(state).pending;
-      return { kind: 'answer', question, answer: { turn: question.id, yes: !(cancel && question.id.startsWith('access-retry-') && (stage !== 'uncertain' || turns().filter(t => t.id?.startsWith('access-retry-')).length > 1)) } };
+      const refused = typeof decline === 'string' ? turns().at(-1)?.elicitation?.approve === decline
+        : decline && question.id.startsWith('access-retry-') &&
+          (stage !== 'uncertain' || turns().filter(t => t.id?.startsWith('access-retry-')).length > 1);
+      return { kind: 'answer', question, answer: { turn: question.id, yes: !refused } };
     } };
   const before = write.mock.calls.length;
   const configured = () => !fresh || turns().some(t => t.kind === 'connector-configuration');
   const verify = async () => configured() ? selection : { revision: 0, configuration: null };
   const input = { binding, id, release, mode, map: [mapping.field + '=' + mapping.variable], selection: await verify(), verify };
+  const collect = mock(() => [{ ...mapping, value: 'test-only' }]);
   const revoked = mock(async () => undefined);
   const authenticate = mock(async (): Promise<unknown> => {
     const first = authenticate.mock.calls.length === 1;
@@ -64,11 +76,11 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
         if (first && stage === 'inspect') throw new ProviderFailure('expired', 'inspect', 401);
         return { ready: true };
       },
-      prepare: async () => ({ approval: mode === 'edit' ? undefined : { scopes: ['sending_access'] }, collect: async () => {
+      prepare: async () => ({ approval: stage === 'read' ? undefined : { scopes: ['sending_access'] }, collect: async () => {
         if (first && stage === 'issue') throw new ProviderFailure('permission', 'issue', 403);
         if (first && stage === 'read') throw new ProviderFailure('permission','read',403);
         if (stage === 'uncertain') throw new UnconfirmedIssue(() => false);
-        return [{ ...mapping, value: 'test-only' }];
+        return collect();
       } }),
     };
   });
@@ -82,6 +94,16 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
   else expect((await result).code).toBe('SAVED');
   expect(write.mock.calls.length-before).toBe(cancel ? 0 : 1);
   expect(end).toHaveBeenCalledTimes(cancel ? 0 : 1);
+  expect(JSON.stringify(turns())).not.toContain('test-only');
+  const reviews = turns().filter(t => t.kind === 'question' && t.goal === 'refine');
+  if (stage === 'replace') {
+    const expected = decline === 'Create' ? [['Create', undefined]] : [['Create', undefined], ['Replace', true]];
+    expect(reviews.map(t => [t.elicitation?.approve, t.fresh])).toEqual(expected);
+    expect(collect).toHaveBeenCalledTimes(cancel ? 0 : 1);
+    expect(revoked).toHaveBeenCalledTimes(1);
+    return;
+  }
+  for (const review of reviews) expect(review.fresh).toBe(mode === 'edit' ? true : undefined);
   expect(authenticate).toHaveBeenCalledTimes(cancel ? 1 : 2);
   expect(revoked).toHaveBeenCalledTimes((cancel ? 1 : 2)-(stage === 'signin' ? 1 : 0));
   expect(turns().filter(t => t.kind === 'connector-configuration')).toHaveLength(fresh ? 1 : 0);
@@ -91,8 +113,10 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
   if (fresh) expect(JSON.stringify(turns())).not.toContain('"find"');
   expect(questions.filter(t => t.id.startsWith('access-retry-'))).toHaveLength(stage === 'uncertain' ? 2 : 1);
   expect(questions.filter(t => t.goal === 'refine')).toHaveLength((stage === 'issue' || stage === 'uncertain' ? 2 : 0) + (cancel ? 0 : 2));
-  expect(JSON.stringify(turns())).not.toContain('test-only');
 }
+await scenario('replace');
+await scenario('replace', 'Create');
+await scenario('replace', 'Replace');
 await scenario('read');
 await scenario('read', false, true);
 await scenario('uncertain', true);
