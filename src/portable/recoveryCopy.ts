@@ -1,4 +1,4 @@
-type Reason = 'permission' | 'scope' | 'denied' | 'expired' | 'unavailable' | 'limited' | 'source' | 'signin';
+type Reason = 'permission' | 'scope' | 'denied' | 'expired' | 'unavailable' | 'limited' | 'source' | 'signin' | 'noEligibleSource' | 'differentSource';
 type Stage = 'signin' | 'discover' | 'inspect' | 'read' | 'issue';
 type RecoveryCopy = Readonly<{ question: string; detail: string; action: string }>;
 
@@ -6,10 +6,11 @@ type RecoveryCopy = Readonly<{ question: string; detail: string; action: string 
 const providerName = (label: string) =>
   label === 'Resend' ? 'Resend' : label === 'Supabase' ? 'Supabase' : 'the provider';
 
-export function recoveryCopy(label: string, reason: Reason, stage: Stage, status?: number): RecoveryCopy {
+export function recoveryCopy(label: string, reason: Reason, stage: Stage, status?: number, resource?: string): RecoveryCopy {
   const provider = providerName(label);
   const subject = provider === 'the provider' ? 'The provider' : provider;
   const source = provider === 'Resend' ? 'sending domain' : provider === 'Supabase' ? 'project' : 'source';
+  const required = resource && /^[a-z][a-z0-9_-]{0,31}$/.test(resource) ? resource.replace(/[_-]/g,' ') : source;
   const operation = {
     signin: 'sign in',
     discover: 'list available ' + source + 's',
@@ -25,6 +26,15 @@ export function recoveryCopy(label: string, reason: Reason, stage: Stage, status
     action: 'Sign in again',
   });
   switch (reason) {
+    case 'noEligibleSource':
+    case 'differentSource':
+      return {
+        question: 'Choose the ' + required + ' during sign-in?',
+        detail: reason === 'noEligibleSource'
+          ? 'This connector requires a ' + required + '. None was available in the current session.'
+          : 'This session does not include the ' + required + ' saved with this connector.',
+        action: 'Sign in again',
+      };
     case 'permission':
       return retry(subject + ' refused permission to ' + operation + code +
         '. Sign in again, choose the correct team, and use a different role or account with the required access.');

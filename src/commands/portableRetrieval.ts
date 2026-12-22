@@ -575,7 +575,10 @@ export async function transfer(
       const projects = rows.filter(
         (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
       );
-      if (!projects.length) throw new ProviderFailure('source', 'discover');
+      if (!projects.length) {
+        const reason = !guided ? 'source' : rows.length ? 'differentSource' : 'noEligibleSource';
+        throw new ProviderFailure(reason, 'discover');
+      }
       if (input.emailDomain?.length && !api) return reject('INVALID_VARIABLES');
       const choices = projects.map((p) => ({ value: p.id, label: p.label }));
       const selected = await selectSource(choices, () =>
@@ -774,5 +777,8 @@ export async function transfer(
       await revoke?.();
     }
   };
-  return withAccessRecovery({ flow, deadline, label, check: validate, accessStep }, { selection: input.selection }, attempt);
+  const recovery = 'resetSession' in tool
+    ? { resetSession: tool.resetSession, resource: spec.operations.find(op => op.verb === 'discover')?.resource }
+    : {};
+  return withAccessRecovery({ flow, deadline, label, check: validate, accessStep, ...recovery }, { selection: input.selection }, attempt);
 }

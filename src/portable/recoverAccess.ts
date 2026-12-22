@@ -24,6 +24,8 @@ type Recovery = Readonly<{
   label: string;
   check: (selection: Selection) => Promise<void>;
   accessStep: () => Promise<void>;
+  resource?: string;
+  resetSession?: () => void;
 }>;
 
 export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
@@ -41,7 +43,7 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
     await validate();
     await ctx.accessStep();
     const message = error instanceof UnconfirmedIssue ? ambiguousIssueCopy(ctx.label)
-      : recoveryCopy(ctx.label, error.reason, error.stage, error.status);
+      : recoveryCopy(ctx.label, error.reason, error.stage, error.status, ctx.resource);
     const ask = async (): Promise<void> => {
       await validate();
       if (!await confirm(ctx.flow, ctx.deadline, 'connector', message.question, message.detail, message.action,
@@ -50,6 +52,7 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
       if (error instanceof UnconfirmedIssue && !error.saved()) return ask();
     };
     await ask();
+    ctx.resetSession?.();
     return withAccessRecovery(ctx, next, attempt);
   }
 }

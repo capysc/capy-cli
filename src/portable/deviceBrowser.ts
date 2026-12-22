@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
@@ -78,9 +78,17 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
       !complete.length || !isDeepStrictEqual(complete,login.complete) || !policy.prefix ||
       typeof policy.prefix !== 'string' || !/^\w{2,32}$/.test(policy.prefix)) return refuse();
   const discoverArgs = approvedArgs(grant.discover,invoke('discover',grant.access,{phase:'request'}),grant.tool);
-  const home = mkdtempSync(join(tmpdir(),'capy-device-'));
-  const cleanup = () => rmSync(home,{recursive:true,force:true});
+  const root = mkdtempSync(join(tmpdir(),'capy-device-'));
+  const home = join(root, 'session');
+  const cleanup = () => rmSync(root,{recursive:true,force:true});
   const check = () => { if (!isDeepStrictEqual(localGrant(scope),grant)) refuse(); };
+  // Only after the user requests another sign-in. A still-valid login for
+  // the wrong resource can trigger a different, unapproved reauth protocol.
+  // Discard only this runner's isolated profile. Never revoke the session.
+  const resetSession = () => {
+    check();
+    rmSync(home,{recursive:true,force:true});
+  };
   const execute = async (args:readonly string[],timeout:number) => {
     check();
     const result = await promisify(execFile)(grant.file,args,{
@@ -112,6 +120,7 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
   };
   const pair = async (flow:Flow,deadline:number,validate:()=>Promise<void>) => {
     await validate();
+    mkdirSync(home,{recursive:true,mode:0o700});
     if (await execute(discoverArgs,15000).then(text => {
       try { return !!text && (invoke('discover',grant.access,{phase:'response',response:text}) as readonly Source[]).length>0; }
       catch { return false; }
@@ -160,5 +169,5 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     if (result.ready!==true || account.id!==resource.account_id) throw new ProviderFailure('scope','inspect');
     return [{...mapping,value}];
   };
-  return {guide,login:pair,discover,check,cleanup,expires:grant.expires};
+  return {guide,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
 }
