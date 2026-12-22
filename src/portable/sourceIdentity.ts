@@ -20,7 +20,7 @@ export function sourceIdentity(configuration: Configuration, source: Source, use
   if (source.account_id !== configuration.account_id || source.id !== configuration.resource_id) return undefined;
   const ids = [source.account_id, source.id];
   const account = displayName(verifiedName, ids) ?? displayName(source.account_label, ids);
-  const resource = displayName(source.label, ids);
+  const resource = displayName(source.resource_label ?? source.label, ids);
   return { configuration, used, ...(account ? {account} : {}), ...(resource ? {resource} : {}) };
 }
 

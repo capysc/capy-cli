@@ -305,7 +305,8 @@ export async function retrievePortable(input: Input | Creation) {
       if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
       if (deferred) {
         const approved = await resolveTransferChoice(input, run, deadline, scope);
-        const selectedScope = { ...scope, id: approved.id };
+        const selectedScope = { ...scope, id: approved.id, hash: approved.release.hash, version: approved.release.spec.version };
+        if (!routesFor(selectedScope, approved.release).length) return reject('RUNNER_UNAVAILABLE');
         await waitForAccess(approved, selectedScope, run, deadline);
         const authorized = await runnerFor(approved.release, selectedScope).catch(() => reject('RUNNER_UNAVAILABLE'));
         try {
@@ -569,10 +570,8 @@ export async function transfer(
     const method = guided ? 'dashboard' : api ? 'api' : 'cli';
     // A selected account-scoped binding pins the destination, never access.
     // The guided credential must prove that exact identity before review and write.
-    const savedTarget = guided && mode !== 'configure' && configuration &&
-      configuration.account_id === configuration.resource_id
-      ? { id: configuration.resource_id, account_id: configuration.account_id,
-          label: pinnedLabel ?? 'Saved ' + sourceLabel }
+    const savedTarget = guided && mode !== 'configure' && configuration
+      ? guided.savedSource(configuration.resource_id, configuration.account_id, pinnedLabel, sourceLabel)
       : undefined;
     try {
       if (!savedTarget && !(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
@@ -588,9 +587,11 @@ export async function transfer(
       }
       if (input.emailDomain?.length && !api) return reject('INVALID_VARIABLES');
       const choices = projects.map((p) => ({ value: p.id, label: p.label }));
-      const selected = await selectSource(choices, () =>
-        ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel, 'source', '^[A-Za-z0-9._-]{1,128}$', choices),
-      );
+      const choose = () => ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel,
+        'source', '^[A-Za-z0-9._-]{1,128}$', choices);
+      const selected = guided?.explicitSelection && !configuration && choices.length === 1
+        ? (await choose()) === choices[0].value ? choices[0] : cancel()
+        : await selectSource(choices, choose);
       if (pinnedLabel !== undefined && pinnedLabel !== selected.label) return reject('SCOPE_CHANGED');
       const source = selected.value;
       const discovered = projects.find((p) => p.id === source);
@@ -706,7 +707,7 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-            if (handoff && chosen.account_id === source) {
+            if (handoff && (savedTarget || chosen.account_id === source || guided?.explicitSelection)) {
               await handoff.recheck();
             } else {
               const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);

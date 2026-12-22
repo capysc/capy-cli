@@ -74,9 +74,20 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
   const login = row(invoke('discover',grant.access,{phase:'login'}));
   const start = approvedArgs(grant.login,login,grant.tool);
   const complete = grant.read;
+  const targets = Array.isArray(policy.targets) ? policy.targets.map(row) : [];
+  const validPrefix = (prefix: unknown): prefix is string => typeof prefix === 'string' && /^\w{2,32}$/.test(prefix);
   if (login.reply !== 'device_code' || login.challenge !== grant.challenge.base ||
-      !complete.length || !isDeepStrictEqual(complete,login.complete) || !policy.prefix ||
-      typeof policy.prefix !== 'string' || !/^\w{2,32}$/.test(policy.prefix)) return refuse();
+      !complete.length || !isDeepStrictEqual(complete,login.complete) ||
+      (policy.targets === undefined ? !validPrefix(policy.prefix) :
+        !targets.length || targets.some(t => typeof t.id !== 'string' || !/^[a-z]{1,32}$/.test(t.id) ||
+          typeof t.label !== 'string' || !t.label.trim() || !validPrefix(t.prefix) || typeof t.page !== 'string') ||
+          new Set(targets.map(t => t.id)).size !== targets.length)) return refuse();
+  const targetFor = (id: string, account: string) => targets.find(t => id === t.id + '_' + account);
+  const savedSource = (id: string, account: string, pinned: string | undefined, label: string): Source | undefined => {
+    if (!targets.length && id !== account) return undefined;
+    const target = targets.length ? targetFor(id, account) ?? refuse() : undefined;
+    return { id, account_id: account, label: pinned ?? (target ? String(target.label) : 'Saved ' + label) };
+  };
   const discoverArgs = approvedArgs(grant.discover,invoke('discover',grant.access,{phase:'request'}),grant.tool);
   const root = mkdtempSync(join(tmpdir(),'capy-device-'));
   const home = join(root, 'session');
@@ -116,7 +127,12 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     const sources = invoke('discover',grant.access,{phase:'response',response:facts}) as readonly Source[];
     if (sources.length>100 || sources.some(r=>!r.account_id || r.label.length>128 ||
         !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,126}$/.test(r.id))) return refuse();
-    return sources;
+    return targets.length ? sources.map(source => {
+      const target = targetFor(source.id, source.account_id ?? refuse()) ?? refuse();
+      const label = String(target.label);
+      if (!source.label.includes('(' + label + ')')) return refuse();
+      return { ...source, resource_label: label };
+    }) : sources;
   };
   const pair = async (flow:Flow,deadline:number,validate:()=>Promise<void>) => {
     await validate();
@@ -139,8 +155,12 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
   const guide = async (flow:Flow, deadline:number, resource:Source, validate:()=>Promise<void>) => {
     const page = row(invoke('read',route.browser.id,{phase:'request',resource}));
     const probe = row(invoke('inspect',route.verify.id,{phase:'request',resource}));
-    if (typeof policy.page !== 'string' || page.url !== policy.page.replaceAll('{resource}',resource.id) ||
-        page.prefix !== policy.prefix || probe.url !== policy.verify || typeof probe.url !== 'string' ||
+    const account = resource.account_id ?? refuse();
+    const target = targets.length ? targetFor(resource.id, account) ?? refuse() : policy;
+    const prefix = target.prefix;
+    if (typeof target.page !== 'string' || !validPrefix(prefix) ||
+        page.url !== target.page.replaceAll('{resource}',resource.id).replaceAll('{account}',account) ||
+        page.prefix !== prefix || probe.url !== policy.verify || typeof probe.url !== 'string' ||
         probe.method !== 'GET') return refuse();
     const line = row(page.line)[mapping.field];
     if (typeof line !== 'string' || !line.trim() || line.length>300) return refuse();
@@ -156,7 +176,7 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
         event.answer.turn!==id || !('values' in event.answer)) throw new FlowDeclined();
     await validate();
     const value = event.answer.values[mapping.variable];
-    if (!value || !value.startsWith(String(policy.prefix)) || !/^[A-Za-z0-9]{8,240}$/.test(value.slice(String(policy.prefix).length)))
+    if (!value || !value.startsWith(prefix) || !/^[A-Za-z0-9]{8,240}$/.test(value.slice(prefix.length)))
       throw new ProviderFailure('scope','inspect');
     const url = probe.url;
     const recheck = async () => {
@@ -175,5 +195,5 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     await validate();
     return {values:[{...mapping,value}],recheck};
   };
-  return {guide,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
+  return {guide,savedSource,explicitSelection:targets.length > 0,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
 }

@@ -279,6 +279,13 @@ export async function executeVersion(
   const base = { id, binding, verify, verifyCandidate: verify, mode, map, emailDomain: opts.emailDomain, json: opts.json };
   const saved = await context.findVersion(version);
   if (saved) {
+    // Reuse stays pinned. A newer package is only proposed for a separate
+    // connector after the user chooses creation in the existing picker.
+    const candidate = opts.createConnector ? readDir(opts.createConnector) : saved;
+    if (candidate.hash !== saved.hash && (candidate.spec.service !== saved.spec.service ||
+        candidate.spec.id !== saved.spec.id || candidate.spec.version <= version ||
+        !map.every(pair => candidate.spec.fields.some(f => f.field === pair.split('=')[0]))))
+      return fail('INVALID_DEFINITION');
     // Selecting creation is the only action that allocates a draft. The original
     // connector, account, project bindings and runner grant remain untouched.
     const createNew = async (requestId: string) => {
@@ -293,16 +300,16 @@ export async function executeVersion(
         .create(intent, requestId);
       if (created.id === id) return fail('INVALID_DEFINITION');
       const load = async () => {
-        const current = await scoped(created.id, { hash: opts.hash, checkout: [process.cwd()] }, inspect);
+        const current = await scoped(created.id, { hash: candidate.hash, checkout: [process.cwd()] }, inspect);
         if (current.draft.intent_revision !== created.intent_revision ||
             Object.entries(binding).some(([k,v]) => current.binding[k as keyof typeof binding] !== v))
           return fail('CHECKOUT_REQUIRED');
         return current;
       };
-      if (await (await load()).findVersion(version)) return fail('INVALID_DEFINITION');
-      const reload = async () => (await load()).download(version);
-      const { artifact, specText, hash } = saved;
-      return { ...base, id: created.id, release: saved, reload, verify: async () => (await reload()).selection(),
+      if (await (await load()).findVersion(candidate.spec.version)) return fail('INVALID_DEFINITION');
+      const reload = async () => (await load()).download(candidate.spec.version);
+      const { artifact, specText, hash } = candidate;
+      return { ...base, id: created.id, release: candidate, reload, verify: async () => (await reload()).selection(),
         proposal: { id: created.id, revision: created.intent_revision, bindings: created.bindings, artifact, specText, hash } };
     };
     return retrievePortable({ ...base, release: saved, selection: saved.selection(), alternative: opts.alternative, createNew });
