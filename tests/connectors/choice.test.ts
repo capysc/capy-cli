@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { expect, test, mock } from 'bun:test';
-import { chooseTransfer, transferPlan } from '../../src/commands/portableRetrieval';
+import { chooseTransfer, resolveTransferChoice, transferPlan } from '../../src/commands/portableRetrieval';
 import { retrievalSteps } from '../../src/connectors/retrievalEngine';
 import { checkedRequest } from '../../src/commands/fromConnector';
 
@@ -92,3 +93,43 @@ for (const mode of ['add','edit'] as const) {
     });
   }
 }
+
+
+test.each(['add', 'edit'] as const)('%s returns to the saved picker without closing or approving the draft', async mode => {
+  const proposal = { id: 'created', hash: release.hash, bindings: [{ project_id: binding.project }] };
+  const reload = mock(async () => { throw Error('The declined draft must not be approved'); });
+  const createNew = mock(async () => ({ id: proposal.id, binding, mode, release, map: ['outbound=OUT'], proposal, reload }));
+  const input = { id, mode, binding, release, map: ['outbound=OUT'], selection: configured(id),
+    verify: async () => configured(id), createNew };
+  type Form = Readonly<{ kind: 'question'; id: string; elicitation: { fields: readonly { options: readonly {value: string}[] }[] } }>;
+  type Review = Readonly<{ kind: 'connector-version'; id: string; use: { return_to_picker?: true } }>;
+  const send = mock(async (_kind: string, _body: { turn: Form | Review }) => undefined);
+  const end = mock(async () => { throw Error('The picker must stay open'); });
+  const run = {
+    state: { ...state, purpose: mode, pending: null },
+    get nextNumber() { return send.mock.calls.length + 1; },
+    send, end, update: () => undefined,
+    next: async () => {
+      const turn = send.mock.calls.at(-1)![1].turn;
+      const answer = turn.kind === 'connector-version' ? { yes: false } :
+        { values: { connector: turn.elicitation.fields[0]?.options.some(option => option.value === 'create-new') ? 'create-new' : id } };
+      if (turn.kind === 'connector-version') expect(turn.use.return_to_picker).toBe(true);
+      const fingerprint = turn.kind === 'connector-version'
+        ? createHash('sha256').update(JSON.stringify([state.id, proposal.id, binding.owner, binding.organization,
+          binding.project, binding.branch, mode, release.hash, 1, input.map, undefined])).digest('hex')
+        : turn.id;
+      return { kind: 'answer', question: { fingerprint }, answer: { turn: turn.id, ...answer } };
+    },
+  };
+  const result = await resolveTransferChoice(input as never, run as never, Date.now() + 5000,
+    { mode, binding, id, version: 1, hash: release.hash, fields: [] });
+  expect(result.id).toBe(id);
+  expect(transferPlan(result, state.id).selected).toBe(true);
+  expect(createNew).toHaveBeenCalledTimes(1);
+  expect(reload).not.toHaveBeenCalled();
+  expect(end).not.toHaveBeenCalled();
+  const questions = send.mock.calls.map(([, body]) => body.turn).filter((turn): turn is Form => turn.kind === 'question');
+  expect(questions).toHaveLength(2);
+  expect(questions[1]?.id).not.toBe(questions[0]?.id);
+  expect(questions[1]?.elicitation.fields[0]?.options.map(option => option.value)).toEqual([id]);
+});

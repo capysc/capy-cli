@@ -155,7 +155,7 @@ export const definitionStep = { id: 'definition', name: 'Create a connector' } a
 export async function reviewVersion(
   run: ReviewFlow, deadline: number, proposal: ReturnType<typeof packageProposal>['proposal'],
   inline?: Readonly<{
-    use: Readonly<{ mode: 'add' | 'edit'; organization: string; project: string; branch: string }>;
+    use: Readonly<{ mode: 'add' | 'edit'; organization: string; project: string; branch: string; return_to_picker?: true }>;
     fingerprint: string;
     upcoming: readonly Readonly<{ id: string; name: string }>[];
   }>,

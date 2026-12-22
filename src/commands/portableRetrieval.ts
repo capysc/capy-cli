@@ -195,9 +195,9 @@ export async function waitForGrant(
 
 // No proposed program runs before Keep approves it and the service returns
 // that same version. Only static route coverage is checked before review.
-export async function approveForTransfer(
-  input: Creation, run: ReturnType<typeof leasedFlow>['flow'], deadline: number,
-): Promise<Input> {
+async function reviewTransfer(
+  input: Creation, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, returnToPicker = false,
+): Promise<Input | null> {
   if (input.mode === 'configure' || run.state.purpose !== input.mode ||
       run.state.projectId !== input.binding.project || run.state.orgId !== input.binding.organization ||
       run.state.userId !== input.binding.owner || input.proposal.id !== input.id ||
@@ -207,8 +207,10 @@ export async function approveForTransfer(
   const fingerprint = approvalKey(input, run.state.id);
   const upcoming = transferSteps(input.release, input.mode, input.map.length).slice(1);
   const approved = await reviewVersion(interactiveFlow(run), deadline, input.proposal, {
-    use: { mode: input.mode, organization, project, branch }, fingerprint, upcoming,
+    use: { mode: input.mode, organization, project, branch, ...(returnToPicker ? { return_to_picker: true } : {}) },
+    fingerprint, upcoming,
   });
+  if (approved === false && returnToPicker) return null;
   if (!approved) return cancel();
   const saved = await input.reload();
   if (saved.hash !== input.release.hash || saved.spec.version !== input.release.spec.version ||
@@ -216,6 +218,25 @@ export async function approveForTransfer(
   const selection = saved.selection();
   if (selection.configuration || selection.revision !== 0) return reject('SCOPE_CHANGED');
   return { ...input, release: saved, selection, inlineApproval: fingerprint };
+}
+
+export async function approveForTransfer(
+  input: Creation, run: ReturnType<typeof leasedFlow>['flow'], deadline: number,
+): Promise<Input> {
+  return (await reviewTransfer(input, run, deadline)) ?? cancel();
+}
+
+export async function resolveTransferChoice(
+  input: Input | Creation, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope,
+): Promise<Input> {
+  if ('proposal' in input) return approveForTransfer(input, run, deadline);
+  const picked = await chooseTransfer(input, run, deadline, scope);
+  if (!('proposal' in picked)) return picked;
+  const approved = await reviewTransfer(picked, run, deadline, true);
+  if (approved) return approved;
+  const existing = await chooseTransfer(input, run, deadline, scope, true);
+  if ('proposal' in existing) return reject('SCOPE_CHANGED');
+  return existing;
 }
 
 export async function retrievePortable(input: Input | Creation) {
@@ -280,8 +301,7 @@ export async function retrievePortable(input: Input | Creation) {
       const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
       if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
       if (deferred) {
-        const picked = 'proposal' in input ? input : await chooseTransfer(input, run, deadline, scope);
-        const approved = 'proposal' in picked ? await approveForTransfer(picked, run, deadline) : picked;
+        const approved = await resolveTransferChoice(input, run, deadline, scope);
         const selectedScope = { ...scope, id: approved.id };
         await waitForAccess(approved, selectedScope, run, deadline);
         const authorized = await runnerFor(approved.release, selectedScope).catch(() => reject('RUNNER_UNAVAILABLE'));
@@ -345,7 +365,7 @@ export async function matchingConnectors(
 // A saved choice authorizes this selection once. Provider access, source
 // verification, issuance and writes still use their independent checks.
 export async function chooseTransfer(
-  input: Input, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope,
+  input: Input, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope, existingOnly = false,
 ): Promise<Input | Creation> {
   const { createNew, selection, mode, release } = input;
   if (mode === 'configure' || !selection.configuration) return input;
@@ -383,12 +403,13 @@ export async function chooseTransfer(
   await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } });
   const create = { value: 'create-new', label: 'Create a connector',
     description: 'Review a new ' + release.spec.label + ' connector for this project and sign in separately.' };
+  const canCreate = createNew && !existingOnly;
   const choice = await ask(flow, deadline, 'find', 'Which connector do you want to use?',
-    'connector', '^[A-Za-z0-9._-]{1,128}$', createNew ? [...options, create] : options, undefined, input.id, undefined, connectorChoices);
+    'connector', '^[A-Za-z0-9._-]{1,128}$', canCreate ? [...options, create] : options, undefined, input.id, undefined, connectorChoices);
   if (!choice) return cancel();
   if (!isDeepStrictEqual(await input.verify(), selection)) return reject('SCOPE_CHANGED');
   if (choice === input.id) return { ...input, pickerApproval: pickerKey(input, run.state.id) };
-  if (choice === create.value && createNew) return createNew(run.state.id);
+  if (choice === create.value && canCreate) return createNew(run.state.id);
   const selected = alternatives.find(entry => entry.id === choice);
   if (!selected || !isDeepStrictEqual(await selected.verify(), selected.selection)) return reject('SCOPE_CHANGED');
   const picked = { ...input, ...selected };
