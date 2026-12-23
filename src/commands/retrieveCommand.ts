@@ -130,7 +130,7 @@ export async function failRetrieval(run:Pick<ConversationRun,'end'>,error:unknow
 }
 
 function failure(err:unknown) {
-  const codes = ['VARIABLE_EXISTS','VARIABLE_MISSING','TEMPLATE_CHANGED','SCOPE_CHANGED','DASHBOARD_INPUT_INVALID','INVALID_VARIABLES',
+  const codes = ['SECRET_VALUE_MOVED','VALUE_UNAVAILABLE','VARIABLE_EXISTS','VARIABLE_MISSING','TEMPLATE_CHANGED','SCOPE_CHANGED','DASHBOARD_INPUT_INVALID','INVALID_VARIABLES',
     'DESTINATION_UNAVAILABLE','PROJECT_REQUIRED','NOT_SIGNED_IN','SECRETS_STALE_BASE'];
   return fail(err instanceof Error && codes.includes(err.message) ? err.message : 'RETRIEVAL_FAILED');
 }

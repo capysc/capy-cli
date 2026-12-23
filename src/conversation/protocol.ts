@@ -69,8 +69,9 @@ export type Turn =
 export interface HelloBody { readonly v: 1; readonly unlock: Unlock; readonly protection: Protection; readonly tag: string }
 export interface CliHelloBody { readonly v: 1; readonly tag: string }
 export interface TurnBody { readonly v: 1; readonly turn: Turn }
+export type SavedPick = Readonly<{ project_id: string; branch: string; name: string; value_hash: string }>;
 export type AnswerBody =
-  | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>> }
+  | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>>; readonly pick?: SavedPick }
   | { readonly v: 1; readonly turn: string; readonly yes: boolean };
 export interface EndBody { readonly v: 1; readonly outcome: Outcome; readonly code?: string; readonly summary?: Readonly<Record<string, unknown>> }
 
@@ -108,19 +109,44 @@ export type DashboardValidator = (turn: string, name: string, value: string) => 
 export function decodeDashboardAnswer(plaintext:Buffer,turn:string,asked:string|readonly string[],validate:DashboardValidator):AnswerBody {
   const names = typeof asked === 'string' ? [asked] : asked;
   const body = decode(plaintext);
-  keysOnly(body,['v','turn','values','entered']);
+  // The browser companion sends the same protected value with an agent marker.
+  // Its optional recipe is untrusted metadata. Never execute, persist or forward it.
+  const agent = names.length === 1 && /^(?:manual|guided)-[0-9]+$/.test(turn) &&
+    body.entered !== undefined && record(body.entered)[names[0]] === 'agent';
+  keysOnly(body, agent ? ['v','turn','values','entered','recipes'] : ['v','turn','values','entered']);
+  if (agent && body.recipes !== undefined) keysOnly(record(body.recipes), names);
   const values = record(body.values);
   if (body.turn !== turn || !names.length || new Set(names).size !== names.length ||
       Object.keys(values).length !== names.length) return refused();
   if (body.entered !== undefined) {
     const entered = record(body.entered);
-    if (Object.keys(entered).length !== names.length || names.some(name=>entered[name] !== 'typed')) return refused();
+    if (Object.keys(entered).length !== names.length || names.some(name=>entered[name] !== (agent ? 'agent' : 'typed'))) return refused();
   }
   return {v:1,turn,values:Object.fromEntries(names.map(name=>{
     const value=values[name];
     if (!Object.hasOwn(values,name) || typeof value!=='string' || !validate(turn,name,value)) return refused();
     return [name,value] as const;
   }))};
+}
+
+/** Only the explicit reuse turn accepts a location. Never accept plaintext alongside it. */
+export function decodeSavedPick(plaintext: Buffer, turn: string, name: string): AnswerBody {
+  const body = decode(plaintext);
+  keysOnly(body, ['v', 'turn', 'values', 'from', 'entered']);
+  const from = record(body.from);
+  const entered = record(body.entered);
+  keysOnly(from, [name]);
+  keysOnly(entered, [name]);
+  if (body.turn !== turn || !/^existing-[0-9]+$/.test(turn) || Object.keys(record(body.values)).length ||
+      !Object.hasOwn(from, name) || entered[name] !== 'existing') return refused();
+  const pick = record(from[name]);
+  keysOnly(pick, ['project_id', 'branch', 'name', 'value_hash']);
+  const { project_id, branch, name: source, value_hash } = pick;
+  if (typeof project_id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(project_id) ||
+      typeof branch !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,255}$/.test(branch) || branch.includes('..') ||
+      typeof source !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(source) ||
+      typeof value_hash !== 'string' || !/^[a-f0-9]{16,64}$/.test(value_hash)) return refused();
+  return { v: 1, turn, values: {}, pick: { project_id, branch, name: source, value_hash } };
 }
 
 export function decodeHello(plaintext: Buffer): HelloBody {

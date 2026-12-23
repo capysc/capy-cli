@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
 import { createHash } from 'node:crypto';
 import { ConversationStop, conversationUrl, openConversation } from '../conversation/engine';
+import { chooseAddSource, directAdd } from './directAdd';
 import { ask } from '../connectors/dashboardInput';
 import {
   confirm,
@@ -250,7 +251,10 @@ export async function retrievePortable(input: Input | Creation) {
   // A saved template and a new proposal use the same Add/Edit access step.
   // Standalone configuration still requires an already authorized runner.
   const deferred = mode !== 'configure' || 'proposal' in input;
-  if (deferred && !routesFor(scope, release).length) return reject('RUNNER_UNAVAILABLE');
+  const singleAdd = mode === 'add' && fields.length === 1 && !input.emailDomain?.length &&
+    spec.fields.some(f => f.field === fields[0].field && f.type === 'secret' && f.exposure === 'server') &&
+    !/^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(names[0]);
+  if (!singleAdd && deferred && !routesFor(scope, release).length) return reject('RUNNER_UNAVAILABLE');
   const tool = deferred ? undefined : await runnerFor(release, scope).catch(() => reject('RUNNER_UNAVAILABLE'));
   try {
     const deps = await realConversationDeps({
@@ -294,8 +298,10 @@ export async function retrievePortable(input: Input | Creation) {
       deps.engine.store.erase(state.userId, state.id);
       throw error;
     }
-    const protectedEngine = {...deps.engine,validateDashboardValue:(turn:string,name:string,value:string) =>
-      /^guided-[0-9]+$/.test(turn) && fields.length===1 && fields[0].variable===name &&
+    const protectedEngine = {...deps.engine, ...(singleAdd ? { reuseVariable: names[0] } : {}), validateDashboardValue:(turn:string,name:string,value:string) =>
+      singleAdd && /^manual-[0-9]+$/.test(turn) && name === names[0]
+        ? value.length > 0 && value.length <= 65536 && !value.includes('\0')
+        : /^guided-[0-9]+$/.test(turn) && fields.length===1 && fields[0].variable===name &&
       value.length>0 && value.length<=512 && !/[\r\n\0]/.test(value)};
     const session = { ...leasedFlow(protectedEngine, state), reportIdentity: deps.engine.api.reportIdentity };
     const run = session.flow;
@@ -304,7 +310,15 @@ export async function retrievePortable(input: Input | Creation) {
       const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
       if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
       if (deferred) {
-        const approved = await resolveTransferChoice(input, run, deadline, scope);
+        const candidates = singleAdd && 'selection' in input && input.verifyCandidate
+          ? await matchingConnectors(input.selection, [...new Set(input.alternative ?? [])], input.verifyCandidate, 'add') : [];
+        if (singleAdd) {
+          const count = 'selection' in input && input.selection.configuration ? candidates.length + 1 : 0;
+          const source = await chooseAddSource(run, deadline, names[0], count);
+          if (source !== 'connector') return await directAdd(session, scope, spec.service, source, deadline, context);
+        }
+        const approved = await resolveTransferChoice(singleAdd && 'selection' in input
+          ? { ...input, alternative: candidates.map(candidate => candidate.id) } : input, run, deadline, scope);
         const selectedScope = { ...scope, id: approved.id, hash: approved.release.hash, version: approved.release.spec.version };
         if (!routesFor(selectedScope, approved.release).length) return reject('RUNNER_UNAVAILABLE');
         await waitForAccess(approved, selectedScope, run, deadline);
