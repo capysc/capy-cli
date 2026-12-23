@@ -46,3 +46,8 @@ test('Add recovers provider access and Edit requires fresh approval only for the
     if (result.exitCode) throw Error(result.stderr.toString());
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('guided key errors stay on the selected source and never replay an approved action', () => {
+  const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'fixtures/guidedCorrection.ts')]);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+});

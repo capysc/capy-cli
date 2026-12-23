@@ -36,15 +36,16 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
     const next = caught instanceof AfterSelection ? caught.point : point;
     const error = caught instanceof AfterSelection ? caught.failure : caught;
     if (!(error instanceof ProviderFailure || error instanceof UnconfirmedIssue)) throw caught;
+    // Guided entry handles its own correction. A later failed account recheck
+    // must stop before writing, without restarting a previously approved step.
+    if (ctx.resetSession && error instanceof ProviderFailure && error.stage === 'inspect') throw error;
     const validate = async () => {
       if (ctx.flow.state.pending || Date.now() >= ctx.deadline) throw error;
       await ctx.check(next.selection);
     };
     await validate();
     await ctx.accessStep();
-    const retryKey = ctx.resetSession && error instanceof ProviderFailure && error.stage === 'inspect';
     const message = error instanceof UnconfirmedIssue ? ambiguousIssueCopy(ctx.label)
-      : retryKey ? { question: 'Check the key again?', detail: 'Capy could not verify this key for the selected source. Check the account and key permissions.', action: 'Enter key again' }
       : recoveryCopy(ctx.label, error.reason, error.stage, error.status, ctx.resource);
     const ask = async (): Promise<void> => {
       await validate();
@@ -54,7 +55,7 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
       if (error instanceof UnconfirmedIssue && !error.saved()) return ask();
     };
     await ask();
-    if (!retryKey) ctx.resetSession?.();
+    ctx.resetSession?.();
     return withAccessRecovery(ctx, next, attempt);
   }
 }

@@ -511,7 +511,12 @@ export async function transfer(
   };
   const verb = mode === 'add' ? 'Add' : 'Replace';
   const sourceLabel = resourceLabel(release);
-  const { selected: alreadySelected, steps, upcoming, completed } = transferPlan(input, run.state.id);
+  const { selected: alreadySelected, steps: planSteps, upcoming, completed } = transferPlan(input, run.state.id);
+  const steps = 'guide' in tool ? planSteps.map(step => {
+    if (step.id === 'discover' && input.selection.configuration) return { ...step, name: 'Use the saved ' + sourceLabel };
+    if (step.id === 'refine') return { ...step, name: 'Enter and verify the ' + label + ' key' };
+    return step;
+  }) : planSteps;
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, upcoming, completed);
   const synced = mode === 'configure' ? false : await sync();
   const snapshot = async () => {

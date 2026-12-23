@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
-import type { interactiveFlow } from '../connectors/retrievalEngine';
+import { confirm, type interactiveFlow } from '../connectors/retrievalEngine';
 import { FlowDeclined } from '../connectors/resolveFlowConflicts';
 import type { Source } from './configuration';
 import { operationRunner, type Portable } from './exercise';
@@ -59,6 +59,22 @@ export function deviceRoute({spec}: Portable, id: string) {
       !spec.operations.some(op => op.verb === 'read' && op.fields.includes(field.field)) ||
       new Set(spec.operations.map(op => op.resource)).size !== 1) return;
   return {browser,verify,field,access};
+}
+
+// Only the reviewed policy and coarse failure codes may contribute to the prompt.
+// Never include the submitted prefix, response body or provider identifiers.
+function keyFailure(error: ProviderFailure, prefix: string) {
+  if (error.reason === 'scope' && error.status === undefined)
+    return 'The key format doesn’t match this connector. Enter the complete key starting with ' + prefix + ' for the selected environment.';
+  if (error.reason === 'source' && error.status === undefined)
+    return 'This key belongs to a different account. Use a key from the selected account or cancel and choose another connector.';
+  if (error.status === 401 || error.reason === 'expired')
+    return 'The provider rejected the key. Check that you copied the complete, active key from the selected environment.';
+  if (error.status === 403 || error.reason === 'permission' || error.reason === 'scope')
+    return 'The provider denied the account check. Check the key’s account read permissions and access restrictions.';
+  if (error.reason === 'limited')
+    return 'The provider is limiting account checks. Wait before trying again.';
+  return 'The account check could not finish. Wait a moment and try again with the same key.';
 }
 
 export async function deviceBrowser(release: Portable, scope: Scope, grant: ReturnType<typeof localGrant>) {
@@ -164,36 +180,56 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
         probe.method !== 'GET') return refuse();
     const line = row(page.line)[mapping.field];
     if (typeof line !== 'string' || !line.trim() || line.length>300) return refuse();
-    await validate();
-    const n = flow.nextNumber;
-    const id = 'guided-'+n;
-    const field = {name:mapping.variable,service:release.spec.service,exists:scope.mode==='edit',find:{url:page.url,line}};
-    const turn = {kind:'question',id,goal:'refine',secret:true,elicitation:{kind:'secret',fields:[field],reveal:false}};
-    const pending = {id,n,goal:'refine',fingerprint:id,kind:'secret',fields:[{name:field.name}]} as const;
-    await flow.send('turn',{v:1,turn},s=>({...s,pending,secretSince:s.secretSince??new Date().toISOString()}));
-    const event = await flow.next(deadline);
-    if (event.kind!=='answer' || !event.secret || event.question.fingerprint!==id ||
-        event.answer.turn!==id || !('values' in event.answer)) throw new FlowDeclined();
-    await validate();
-    const value = event.answer.values[mapping.variable];
-    if (!value || !value.startsWith(prefix) || !/^[A-Za-z0-9]{8,240}$/.test(value.slice(prefix.length)))
-      throw new ProviderFailure('scope','inspect');
+    const enter = async () => {
+      await validate();
+      const n = flow.nextNumber;
+      const id = 'guided-'+n;
+      const field = {name:mapping.variable,service:release.spec.service,exists:scope.mode==='edit',find:{url:page.url,line}};
+      const turn = {kind:'question',id,goal:'refine',secret:true,elicitation:{kind:'secret',fields:[field],reveal:false}};
+      const pending = {id,n,goal:'refine',fingerprint:id,kind:'secret',fields:[{name:field.name}]} as const;
+      await flow.send('turn',{v:1,turn},s=>({...s,pending,secretSince:s.secretSince??new Date().toISOString()}));
+      const event = await flow.next(deadline);
+      if (event.kind!=='answer' || !event.secret || event.question.fingerprint!==id ||
+          event.answer.turn!==id || !('values' in event.answer)) throw new FlowDeclined();
+      await validate();
+      return event.answer.values[mapping.variable];
+    };
     const url = probe.url;
-    const recheck = async () => {
+    const verify = async (value: string) => {
+      if (!value || !value.startsWith(prefix) || !/^[A-Za-z0-9]{8,240}$/.test(value.slice(prefix.length)))
+        throw new ProviderFailure('scope','inspect');
       check();
       const response = await fetch(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(15000),
         headers:{Authorization:'Bearer '+value}}).catch(()=>{ throw new ProviderFailure('unavailable','inspect'); });
-      const account = row(await (await providerResponse(response,'inspect')).json());
+      const checked = await providerResponse(response, 'inspect');
+      const account = row(await checked.json().catch(() => { throw new ProviderFailure('unavailable','inspect'); }));
       // Only identity facts enter the sandbox, never the credential or account details.
-      if (account.id!==resource.account_id) throw new ProviderFailure('scope','inspect');
+      if (typeof account.id !== 'string' || !account.id) throw new ProviderFailure('unavailable','inspect');
+      if (account.id !== resource.account_id) throw new ProviderFailure('source','inspect');
       const result = row(invoke('inspect',route.verify.id,{phase:'response',resource,
         response:{object:account.object,id:account.id}}));
-      if (result.ready!==true) throw new ProviderFailure('scope','inspect');
+      if (result.ready !== true) throw new ProviderFailure('unavailable','inspect');
       check();
     };
-    await recheck();
+    // A rejected entry stays on the same source and step. Never replay login,
+    // discovery, source creation or the final approved write to correct a key.
+    const collect = async (): Promise<string> => {
+      const value = await enter();
+      try {
+        await verify(value);
+        return value;
+      } catch (error) {
+        if (!(error instanceof ProviderFailure) || error.stage !== 'inspect') throw error;
+        await validate();
+        const detail = keyFailure(error, prefix);
+        if (!await confirm(flow, deadline, 'refine', 'Enter the key again?', detail, 'Enter key again',
+          [scope.id, resource.id, error.reason, error.status], undefined, 'access-retry')) throw new FlowDeclined();
+        return collect();
+      }
+    };
+    const value = await collect();
     await validate();
-    return {values:[{...mapping,value}],recheck};
+    return { values: [{ ...mapping, value }], recheck: () => verify(value) };
   };
   return {guide,savedSource,explicitSelection:targets.length > 0,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
 }
