@@ -3,8 +3,10 @@
  * through the user's own `gh` login (`gh api`).
  *
  * Nothing here clones, checks out, or commits locally: the PR is built
- * remotely (blob -> tree -> commit -> ref -> pull), so the user's checkout is
- * never touched.
+ * remotely (ref -> commit -> pull), so the user's checkout is never touched.
+ * The commit is made by GitHub's `createCommitOnBranch`, which GitHub signs
+ * itself: a repository that requires verified signatures accepts it, where it
+ * refuses a commit built from a blob, a tree and `git/commits`.
  *
  * Every call returns a result, never throws, and a failure is decided only by
  * `gh`'s exit status and the HTTP status code of the response — never by the
@@ -32,18 +34,27 @@ export interface ApiFailure {
 
 export type ApiResult<T> = { readonly ok: true; readonly value: T } | ApiFailure;
 
-export interface TreeEntry {
+/** One whole file a commit writes. */
+export interface CommitFile {
   readonly path: string;
-  readonly blobSha: string;
+  readonly content: string;
 }
 
-export type CreateTreeParams =
-  | { readonly baseTree: string; readonly path: string; readonly blobSha: string }
-  | { readonly baseTree: string; readonly entries: readonly TreeEntry[] };
+export interface CommitOnBranchParams {
+  /** The branch the commit goes on. It must already exist (`createRef`). */
+  readonly branch: string;
+  /** The commit the branch must be at; GitHub refuses the commit if it has moved. */
+  readonly expectedHead: string;
+  /** The whole message: the first line, then the body after a blank line. */
+  readonly message: string;
+  readonly files: readonly CommitFile[];
+}
 
-/** The files a `createTree` call writes, whichever shape it was given. */
-export function treeEntriesOf(params: CreateTreeParams): readonly TreeEntry[] {
-  return 'entries' in params ? params.entries : [{ path: params.path, blobSha: params.blobSha }];
+/** A commit message as GitHub's GraphQL takes it: the first line, and what follows the blank line (when there is any). */
+export function commitMessageParts(message: string): { readonly headline: string; readonly body?: string } {
+  const [headline, ...rest] = message.split('\n');
+  const body = rest.join('\n').trim();
+  return body.length === 0 ? { headline } : { headline, body };
 }
 
 /** Injectable seam: tests implement this directly, no network and no `gh`. */
@@ -63,14 +74,15 @@ export interface GithubApi {
   getBranchHead(repo: RepoRef, branch: string): Promise<ApiResult<{ readonly commitSha: string; readonly treeSha: string }>>;
   /** `value: null` when the file does not exist at `ref`. */
   getFile(repo: RepoRef, path: string, ref: string): Promise<ApiResult<string | null>>;
-  createBlob(repo: RepoRef, content: string): Promise<ApiResult<{ readonly sha: string }>>;
-  /** One file (`path` + `blobSha`) or several (`entries`) written onto `baseTree` as one tree. */
-  createTree(repo: RepoRef, params: CreateTreeParams): Promise<ApiResult<{ readonly sha: string }>>;
-  createCommit(
-    repo: RepoRef,
-    params: { readonly message: string; readonly tree: string; readonly parent: string },
-  ): Promise<ApiResult<{ readonly sha: string }>>;
+  /** A new branch `branch` at the commit `sha`. */
   createRef(repo: RepoRef, branch: string, sha: string): Promise<ApiResult<{ readonly ref: string }>>;
+  /**
+   * ONE commit on an existing branch that writes every file in `files`. GitHub makes the commit and
+   * signs it, so it shows as Verified and passes a "require signed commits" rule.
+   */
+  createCommitOnBranch(repo: RepoRef, params: CommitOnBranchParams): Promise<ApiResult<{ readonly sha: string }>>;
+  /** Removes the branch `branch` (a PR branch whose commit could not be made). */
+  deleteRef(repo: RepoRef, branch: string): Promise<ApiResult<{ readonly deleted: true }>>;
   createPull(
     repo: RepoRef,
     params: { readonly title: string; readonly body: string; readonly head: string; readonly base: string },
@@ -323,7 +335,7 @@ function parseJson(text: string): unknown {
 
 async function request(
   run: GhRunner,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'DELETE',
   endpoint: string,
   body?: unknown,
   opts?: GhRunOptions,
@@ -406,6 +418,9 @@ async function defaultBranchChunk(
   return { ok: true, value: repos.map((_, i) => nested(asObject(data[`r${i}`]) ?? {}, 'defaultBranchRef', 'name') ?? null) };
 }
 
+const COMMIT_ON_BRANCH_MUTATION =
+  'mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}';
+
 /** The real implementation: every call is one `gh api` invocation. */
 export function createGhApi(rawRun: GhRunner, sleep: Sleep = realSleep): GithubApi {
   const run = withRateLimitBackoff(rawRun, sleep);
@@ -456,33 +471,35 @@ export function createGhApi(rawRun: GhRunner, sleep: Sleep = realSleep): GithubA
       return { ok: true, value: Buffer.from(content, 'base64').toString('utf-8') };
     },
 
-    async createBlob(repo, content) {
-      return pick(await post(repo, 'git/blobs', { content, encoding: 'utf-8' }), (o) => {
-        const sha = str(o.sha);
-        return sha === undefined ? undefined : { sha };
-      });
-    },
-
-    async createTree(repo, params) {
-      const tree = treeEntriesOf(params).map(({ path, blobSha }) => ({ path, mode: '100644', type: 'blob', sha: blobSha }));
-      return pick(await post(repo, 'git/trees', { base_tree: params.baseTree, tree }), (o) => {
-        const sha = str(o.sha);
-        return sha === undefined ? undefined : { sha };
-      });
-    },
-
-    async createCommit(repo, { message, tree, parent }) {
-      return pick(await post(repo, 'git/commits', { message, tree, parents: [parent] }), (o) => {
-        const sha = str(o.sha);
-        return sha === undefined ? undefined : { sha };
-      });
-    },
-
     async createRef(repo, branch, sha) {
       return pick(await post(repo, 'git/refs', { ref: `refs/heads/${branch}`, sha }), (o) => {
         const ref = str(o.ref);
         return ref === undefined ? undefined : { ref };
       });
+    },
+
+    async createCommitOnBranch(repo, { branch, expectedHead, message, files }) {
+      // The names and contents go in as variables, never into the query text. GitHub answers 200 either way:
+      // a commit it refused has no `commit` node (and an `errors` entry), which is the failure.
+      const input = {
+        branch: { repositoryNameWithOwner: `${repo.owner}/${repo.name}`, branchName: branch },
+        expectedHeadOid: expectedHead,
+        message: commitMessageParts(message),
+        fileChanges: {
+          additions: files.map(({ path, content }) => ({ path, contents: Buffer.from(content, 'utf-8').toString('base64') })),
+        },
+      };
+      const answer = await request(run, 'POST', 'graphql', { query: COMMIT_ON_BRANCH_MUTATION, variables: { input } }, { timeoutMs: GH_GRAPHQL_TIMEOUT_MS });
+      return pick(answer, (o) => {
+        const made = asObject(asObject(o.data)?.createCommitOnBranch);
+        const sha = made === undefined ? undefined : nested(made, 'commit', 'oid');
+        return sha === undefined ? undefined : { sha };
+      });
+    },
+
+    async deleteRef(repo, branch) {
+      const result = await request(run, 'DELETE', `${base(repo)}/git/refs/heads/${segment(branch)}`);
+      return result.ok ? { ok: true, value: { deleted: true } } : result;
     },
 
     async createPull(repo, { title, body, head, base: baseBranch }) {

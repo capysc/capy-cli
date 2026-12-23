@@ -115,7 +115,7 @@ async function preview(r: ReturnType<typeof rig>) {
 
 const nothingWritten = (r: ReturnType<typeof rig>) => {
   expect(r.service.pushSecrets.mock.calls).toHaveLength(0);
-  expect(r.github.createBlob.mock.calls).toHaveLength(0);
+  expect(r.github.createCommitOnBranch.mock.calls).toHaveLength(0);
   expect(r.github.createPull.mock.calls).toHaveLength(0);
   expect(r.adapter.deploy.mock.calls.every(([, ctx]) => ctx.dryRun === true || ctx.targetCheck?.resolutions[NAME] === undefined)).toBe(true);
 };

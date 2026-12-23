@@ -88,7 +88,7 @@ const noWrites = (r: ReturnType<typeof rig>) => {
   expect(r.service.pushSecrets.mock.calls).toHaveLength(0);
   expect(r.adapter.preflight.mock.calls).toHaveLength(0);
   expect(r.adapter.deploy.mock.calls).toHaveLength(0);
-  expect(r.github.createBlob.mock.calls).toHaveLength(0);
+  expect(r.github.createCommitOnBranch.mock.calls).toHaveLength(0);
   expect(r.github.createRef.mock.calls).toHaveLength(0);
   expect(r.github.createPull.mock.calls).toHaveLength(0);
 };
@@ -301,7 +301,7 @@ describe('no value in any output', () => {
     const leaks = [...Object.values(VALUES), ...Object.keys(VALUES).map(hashOf)].filter((v) => everything.includes(v));
     expect(leaks).toEqual([]);
     // What was written elsewhere carries no plaintext either.
-    const written = everythingSentTo(r.github.createBlob, r.github.createCommit, r.github.createPull, r.service.pushSecrets);
+    const written = everythingSentTo(r.github.createCommitOnBranch, r.github.createPull, r.service.pushSecrets);
     expect(Object.values(VALUES).filter((v) => written.includes(v))).toEqual([]);
   });
 });

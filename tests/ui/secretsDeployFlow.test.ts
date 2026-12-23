@@ -379,7 +379,7 @@ describe('--dry-run through the real actions: it reads, and nothing is written, 
     expect(r.service.pushSecrets.mock.calls).toHaveLength(0);
     expect(r.adapter.preflight.mock.calls).toHaveLength(0);
     expect(r.adapter.deploy.mock.calls).toHaveLength(0);
-    expect(r.github.createBlob.mock.calls).toHaveLength(0);
+    expect(r.github.createCommitOnBranch.mock.calls).toHaveLength(0);
     expect(r.github.createPull.mock.calls).toHaveLength(0);
   });
 
@@ -408,7 +408,7 @@ describe('the real (non dry-run) actions run the engine', () => {
     const finished = await actions.run(plan);
     expect(finished.ok).toBe(true);
     expect(adapter.deploy.mock.calls).toHaveLength(3);
-    const printed = JSON.stringify(finished) + everythingSentTo(github.createPull, github.createBlob);
+    const printed = JSON.stringify(finished) + everythingSentTo(github.createPull, github.createCommitOnBranch);
     expect(Object.values(VALUES).filter((v) => printed.includes(v))).toEqual([]);
   });
 

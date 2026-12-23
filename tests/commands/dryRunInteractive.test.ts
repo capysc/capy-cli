@@ -134,10 +134,9 @@ function previewRig(over: Partial<KeepLockPrDeps> = {}, apiOver: Partial<GithubA
     listBranches: mock(async () => ok([] as readonly string[])),
     getBranchHead: mock(async () => ok({ commitSha: 'h', treeSha: 't' })),
     getFile: mock(async () => ok(null)),
-    createBlob: mock(async () => ok({ sha: 'b' })),
-    createTree: mock(async () => ok({ sha: 't2' })),
-    createCommit: mock(async () => ok({ sha: 'c' })),
     createRef: mock(async () => ok({ ref: 'r' })),
+    createCommitOnBranch: mock(async () => ok({ sha: 'c' })),
+    deleteRef: mock(async () => ok({ deleted: true as const })),
     createPull: mock(async () => ok({ url: 'u' })),
     ...apiOver,
   };
@@ -152,7 +151,7 @@ function previewRig(over: Partial<KeepLockPrDeps> = {}, apiOver: Partial<GithubA
     branchName: () => 'capy/x',
     ...over,
   };
-  const writes = () => [api.createBlob, api.createTree, api.createCommit, api.createRef, api.createPull].flatMap((m) => m.mock.calls);
+  const writes = () => [api.createRef, api.createCommitOnBranch, api.deleteRef, api.createPull].flatMap((m) => m.mock.calls);
   return { api, deps, writes };
 }
 
