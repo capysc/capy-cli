@@ -55,9 +55,7 @@ function world(locs: readonly Loc[] = LOCATIONS, gh: ReturnType<typeof standardR
 function expectNoWrites(w: ReturnType<typeof world>): void {
   expect(w.service.pushSecrets.mock.calls).toHaveLength(0);
   expect(w.env.writeCache.mock.calls).toHaveLength(0);
-  expect(w.github.createBlob.mock.calls).toHaveLength(0);
-  expect(w.github.createTree.mock.calls).toHaveLength(0);
-  expect(w.github.createCommit.mock.calls).toHaveLength(0);
+  expect(w.github.createCommitOnBranch.mock.calls).toHaveLength(0);
   expect(w.github.createRef.mock.calls).toHaveLength(0);
   expect(w.github.createPull.mock.calls).toHaveLength(0);
 }

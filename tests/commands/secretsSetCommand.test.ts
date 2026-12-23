@@ -97,7 +97,7 @@ function rig(over: { locs?: readonly Loc[]; stdin?: string | Buffer | null; stdi
 
 const noWrites = (r: ReturnType<typeof rig>) => {
   expect(r.service.pushSecrets.mock.calls).toHaveLength(0);
-  expect(r.github.createBlob.mock.calls).toHaveLength(0);
+  expect(r.github.createCommitOnBranch.mock.calls).toHaveLength(0);
   expect(r.github.createRef.mock.calls).toHaveLength(0);
   expect(r.github.createPull.mock.calls).toHaveLength(0);
 };
@@ -365,7 +365,7 @@ describe('the value never leaks', () => {
     const r = rig({ stdin: `${SENTINEL}\n` });
     const outs = await scenario(r);
     const printed = outs.map((o) => `${o.stdout}\n${o.stderr}`).join('\n');
-    const sent = everythingSentTo(r.github.getRepo, r.github.getFile, r.github.createBlob, r.github.createTree, r.github.createCommit, r.github.createRef, r.github.createPull);
+    const sent = everythingSentTo(r.github.getRepo, r.github.getFile, r.github.createCommitOnBranch, r.github.createRef, r.github.createPull);
     return `${printed}\n${sent}\n${everythingSentTo(r.service.pushSecrets)}`;
   }
   const planOf = async (r: ReturnType<typeof rig>, opts: SecretsSetOpts = {}) => json(await run(r, { ...opts, dryRun: true })).plan_id as string;

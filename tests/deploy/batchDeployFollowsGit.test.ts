@@ -131,7 +131,7 @@ describe('a PR base is judged by its own files', () => {
     const { env } = makeEnv(service, github, adapter);
     const plan = await planBatchDeploy(github, request, links);
     const result = await runBatchDeploy(plan, env);
-    const apiPaths = github.createTree.mock.calls.map((c) => (c[1] as { path?: string }).path);
+    const apiPaths = github.createCommitOnBranch.mock.calls.flatMap((c) => c[1].files.map((f) => f.path));
     return { plan, result, github, adapter, apiPaths };
   }
 
@@ -182,7 +182,7 @@ describe('a PR base is judged by its own files', () => {
     expect(result.targets.find((t) => t.target.target === 'api')).toMatchObject({ kind: 'skipped', code: SKIP_CODES.KEEP_LOCK_NOT_ON_BASE });
     expect(SKIP_CODES.KEEP_LOCK_NOT_ON_BASE).toBe(ERROR_CODES.KEEP_LOCK_NOT_ON_BASE);
     expect(apiPaths).toEqual([]);
-    expect(github.createBlob.mock.calls).toHaveLength(0);
+    expect(github.createCommitOnBranch.mock.calls).toHaveLength(0);
     expect(adapter.deploy.mock.calls.map(([c]) => c.name)).not.toContain('api');
   });
 
@@ -202,7 +202,6 @@ describe('a PR base is judged by its own files', () => {
 
     expect(result.targets.find((t) => t.target.target === 'api')).toMatchObject({ kind: 'failed', code: ERROR_CODES.KEEP_PR_READ_FAILED, stage: 'github', values_pushed: false });
     expect(adapter.deploy.mock.calls.map(([c]) => c.name)).not.toContain('api');
-    expect(github.createTree.mock.calls).toHaveLength(0);
     expect(github.createPull.mock.calls.filter((c) => (c[1] as { base: string }).base === 'develop')).toHaveLength(0);
   });
 

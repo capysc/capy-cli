@@ -37,9 +37,7 @@ async function dryRun(text: string, world: VercelWorld = makeVercelWorld({ files
 }
 
 const nothingWritten = (world: VercelWorld): void => {
-  expect(world.github.createBlob).not.toHaveBeenCalled();
-  expect(world.github.createTree).not.toHaveBeenCalled();
-  expect(world.github.createCommit).not.toHaveBeenCalled();
+  expect(world.github.createCommitOnBranch).not.toHaveBeenCalled();
   expect(world.github.createRef).not.toHaveBeenCalled();
   expect(world.github.createPull).not.toHaveBeenCalled();
 };
