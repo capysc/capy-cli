@@ -1,19 +1,21 @@
 import { mock, spyOn } from 'bun:test';
 import assert from 'node:assert/strict';
 import { packDirectory } from '../../../src/portable/package';
-import { withAccessRecovery } from '../../../src/portable/recoverAccess';
 import { FlowDeclined } from '../../../src/connectors/resolveFlowConflicts';
+import { sourceRecord } from '../../../src/portable/configuration';
 
 const directory = process.argv[2];
 const release = directory ? packDirectory(directory) : {
   hash: 'a'.repeat(64),
   spec: {
-    service: 'example', version: 2, tools: [{ name: 'example', exact: '1' }],
-    fields: [{ field: 'secret_key', type: 'secret', exposure: 'server' }],
+    id: 'example', service: 'example', label: 'Example', version: 2, tools: [{ name: 'example', exact: '1' }],
+    resources: [{ id: 'account', label: 'Account' }],
+    fields: [{ field: 'secret_key', label: 'Key', type: 'secret', exposure: 'server' }],
     access: [{ id: 'pair', method: 'cli', tool: 'example', auth: 'tool_login' },
       { id: 'keys', method: 'browser', auth: 'client_sealed' }, { id: 'verify', method: 'api' }],
-    operations: [{ verb: 'discover', access: ['pair'] }, { verb: 'read', access: ['keys'], fields: ['secret_key'] },
-      { verb: 'inspect', access: ['verify'] }],
+    operations: [{ verb: 'discover', resource: 'account', access: ['pair'] },
+      { verb: 'read', resource: 'account', access: ['keys'], fields: ['secret_key'] },
+      { verb: 'inspect', resource: 'account', access: ['verify'] }],
   },
 };
 const multi = release.spec.version === 3;
@@ -62,22 +64,66 @@ async function scenario(status: number, detail: string, decline = false) {
     } };
   const result = runner.guide(flow as never, Date.now()+10000, resource!, async () => undefined);
   if (decline) await assert.rejects(result, FlowDeclined);
-  else {
-    const handoff = await result;
-    assert.equal(handoff.values[0].value, correct);
-    network.mockResolvedValueOnce(Response.json({}, { status: 403 }));
-    const resetSession = mock(() => undefined);
-    const accessStep = mock(async () => undefined);
-    await assert.rejects(withAccessRecovery({ flow: flow as never, deadline: Date.now()+10000, label: 'Example',
-      check: async () => undefined, resetSession, accessStep }, { selection: { revision: 0, configuration: null } }, handoff.recheck));
-    assert.equal(resetSession.mock.calls.length + accessStep.mock.calls.length, 0);
-  }
+  else assert.deepEqual(await result, [{ ...scope.fields[0], value: correct }]);
   const turns = send.mock.calls.map(([, body]) => body.turn);
   assert.deepEqual(turns.map(t => t.goal), decline ? ['refine', 'refine'] : ['refine', 'refine', 'refine']);
   assert(turns[1].elicitation.display?.includes(detail));
   assert(!/Synthetic|private-provider-data|acct_Other/.test(JSON.stringify(turns)));
-  assert.equal(network.mock.calls.length, (status ? 1 : 0) + (decline ? 0 : 2));
+  assert.equal(network.mock.calls.length, (status ? 1 : 0) + (decline ? 0 : 1));
   assert(network.mock.calls.every(([url, init]) => url === verify && init?.method === 'GET'));
+}
+// Exercise the real guided transfer through final approval with an isolated destination.
+const binding = { organization: 'org', project: 'project', owner: 'user', branch: 'development' };
+const destination = { orgId: binding.organization, projectId: binding.project, userId: binding.owner,
+  branch: binding.branch, keep: { variables: {}, project_name: 'Example' }, localPlaintext: {} };
+const write = mock(async () => undefined);
+const location = await import('../../../src/commands/connectorLocation');
+mock.module('../../../src/commands/connectorLocation', () => ({ ...location, location: async () => ({ binding }) }));
+const shared = await import('../../../src/commands/connectors/shared');
+const resolveContext = mock(async () => destination);
+mock.module('../../../src/commands/connectors/shared', () => ({ ...shared, resolveContext, writeImportedAndSync: write }));
+const conflicts = await import('../../../src/connectors/resolveFlowConflicts');
+mock.module('../../../src/connectors/resolveFlowConflicts', () => ({ ...conflicts, resolveFlowConflicts: async () => false }));
+const commit = await import('../../../src/sync/commit');
+const snapshot = mock(async () => ({ entries: {} }));
+mock.module('../../../src/sync/commit', () => ({ ...commit, readSnapshot: snapshot }));
+const { transfer } = await import('../../../src/commands/portableRetrieval');
+async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'conflict') {
+  network.mockClear();
+  network.mockResolvedValueOnce(ok());
+  if (outcome === 'conflict') resolveContext.mockResolvedValueOnce(destination).mockResolvedValueOnce({
+    ...destination, keep: { ...destination.keep, variables: { [variable]: [{ branch: binding.branch }] } },
+  });
+  const selection = { revision: 1, configuration: sourceRecord({ id: scope.id, organization: binding.organization,
+    release: release as never }, 1, resource!) };
+  const state = { id: 'flow', purpose: 'add', pending: null };
+  type Turn = Readonly<{ id: string; secret: boolean; elicitation?: { approve?: string } }>;
+  type Update = (s: typeof state) => { pending: { fingerprint: string } };
+  const send = mock(async (_kind: string, _body: { turn: Turn }, _update?: Update) => undefined);
+  const reviewed = () => send.mock.calls.some(([, body]) => body.turn.elicitation?.approve === 'Add');
+  const flow = { state, send, update: () => undefined, end: async () => true,
+    get nextNumber() { return send.mock.calls.length + 1; },
+    next: async () => {
+      const [, { turn }, update] = send.mock.calls.at(-1)!;
+      if (reviewed()) assert.equal(network.mock.calls.length, 1);
+      return { kind: 'answer', secret: turn.secret, question: update!(state).pending,
+        answer: { turn: turn.id, ...(turn.secret ? { values: { [variable]: correct } } :
+          { yes: outcome !== 'cancel' || !reviewed() }) } };
+    } };
+  const input = { binding, release, id: scope.id, mode: 'add', map: ['secret_key=' + variable], selection,
+    verify: async () => outcome === 'changed' && reviewed() ? { ...selection, revision: 2 } : selection };
+  const session = { flow, leased: async (operation: (writer: typeof flow) => unknown) => operation(flow) };
+  const before = write.mock.calls.length;
+  const result = transfer(input as never, session as never, runner, Date.now() + 10000);
+  if (outcome === 'save') {
+    assert.equal((await result).code, 'SAVED');
+    assert.equal(snapshot.mock.calls.length, 2);
+  } else await assert.rejects(result, outcome === 'cancel' ? FlowDeclined :
+    outcome === 'conflict' ? /VARIABLE_EXISTS/ : /SCOPE_CHANGED/);
+  assert(reviewed());
+  assert.equal(network.mock.calls.length, 1);
+  assert.equal(write.mock.calls.length - before, outcome === 'save' ? 1 : 0);
+  assert(!JSON.stringify(send.mock.calls).includes(correct));
 }
 try {
   await scenario(0, prefix);
@@ -87,6 +133,10 @@ try {
   await scenario(429, 'limiting');
   await scenario(503, 'could not finish');
   await scenario(0, prefix, true);
+  await approvedTransfer('save');
+  await approvedTransfer('cancel');
+  await approvedTransfer('changed');
+  await approvedTransfer('conflict');
 } finally {
   runner.cleanup();
   network.mockRestore();

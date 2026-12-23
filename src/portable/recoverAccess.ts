@@ -36,8 +36,7 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
     const next = caught instanceof AfterSelection ? caught.point : point;
     const error = caught instanceof AfterSelection ? caught.failure : caught;
     if (!(error instanceof ProviderFailure || error instanceof UnconfirmedIssue)) throw caught;
-    // Guided entry handles its own correction. A later failed account recheck
-    // must stop before writing, without restarting a previously approved step.
+    // Guided entry handles its own correction without restarting sign-in.
     if (ctx.resetSession && error instanceof ProviderFailure && error.stage === 'inspect') throw error;
     const validate = async () => {
       if (ctx.flow.state.pending || Date.now() >= ctx.deadline) throw error;

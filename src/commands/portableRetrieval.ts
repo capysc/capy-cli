@@ -622,7 +622,7 @@ export async function transfer(
     const guided = 'guide' in authorized ? authorized : undefined;
     const method = guided ? 'dashboard' : api ? 'api' : 'cli';
     // A selected account-scoped binding pins the destination, never access.
-    // The guided credential must prove that exact identity before review and write.
+    // Guided entry checks the credential against this identity before review.
     const savedTarget = guided && mode !== 'configure' && configuration
       ? guided.savedSource(configuration.resource_id, configuration.account_id, pinnedLabel, sourceLabel)
       : undefined;
@@ -720,7 +720,7 @@ export async function transfer(
           const priorHash = mode === 'edit' && priorSource && previous?.definition_id === pinnedId
             ? base.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash : undefined;
           const plan = await api?.prepare(discovered, mode, inputs, priorHash);
-          const handoff = await guided?.guide(flow, deadline, discovered, () => validate(active));
+          const guidedValues = await guided?.guide(flow, deadline, discovered, () => validate(active));
           const approval = plan?.approval;
           if (approval && !(await confirm(flow, deadline, { goal: 'refine', action: 'issue' }, 'Create a scoped credential?',
             [selected.label, ...approval.scopes].join('\n'), 'Create',
@@ -760,14 +760,13 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-            if (handoff && (savedTarget || chosen.account_id === source || guided?.explicitSelection)) {
-              await handoff.recheck();
-            } else {
+            const verifiedTarget = guidedValues && (savedTarget || chosen.account_id === source || guided?.explicitSelection);
+            if (!verifiedTarget) {
               const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
               if (!accessible.length) throw new ProviderFailure('source', 'discover');
               if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
             }
-            const values = handoff?.values ?? (plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED'));
+            const values = guidedValues ?? (plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED'));
             if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
             const entries = values.flatMap(({ field, variable, value }) => {
               const action = classifyPipedWrite(current, variable, value);

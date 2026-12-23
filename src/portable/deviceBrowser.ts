@@ -229,7 +229,7 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     };
     const value = await collect();
     await validate();
-    return { values: [{ ...mapping, value }], recheck: () => verify(value) };
+    return [{ ...mapping, value }] as const;
   };
   return {guide,savedSource,explicitSelection:targets.length > 0,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
 }
