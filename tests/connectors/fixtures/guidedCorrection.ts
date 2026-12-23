@@ -19,7 +19,8 @@ const release = directory ? packDirectory(directory) : {
       { verb: 'inspect', resource: 'account', access: ['verify'] }],
   },
 };
-const app = release.spec.version === 4;
+const external = release.spec.version === 5;
+const app = release.spec.version === 4 || external;
 const multi = release.spec.version === 3 || app;
 const tool = release.spec.tools[0];
 const account = 'acct_Example';
@@ -30,7 +31,9 @@ const verify = directory ? 'https://api.stripe.com/v1/account' : 'https://exampl
 const page = directory ? 'https://dashboard.stripe.com/{account}/test/apikeys' : 'https://example.invalid/{account}/keys';
 const prefix = 'rk_test_';
 const grant = app ? { scope, access: 'pair', tool: tool.name, version: tool.exact, file: process.argv[3],
-  login: ['authorize'], discover: ['discover'], read: [], challenge: {base:'https://marketplace.stripe.com/oauth/v2/authorize'},
+  login: ['authorize'], discover: ['discover'], read: [], challenge: {base: external
+    ? 'https://marketplace.stripe.com/oauth/v2/chnlink_Example/authorize'
+    : 'https://marketplace.stripe.com/oauth/v2/authorize'},
   device: {clientId:'ca_example', verify, targets:[{id:'sandbox',prefix,page,label:'Sandbox'}]}
 } : { scope, access: 'pair', tool: tool.name, version: tool.exact, login: ['login','--non-interactive'],
   discover: ['login','list'], read: ['login','--complete-device'], challenge: { base: challenge },
@@ -47,6 +50,13 @@ if (!directory) mock.module('../../../src/portable/exercise', () => ({
 }));
 const network = spyOn(globalThis, 'fetch').mockImplementation(async () => { throw Error('offline'); });
 const { deviceBrowser } = await import('../../../src/portable/deviceBrowser');
+if (external) {
+  for (const base of ['https://marketplace.stripe.com/oauth/v2/authorize',
+    'https://marketplace.stripe.com/oauth/v2/chnlink_Example/authorize?state=fixed',
+    'https://marketplace.stripe.com.example/oauth/v2/chnlink_Example/authorize']) {
+    await assert.rejects(deviceBrowser(release as never, scope as never, { ...grant, challenge: {base} } as never));
+  }
+}
 const runner = await deviceBrowser(release as never, scope as never, grant as never);
 const resource = runner.savedSource(multi ? 'sandbox_' + account : account, account, undefined, 'sandbox');
 assert(resource);
@@ -103,7 +113,7 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
   const selection = { revision: 1, configuration: sourceRecord({ id: scope.id, organization: binding.organization,
     release: release as never }, 1, resource!) };
   const state = { id: 'flow', purpose: 'add', pending: null };
-  type Turn = Readonly<{ id: string; kind: string; secret: boolean; protocol?: string; session?: string;
+  type Turn = Readonly<{ id: string; kind: string; secret: boolean; protocol?: string; session?: string; endpoint?: string;
     modulus?: string; elicitation?: { approve?: string } }>;
   type Update = (s: typeof state) => { pending: { fingerprint: string } };
   const send = mock(async (_kind: string, _body: { turn: Turn }, _update?: Update) => undefined);
@@ -115,6 +125,7 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
       if (reviewed()) assert.equal(network.mock.calls.length, 1);
       if (turn.kind === 'provider-auth') {
         assert(install && turn.protocol === 'oauth-app' && turn.session && turn.modulus);
+        assert.equal(turn.endpoint,grant.challenge.base);
         const key = createPublicKey({ key:{ kty:'RSA', n:turn.modulus, e:'AQAB' }, format:'jwk' });
         const sealed = publicEncrypt({key,oaepHash:'sha256',oaepLabel:Buffer.from(turn.session+'/'+turn.id+'/sealed')},
           Buffer.from('ac_example')).toString('base64url');

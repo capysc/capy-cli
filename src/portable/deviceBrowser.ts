@@ -99,7 +99,10 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
       !('device' in grant)) return refuse();
   const policy = row(grant.device);
   const invoke = await operationRunner(release);
-  const login = row(invoke('discover',grant.access,{phase:'login'}));
+  // An installation may have a dedicated authorization path. The package
+  // validates its shape and the local grant still pins the exact endpoint.
+  const login = row(invoke('discover',grant.access,{phase:'login',
+    ...(policy.clientId ? {endpoint: grant.challenge.base} : {})}));
   const start = approvedArgs(grant.login,login,grant.tool);
   const complete = grant.read;
   const targets = Array.isArray(policy.targets) ? policy.targets.map(row) : [];
