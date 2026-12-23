@@ -51,3 +51,8 @@ test('guided key errors stay on the selected source and never replay an approved
   const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'fixtures/guidedCorrection.ts')]);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
 });
+
+test('guided entry without inspect forwards the answer unchanged after review with no provider call', () => {
+  const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'fixtures/guidedCorrection.ts'), '--entry-only']);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+});

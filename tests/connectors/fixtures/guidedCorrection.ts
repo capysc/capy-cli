@@ -5,7 +5,8 @@ import { packDirectory } from '../../../src/portable/package';
 import { FlowDeclined } from '../../../src/connectors/resolveFlowConflicts';
 import { sourceRecord } from '../../../src/portable/configuration';
 
-const directory = process.argv[2];
+const simple = process.argv[2] === '--entry-only';
+const directory = simple ? undefined : process.argv[2];
 const release = directory ? packDirectory(directory) : {
   hash: 'a'.repeat(64),
   spec: {
@@ -13,13 +14,14 @@ const release = directory ? packDirectory(directory) : {
     resources: [{ id: 'account', label: 'Account' }],
     fields: [{ field: 'secret_key', label: 'Key', type: 'secret', exposure: 'server' }],
     access: [{ id: 'pair', method: 'cli', tool: 'example', auth: 'tool_login' },
-      { id: 'keys', method: 'browser', auth: 'client_sealed' }, { id: 'verify', method: 'api' }],
+      { id: 'keys', method: 'browser', auth: 'client_sealed' }, ...(simple ? [] : [{ id: 'verify', method: 'api' }])],
     operations: [{ verb: 'discover', resource: 'account', access: ['pair'] },
       { verb: 'read', resource: 'account', access: ['keys'], fields: ['secret_key'] },
-      { verb: 'inspect', resource: 'account', access: ['verify'] }],
+      ...(simple ? [] : [{ verb: 'inspect', resource: 'account', access: ['verify'] }])],
   },
 };
-const dual = release.spec.version === 6;
+const entryOnly = simple || release.spec.version === 7;
+const dual = release.spec.version === 6 || release.spec.version === 7;
 const external = release.spec.version === 5 || dual;
 const environment = dual && process.argv[4] === 'test' ? 'test' : 'sandbox';
 const label = environment === 'test' ? 'Test Mode' : 'Sandbox';
@@ -38,13 +40,13 @@ const grant = app ? { scope, access: 'pair', tool: tool.name, version: tool.exac
   login: ['authorize'], discover: ['discover'], read: [], challenge: {base: external
     ? 'https://marketplace.stripe.com/oauth/v2/chnlink_Example/authorize'
     : 'https://marketplace.stripe.com/oauth/v2/authorize'},
-  device: ambiguous ? {verify, targets:[
+  device: ambiguous ? {...(entryOnly ? {} : {verify}), targets:[
     {id:'sandbox',prefix,page,label:'Sandbox',clientId:'ca_sandbox'},
     {id:'test',prefix,page,label:'Test Mode',clientId:'ca_test'},
-  ]} : {clientId:'ca_example', verify, targets:[{id:environment,prefix,page,label}]}
+  ]} : {clientId:'ca_example', ...(entryOnly ? {} : {verify}), targets:[{id:environment,prefix,page,label}]}
 } : { scope, access: 'pair', tool: tool.name, version: tool.exact, login: ['login','--non-interactive'],
   discover: ['login','list'], read: ['login','--complete-device'], challenge: { base: challenge },
-  device: multi ? { verify, targets: [{ id: 'sandbox', prefix, page, label: 'Sandbox' }] } : { verify, prefix, page } };
+  device: multi ? { verify, targets: [{ id: 'sandbox', prefix, page, label: 'Sandbox' }] } : { ...(entryOnly ? {} : {verify}), prefix, page } };
 const local = await import('../../../src/portable/localTool');
 mock.module('../../../src/portable/localTool', () => ({ ...local, localGrant: () => grant }));
 if (!directory) mock.module('../../../src/portable/exercise', () => ({
@@ -67,7 +69,7 @@ if (external) {
 const runner = await deviceBrowser(release as never, scope as never, grant as never);
 const resource = runner.savedSource(multi ? environment + '_' + account : account, account, undefined, 'sandbox');
 assert(resource);
-const correct = prefix + 'SyntheticValue';
+const correct = entryOnly ? 'synthetic-free-form-input' : prefix + 'SyntheticValue';
 const ok = () => Response.json({ object: 'account', id: account });
 async function scenario(status: number, detail: string, decline = false) {
   network.mockClear();
@@ -98,7 +100,11 @@ async function scenario(status: number, detail: string, decline = false) {
 const binding = { organization: 'org', project: 'project', owner: 'user', branch: 'development' };
 const destination = { orgId: binding.organization, projectId: binding.project, userId: binding.owner,
   branch: binding.branch, keep: { variables: {}, project_name: 'Example' }, localPlaintext: {} };
-const write = mock(async () => undefined);
+const write = mock(async (_context: unknown, entries: readonly Readonly<{varName: string; value: string}>[]) => {
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].varName, variable);
+  assert(entries[0].value === correct);
+});
 const location = await import('../../../src/commands/connectorLocation');
 mock.module('../../../src/commands/connectorLocation', () => ({ ...location, location: async () => ({ binding }) }));
 const shared = await import('../../../src/commands/connectors/shared');
@@ -129,7 +135,7 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
     get nextNumber() { return send.mock.calls.length + 1; },
     next: async () => {
       const [, { turn }, update] = send.mock.calls.at(-1)!;
-      if (reviewed()) assert.equal(network.mock.calls.length, 1);
+      if (reviewed()) assert.equal(network.mock.calls.length, entryOnly ? 0 : 1);
       if (turn.kind === 'provider-auth') {
         assert(install && turn.protocol === 'oauth-app' && turn.session && turn.modulus);
         assert.equal(turn.endpoint,grant.challenge.base);
@@ -161,6 +167,13 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
   } else await assert.rejects(result, outcome === 'cancel' ? FlowDeclined :
     outcome === 'conflict' ? /VARIABLE_EXISTS/ : /SCOPE_CHANGED/);
   assert(reviewed());
+  if (entryOnly) {
+    const transcript = JSON.stringify(send.mock.calls);
+    assert(transcript.includes('Enter the ' + release.spec.label + ' key'));
+    assert(!transcript.includes('verify the ' + release.spec.label + ' key'));
+    assert.equal(send.mock.calls.filter(([,body]) => body.turn.secret).length, 1);
+    assert(transcript.includes(page.replace('{account}',account)));
+  }
   assert.equal(installed(), install);
   if (app) {
     const ids = send.mock.calls.map(([,body]) => body.turn.id ?? "");
@@ -169,18 +182,20 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
   }
   assert.equal(send.mock.calls.filter(([,body]) => body.turn.kind === 'provider-auth').length, install ? 1 : 0);
   assert(!JSON.stringify(send.mock.calls).includes('ac_example'));
-  assert.equal(network.mock.calls.length, 1);
+  assert.equal(network.mock.calls.length, entryOnly ? 0 : 1);
   assert.equal(write.mock.calls.length - before, outcome === 'save' ? 1 : 0);
   assert(!JSON.stringify(send.mock.calls).includes(correct));
 }
 try {
-  await scenario(0, prefix);
-  await scenario(401, 'rejected');
-  await scenario(403, 'denied');
-  await scenario(200, 'different account');
-  await scenario(429, 'limiting');
-  await scenario(503, 'could not finish');
-  await scenario(0, prefix, true);
+  if (!entryOnly) {
+    await scenario(0, prefix);
+    await scenario(401, 'rejected');
+    await scenario(403, 'denied');
+    await scenario(200, 'different account');
+    await scenario(429, 'limiting');
+    await scenario(503, 'could not finish');
+    await scenario(0, prefix, true);
+  }
   await approvedTransfer('save');
   await approvedTransfer('cancel');
   await approvedTransfer('changed');

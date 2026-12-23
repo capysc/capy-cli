@@ -66,8 +66,8 @@ export function deviceRoute({spec}: Portable, id: string) {
   const browser = route('read','browser');
   const verify = route('inspect','api');
   const field = spec.fields[0];
-  if (!access || !browser || !verify || browser.auth !== 'client_sealed' || spec.fields.length !== 1 ||
-      field.type !== 'secret' || field.exposure !== 'server' || spec.operations.length !== 3 ||
+  if (!access || !browser || browser.auth !== 'client_sealed' || spec.fields.length !== 1 ||
+      field.type !== 'secret' || field.exposure !== 'server' || spec.operations.length !== (verify ? 3 : 2) ||
       !spec.operations.some(op => op.verb === 'discover' && op.access.includes(id)) ||
       !spec.operations.some(op => op.verb === 'read' && op.fields.includes(field.field)) ||
       new Set(spec.operations.map(op => op.resource)).size !== 1) return;
@@ -228,14 +228,12 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
   };
   const guide = async (flow:Flow, deadline:number, resource:Source, validate:()=>Promise<void>) => {
     const page = row(invoke('read',route.browser.id,{phase:'request',resource}));
-    const probe = row(invoke('inspect',route.verify.id,{phase:'request',resource}));
     const account = resource.account_id ?? refuse();
     const target = targets.length ? targetFor(resource.id, account) ?? refuse() : policy;
     const prefix = target.prefix;
     if (typeof target.page !== 'string' || !validPrefix(prefix) ||
         page.url !== target.page.replaceAll('{resource}',resource.id).replaceAll('{account}',account) ||
-        page.prefix !== prefix || probe.url !== policy.verify || typeof probe.url !== 'string' ||
-        probe.method !== 'GET') return refuse();
+        page.prefix !== prefix) return refuse();
     const line = row(page.line)[mapping.field];
     if (typeof line !== 'string' || !line.trim() || line.length>300) return refuse();
     const enter = async () => {
@@ -252,6 +250,16 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
       await validate();
       return event.answer.values[mapping.variable];
     };
+    // A guided read transfers the answer directly to Keep's normal review.
+    // Only a separately declared and pinned inspection may use it with a provider.
+    const inspection = route.verify;
+    if (!inspection) {
+      const value = await enter();
+      if (typeof value !== 'string' || !value.length) return refuse();
+      return [{ ...mapping, value }] as const;
+    }
+    const probe = row(invoke('inspect',inspection.id,{phase:'request',resource}));
+    if (probe.url !== policy.verify || typeof probe.url !== 'string' || probe.method !== 'GET') return refuse();
     const url = probe.url;
     const verify = async (value: string) => {
       if (!value || !value.startsWith(prefix) || !/^[A-Za-z0-9]{8,240}$/.test(value.slice(prefix.length)))
@@ -264,7 +272,7 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
       // Only identity facts enter the sandbox, never the credential or account details.
       if (typeof account.id !== 'string' || !account.id) throw new ProviderFailure('unavailable','inspect');
       if (account.id !== resource.account_id) throw new ProviderFailure('source','inspect');
-      const result = row(invoke('inspect',route.verify.id,{phase:'response',resource,
+      const result = row(invoke('inspect',inspection.id,{phase:'response',resource,
         response:{object:account.object,id:account.id}}));
       if (result.ready !== true) throw new ProviderFailure('unavailable','inspect');
       check();
@@ -289,5 +297,5 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     await validate();
     return [{ ...mapping, value }] as const;
   };
-  return {guide,savedSource,explicitSelection:!app && targets.length > 0,pinnedTarget:targets.length > 0,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
+  return {guide,inspectsKey:!!route.verify,savedSource,explicitSelection:!app && targets.length > 0,pinnedTarget:targets.length > 0,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
 }

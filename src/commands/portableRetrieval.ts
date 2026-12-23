@@ -514,7 +514,7 @@ export async function transfer(
   const { selected: alreadySelected, steps: planSteps, upcoming, completed } = transferPlan(input, run.state.id);
   const steps = 'guide' in tool ? planSteps.map(step => {
     if (step.id === 'discover' && input.selection.configuration) return { ...step, name: 'Use the saved ' + sourceLabel };
-    if (step.id === 'refine') return { ...step, name: 'Enter and verify the ' + label + ' key' };
+    if (step.id === 'refine') return { ...step, name: (tool.inspectsKey ? 'Enter and verify the ' : 'Enter the ') + label + ' key' };
     return step;
   }) : planSteps;
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, upcoming, completed);
@@ -762,8 +762,8 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-            const verifiedTarget = guidedValues && (savedTarget || chosen.account_id === source || guided?.pinnedTarget);
-            if (!verifiedTarget) {
+            const boundTarget = guidedValues && (savedTarget || chosen.account_id === source || guided?.pinnedTarget);
+            if (!boundTarget) {
               const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
               if (!accessible.length) throw new ProviderFailure('source', 'discover');
               if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
