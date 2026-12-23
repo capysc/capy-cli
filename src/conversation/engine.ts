@@ -8,7 +8,7 @@
  *   - MUST 6: an answer must name the open question and acknowledge the record that asked it.
  *   - MUST 7: one key pair per conversation, one hello, and counters persisted before each record leaves.
  *   - MUST 8: the end is an authenticated record, sent by either side.
- *   - MUST 9: the deadlines (15 minutes to the hello, 1 hour in all, 15 minutes after a secret turn) are enforced here.
+ *   - MUST 9: the deadlines (1 hour to open within the 1-hour lifetime, 15 minutes after a secret turn) are enforced here.
  *   - MUST 10: the recovery file, which holds the private key, is erased at the end.
  */
 import { clean } from '@noble/hashes/utils.js';
@@ -30,8 +30,8 @@ import { stateExpired, type ConversationAbout, type ConversationState, type Outg
 
 export const SECRET_TURN_SECONDS = 15 * 60;
 /** The person has this long to open the link, and the conversation lasts this long in all (MUST 9). */
-export const OPEN_SECONDS = 15 * 60;
 export const LIFETIME_SECONDS = 60 * 60;
+export const OPEN_SECONDS = LIFETIME_SECONDS;
 
 /** Every way a conversation can stop a run. `code` is the CLI's refusal code. */
 export class ConversationStop extends Error {
@@ -201,10 +201,10 @@ export class ConversationRun {
       return null;
     }
     const ends = Date.parse(state.endsAt);
-    if (!Number.isFinite(ends) || now >= ends) return 'CONVERSATION_EXPIRED';
-    if (state.pagePub === null) return 'CONVERSATION_NOT_OPENED';
-    if (state.secretSince !== null && now >= Date.parse(state.secretSince) + SECRET_TURN_SECONDS * 1000) return 'CONVERSATION_EXPIRED';
-    return null;
+    // Opening and total expiry can coincide. Preserve the unopened reason for recovery.
+    return state.pagePub === null && Number.isFinite(ends) && (now < ends || Date.parse(state.openBy) <= ends)
+      ? 'CONVERSATION_NOT_OPENED'
+      : 'CONVERSATION_EXPIRED';
   }
 
   /** Takes the lease for one rerun. A second rerun gets CONVERSATION_LEASE_INVALID until this one releases it or it lapses. */

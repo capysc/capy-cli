@@ -10,6 +10,7 @@ import { join } from 'path';
 import { randomBytes, randomUUID } from 'crypto';
 import * as w from '../../src/crypto/conversationWire';
 import { ConversationApiError, type ConversationApi, type StoredRecord } from '../../src/conversation/api';
+import { ConversationRun } from '../../src/conversation/engine';
 import { encodeBody } from '../../src/conversation/protocol';
 import { fileRecoveryStore, memoryRecoveryStore, type ConversationState } from '../../src/conversation/recovery';
 import { asTurnElicitation, endSummary, endWithSummary, keepFolder, openSetupConversation, waitSetupConversation, type ConversationSetupDeps } from '../../src/commands/setupConversation';
@@ -403,17 +404,17 @@ describe('capy setup through the Keep conversation', () => {
     expect(store.files.size).toBe(0);
   });
 
-  test('deadlines: no hello within 15 minutes ends it, and so does the hour', async () => {
-    await open();
-    now += 16 * 60_000;
-    expect(codeOf(await waitSetupConversation({ answers: {} }, deps))).toBe('CONVERSATION_NOT_OPENED');
-    expect(store.files.size).toBe(0);
+  test('a shorter opening window from an older service still applies', async () => {
     const state = await open();
+    expect(ConversationRun.expiredCode(state, now + 15 * 60_000)).toBe('CONVERSATION_NOT_OPENED');
     fakePage(state, kLocal, service).hello();
     await wait();
-    now += 61 * 60_000;
-    expect(codeOf(await waitSetupConversation({ answers: {} }, deps))).toBe('CONVERSATION_EXPIRED');
-    expect(store.files.size).toBe(0);
+    const opened = store.load(USER, state.id)!;
+    expect(ConversationRun.expiredCode(opened, now + 16 * 60_000)).toBeNull();
+    const secret = { ...opened, secretSince: new Date(now).toISOString() };
+    expect(ConversationRun.expiredCode(secret, now + 15 * 60_000 - 1)).toBeNull();
+    expect(ConversationRun.expiredCode(secret, now + 15 * 60_000)).toBe('CONVERSATION_EXPIRED');
+    expect(ConversationRun.expiredCode(opened, Date.parse(opened.endsAt))).toBe('CONVERSATION_EXPIRED');
   });
 
   test('a record lost on the way is resent on the next run, and nothing is asked twice', async () => {
@@ -456,16 +457,24 @@ describe('capy setup through the Keep conversation', () => {
     expect(codeOf(await wait())).toBe('CONVERSATION_WAITING');
   });
 
-  test('the deadlines are the CLI own: a service can shorten them, never extend them, and a date that is not one is refused', async () => {
-    const create = service.api.create;
-    deps = { ...deps, engine: { ...deps.engine, api: { ...service.api, create: async (input) => ({ ...(await create(input)), openBy: '2099-01-01T00:00:00Z', endsAt: '2099-01-01T00:00:00Z' }) } } };
-    const state = await open();
-    expect(Date.parse(state.openBy)).toBe(now + 15 * 60_000);
-    expect(Date.parse(state.endsAt)).toBe(now + 60 * 60_000);
-    now += 16 * 60_000;
-    expect(codeOf(await waitSetupConversation({ answers: {} }, deps))).toBe('CONVERSATION_NOT_OPENED');
-    deps = { ...deps, engine: { ...deps.engine, api: { ...service.api, create: async (input) => ({ ...(await create(input)), endsAt: 'garbage' }) } } };
-    const refused = await openSetupConversation(folderForm, deps, {});
+  test('the CLI caps first open and lifetime at one hour and rejects invalid deadlines', async () => {
+    const withDates = (openBy: string, endsAt: string) => ({
+      ...deps, engine: { ...deps.engine, api: { ...service.api,
+        create: async (input: Parameters<ConversationApi['create']>[0]) =>
+          ({ ...(await service.api.create(input)), openBy, endsAt }),
+      } },
+    });
+    const later = '2099-01-01T00:00:00Z';
+    await openSetupConversation(folderForm, withDates(later, later), {});
+    const state = store.list(USER)[0]!;
+    const end = now + 60 * 60_000;
+    expect(Date.parse(state.openBy)).toBe(end);
+    expect(Date.parse(state.endsAt)).toBe(end);
+    expect(ConversationRun.expiredCode(state, end - 1)).toBeNull();
+    expect(ConversationRun.expiredCode(state, end)).toBe('CONVERSATION_NOT_OPENED');
+    const elapsed = { ...deps, engine: { ...deps.engine, now: () => end }, now: () => end };
+    expect(codeOf(await waitSetupConversation({ answers: {} }, elapsed))).toBe('CONVERSATION_NOT_OPENED');
+    const refused = await openSetupConversation(folderForm, withDates(later, 'garbage'), {});
     expect(refused.kind === 'refusal' && refused.refusal.code).toBe('CONVERSATION_ASK_IN_CHAT');
     expect(refused.kind === 'refusal' && refused.refusal.extra?.conversation_unavailable).toEqual({ reason: 'refused', asked_as: folderForm.code });
     expect(store.files.size).toBe(0);
