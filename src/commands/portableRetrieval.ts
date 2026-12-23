@@ -1,3 +1,5 @@
+import { SourceRestart } from '../connectors/sourceRestart';
+import type { ConversationState } from '../conversation/recovery';
 import { ProviderFailure, UnconfirmedIssue } from '../portable/providerFailure';
 import { AfterSelection, withAccessRecovery, type Checkpoint } from '../portable/recoverAccess';
 import { checkDomainFields, checkedEmail, emailRule } from '../portable/domainEmail';
@@ -228,14 +230,14 @@ export async function approveForTransfer(
 }
 
 export async function resolveTransferChoice(
-  input: Input | Creation, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope,
+  input: Input | Creation, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope, restartable = false,
 ): Promise<Input> {
   if ('proposal' in input) return approveForTransfer(input, run, deadline);
-  const picked = await chooseTransfer(input, run, deadline, scope);
+  const picked = await chooseTransfer(input, run, deadline, scope, restartable ? 'initial-source' : 'standard');
   if (!('proposal' in picked)) return picked;
   const approved = await reviewTransfer(picked, run, deadline, true);
   if (approved) return approved;
-  const existing = await chooseTransfer(input, run, deadline, scope, true);
+  const existing = await chooseTransfer(input, run, deadline, scope, 'existing-only');
   if ('proposal' in existing) return reject('SCOPE_CHANGED');
   return existing;
 }
@@ -276,77 +278,107 @@ export async function retrievePortable(input: Input | Creation) {
       title: 'Configure ' + label,
       description: 'Select and save the source for this connector.',
     };
-    const state = await openConversation(deps.engine, {
-      ...identity,
-      projectId: binding.project,
-      folder: deps.folder,
-      purpose: mode === 'configure' ? 'setup' : mode,
-      ...(mode === 'configure'
-        ? { about, listing: { ...about, branch: binding.branch } }
-        : retrievalFlowDetails(mode, label, binding.branch, names)),
-    });
-    try {
-      await presentFlow(conversationUrl(deps.keepOrigin, state, deps.engine.localRoot), {
-        json: input.json,
-        openBy: state.openBy,
-        endsAt: state.endsAt,
+    const begin = async (previous?: ReturnType<typeof leasedFlow>['flow']) => {
+      if (previous && (
+        previous.state.pending || Date.now() >= Date.parse(previous.state.endsAt) ||
+        !isDeepStrictEqual(binding, (await location(origin, true)).binding) ||
+        ('selection' in input && !isDeepStrictEqual(input.selection, await input.verify())) ||
+        deps.engine.store.list(identity.userId).some(s => s.folder === deps.folder &&
+          s.orgId === identity.orgId && s.id !== previous.state.id)
+      )) return reject('SCOPE_CHANGED');
+      const state = await openConversation(deps.engine, {
+        ...identity,
+        projectId: binding.project,
+        folder: deps.folder,
+        purpose: mode === 'configure' ? 'setup' : mode,
+        ...(mode === 'configure'
+          ? { about, listing: { ...about, branch: binding.branch } }
+          : retrievalFlowDetails(mode, label, binding.branch, names)),
       });
-      if (!(await waitForPage(deps.engine, state.id, Date.parse(state.openBy))))
-        reject('CONVERSATION_NOT_OPENED');
-    } catch (error) {
-      await deps.engine.api.cancel(state.id).catch(() => undefined);
-      deps.engine.store.erase(state.userId, state.id);
-      throw error;
-    }
-    const protectedEngine = {...deps.engine, ...(singleAdd ? { reuseVariable: names[0] } : {}), validateDashboardValue:(turn:string,name:string,value:string) =>
-      singleAdd && /^manual-[0-9]+$/.test(turn) && name === names[0]
-        ? value.length > 0 && value.length <= 65536 && !value.includes('\0')
-        : /^guided-[0-9]+$/.test(turn) && fields.length===1 && fields[0].variable===name &&
-      value.length>0 && value.length<=512 && !/[\r\n\0]/.test(value)};
-    const session = { ...leasedFlow(protectedEngine, state), reportIdentity: deps.engine.api.reportIdentity };
-    const run = session.flow;
-    try {
-      const deadline = Math.min(tool?.expires ?? Infinity, Date.parse(state.endsAt));
-      const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
-      if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
-      if (deferred) {
-        const candidates = singleAdd && 'selection' in input && input.verifyCandidate
-          ? await matchingConnectors(input.selection, [...new Set(input.alternative ?? [])], input.verifyCandidate, 'add') : [];
-        if (singleAdd) {
-          const count = 'selection' in input && input.selection.configuration ? candidates.length + 1 : 0;
-          const source = await chooseAddSource(run, deadline, names[0], count);
-          if (source !== 'connector') return await directAdd(session, scope, spec.service, source, deadline, context);
-        }
-        const approved = await resolveTransferChoice(singleAdd && 'selection' in input
-          ? { ...input, alternative: candidates.map(candidate => candidate.id) } : input, run, deadline, scope);
-        const selectedScope = { ...scope, id: approved.id, hash: approved.release.hash, version: approved.release.spec.version };
-        if (!routesFor(selectedScope, approved.release).length) return reject('RUNNER_UNAVAILABLE');
-        await waitForAccess(approved, selectedScope, run, deadline);
-        const authorized = await runnerFor(approved.release, selectedScope).catch(() => reject('RUNNER_UNAVAILABLE'));
-        try {
-          return await transfer(approved, session, authorized, Math.min(deadline, authorized.expires), input.id);
-        } finally {
-          authorized.cleanup();
-        }
+      try {
+        if (previous) {
+          // The service already provides the sealed opening link to the authenticated
+          // Flows list. Only the fresh ID crosses this conversation, never a URL or pin.
+          if (!await previous.end('cancelled', { nextFlow: state.id }, 'SOURCE_RESTARTED'))
+            return reject('CONVERSATION_ENDED');
+        } else await presentFlow(conversationUrl(deps.keepOrigin, state, deps.engine.localRoot), {
+          json: input.json,
+          openBy: state.openBy,
+          endsAt: state.endsAt,
+        });
+        if (!(await waitForPage(deps.engine, state.id, Date.parse(state.openBy))))
+          reject('CONVERSATION_NOT_OPENED');
+      } catch (error) {
+        await deps.engine.api.cancel(state.id).catch(() => undefined);
+        deps.engine.store.erase(state.userId, state.id);
+        throw error;
       }
-      return await transfer(input, session, tool ?? reject('RUNNER_UNAVAILABLE'), deadline);
-    } catch (error) {
-      const result = await failRetrieval(run, error);
-      if (
-        error instanceof Error &&
-        [
-          'RUNNER_UNAVAILABLE',
-          'CONVERSATION_NOT_OPENED',
-          'SIGN_IN_FAILED',
-          'ACCOUNT_UNVERIFIED',
-          'SCOPE_CHANGED',
-          'DISCOVERY_FAILED',
-          'READ_FAILED',
-        ].includes(error.message)
-      )
-        return { ...result, code: error.message };
-      return result;
-    }
+      return state;
+    };
+    const execute = async (state: ConversationState): Promise<Awaited<ReturnType<
+      typeof directAdd | typeof transfer | typeof failRetrieval
+    >>> => {
+      const protectedEngine = {...deps.engine, ...(singleAdd ? { reuseVariable: names[0] } : {}), validateDashboardValue:(turn:string,name:string,value:string) =>
+        singleAdd && /^manual-[0-9]+$/.test(turn) && name === names[0]
+          ? value.length > 0 && value.length <= 65536 && !value.includes('\0')
+          : /^guided-[0-9]+$/.test(turn) && fields.length===1 && fields[0].variable===name &&
+        value.length>0 && value.length<=512 && !/[\r\n\0]/.test(value)};
+      const session = { ...leasedFlow(protectedEngine, state), reportIdentity: deps.engine.api.reportIdentity };
+      const run = session.flow;
+      try {
+        const deadline = Math.min(tool?.expires ?? Infinity, Date.parse(state.endsAt));
+        const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
+        if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
+        if (deferred) {
+          const candidates = singleAdd && 'selection' in input && input.verifyCandidate
+            ? await matchingConnectors(input.selection, [...new Set(input.alternative ?? [])], input.verifyCandidate, 'add') : [];
+          if (singleAdd) {
+            const count = 'selection' in input && input.selection.configuration ? candidates.length + 1 : 0;
+            const source = await chooseAddSource(run, deadline, names[0], count);
+            if (source !== 'connector') return await directAdd(session, scope, spec.service, source, deadline, context);
+          }
+          const approved = await resolveTransferChoice(singleAdd && 'selection' in input
+            ? { ...input, alternative: candidates.map(candidate => candidate.id) } : input, run, deadline, scope, singleAdd);
+          const selectedScope = { ...scope, id: approved.id, hash: approved.release.hash, version: approved.release.spec.version };
+          if (!routesFor(selectedScope, approved.release).length) return reject('RUNNER_UNAVAILABLE');
+          await waitForAccess(approved, selectedScope, run, deadline);
+          const authorized = await runnerFor(approved.release, selectedScope).catch(() => reject('RUNNER_UNAVAILABLE'));
+          try {
+            return await transfer(approved, session, authorized, Math.min(deadline, authorized.expires), input.id);
+          } finally {
+            authorized.cleanup();
+          }
+        }
+        return await transfer(input, session, tool ?? reject('RUNNER_UNAVAILABLE'), deadline);
+      } catch (error) {
+        if (singleAdd && error instanceof SourceRestart) {
+          try {
+            const next = await begin(run);
+            return execute(next);
+          } catch (failure) {
+            // end() erases the old lease even on a lost response. Never send a second end.
+            if (!deps.engine.store.load(state.userId, state.id)) return { ok: false, code: 'CONVERSATION_ENDED' };
+            return failRetrieval(run, failure);
+          }
+        }
+        const result = await failRetrieval(run, error);
+        if (
+          error instanceof Error &&
+          [
+            'RUNNER_UNAVAILABLE',
+            'CONVERSATION_NOT_OPENED',
+            'SIGN_IN_FAILED',
+            'ACCOUNT_UNVERIFIED',
+            'SCOPE_CHANGED',
+            'DISCOVERY_FAILED',
+            'READ_FAILED',
+          ].includes(error.message)
+        )
+          return { ...result, code: error.message };
+        return result;
+      }
+    };
+    return await execute(await begin());
   } finally {
     tool?.cleanup();
   }
@@ -383,7 +415,8 @@ export async function matchingConnectors(
 // A saved choice authorizes this selection once. Provider access, source
 // verification, issuance and writes still use their independent checks.
 export async function chooseTransfer(
-  input: Input, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope, existingOnly = false,
+  input: Input, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope,
+  picker: 'standard' | 'initial-source' | 'existing-only' = 'standard',
 ): Promise<Input | Creation> {
   const { createNew, selection, mode, release } = input;
   if (mode === 'configure' || !selection.configuration) return input;
@@ -421,9 +454,10 @@ export async function chooseTransfer(
   await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } });
   const create = { value: 'create-new', label: 'Create a connector',
     description: 'Review a new ' + release.spec.label + ' connector for this project and sign in separately.' };
-  const canCreate = createNew && !existingOnly;
+  const canCreate = createNew && picker !== 'existing-only';
   const choice = await ask(flow, deadline, 'find', 'Which connector do you want to use?',
-    'connector', '^[A-Za-z0-9._-]{1,128}$', canCreate ? [...options, create] : options, undefined, input.id, undefined, connectorChoices);
+    'connector', '^[A-Za-z0-9._-]{1,128}$', canCreate ? [...options, create] : options, undefined, input.id, undefined,
+    { connectorChoices, restartable: picker === 'initial-source' });
   if (!choice) return cancel();
   if (!isDeepStrictEqual(await input.verify(), selection)) return reject('SCOPE_CHANGED');
   if (choice === input.id) return { ...input, pickerApproval: pickerKey(input, run.state.id) };

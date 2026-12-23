@@ -1,3 +1,4 @@
+import { checkSourceRestart } from '../connectors/sourceRestart';
 import { isDeepStrictEqual } from 'node:util';
 import { ask } from '../connectors/dashboardInput';
 import { confirm, interactiveFlow, syncGoal } from '../connectors/retrievalEngine';
@@ -60,8 +61,7 @@ export async function directAdd(session: Session, scope: Scope, service: string,
   const steps = [{ id: method, name: method === 'existing' ? 'Choose an existing value' : 'Enter a value' },
     { id: 'save', name: 'Review and save' }] as const;
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, steps, completed);
-  const synced = await sync();
-  const progress = async (index: 0 | 1, done = false) => {
+  const progress = async (index: 0 | 1, synced = false, done = false) => {
     const goals = steps.map((step, i) => ({ ...step, status: i < index || done ? 'succeeded' : i === index ? 'started' : 'pending' }));
     await flow.send('turn', { v: 1, turn: { kind: 'goal', goal: goals[index],
       goals: [...completed, ...(synced ? [{ ...syncGoal, status: 'succeeded' }] : []), ...goals] } });
@@ -73,22 +73,26 @@ export async function directAdd(session: Session, scope: Scope, service: string,
     if (variableExists(ctx, name)) return refuse('VARIABLE_EXISTS');
     return ctx;
   };
-  const initial = await snapshot();
-  const project = initial.keep.project_name || 'Current project';
+  // Do not sync, resolve a pick or write anything while this question can restart.
+  if (!(await valid())) return refuse();
   await progress(0);
   const n = flow.nextNumber;
   const id = method + '-' + n;
   const pending = { id, n, goal: method, fingerprint: id, kind: 'secret', fields: [{ name }] } as const;
   const elicitation = { kind: 'secret', fields: [{ name, service, exists: false }], reveal: false };
-  await flow.send('turn', { v: 1, turn: { kind: 'question', id, goal: method, secret: true, elicitation } },
+  await flow.send('turn', { v: 1, turn: { kind: 'question', id, goal: method, secret: true, restartable: true, elicitation } },
     state => ({ ...state, pending, secretSince: state.secretSince ?? new Date().toISOString() }));
   const event = await flow.next(deadline);
+  checkSourceRestart(event, id);
   if (event.kind !== 'answer' || !event.secret || event.question.fingerprint !== id ||
       event.answer.turn !== id || !('values' in event.answer)) return decline();
   const { pick, values } = event.answer;
   if (method === 'existing' ? !pick || Object.keys(values).length : pick || !values[name]) return refuse();
+  const synced = await sync();
+  const initial = await snapshot();
+  const project = initial.keep.project_name || 'Current project';
   const value = pick ? await readPickedValue(await snapshot(), pick) : values[name];
-  await progress(1);
+  await progress(1, synced);
   const save = async (base: ResolvedContext) => {
     if (base.keep.project_name !== initial.keep.project_name || !(await valid())) return refuse();
     const display = [project + ' / ' + binding.branch, name, pick ? 'Use Existing Value' : 'Manually Enter'].join('\n');
@@ -105,12 +109,12 @@ export async function directAdd(session: Session, scope: Scope, service: string,
   };
   await withFreshSnapshot(initial, save, async () => {
     await sync();
-    await progress(1);
+    await progress(1, synced);
     return snapshot();
   });
   const saved = [name];
   const finish = async () => {
-    await progress(1, true);
+    await progress(1, synced, true);
     return run.end('succeeded', { saved, mode: 'add', method, project: { name: project }, branch: { name: binding.branch } });
   };
   return { ok: true, code: 'SAVED', mode: 'add', method, saved, ended: await finish().catch(() => false) };
