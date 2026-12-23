@@ -44,6 +44,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
 
       - name: Generate install.ps1 from the latest release checksums
         shell: bash
