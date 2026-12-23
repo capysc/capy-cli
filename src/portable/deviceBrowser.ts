@@ -1,5 +1,6 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { ask } from '../connectors/dashboardInput';
 import { code } from './toolLogin';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -101,16 +102,25 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
   const invoke = await operationRunner(release);
   // An installation may have a dedicated authorization path. The package
   // validates its shape and the local grant still pins the exact endpoint.
+  const targets = Array.isArray(policy.targets) ? policy.targets.map(row) : [];
   const login = row(invoke('discover',grant.access,{phase:'login',
-    ...(policy.clientId ? {endpoint: grant.challenge.base} : {})}));
+    ...(policy.clientId || targets.some(t => t.clientId) ? {endpoint: grant.challenge.base} : {})}));
   const start = approvedArgs(grant.login,login,grant.tool);
   const complete = grant.read;
-  const targets = Array.isArray(policy.targets) ? policy.targets.map(row) : [];
   const validPrefix = (prefix: unknown): prefix is string => typeof prefix === 'string' && /^\w{2,32}$/.test(prefix);
   const app = login.reply === 'sealed_verification_code' && login.protocol === 'oauth-app';
+  // The trusted grant binds each installation environment to its public client.
+  // A single client on the policy is the original one-target grant format.
+  const clients = app ? targets.map(target => {
+    const environment = target.id;
+    const clientId = target.clientId ?? policy.clientId;
+    if ((environment !== 'sandbox' && environment !== 'test') ||
+        typeof clientId !== 'string' || !/^[A-Za-z0-9_-]{6,128}$/.test(clientId) ||
+        (policy.clientId !== undefined && (targets.length !== 1 || target.clientId !== undefined))) return refuse();
+    return { environment, clientId, label: String(target.label) } as const;
+  }) : [];
   if (login.challenge !== grant.challenge.base ||
-      (app ? typeof policy.clientId !== 'string' || !/^[A-Za-z0-9_-]{6,128}$/.test(policy.clientId) ||
-          targets.length !== 1 || targets[0].id !== 'sandbox' || complete.length !== 0
+      (app ? !clients.length || new Set(clients.map(c => c.clientId)).size !== clients.length || complete.length !== 0
         : login.reply !== 'device_code' || !complete.length || !isDeepStrictEqual(complete,login.complete)) ||
       (policy.targets === undefined ? !validPrefix(policy.prefix) :
         !targets.length || targets.some(t => typeof t.id !== 'string' || !/^[a-z]{1,32}$/.test(t.id) ||
@@ -143,14 +153,14 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     check();
     return result?.stdout;
   };
-  const resources = (facts: unknown) => {
-    const sources = invoke('discover',grant.access,{phase:'response',response:facts}) as readonly Source[];
+  const resources = (facts: unknown, environment?: string) => {
+    const sources = invoke('discover',grant.access,{phase:'response',response:facts,...(environment ? {environment} : {})}) as readonly Source[];
     if (sources.length>100 || sources.some(r=>!r.account_id || r.label.length>128 ||
         !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,126}$/.test(r.id))) return refuse();
     return targets.length ? sources.map(source => {
       const target = targetFor(source.id, source.account_id ?? refuse()) ?? refuse();
       const label = String(target.label);
-      if (!source.label.includes('(' + label + ')')) return refuse();
+      if ((environment && target.id !== environment) || !source.label.includes('(' + label + ')')) return refuse();
       return { ...source, resource_label: label };
     }) : sources;
   };
@@ -176,8 +186,15 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     await validate();
     mkdirSync(home,{recursive:true,mode:0o700});
     if (app) {
-      const clientId = String(policy.clientId);
-      const answer = await code(flow, release.spec.service, { protocol: 'oauth-app', environment: 'sandbox',
+      const selected = clients.length === 1 ? clients[0].environment :
+        await ask(flow, deadline, 'connector', 'Which environment do you want to connect?', 'environment',
+          '^[a-z]{1,32}$', clients.map(c => ({ value: c.environment, label: c.label })));
+      const client = clients.find(c => c.environment === selected);
+      if (!client) throw new FlowDeclined();
+      await validate();
+      check();
+      const { clientId, environment } = client;
+      const answer = await code(flow, release.spec.service, { protocol: 'oauth-app', environment,
         session: randomUUID(), clientId, endpoint: grant.challenge.base }, deadline);
       if (!answer) throw new FlowDeclined();
       await validate();
@@ -192,7 +209,7 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
       await validate();
       check();
       if (reply.status !== 0) throw new ProviderFailure('unavailable','signin');
-      return { sources: resources(publicAccount(reply.stdout)) };
+      return { sources: resources(publicAccount(reply.stdout), environment) };
     }
     if (await execute(discoverArgs,15000).then(text => {
       try { return !!text && (invoke('discover',grant.access,{phase:'response',response:text}) as readonly Source[]).length>0; }
@@ -272,5 +289,5 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     await validate();
     return [{ ...mapping, value }] as const;
   };
-  return {guide,savedSource,explicitSelection:targets.length > 0,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
+  return {guide,savedSource,explicitSelection:!app && targets.length > 0,pinnedTarget:targets.length > 0,login:pair,discover,check,cleanup,resetSession,expires:grant.expires};
 }

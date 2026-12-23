@@ -762,7 +762,7 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-            const verifiedTarget = guidedValues && (savedTarget || chosen.account_id === source || guided?.explicitSelection);
+            const verifiedTarget = guidedValues && (savedTarget || chosen.account_id === source || guided?.pinnedTarget);
             if (!verifiedTarget) {
               const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
               if (!accessible.length) throw new ProviderFailure('source', 'discover');

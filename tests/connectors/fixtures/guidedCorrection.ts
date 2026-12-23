@@ -19,7 +19,11 @@ const release = directory ? packDirectory(directory) : {
       { verb: 'inspect', resource: 'account', access: ['verify'] }],
   },
 };
-const external = release.spec.version === 5;
+const dual = release.spec.version === 6;
+const external = release.spec.version === 5 || dual;
+const environment = dual && process.argv[4] === 'test' ? 'test' : 'sandbox';
+const label = environment === 'test' ? 'Test Mode' : 'Sandbox';
+const ambiguous = dual && process.argv[5] === 'both';
 const app = release.spec.version === 4 || external;
 const multi = release.spec.version === 3 || app;
 const tool = release.spec.tools[0];
@@ -34,7 +38,10 @@ const grant = app ? { scope, access: 'pair', tool: tool.name, version: tool.exac
   login: ['authorize'], discover: ['discover'], read: [], challenge: {base: external
     ? 'https://marketplace.stripe.com/oauth/v2/chnlink_Example/authorize'
     : 'https://marketplace.stripe.com/oauth/v2/authorize'},
-  device: {clientId:'ca_example', verify, targets:[{id:'sandbox',prefix,page,label:'Sandbox'}]}
+  device: ambiguous ? {verify, targets:[
+    {id:'sandbox',prefix,page,label:'Sandbox',clientId:'ca_sandbox'},
+    {id:'test',prefix,page,label:'Test Mode',clientId:'ca_test'},
+  ]} : {clientId:'ca_example', verify, targets:[{id:environment,prefix,page,label}]}
 } : { scope, access: 'pair', tool: tool.name, version: tool.exact, login: ['login','--non-interactive'],
   discover: ['login','list'], read: ['login','--complete-device'], challenge: { base: challenge },
   device: multi ? { verify, targets: [{ id: 'sandbox', prefix, page, label: 'Sandbox' }] } : { verify, prefix, page } };
@@ -58,7 +65,7 @@ if (external) {
   }
 }
 const runner = await deviceBrowser(release as never, scope as never, grant as never);
-const resource = runner.savedSource(multi ? 'sandbox_' + account : account, account, undefined, 'sandbox');
+const resource = runner.savedSource(multi ? environment + '_' + account : account, account, undefined, 'sandbox');
 assert(resource);
 const correct = prefix + 'SyntheticValue';
 const ok = () => Response.json({ object: 'account', id: account });
@@ -113,7 +120,7 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
   const selection = { revision: 1, configuration: sourceRecord({ id: scope.id, organization: binding.organization,
     release: release as never }, 1, resource!) };
   const state = { id: 'flow', purpose: 'add', pending: null };
-  type Turn = Readonly<{ id: string; kind: string; secret: boolean; protocol?: string; session?: string; endpoint?: string;
+  type Turn = Readonly<{ id: string; kind: string; secret: boolean; protocol?: string; session?: string; environment?: string; clientId?: string; endpoint?: string;
     modulus?: string; elicitation?: { approve?: string } }>;
   type Update = (s: typeof state) => { pending: { fingerprint: string } };
   const send = mock(async (_kind: string, _body: { turn: Turn }, _update?: Update) => undefined);
@@ -126,11 +133,15 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
       if (turn.kind === 'provider-auth') {
         assert(install && turn.protocol === 'oauth-app' && turn.session && turn.modulus);
         assert.equal(turn.endpoint,grant.challenge.base);
+        assert.equal(turn.environment, environment);
+        assert.equal(turn.clientId, ambiguous ? 'ca_' + environment : 'ca_example');
         const key = createPublicKey({ key:{ kty:'RSA', n:turn.modulus, e:'AQAB' }, format:'jwk' });
         const sealed = publicEncrypt({key,oaepHash:'sha256',oaepLabel:Buffer.from(turn.session+'/'+turn.id+'/sealed')},
           Buffer.from('ac_example')).toString('base64url');
         return {kind:'answer',secret:false,question:update!(state).pending,answer:{turn:turn.id,values:{sealed}}};
       }
+      if (turn.id.startsWith('environment-')) return {kind:'answer', secret:false,question:update!(state).pending,
+        answer:{turn:turn.id,values:{environment}}};
       if (turn.id.startsWith('source-')) return {kind:'answer', secret:false,question:update!(state).pending,
         answer:{turn:turn.id,values:{source:resource!.id}}};
       return { kind: 'answer', secret: turn.secret, question: update!(state).pending,
@@ -151,6 +162,11 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
     outcome === 'conflict' ? /VARIABLE_EXISTS/ : /SCOPE_CHANGED/);
   assert(reviewed());
   assert.equal(installed(), install);
+  if (app) {
+    const ids = send.mock.calls.map(([,body]) => body.turn.id ?? "");
+    assert(!ids.some(id => id.startsWith('source-')));
+    assert.equal(ids.filter(id => id.startsWith('environment-')).length, install && ambiguous ? 1 : 0);
+  }
   assert.equal(send.mock.calls.filter(([,body]) => body.turn.kind === 'provider-auth').length, install ? 1 : 0);
   assert(!JSON.stringify(send.mock.calls).includes('ac_example'));
   assert.equal(network.mock.calls.length, 1);
