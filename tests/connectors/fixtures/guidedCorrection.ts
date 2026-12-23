@@ -1,5 +1,6 @@
 import { mock, spyOn } from 'bun:test';
 import assert from 'node:assert/strict';
+import { createPublicKey, publicEncrypt } from 'node:crypto';
 import { packDirectory } from '../../../src/portable/package';
 import { FlowDeclined } from '../../../src/connectors/resolveFlowConflicts';
 import { sourceRecord } from '../../../src/portable/configuration';
@@ -18,7 +19,8 @@ const release = directory ? packDirectory(directory) : {
       { verb: 'inspect', resource: 'account', access: ['verify'] }],
   },
 };
-const multi = release.spec.version === 3;
+const app = release.spec.version === 4;
+const multi = release.spec.version === 3 || app;
 const tool = release.spec.tools[0];
 const account = 'acct_Example';
 const variable = 'SERVER_KEY';
@@ -27,7 +29,10 @@ const challenge = directory ? 'https://access.stripe.com/stripecli/oauth2/device
 const verify = directory ? 'https://api.stripe.com/v1/account' : 'https://example.invalid/account';
 const page = directory ? 'https://dashboard.stripe.com/{account}/test/apikeys' : 'https://example.invalid/{account}/keys';
 const prefix = 'rk_test_';
-const grant = { scope, access: 'pair', tool: tool.name, version: tool.exact, login: ['login','--non-interactive'],
+const grant = app ? { scope, access: 'pair', tool: tool.name, version: tool.exact, file: process.argv[3],
+  login: ['authorize'], discover: ['discover'], read: [], challenge: {base:'https://marketplace.stripe.com/oauth/v2/authorize'},
+  device: {clientId:'ca_example', verify, targets:[{id:'sandbox',prefix,page,label:'Sandbox'}]}
+} : { scope, access: 'pair', tool: tool.name, version: tool.exact, login: ['login','--non-interactive'],
   discover: ['login','list'], read: ['login','--complete-device'], challenge: { base: challenge },
   device: multi ? { verify, targets: [{ id: 'sandbox', prefix, page, label: 'Sandbox' }] } : { verify, prefix, page } };
 const local = await import('../../../src/portable/localTool');
@@ -88,8 +93,9 @@ const commit = await import('../../../src/sync/commit');
 const snapshot = mock(async () => ({ entries: {} }));
 mock.module('../../../src/sync/commit', () => ({ ...commit, readSnapshot: snapshot }));
 const { transfer } = await import('../../../src/commands/portableRetrieval');
-async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'conflict') {
+async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'conflict', install = false) {
   network.mockClear();
+  snapshot.mockClear();
   network.mockResolvedValueOnce(ok());
   if (outcome === 'conflict') resolveContext.mockResolvedValueOnce(destination).mockResolvedValueOnce({
     ...destination, keep: { ...destination.keep, variables: { [variable]: [{ branch: binding.branch }] } },
@@ -97,7 +103,8 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
   const selection = { revision: 1, configuration: sourceRecord({ id: scope.id, organization: binding.organization,
     release: release as never }, 1, resource!) };
   const state = { id: 'flow', purpose: 'add', pending: null };
-  type Turn = Readonly<{ id: string; secret: boolean; elicitation?: { approve?: string } }>;
+  type Turn = Readonly<{ id: string; kind: string; secret: boolean; protocol?: string; session?: string;
+    modulus?: string; elicitation?: { approve?: string } }>;
   type Update = (s: typeof state) => { pending: { fingerprint: string } };
   const send = mock(async (_kind: string, _body: { turn: Turn }, _update?: Update) => undefined);
   const reviewed = () => send.mock.calls.some(([, body]) => body.turn.elicitation?.approve === 'Add');
@@ -106,12 +113,23 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
     next: async () => {
       const [, { turn }, update] = send.mock.calls.at(-1)!;
       if (reviewed()) assert.equal(network.mock.calls.length, 1);
+      if (turn.kind === 'provider-auth') {
+        assert(install && turn.protocol === 'oauth-app' && turn.session && turn.modulus);
+        const key = createPublicKey({ key:{ kty:'RSA', n:turn.modulus, e:'AQAB' }, format:'jwk' });
+        const sealed = publicEncrypt({key,oaepHash:'sha256',oaepLabel:Buffer.from(turn.session+'/'+turn.id+'/sealed')},
+          Buffer.from('ac_example')).toString('base64url');
+        return {kind:'answer',secret:false,question:update!(state).pending,answer:{turn:turn.id,values:{sealed}}};
+      }
+      if (turn.id.startsWith('source-')) return {kind:'answer', secret:false,question:update!(state).pending,
+        answer:{turn:turn.id,values:{source:resource!.id}}};
       return { kind: 'answer', secret: turn.secret, question: update!(state).pending,
         answer: { turn: turn.id, ...(turn.secret ? { values: { [variable]: correct } } :
           { yes: outcome !== 'cancel' || !reviewed() }) } };
     } };
-  const input = { binding, release, id: scope.id, mode: 'add', map: ['secret_key=' + variable], selection,
-    verify: async () => outcome === 'changed' && reviewed() ? { ...selection, revision: 2 } : selection };
+  const initial = install ? { revision: 0, configuration: null } : selection;
+  const installed = () => send.mock.calls.some(([, body]) => body.turn.kind === 'connector-configuration');
+  const input = { binding, release, id: scope.id, mode: 'add', map: ['secret_key=' + variable], selection: initial,
+    verify: async () => outcome === 'changed' && reviewed() ? { ...selection, revision: 2 } : installed() ? selection : initial };
   const session = { flow, leased: async (operation: (writer: typeof flow) => unknown) => operation(flow) };
   const before = write.mock.calls.length;
   const result = transfer(input as never, session as never, runner, Date.now() + 10000);
@@ -121,6 +139,9 @@ async function approvedTransfer(outcome: 'save' | 'cancel' | 'changed' | 'confli
   } else await assert.rejects(result, outcome === 'cancel' ? FlowDeclined :
     outcome === 'conflict' ? /VARIABLE_EXISTS/ : /SCOPE_CHANGED/);
   assert(reviewed());
+  assert.equal(installed(), install);
+  assert.equal(send.mock.calls.filter(([,body]) => body.turn.kind === 'provider-auth').length, install ? 1 : 0);
+  assert(!JSON.stringify(send.mock.calls).includes('ac_example'));
   assert.equal(network.mock.calls.length, 1);
   assert.equal(write.mock.calls.length - before, outcome === 'save' ? 1 : 0);
   assert(!JSON.stringify(send.mock.calls).includes(correct));
@@ -137,6 +158,7 @@ try {
   await approvedTransfer('cancel');
   await approvedTransfer('changed');
   await approvedTransfer('conflict');
+  if (app && process.argv[3]) await approvedTransfer('save',true);
 } finally {
   runner.cleanup();
   network.mockRestore();

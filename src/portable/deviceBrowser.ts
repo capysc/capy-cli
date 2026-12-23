@@ -1,4 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { code } from './toolLogin';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +16,16 @@ type Flow = ReturnType<typeof interactiveFlow>;
 type Row = Readonly<Record<string, unknown>>;
 const refuse = (): never => { throw Error('RUNNER_UNAVAILABLE'); };
 const row = (v: unknown): Row => v && typeof v === 'object' && !Array.isArray(v) ? v as Row : refuse();
+function publicAccount(stdout: string): Row {
+  try {
+    const account = row(JSON.parse(stdout));
+    if (isDeepStrictEqual(Object.keys(account).toSorted(), ['account_id','account_label']) &&
+        typeof account.account_id === 'string' && typeof account.account_label === 'string') return account;
+  } catch {
+    // Parser diagnostics can contain raw host output.
+  }
+  return refuse();
+}
 // Migrate the original pairing guard. The runner pins both the browser
 // origin and the continuation, including the legacy same-origin poll path.
 function pairing(stdout: string, login:Row, policy:Row, complete:readonly string[]) {
@@ -92,8 +104,11 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
   const complete = grant.read;
   const targets = Array.isArray(policy.targets) ? policy.targets.map(row) : [];
   const validPrefix = (prefix: unknown): prefix is string => typeof prefix === 'string' && /^\w{2,32}$/.test(prefix);
-  if (login.reply !== 'device_code' || login.challenge !== grant.challenge.base ||
-      !complete.length || !isDeepStrictEqual(complete,login.complete) ||
+  const app = login.reply === 'sealed_verification_code' && login.protocol === 'oauth-app';
+  if (login.challenge !== grant.challenge.base ||
+      (app ? typeof policy.clientId !== 'string' || !/^[A-Za-z0-9_-]{6,128}$/.test(policy.clientId) ||
+          targets.length !== 1 || targets[0].id !== 'sandbox' || complete.length !== 0
+        : login.reply !== 'device_code' || !complete.length || !isDeepStrictEqual(complete,login.complete)) ||
       (policy.targets === undefined ? !validPrefix(policy.prefix) :
         !targets.length || targets.some(t => typeof t.id !== 'string' || !/^[a-z]{1,32}$/.test(t.id) ||
           typeof t.label !== 'string' || !t.label.trim() || !validPrefix(t.prefix) || typeof t.page !== 'string') ||
@@ -125,7 +140,19 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
     check();
     return result?.stdout;
   };
+  const resources = (facts: unknown) => {
+    const sources = invoke('discover',grant.access,{phase:'response',response:facts}) as readonly Source[];
+    if (sources.length>100 || sources.some(r=>!r.account_id || r.label.length>128 ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,126}$/.test(r.id))) return refuse();
+    return targets.length ? sources.map(source => {
+      const target = targetFor(source.id, source.account_id ?? refuse()) ?? refuse();
+      const label = String(target.label);
+      if (!source.label.includes('(' + label + ')')) return refuse();
+      return { ...source, resource_label: label };
+    }) : sources;
+  };
   const discover = async () => {
+    if (app) return refuse();
     const response = await execute(discoverArgs,20000);
     if (!response) throw new ProviderFailure('unavailable','discover');
     const legacyAccount = async () => {
@@ -140,19 +167,30 @@ export async function deviceBrowser(release: Portable, scope: Scope, grant: Retu
       return {object:account.object,id:account.id,name:profile.name || dashboard.display_name};
     };
     const facts = response.startsWith('Available profiles:') ? await legacyAccount() : response;
-    const sources = invoke('discover',grant.access,{phase:'response',response:facts}) as readonly Source[];
-    if (sources.length>100 || sources.some(r=>!r.account_id || r.label.length>128 ||
-        !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,126}$/.test(r.id))) return refuse();
-    return targets.length ? sources.map(source => {
-      const target = targetFor(source.id, source.account_id ?? refuse()) ?? refuse();
-      const label = String(target.label);
-      if (!source.label.includes('(' + label + ')')) return refuse();
-      return { ...source, resource_label: label };
-    }) : sources;
+    return resources(facts);
   };
   const pair = async (flow:Flow,deadline:number,validate:()=>Promise<void>) => {
     await validate();
     mkdirSync(home,{recursive:true,mode:0o700});
+    if (app) {
+      const clientId = String(policy.clientId);
+      const answer = await code(flow, release.spec.service, { protocol: 'oauth-app', environment: 'sandbox',
+        session: randomUUID(), clientId, endpoint: grant.challenge.base }, deadline);
+      if (!answer) throw new FlowDeclined();
+      await validate();
+      check();
+      // The pinned host gets the code once on stdin. Only public discovery facts
+      // can cross from that host into the connector's isolated operation.
+      const reply = spawnSync(grant.file, discoverArgs, {
+        input: JSON.stringify({ code: answer, clientId }), cwd: home, shell: false,
+        env: { HOME: home, PATH: '/usr/bin:/bin' }, stdio: ['pipe','pipe','ignore'],
+        encoding: 'utf8', timeout: Math.min(25000, Math.max(1,deadline-Date.now())), maxBuffer: 4096,
+      });
+      await validate();
+      check();
+      if (reply.status !== 0) throw new ProviderFailure('unavailable','signin');
+      return { sources: resources(publicAccount(reply.stdout)) };
+    }
     if (await execute(discoverArgs,15000).then(text => {
       try { return !!text && (invoke('discover',grant.access,{phase:'response',response:text}) as readonly Source[]).length>0; }
       catch { return false; }

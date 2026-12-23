@@ -627,10 +627,12 @@ export async function transfer(
       ? guided.savedSource(configuration.resource_id, configuration.account_id, pinnedLabel, sourceLabel)
       : undefined;
     try {
-      if (!savedTarget && !(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
+      const access = savedTarget || await authorized.login(flow, deadline, check);
+      if (!access) throw new ProviderFailure('signin', 'signin');
       await progress(2);
       await validate(selection);
-      const rows = savedTarget ? [savedTarget] : await authorized.discover();
+      const rows = savedTarget ? [savedTarget] : typeof access === 'object' && 'sources' in access
+        ? access.sources : await authorized.discover();
       const projects = rows.filter(
         (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
       );
