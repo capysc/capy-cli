@@ -6,6 +6,7 @@
  * link's `instructions` already are) and what is still to come (`next`), so the agent asks every question of a form at
  * once, runs the rerun straight away, and never stops to ask whether to go on.
  */
+import { SECRET_HANDLING } from '../core/secretHandling';
 import { ERROR_CODES } from '../types/index';
 import { SETUP_COPY } from '../core/setupCopy';
 import { ASK_RULES_TEXT, askOf, QUESTION_TOOL_MAX_CHOICES, QUESTION_TOOL_MAX_QUESTIONS, withAsk, type ElicitationField } from '../ui/elicitation';
@@ -114,6 +115,7 @@ export function withSetupGuidance(r: Refusal, bin: string, intent?: { readonly t
     ...r,
     extra: {
       ...r.extra,
+      secretHandling: SECRET_HANDLING,
       elicitation: {
         ...elicitation,
         ...(elicitation.kind === 'form' && fields !== undefined && typeof elicitation.instructions !== 'string' ? { instructions: formInstructions(fields) } : {}),
@@ -128,6 +130,9 @@ export function withSetupGuidance(r: Refusal, bin: string, intent?: { readonly t
 /** CAP-942: a refusal's form with each field's `ask`, for setup stops that get no other guidance (the conversation path). */
 export function withFormAsk(r: Refusal): Refusal {
   const elicitation = r.extra?.elicitation;
-  if (!isRecord(elicitation) || elicitation.kind !== 'form' || !Array.isArray(elicitation.fields)) return r;
-  return { ...r, extra: { ...r.extra, elicitation: { ...elicitation, fields: withAsk(elicitation.fields as readonly ElicitationField[]) } } };
+  if (!isRecord(elicitation)) return r;
+  const prompt = elicitation.kind === 'form' && Array.isArray(elicitation.fields)
+    ? { ...elicitation, fields: withAsk(elicitation.fields as readonly ElicitationField[]) }
+    : elicitation;
+  return { ...r, extra: { ...r.extra, secretHandling: SECRET_HANDLING, elicitation: prompt } };
 }

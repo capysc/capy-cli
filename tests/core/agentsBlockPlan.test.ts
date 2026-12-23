@@ -5,6 +5,7 @@
  */
 import { describe, test, expect } from 'bun:test';
 import { ERROR_CODES } from '../../src/types/index';
+import { SECRET_HANDLING } from '../../src/core/secretHandling';
 import { ASK_RULES_TEXT } from '../../src/ui/elicitation';
 import {
   AGENTS_BLOCK,
@@ -31,11 +32,12 @@ describe('AGENTS_BLOCK', () => {
         '<!-- capy:agents:begin -->',
         '## Secrets (Capy)',
         "This repo's secrets are managed by Capy.",
+        ...SECRET_HANDLING.map(rule => `- ${rule}`),
         '- Run `capy help --json` for every command, its options, and its error codes.',
         '- Always pass `--json` and branch on the `code` field, never on message text.',
         '- For service setup or retrieval, use Capy. Inspect the code, runtime and existing variable names to infer the integration and minimum settings. Ask only about missing intent. Never ask for credentials in chat. Check `capy info --json` in each paired folder and stop on a scope mismatch.',
         '- Decide who supplies each value before connector discovery. For a supplied value, app choice or available local input, skip connector lookup and provider sign-in even if a connector is linked. Split mixed requests by value. Validation alone is not retrieval.',
-        '- Pipe authorized input to `capy add NAME --json` or `capy edit NAME --json` without `--from` or value arguments. Keep secrets out of chat, logs and shell history. Use direct Keep input when the human needs to enter a value. Confirm the save and offer verification. Only contact the provider for verification if requested.',
+        '- Pipe authorized input to `capy add NAME --json` or `capy edit NAME --json` without `--from` or value arguments. For example, use `<cmd> | capy edit NAME --json` only when the authorized source sends the value directly through the pipe. Keep secrets out of chat, logs and shell history. Use direct Keep input when the human needs to enter a value. Confirm the save and offer verification. Only contact the provider for verification if requested.',
         '- Only when you need the service to supply a value, use connector retrieval. If help lists `connector guide`, run `capy connector guide --json`, `capy kb SERVICE --json`, `capy list --json` and `capy connector list --json`. You choose the compatible connector. Prefer a matching configured version, then an approved template, then a matching draft. If none fits, create a scoped draft. Generate and exercise any needed private package using the installed standard.',
         '- For connector retrieval use one Keep flow for the requested change. Run `capy add` for missing settings or `capy edit` for a replacement with `--from ID`, the pinned version, hash and mappings from the guide. Include `--create-connector DIR` on that same command for an unpublished version. Start review even when the provider grant is missing. Leave version approval, sign-in, source confirmation and write approval to the human in Keep. Verify the app after the result.',
         '- Decide only from authoritative state: a structured result field (`code`, `state`, `unanswered`), keep.lock or .capy/deploy.json. Never read back, parse or decide from display output (`summary_display`, labels, file names, messages), and never write keep.lock or deploy.json from it.',
@@ -60,7 +62,7 @@ describe('AGENTS_BLOCK', () => {
         "- `PROJECT_DELETED`, or `project.state` `\"deleted\"` in `capy info --json`, means an org owner or admin deleted this folder's project. Stop and tell the human. An org owner or admin can restore it with `capy project restore <project_id>` (the id is in `keep.lock`). Never create a new project and never edit `keep.lock`. This is about this folder only: it never stops a delete or restore the human asked for by name.",
         "- Only when the human asks to rename a project, run `capy projects rename <new-name> --json` in the project's folder, or add `--project-id <id>` to run it anywhere. Only an org owner or admin can rename a project.",
         '- Only when the human asks to delete a Capy branch, run `capy branch -D <name> --json` without `--yes`. It deletes nothing and returns an `elicitation`: that is how you ask the human, so do not ask your own question first.',
-        "- In a folder that has `keep.lock` and no `.env` (a fresh clone or worktree), run `capy checkout <branch> --json` with the branch the human names. It writes that branch's `.env`.",
+        "- In a folder that has `keep.lock` and no `.env` (a fresh clone or worktree), run `capy checkout <branch> --json` with the branch the human names. Capy writes that branch's encrypted `.env`.",
         '- `capy users`, `capy projects`, `capy secrets` and `capy invite` need no project folder. `ORG_SELECTION_REQUIRED` means the account is in several organizations and the folder names none: it returns an `elicitation` asking which, so ask the human and never pick one yourself.',
         '- Never print, log, or commit secret values.',
         '- Never put a value in a command argument, an `echo`, or a heredoc — it would land in your context and the shell history.',

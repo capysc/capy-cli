@@ -3,6 +3,7 @@
 // land before a single Capy module reads configuration.
 import { setCommandShape, setRequestedOrg, setTypedNoTerminal } from './core/requestedOrg';
 import { scrub } from './utils/scrub';
+import { SECRET_HANDLING } from './core/secretHandling';
 import { exitIfOrgRefusal } from './core/orgSelection';
 import { applyProdPins, formatPinNotice } from './config/prodPins';
 import { Command, Option } from 'commander';
@@ -100,6 +101,7 @@ program
   // Hidden: `--web` was removed. It still parses so the hook below can refuse it (WEB_MODE_REMOVED).
   .option('--remote', REMOTE_OPTION_DESCRIPTION)
   .addOption(new Option('--web').hideHelp())
+  .addHelpText('afterAll', '\n' + SECRET_HANDLING[0])
   // Root help only (Commander scopes addHelpText to the command it's called
   // on) — points an agent at `capy help --json` for the full, drift-proof
   // command reference (CAP-681).

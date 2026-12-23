@@ -4,6 +4,7 @@
  * Enables mock authentication for local testing.
  * This file is NOT included in production builds or npm packages.
  */
+import { SECRET_HANDLING } from './core/secretHandling';
 import { setCommandShape, setRequestedOrg, setTypedNoTerminal } from './core/requestedOrg';
 
 // CAP-1039: commands this build prints (a sign-in's rerun) name its own binary.
@@ -114,6 +115,7 @@ program
   // Hidden: `--web` was removed. It still parses so the hook below can refuse it (WEB_MODE_REMOVED).
   .option('--remote', REMOTE_OPTION_DESCRIPTION)
   .addOption(new Option('--web').hideHelp())
+  .addHelpText('afterAll', '\n' + SECRET_HANDLING[0])
   // Root help only (Commander scopes addHelpText to the command it's called
   // on) — points an agent at `capy help --json` for the full, drift-proof
   // command reference (CAP-681).

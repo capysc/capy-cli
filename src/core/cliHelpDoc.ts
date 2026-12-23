@@ -9,6 +9,7 @@
  * function (`Command` in, plain data out) so it is testable without spawning
  * a process.
  */
+import { SECRET_HANDLING } from './secretHandling';
 import { Option, type Argument, type Command } from 'commander';
 import { ERROR_CODES } from '../types/index';
 import { ELICITATION_HELP } from '../ui/elicitation';
@@ -83,6 +84,7 @@ export interface CliHelpDoc {
   schemas: Record<string, unknown>;
   errorCodes: string[];
   conventions: {
+    readonly secretHandling: typeof SECRET_HANDLING;
     json: string;
     codes: string;
     /** What a command that writes from a folder does first, and how a difference is answered off a terminal (CAP-717). */
@@ -203,10 +205,8 @@ export function buildCliHelpDoc(program: Command): CliHelpDoc {
     name: program.name(),
     version: (program.version() ?? '').split('+')[0],
     root: { description: ROOT_DESCRIPTION, options: [...bareSetupOptions(), new Option('--remote', REMOTE_OPTION_DESCRIPTION), ...bareSignInOptions()].map(optionDoc), supportsJson: true },
-    commands,
-    schemas: { ...HELP_SCHEMAS },
-    errorCodes: Object.values(ERROR_CODES),
     conventions: {
+      secretHandling: SECRET_HANDLING,
       json: 'Pass --json on any command whose supportsJson is true and parse stdout as JSON; prose (progress, prompts, errors) goes to stderr so stdout stays pure JSON.',
       codes: 'Branch only on the machine-readable `code` field (from --json output or a CapyError), never on human-readable message text — messages may be reworded without notice.',
       // COPY-FLAG: minimal and neutral; the contract is docs/conflict-resolution.md.
@@ -218,5 +218,8 @@ export function buildCliHelpDoc(program: Command): CliHelpDoc {
       elicitation: ELICITATION_HELP,
       pairing: PAIRING_PRESENTATION,
     },
+    commands,
+    schemas: { ...HELP_SCHEMAS },
+    errorCodes: Object.values(ERROR_CODES),
   };
 }
