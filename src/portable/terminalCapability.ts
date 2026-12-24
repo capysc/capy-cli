@@ -1,3 +1,4 @@
+import { DiscoveryFailure } from './discoveryFailure';
 import { isDeepStrictEqual } from 'node:util';
 import type { Spec } from './definition';
 import type { Source } from './configuration';
@@ -54,16 +55,34 @@ function collection(response: unknown, path: string | null): readonly unknown[] 
   return Array.isArray(rows) ? rows : refuse();
 }
 
-// Display only the approved labels from a unique authenticated source.
-export function terminalSource(policy: Terminal['cli']['source'], source: Source, response: unknown): Source {
-  if (!source.account_id || !validId(source.id, policy)) return refuse();
-  const rows = collection(response, policy.list).filter(row => identity(row, policy) === source.id);
-  if (rows.length !== 1 || valueAt(rows[0], policy.account) !== source.account_id) return refuse();
-  const ids = [source.id, source.account_id];
-  const label = displayName(valueAt(rows[0], policy.label), ids);
-  const account = policy.accountLabel && displayName(valueAt(rows[0], policy.accountLabel), ids);
-  if (!label) return refuse();
-  return { id: source.id, account_id: source.account_id, label, ...(account ? { account_label: account } : {}) };
+type SourcePolicy = Terminal['cli']['source'];
+export type SavedSource = Readonly<{ resource_id: string; account_id: string }>;
+
+// Authenticate the complete result before restricting display to a saved binding.
+// An unrelated label cannot veto that binding or reach the review surface.
+export function terminalSources(policy: SourcePolicy, sources: readonly Source[], response: unknown, saved?: SavedSource) {
+  const rows = collection(response, policy.list);
+  if (new Set(sources.map(source => source.id)).size !== sources.length)
+    throw new DiscoveryFailure('SOURCE_IDENTITY_INVALID');
+  const authenticated = sources.map(({ id, account_id }) => {
+    const matches = rows.filter(row => identity(row, policy) === id);
+    if (!account_id || !validId(id, policy) || matches.length !== 1 || valueAt(matches[0], policy.account) !== account_id)
+      throw new DiscoveryFailure('SOURCE_IDENTITY_INVALID');
+    return { id, account_id, row: matches[0] };
+  });
+  return authenticated
+    .filter(({ id, account_id }) => !saved || (id === saved.resource_id && account_id === saved.account_id))
+    .map(({ id, account_id, row }): Source => {
+      const ids = [id, account_id];
+      const label = displayName(valueAt(row, policy.label), ids);
+      if (!label) throw new DiscoveryFailure('SOURCE_DISPLAY_UNSAFE');
+      const account = policy.accountLabel && displayName(valueAt(row, policy.accountLabel), ids);
+      return { id, account_id, label, ...(account ? { account_label: account } : {}) };
+    });
+}
+
+export function terminalSource(policy: SourcePolicy, source: Source, response: unknown): Source {
+  return terminalSources(policy, [source], response)[0];
 }
 
 // Only the projected public rows reach a handler. Check its result against

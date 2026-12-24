@@ -768,7 +768,7 @@ export async function transfer(
       if (!(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
       await progress(2);
       await validate(selection);
-      const rows = await authorized.discover();
+      const rows = await authorized.discover(configuration ?? undefined);
       const projects = rows.filter(
         (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
       );
@@ -914,7 +914,7 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-            const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
+            const accessible = (await authorized.discover(chosen)).filter((r) => r.id === source && r.account_id === chosen.account_id);
             if (!accessible.length) throw new ProviderFailure('source', 'discover');
             if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
             const values = plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
