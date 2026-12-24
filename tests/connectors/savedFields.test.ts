@@ -36,10 +36,10 @@ const host: ApiHost = {
   saved: async (resource, field) => resource === source && field === token.field ? 'synthetic' : null,
   seal: async () => { throw Error('Unexpected issuance'); },
 };
-const prepare = async (grant: ApiHost) =>
-  (await apiTool(release, grant, [price, token])).prepare(source, 'add', {});
+const prepare = async (provider: ApiHost) =>
+  (await apiTool(release, provider, [price, token])).prepare(source, 'add', {});
 
-test('only the local grant can supply a sealed application field', async () => {
+test('only the authenticated host can supply a sealed application field', async () => {
   const ready = await prepare(host);
   expect(ready.approval).toBeUndefined();
   expect(await ready.collect()).toEqual([{ ...price, value: response[price.field] }, { ...token, value: 'synthetic' }]);
@@ -65,24 +65,24 @@ test('saved fields must be distinct, declared server secrets on an ambient API r
   expect(() => savedFields(release.spec, { ...op, verb: 'mint' })).toThrow('INVALID_SAVED_FIELD');
 });
 
-test('Add and explicitly granted Edit require issuance approval and recover a completed issuance', async () => {
+test('Add and separately authorized replacement require issuance approval and recover a completed issuance', async () => {
   const { mock } = await import('bun:test');
   const { mappings, mintRequest, pkg, operation, response } = sample.issuance;
   const [reference, key] = mappings;
   const issue = mock(async () => 'synthetic');
-  const grant: ApiHost = {
+  const provider: ApiHost = {
     ...host, issue, expected: id => id === operation ? mintRequest : request,
     saved: async () => null, request: async () => response,
   };
-  const add = await (await apiTool(pkg,grant,mappings)).prepare(source,'add',{});
+  const add = await (await apiTool(pkg,provider,mappings)).prepare(source,'add',{});
   expect(add.approval?.request).toEqual(mintRequest);
   await expect(add.collect()).rejects.toThrow();
   expect(issue).not.toHaveBeenCalled();
   expect(await add.collect(add.approval)).toEqual([{...reference,value:source.id},{...key,value:'synthetic'}]);
   const original = '1'.repeat(16);
   const edit = (runner: ApiHost, hash=original) => apiTool(pkg,runner,[key]).then(api=>api.prepare(source,'edit',{},hash));
-  await expect(edit(grant)).rejects.toThrow();
-  const auth = {...grant,replaceHash:original};
+  await expect(edit(provider)).rejects.toThrow();
+  const auth = {...provider,replaceHash:original};
   await expect(edit(auth,'2'.repeat(16))).rejects.toThrow();
   const plan = await edit(auth);
   await expect(plan.collect()).rejects.toThrow();
@@ -95,7 +95,7 @@ test('Add and explicitly granted Edit require issuance approval and recover a co
   expect(issue).toHaveBeenCalledTimes(2);
 });
 
-test('permission and the current runner grant must survive provider reads before a credential can be issued', async () => {
+test('permission and the active flow must survive provider reads before a credential can be issued', async () => {
   const { mock } = await import('bun:test');
   const { mappings, mintRequest, pkg, operation, response } = sample.issuance;
   const issue = mock(async () => 'synthetic');
@@ -105,16 +105,22 @@ test('permission and the current runner grant must survive provider reads before
     expect(issue).not.toHaveBeenCalled();
     throw Error('DENIED');
   });
-  const grant: ApiHost = {
+  const provider: ApiHost = {
     ...host, issue, expected: id => id === operation ? mintRequest : request,
     saved: async () => null, request: read,
   };
-  const denied = await (await apiTool(pkg, grant, mappings)).prepare(source, 'add', {});
+  const denied = await (await apiTool(pkg, provider, mappings)).prepare(source, 'add', {});
+  const afterInspection = mock(async () => { throw Error('STOPPED'); });
+  await expect(denied.collect(denied.approval, preflight, afterInspection)).rejects.toThrow('STOPPED');
+  expect(afterInspection).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(preflight).not.toHaveBeenCalled();
+  expect(issue).not.toHaveBeenCalled();
   await expect(denied.collect(denied.approval, preflight)).rejects.toThrow('DENIED');
   expect(preflight).toHaveBeenCalledTimes(1);
   expect(issue).not.toHaveBeenCalled();
   const allowed = mock(async () => undefined);
-  const expired = { ...grant, check: () => { if (allowed.mock.calls.length) throw Error('EXPIRED'); } };
+  const expired = { ...provider, check: () => { if (allowed.mock.calls.length) throw Error('EXPIRED'); } };
   const stale = await (await apiTool(pkg, expired, mappings)).prepare(source, 'add', {});
   await expect(stale.collect(stale.approval, allowed)).rejects.toThrow('EXPIRED');
   expect(allowed).toHaveBeenCalledTimes(1);

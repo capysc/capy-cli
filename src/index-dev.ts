@@ -1386,7 +1386,7 @@ program
 
 program
   .command('rotate [var]')
-  .option('--plan <file>', 'execute a public connector flow plan')
+  .option('--plan <file>', 'portable rotation needs separate authority and is unavailable in this release')
   .option('--plan-events', 'emit public flow progress as JSON lines on stderr')
   .option('--plan-agent-fd <fd>', 'inherited duplex socket for public flow events and scoped suggestions')
   .option('--from <id>', 'connector or draft ID')

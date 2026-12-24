@@ -1,11 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { matchesReadScopes } from './inputRules';
 import type { Spec } from './definition';
-import type { Scope, localGrant } from './localTool';
+import type { Scope } from './localTool';
 import { candidate, hasMarker, identity, installed, marked, matches, refuse, sameScopes, validId, valueAt,
   type OAuth, type Profiles } from './transportPolicy';
 
-type Grant = ReturnType<typeof localGrant>;
 type Row = Readonly<Record<string, unknown>>;
 const object = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Row : refuse();
@@ -45,40 +44,46 @@ export function supportsReplacement(spec: Spec, access: string, fields: readonly
     mint?.id === replacement.operation && isDeepStrictEqual(mint.fields, fields);
 }
 
-export function oauthProof(spec: Spec, scope: Scope, grant: Pick<Grant,
-    'access' | 'challenge' | 'login' | 'tool' | 'version'>, api: Row, profiles: Profiles = installed) {
-  const profile = oauthProfile(spec, grant.access, profiles);
-  if (!profile) return refuse();
-  const ops = spec.operations.filter(op => op.access.includes(grant.access));
+export function verifyLogin(profile: OAuth, login: unknown) {
+  const expected = { tool: profile.tool, args: profile.cli.login, challenge: profile.endpoint, reply: 'sealed_verification_code' };
+  if (!isDeepStrictEqual(expected, login)) return refuse();
+}
+
+export function oauthProof(spec: Spec, scope: Scope, access: string, profiles: Profiles = installed) {
+  const profile = oauthProfile(spec, access, profiles);
+  if (!profile || scope.version !== spec.version || (scope.mode !== 'add' && scope.mode !== 'edit')) return refuse();
+  const ops = spec.operations.filter(op => op.access.includes(access));
   const outputs = ops.filter(op => op.verb === 'read' || op.verb === 'mint').flatMap(op => op.fields);
   if (!scope.fields.length || scope.fields.some(m => !outputs.includes(m.field) ||
       /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(m.variable))) return refuse();
   const requests = Object.fromEntries(ops.filter(op => op.verb !== 'mint').map(op => [op.id,
     { method: 'GET', url: profile.cli.requests[op.verb] }]));
-  if (grant.tool !== profile.tool || grant.version !== profile.exact ||
-      !isDeepStrictEqual(grant.challenge, { base: profile.endpoint }) ||
-      !isDeepStrictEqual(grant.login, profile.cli.login) || !isDeepStrictEqual(requests, api.requests)) return refuse();
-  const mint = ops.find(op => op.verb === 'mint');
-  if (mint && scope.fields.some(m => mint.fields.includes(m.field))) {
-    const policy = profile.cli.issuance;
-    if (!policy || !profile.issuance || (scope.mode !== 'add' && scope.mode !== 'edit')) return refuse();
-    const proposed = object(api.issuance);
-    const payload = object(proposed.body);
-    const body = Object.fromEntries(Object.entries(policy.body).map(([key, rule]) => {
-      if (rule !== '{label}') return [key, rule];
-      const label = payload[key];
-      if (typeof label !== 'string' || !label.trim() || /[{}\p{C}]/u.test(label)) return refuse();
-      return [key, label];
-    }));
-    const { replaceHash } = proposed;
-    if (scope.mode === 'edit' && (!supportsReplacement(spec, grant.access, scope.fields.map(m => m.field), profiles) ||
-        typeof replaceHash !== 'string' || !/^[a-f0-9]{16}$/.test(replaceHash))) return refuse();
-    if (!isDeepStrictEqual(proposed, {
-      operation: mint.id, field: mint.fields[0], url: policy.url, scopes: profile.issuance.scopes,
-      body, ...(scope.mode === 'edit' ? { replaceHash } : {}),
-    })) return refuse();
-  } else if (api.issuance !== undefined) return refuse();
-  return { profile, wire: marked(spec, 'oauth-pkce') ? { hash: scope.hash } : undefined };
+  const mint = ops.find(op => op.verb === 'mint' && scope.fields.some(m => op.fields.includes(m.field)));
+  const issuance = mint && scope.mode === 'add' && profile.cli.issuance && profile.issuance
+    ? { operation: mint.id, field: mint.fields[0], scopes: profile.issuance.scopes,
+        url: profile.cli.issuance.url, body: profile.cli.issuance.body }
+    : undefined;
+  if (mint && !issuance) return refuse();
+  return { profile, requests, issuance, wire: marked(spec, 'oauth-pkce') ? { hash: scope.hash } : undefined };
+}
+
+// Only a presentation label may come from the package's proposed request.
+// The independent transport policy fixes the destination, keys, permissions
+// and exact positions of the selected resource. Never forward the proposal.
+export function issueRequest(policy: NonNullable<ReturnType<typeof oauthProof>['issuance']>,
+  resource: string, proposal: unknown) {
+  const payload = object(object(proposal).body);
+  const fields = Object.entries(policy.body);
+  if (!fields.some(([, rule]) => rule === '{resource}')) return refuse();
+  const body = Object.fromEntries(fields.map(([key, rule]) => {
+    if (rule === '{resource}') return [key, resource];
+    if (rule !== '{label}') return [key, rule];
+    const label = payload[key];
+    if (typeof label !== 'string' || !label.trim() || label.length > 256 || /[{}\p{C}]/u.test(label)) return refuse();
+    return [key, label];
+  }));
+  const request = { method: 'POST', url: policy.url, body } as const;
+  return isDeepStrictEqual(request, proposal) ? request : refuse();
 }
 
 // The package input ABI calls this attribute "label". Only the authenticated

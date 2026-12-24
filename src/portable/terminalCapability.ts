@@ -1,13 +1,10 @@
 import { DiscoveryFailure } from './discoveryFailure';
-import { isDeepStrictEqual } from 'node:util';
 import type { Spec } from './definition';
 import type { Source } from './configuration';
-import type { localGrant } from './localTool';
 import { displayName } from './sourceIdentity';
 import { candidate, identity, installed, marked, matches, refuse, sameScopes, validId, valueAt,
   type Profiles, type Terminal } from './transportPolicy';
 
-type Grant = ReturnType<typeof localGrant>;
 export const pairingScope = 'runner:terminal-pairing';
 
 export function terminalProfile(spec: Spec, access: string, profiles: Profiles = installed) {
@@ -32,21 +29,14 @@ export function terminalRoute(spec: Spec, access: string, profiles: Profiles = i
   return terminalProfile(spec, access, profiles) ? 'terminal-pairing' : 'unsupported';
 }
 
-export function terminalProof(spec: Spec, grant: Pick<Grant, 'access' | 'challenge' | 'login' |
-    'discover' | 'read' | 'tool' | 'version' | 'env'> & Readonly<{scope: Pick<Grant['scope'], 'mode'>}>,
-    hash: string, profiles: Profiles = installed) {
-  const profile = terminalProfile(spec, grant.access, profiles);
+export function terminalProof(spec: Spec, access: string, hash: string, profiles: Profiles = installed) {
+  const profile = terminalProfile(spec, access, profiles);
   if (!profile) return refuse();
-  const { endpoint, sessionParam, publicKeyParam, tool, exact, cli } = profile;
+  const { endpoint, sessionParam, publicKeyParam, tool } = profile;
   const challenge = { base: endpoint, session: sessionParam, publicKey: publicKeyParam };
-  if (grant.tool !== tool || grant.version !== exact || !isDeepStrictEqual(grant.env, cli.env) ||
-      !isDeepStrictEqual(grant.challenge, challenge) || !isDeepStrictEqual(grant.login, cli.login) ||
-      !isDeepStrictEqual(grant.discover, cli.discover) ||
-      !(isDeepStrictEqual(grant.read, cli.read) ||
-        (grant.scope.mode === 'configure' && isDeepStrictEqual(grant.read, [])))) return refuse();
   const wire = marked(spec, 'terminal-pairing') ?
     { protocol: 'terminal-pairing', tool, hash, endpoint, sessionParam, publicKeyParam } as const : undefined;
-  return { profile, wire };
+  return { profile, challenge, wire };
 }
 
 // The connector chooses the list in each tool response independently.

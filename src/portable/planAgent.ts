@@ -10,7 +10,7 @@ type Event = Readonly<{
   checklist?: readonly Readonly<{id: string; title: string; status: string}>[];
   conversation?: string;
   saved?: readonly string[];
-  code?: import('./discoveryFailure').DiscoveryCode;
+  code?: import('./discoveryFailure').ReceiptCode;
   event?: 'progress' | 'receipt'; previous?: Readonly<{ step: string; status: string }>;
   step?: string; status: string; panel?: string; turn?: number; field?: string;
   count?: number; parent?: string; account?: string; deadline?: number;

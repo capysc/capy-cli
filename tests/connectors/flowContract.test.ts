@@ -197,6 +197,13 @@ test('a read-only subset omits issuance and retains the independent review', () 
   expect(validateAddPlan({ ...plan, steps, bind }, release, release.hash, map, profiles).ok).toBeTrue();
   expect(validateAddPlan({ ...plan, steps }, release, release.hash, scoped.map, profiles).ok).toBeFalse();
 });
+test('an expanded plan must resolve to exactly one matching execution route', () => {
+  const route = studio.access.find(a => a.method === 'cli')!;
+  const release = fixtureRelease({ ...studio, access: [...studio.access, { ...route, id: 'other' }],
+    operations: studio.operations.map(op => ({ ...op, access: op.access.flatMap(id => id === route.id ? [id, 'other'] : [id]) })) });
+  expect(validateAddPlan(preview.plan, release, release.hash, preview.map, profiles))
+    .toMatchObject({ ok: false, code: 'AMBIGUOUS_ROUTE', path: 'bind' });
+});
 test('one executable access route must cover every binding', () => {
   const release = fixtureRelease({ ...studio, operations: studio.operations.flatMap(op =>
     op.verb === 'read' ? [{ ...op, fields: ['origin'] }, { ...op, id: 'other', fields: ['embed'], access: ['browser'] }] : [op]) });
@@ -220,7 +227,9 @@ test('development command refuses unsafe public plans with a nonzero exit and a 
   };
   try {
     writeFileSync(source, release.artifact);
-    expect(invoke(JSON.stringify(plan))).toMatchObject({ status: 0, output: { ok: true } });
+    expect(invoke(JSON.stringify(plan))).toMatchObject({ status: 0, output: {
+      ok: true, connectorUnavailable: 'GUIDED_POLICY_UNAVAILABLE', availableSources: ['manual', 'existing'],
+    } });
     const cases = [
       [JSON.stringify({ ...plan, action: 'rotate', input: 'SYNTHETIC' }), 'INVALID_PLAN', 'plan'],
       [JSON.stringify({ ...plan, steps: plan.steps.filter(s => s.id !== 'refine') }), 'MISSING_INTERACTION', 'steps'],

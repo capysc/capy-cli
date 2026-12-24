@@ -22,7 +22,7 @@ export type Panel = typeof panels[number];
 // Machine-readable discovery for the originating agent. This lists controls
 // and authority boundaries, never a generated timeline or provider workflow.
 export const flowContract = {
-  version: 1, actions: ['add', 'edit', 'rotate'], panels,
+  version: 1, actions: ['add', 'edit'], panels,
   format: 'Public JSON. Supply version, action, connector (id@version), bind (field to variable), and steps. Each step has id, title, panels or bySource, and optional public inputs. Never include answers, URLs or credentials.',
   roles: {
     'value-source': ['ValueSourceList'], find: ['connector.select', 'connector.review'],
@@ -31,7 +31,7 @@ export const flowContract = {
     refine: ['mapping.confirm'], save: [],
   },
   source: 'Single server-secret Add starts with value-source. Set bySource on connector with connector equal to the approved access panel, manual equal to secret.manual and existing equal to secret.existing. The user chooses.',
-  authorization: 'For planned Add and Edit the authenticated Keep transport authorizes only the requested mappings, necessary connector and source saves, and any planned Add issuance. Keep still asks for choices and sign-in. Rotation requires separate authorization.',
+  authorization: 'For planned Add and Edit the authenticated Keep transport authorizes only the requested mappings, necessary connector and source saves, and any planned Add issuance. Keep still asks for choices and sign-in. Portable rotation and standalone configuration are unavailable in this release. They require separate authorization.',
   publicResources,
   dynamicRoles: { text: 'requested email field ID', 'issue.confirm': 'requested mint operation ID' },
   inputs: 'Declare only the discover resource on select or the requested email field on text. Place text and issue.confirm after discovery and before mapping review. The approved connector validates proposed inputs against the selected resource before review. Finish with save. Keep all IDs and titles stable.',
@@ -205,6 +205,7 @@ function routeScope(release: Portable, fields: readonly Readonly<{field:string;v
 // Do not guess from titles, synthesize rows, or infer any answer.
 export function validateChecklist(raw: unknown, release: Portable, hash: string, map: readonly string[], action: PlanAction, profiles: Profiles = installed): Result {
   if (!/^[a-f0-9]{64}$/.test(hash) || hash !== release.hash) return invalid('PIN_MISMATCH', 'hash');
+  if (action === 'rotate') return invalid('UNSUPPORTED_ROTATION', 'action');
   if (!Array.isArray(raw) || (action !== 'add' && action !== 'edit')) return invalid('INVALID_PLAN', 'plan');
   if (!raw.length || raw.length > 32) return invalid('INVALID_STEPS', 'steps');
   const rows = raw.map((s: unknown) => row(s) && only(s, ['id', 'title']) ? parseStep({...s, panels: []}) : undefined);
@@ -245,6 +246,7 @@ export function validatePlan(raw: unknown, release: Portable, hash: string, map:
   if (!/^[a-f0-9]{64}$/.test(hash) || hash !== release.hash) return invalid('PIN_MISMATCH', 'hash');
   if (!row(raw) || !only(raw, ['version', 'action', 'connector', 'bind', 'steps']) ||
       !['add', 'edit', 'rotate'].includes(action) || (raw.action === undefined ? action !== 'add' : raw.action !== action)) return invalid('INVALID_PLAN', 'plan');
+  if (action === 'rotate') return invalid('UNSUPPORTED_ROTATION', 'action');
   if (raw.version !== 1) return invalid('UNSUPPORTED_PLAN_VERSION', 'version');
   const { spec } = release;
   if (raw.connector !== spec.id + '@' + spec.version) return invalid('CONNECTOR_MISMATCH', 'connector');
@@ -270,7 +272,9 @@ export function validatePlan(raw: unknown, release: Portable, hash: string, map:
   const scope = routeScope(release, fields, profiles);
   if (!scope.ok) return scope;
   const issues = scope.access.map(a => routeIssue(plan, release, a, profiles));
-  if (issues.some(i => !i)) return { ok: true, plan };
+  const matching = issues.filter(issue => !issue).length;
+  if (matching > 1) return invalid('AMBIGUOUS_ROUTE', 'bind');
+  if (matching === 1) return { ok: true, plan };
   return { ok: false, ...(issues[0] ?? invalid('UNSUPPORTED_ROUTE', 'bind')) };
 }
 
@@ -291,5 +295,9 @@ export function checkPlanFile(source: string, opts: Readonly<{ plan: string; has
   const validate = opts.checklist ? validateChecklist : validatePlan;
   const result = validate(readPlan(opts.plan), release, opts.hash, opts.map, opts.action ?? 'add');
   if (!result.ok) return { ...scope, ...result };
-  return { ...scope, ok: true, version: result.plan.version, steps: result.plan.steps.length, hash: release.hash };
+  const unavailable = runnerCoverage(release).routes.flatMap(route =>
+    'connectorUnavailable' in route && route.connectorUnavailable ? [route.connectorUnavailable] : [])[0];
+  if (unavailable && opts.action === 'edit') return { ...scope, ...invalid(unavailable, 'steps') };
+  return { ...scope, ok: true, version: result.plan.version, steps: result.plan.steps.length, hash: release.hash,
+    ...(unavailable ? { connectorUnavailable: unavailable, availableSources: ['manual', 'existing'] } : {}) };
 }

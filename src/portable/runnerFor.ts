@@ -1,87 +1,37 @@
-import { terminalRoute } from './terminalCapability';
-import { oauthRoute } from './oauthCapability';
+import { currentRelease } from '../config/connectorRelease';
+import { parsePinnedRelease } from './definition';
+import { pinnedExecutable } from './executable';
 import { guidedEntry } from './guidedEntry';
 import { oauthTool } from './oauthTool';
-import { spawnSync } from 'node:child_process';
-import { dirname } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import { apiTool, type ApiHost } from './apiTool';
+import { oauthProfile } from './oauthCapability';
+import { terminalProfile } from './terminalCapability';
+import { refuse } from './transportPolicy';
+import { localTool, type Scope } from './localTool';
 import type { Portable } from './exercise';
-import { localGrant, localTool, type Scope } from './localTool';
 
-type Request = ReturnType<ApiHost['expected']>;
-type Policy = Readonly<{
-  account: string;
-  requests: Readonly<Record<string, Request>>;
-  savedFields?: readonly string[];
-  parameters: Readonly<Record<string, string>>;
-}>;
-const refuse = (): never => { throw Error('RUNNER_UNAVAILABLE'); };
-const valid = (s: unknown): s is string =>
-  typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(s);
+// The owner checks the authenticated conversation and its immutable request.
+// No caller can supply commands, executable paths or endpoint policies here.
+export type Execution = Readonly<{ access: string; expires: number; check: () => void }>;
 
-// A private, digest-pinned customer runner supplies an already authenticated
-// API session. Provider programs never receive this executable or its session.
-// Re-read the private grant at every call, including after a Keep decision.
-export async function runnerFor(release: Portable, scope: Scope) {
-  const grant = localGrant(scope);
-  const route = release.spec.access.find(a => a.id === grant.access);
-  if (terminalRoute(release.spec, grant.access) === 'unsupported' ||
-      oauthRoute(release.spec, grant.access) === 'unsupported') return refuse();
-  if (route?.method === 'browser') return guidedEntry(release,scope,grant);
-  if (route?.method !== 'api') return localTool(release, scope);
-  if (route.auth === 'tool_login') return oauthTool(release, scope, grant);
-  if (scope.version !== release.spec.version || scope.hash !== release.hash ||
-      route.auth !== 'ambient' || !('api' in grant) || !grant.api ||
-      (scope.mode === 'configure' ? scope.fields.length !== 0 : scope.fields.length === 0)) return refuse();
-  const policy = grant.api as Policy;
-  if (!valid(policy.account) || !policy.requests || !policy.parameters ||
-      scope.fields.some(m => !release.spec.fields.some(f => f.field === m.field) ||
-        /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(m.variable))) return refuse();
+export async function runnerFor(approved: Portable, scope: Scope, flow: Execution) {
+  const { access, expires } = flow;
   const check = () => {
-    if (!isDeepStrictEqual(localGrant(scope), grant)) refuse();
+    flow.check();
+    if (!Number.isSafeInteger(expires) || Date.now() >= expires || !currentRelease()) return refuse();
   };
-  const call = (action: string, data: unknown) => {
-    check();
-    const result = spawnSync(grant.file, [], {
-      cwd: dirname(grant.file), env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8',
-      input: JSON.stringify({ action, scope, account: policy.account, data }),
-      stdio: ['pipe', 'pipe', 'ignore'], timeout: 20000, maxBuffer: 1048576, shell: false,
-    });
-    if (result.status !== 0) return refuse();
-    const parse = (): unknown => {
-      try { return JSON.parse(result.stdout); } catch { return refuse(); }
-    };
-    const reply = parse();
-    if (!reply || typeof reply !== 'object' || !('account' in reply) ||
-        reply.account !== policy.account || !('result' in reply)) return refuse();
-    return reply.result;
-  };
-  const host: ApiHost = {
-    access: route.id, account: policy.account, hash: scope.hash, parameters: policy.parameters, check,
-    savedFields: Array.isArray(policy.savedFields) ? policy.savedFields : [],
-    login: async (_flow, _deadline, validate) => {
-      await validate();
-      return call('session', null) === true;
-    },
-    expected: (operation, resource) => {
-      if (!Object.hasOwn(policy.requests, operation)) return refuse();
-      const template = policy.requests[operation];
-      const bind = (value: string) => value.includes('{resource}')
-        ? (valid(resource?.id) ? value.replaceAll('{resource}', resource.id) : refuse()) : value;
-      return {
-        method: template.method, url: bind(template.url),
-        ...(template.body ? { body: Object.fromEntries(Object.entries(template.body).map(([k,v]) => [k,bind(v)])) } : {}),
-      };
-    },
-    request: async request => call('request', request),
-    saved: async (resource, field) => {
-      const value = call('saved', { resource, field });
-      return value === null || (typeof value === 'string' && value.length > 0) ? value : refuse();
-    },
-    seal: async (resource, field, value) => {
-      if (call('seal', { resource, field, value }) !== true) refuse();
-    },
-  };
-  return { ...await apiTool(release, host, scope.fields), expires: grant.expires, cleanup: () => undefined };
+  check();
+  const release = parsePinnedRelease(approved.artifact, scope.hash);
+  const { spec } = release;
+  if (scope.hash !== approved.hash || scope.version !== spec.version ||
+      (scope.mode === 'configure') !== (scope.fields.length === 0)) return refuse();
+  const route = spec.access.find(item => item.id === access);
+  const execution = { access, expires, check };
+  if (route?.method === 'browser' && route.auth === 'client_sealed')
+    return guidedEntry(release, scope, execution);
+  if (route?.auth !== 'tool_login') return refuse();
+  if (route.method === 'api' && oauthProfile(spec, access)) return oauthTool(release, scope, execution);
+  const profile = route.method === 'cli' && terminalProfile(spec, access);
+  if (!profile) return refuse();
+  const tool = pinnedExecutable(profile);
+  return localTool(release, scope, { ...execution, check: () => { check(); tool.check(); } }, tool.file);
 }

@@ -1,7 +1,7 @@
 import { base, oauth, profiles } from './fixtures/transportProfiles';
 import { expect, test } from 'bun:test';
 import { apiTool, type ApiHost } from '../../src/portable/apiTool';
-import { oauthProof, oauthRoute, verifySource } from '../../src/portable/oauthCapability';
+import { issueRequest, oauthProof, oauthRoute, verifyLogin, verifySource } from '../../src/portable/oauthCapability';
 import { validateChecklist, validatePlan, type FlowPlan } from '../../src/portable/flowContract';
 import { mappings } from '../../src/portable/mappings';
 import { fixtureRelease } from './fixtures/flowPlans';
@@ -14,7 +14,6 @@ type Sample = Readonly<{
   spec: Spec;
   map: readonly string[];
   steps: FlowPlan['steps'];
-  grant: Parameters<typeof oauthProof>[2];
   api: Readonly<{
     requests: Readonly<Record<string, Row>>;
     issuance: Readonly<{ body: Row }>;
@@ -27,11 +26,10 @@ type Sample = Readonly<{
   wrongBody: Row;
   list: Row;
 }>;
-const { spec, grant, api, map, steps, source, detail: response, list, unready, other, missing, wrongBody } = testData<Sample>('oauth.json');
+const { spec, api, map, steps, source, detail: response, list, unready, other, missing, wrongBody } = testData<Sample>('oauth.json');
 const { requests, issuance } = api;
-const read = spec.operations.find(op => op.verb === 'read')!;
 const mint = spec.operations.find(op => op.verb === 'mint')!;
-const detail = requests[read.id];
+const access = spec.access[0].id;
 const release = fixtureRelease(spec);
 const scope = {
   mode: 'add', fields: mappings('add', map), hash: release.hash, version: spec.version, id: 'instance',
@@ -40,39 +38,60 @@ const scope = {
 const rows = steps.map(({ id, title }) => ({ id, title }));
 
 test('a bound OAuth route supports Add and read-only Edit without inheriting replacement', () => {
-  expect(oauthRoute(release.spec, grant.access, profiles)).toBe('oauth-pkce');
-  expect(oauthProof(release.spec, scope, grant, api, profiles).wire).toEqual({ hash: release.hash });
+  expect(oauthRoute(release.spec, access, profiles)).toBe('oauth-pkce');
+  expect(oauthProof(release.spec, scope, access, profiles).wire).toEqual({ hash: release.hash });
   expect(validateChecklist(rows, release, release.hash, map, 'add', profiles).ok).toBeTrue();
   const edit = { ...scope, mode: 'edit', fields: scope.fields.slice(0, 1) } as const;
-  expect(oauthProof(release.spec, edit, grant, { requests }, profiles).wire).toEqual({ hash: release.hash });
+  expect(oauthProof(release.spec, edit, access, profiles).wire).toEqual({ hash: release.hash });
   expect(validateChecklist(rows.filter(r => r.id !== mint.id), release, release.hash, map.slice(0, 1), 'edit', profiles).ok).toBeTrue();
-  expect(() => oauthProof(release.spec, edit, grant, api, profiles)).toThrow();
-  expect(() => oauthProof(release.spec, { ...scope, mode: 'edit' }, grant, api, profiles)).toThrow();
+  expect(oauthProof(release.spec, edit, access, profiles).issuance).toBeUndefined();
+  expect(oauthProof(release.spec, scope, access, profiles)).toMatchObject({ requests, issuance });
+  expect(() => oauthProof(release.spec, { ...scope, mode: 'edit' }, access, profiles)).toThrow();
   const { plan } = testData<Readonly<{plan: FlowPlan}>>('rotation.json');
   expect(validatePlan(plan, release, release.hash, map.slice(1), 'rotate', profiles).ok).toBeFalse();
 });
 
 test('new packages cannot change the approved login, requests, effect scope or recipient', () => {
   for (const fields of [[], [{field:'unlisted', variable:'CHECK'}], [{...scope.fields[0], variable:'PUBLIC_SETTING'}]]) {
-    expect(() => oauthProof(release.spec, { ...scope, fields }, grant, {requests}, profiles)).toThrow();
+    expect(() => oauthProof(release.spec, { ...scope, fields }, access, profiles)).toThrow();
   }
+  const login = { tool: oauth.tool, challenge: oauth.endpoint, args: oauth.cli.login, reply: 'sealed_verification_code' };
+  verifyLogin(oauth, login);
   for (const patch of [
-    { tool: 'other' }, { version: '2.0.0' }, { challenge: { base: base + '/other' } },
-    { login: [...grant.login, 'extra'] }, { login: grant.login.with(4, 'other') },
-  ]) expect(() => oauthProof(release.spec, scope, { ...grant, ...patch }, api, profiles)).toThrow();
-  for (const patch of [
-    { url: base + '/other' }, { scopes: ['admin'] }, { operation: 'inspect' }, { field: read.fields[0] },
-    { body: { ...issuance.body, extra: 'admin' } },
-    { body: wrongBody }, { replaceHash: 'f'.repeat(16) },
-  ]) expect(() => oauthProof(release.spec, scope, grant, { requests, issuance: { ...issuance, ...patch } }, profiles)).toThrow();
-  const wrong = { ...requests, [read.id]: { ...detail, url: base + '/other' } };
-  expect(() => oauthProof(release.spec, scope, grant, { ...api, requests: wrong }, profiles)).toThrow();
+    { tool: 'other' }, { challenge: base + '/other' }, { reply: 'plaintext' },
+    { args: [...oauth.cli.login, 'extra'] }, { args: oauth.cli.login.with(4, 'other') },
+  ]) expect(() => verifyLogin(oauth, { ...login, ...patch })).toThrow();
+  const changedTool = { ...spec, tools: spec.tools.map(tool => ({ ...tool, exact: '99.9.9' })) };
+  expect(() => oauthProof(changedTool, scope, access, profiles)).toThrow();
+  expect(() => oauthProof(release.spec, { ...scope, version: spec.version + 1 }, access, profiles)).toThrow();
+  expect(() => oauthProof(release.spec, scope, 'other', profiles)).toThrow();
+  expect(() => oauthProof(release.spec, scope, access, [])).toThrow();
+  expect(() => oauthProof(release.spec, scope, access, [...profiles, oauth])).toThrow();
   for (const verb of ['discover', 'inspect', 'read', 'mint']) {
     const operations = spec.operations.map(op => op.verb === verb ? { ...op, scopes: [...op.scopes, 'extra'] } : op);
     const changed = fixtureRelease({ ...spec, operations });
     expect(validateChecklist(rows, changed, changed.hash, map, 'add', profiles).ok).toBeFalse();
-    expect(() => oauthProof(changed.spec, scope, grant, api, profiles)).toThrow();
+    expect(() => oauthProof(changed.spec, scope, access, profiles)).toThrow();
   }
+});
+
+test('only an authorized label slot can vary in the otherwise exact issuance request', () => {
+  const policy = oauthProof(spec, scope, access, profiles).issuance!;
+  const body = Object.fromEntries(Object.entries(issuance.body)
+    .map(([key, value]) => [key, value === '{resource}' ? source.id : value]));
+  const request = { method: 'POST', url: policy.url, body };
+  expect(issueRequest(policy, source.id, request)).toEqual(request);
+  expect(() => issueRequest(policy, source.id + '1', request)).toThrow();
+  for (const patch of [
+    { url: base + '/other' }, { method: 'GET' }, { body: wrongBody }, { scopes: ['admin'] },
+    { body: { ...body, extra: 'admin' } }, { replaceHash: 'f'.repeat(16) },
+    ...Object.keys(body).map(key => ({body: { ...body, [key]: 'other' }})),
+  ]) expect(() => issueRequest(policy, source.id, { ...request, ...patch })).toThrow();
+  const withLabel = { ...policy, body: { ...policy.body, title: '{label}' } };
+  const describe = (title: unknown) => ({ ...request, body: { ...body, title } });
+  expect(issueRequest(withLabel, source.id, describe('Display'))).toEqual(describe('Display'));
+  for (const title of [undefined, 1, ' ', '{resource}', 'unsafe\n', 'x'.repeat(257)])
+    expect(() => issueRequest(withLabel, source.id, describe(title))).toThrow();
 });
 
 test('OAuth discovery projects only the authenticated row and permits changed or missing display names', () => {
@@ -92,13 +111,13 @@ test('OAuth discovery projects only the authenticated row and permits changed or
 test('API discovery uses the host projection and requires the signed account even without labels', async () => {
   const request = requests[spec.operations.find(op => op.verb === 'discover')!.id] as ReturnType<ApiHost['expected']>;
   const account = 'account';
-  const discover = async (result: Row) => {
-    const script = 'export default ({phase}) => phase === "request" ? ' + JSON.stringify(request) +
+  const discover = async (result: Row, proposed = request) => {
+    const script = 'export default ({phase}) => phase === "request" ? ' + JSON.stringify(proposed) +
       ' : ' + JSON.stringify([result]);
     const scripts = Object.fromEntries(Object.keys(release.scripts).map(path => [path, script]));
     const fixture = parsePortable(JSON.stringify({ ...JSON.parse(release.artifact), scripts }), release.specText);
     const host: ApiHost = {
-      account, access: grant.access, hash: fixture.hash, parameters: {},
+      account, access, hash: fixture.hash, parameters: {},
       check: () => undefined, login: async () => true, expected: () => request, request: async () => list,
       verifyResponse: (...args) => verifySource(oauth.cli.source, ...args),
       saved: async () => null, seal: async () => { throw Error('Unexpected issuance'); },
@@ -108,6 +127,7 @@ test('API discovery uses the host projection and requires the signed account eve
   const selected = { id: source.id, account_id: account };
   const expected = [{ ...selected, label: source.label }];
   expect(await discover(selected)).toEqual(expected);
+  await expect(discover(selected, { ...request, url: base + '/other' })).rejects.toThrow('SCOPE_CHANGED');
   expect(await discover({ ...selected, label: 'bad\ntext', account_label: 'forged' })).toEqual(expected);
   await expect(discover({ ...selected, account_id: 'wrong' })).rejects.toThrow('SCOPE_CHANGED');
 });
@@ -133,8 +153,8 @@ test('an explicit OAuth permission must match the existing login permission exac
   });
   const accepted = declared(oauth.scope);
   expect(validateChecklist(rows, accepted, accepted.hash, map, 'add', profiles).ok).toBeTrue();
-  expect(oauthProof(accepted.spec, { ...scope, hash: accepted.hash }, grant, api, profiles).wire).toEqual({ hash: accepted.hash });
+  expect(oauthProof(accepted.spec, { ...scope, hash: accepted.hash }, access, profiles).wire).toEqual({ hash: accepted.hash });
   const other = declared('unapproved');
   expect(validateChecklist(rows, other, other.hash, map, 'add', profiles).ok).toBeFalse();
-  expect(() => oauthProof(other.spec, { ...scope, hash: other.hash }, grant, api, profiles)).toThrow();
+  expect(() => oauthProof(other.spec, { ...scope, hash: other.hash }, access, profiles)).toThrow();
 });

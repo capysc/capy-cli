@@ -1,14 +1,13 @@
 import { checkIssuer, openedForWrite, writeRequest } from '../portable/writeRequest';
-import { oauthRoute } from '../portable/oauthCapability';
 import { mappings } from '../portable/mappings';
 export { mappings } from '../portable/mappings';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
-import { continuousId } from './continuousFlow';
-import { guidedRoute } from '../portable/guidedEntry';
+import { guidedRoute, trustedGuidedPage } from '../portable/guidedEntry';
 import { bindPlan, StoppedBeforeEffect, type ContractSession } from '../portable/planSession';
 import { planAgent } from '../portable/planAgent';
 import { routeIssue, type FlowPlan } from '../portable/flowContract';
 import { SourceRestart } from '../connectors/sourceRestart';
+import { CredentialStorageFailure, DiscoveryFailure } from '../portable/discoveryFailure';
 import { ProviderFailure, UnconfirmedIssue } from '../portable/providerFailure';
 import { AfterSelection, withAccessRecovery, type Checkpoint } from '../portable/recoverAccess';
 import { isPublicResource, validPublicInput, validReviewAddress } from '../portable/publicInputs';
@@ -17,7 +16,7 @@ import { sourceRecord, requestSourceSave, type Selection } from '../portable/con
 import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
 import { createHash } from 'node:crypto';
-import { ConversationStop, conversationUrl, openConversation } from '../conversation/engine';
+import { ConversationRun, conversationUrl, openConversation } from '../conversation/engine';
 import { chooseAddSource, directAdd } from './directAdd';
 import { ask } from '../connectors/dashboardInput';
 import {
@@ -32,7 +31,7 @@ import { FlowDeclined, resolveFlowConflicts } from '../connectors/resolveFlowCon
 import { retrievalFlowDetails } from '../connectors/flowListing';
 import { presentFlow } from '../connectors/presentFlow';
 import type { apiTool } from '../portable/apiTool';
-import { localGrant, type Scope } from '../portable/localTool';
+import type { Scope } from '../portable/localTool';
 import { inlineDefinitionStep } from './inlineDefinitionStep';
 import { reviewVersion } from './connectorVersionCommand';
 import { displayName, sourceIdentity } from '../portable/sourceIdentity';
@@ -98,7 +97,7 @@ const pickerStep = { id: 'find', name: 'Choose a connector' } as const;
 const pickerKey = (input: Input, flow: string) =>
   createHash('sha256').update(JSON.stringify([approvalKey(input, flow), input.selection])).digest('hex');
 
-// Reuse the authorized plan for every handoff, even while waiting for a grant.
+// Keep the approved checklist across connector selection and source changes.
 // The separate value source picker has already run before connector selection.
 function connectorSteps(input: Input | Creation) {
   return input.contract
@@ -125,79 +124,66 @@ function routesFor(scope: Scope, release: Portable) {
     !(route.method === 'api' && scope.fields.some(m => /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(m.variable))));
 }
 
-function hasAccess(scope: Scope, release: Portable) {
-  try {
-    const grant = localGrant(scope);
-    return routesFor(scope, release).some(route => route.id === grant.access);
-  } catch {
-    return false;
-  }
+function eligibleRoutes(scope: Scope, release: Portable, plan: FlowPlan) {
+  const available = routesFor(scope, release);
+  return release.spec.access.filter(route => available.some(r => r.id === route.id) &&
+    !routeIssue(plan, release, route)).map(route => route.id);
 }
 
-// A version can be approved without a provider grant. Never create a grant
-// here. Record the request in local recovery so the owner can attach a
-// grant to this exact action. Keep receives only the working line.
-export async function waitForAccess(
-  input: Input, scope: Scope, run: ReturnType<typeof leasedFlow>['flow'], deadline: number,
-): Promise<void> {
-  const { upcoming, completed } = transferPlan(input, run.state.id);
-  if (hasAccess(scope, input.release)) return;
-  const flow = interactiveFlow(run);
-  const goal = { ...upcoming[0], status: 'started' } as const;
-  const goals = [...completed, goal, ...upcoming.slice(1).map(step => ({ ...step, status: 'pending' as const }))];
-  const scopeDigest = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
-  const localGoal = { ...goal, code: 'RUNNER_AUTHORIZATION_REQUIRED', result: { scopeDigest } };
-  await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } },
-    state => ({ ...state, goals: [localGoal] }));
-  // Detached supervisors observe the local goal. Direct JSON callers receive
-  // the same request on stderr. Only a matching grant can satisfy it.
-  if (input.json) {
-    if (!continuousId()) {
-      console.error(JSON.stringify({ code: 'RUNNER_AUTHORIZATION_REQUIRED', flow: run.state.id,
-        connector: input.id, scopeDigest }));
-    }
-    const until = Math.min(deadline, Date.now() + 15000);
-    const available = async (): Promise<boolean> => {
-      if (hasAccess(scope, input.release)) return true;
-      const remaining = until - Date.now();
-      if (remaining <= 0) return false;
-      await new Promise(resolve => setTimeout(resolve, Math.min(remaining, 400)));
-      return available();
-    };
-    if (await available()) {
-      if (!isDeepStrictEqual(input.selection, await input.verify()) || Date.now() >= deadline) return reject('SCOPE_CHANGED');
-      await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } }, state => ({ ...state, goals: [] }));
-      return;
-    }
-  }
-  const label = input.release.spec.label;
-  const wait = await confirm(flow, deadline, goal.id, 'Wait for ' + label + ' access?',
-    'The connector is saved. Ask the person running this setup to authorize ' + label +
-    ' on this device. Waiting does not grant access. You can also cancel and continue later.',
-    'Wait for access', scope);
-  if (!wait) return cancel();
-  const waiting = { ...goal, working: 'Waiting for runner authorization. This step will continue automatically.' };
-  await flow.send('turn', { v: 1, turn: { kind: 'goal', goal: waiting,
-    goals: goals.map(step => step.id === goal.id ? waiting : step) } });
-  await waitForGrant(run, deadline, () => hasAccess(scope, input.release));
-  if (!isDeepStrictEqual(input.selection, await input.verify())) return reject('SCOPE_CHANGED');
-  await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } },
-    state => ({ ...state, goals: [] }));
+type Session = ReturnType<typeof leasedFlow> & Pick<ConversationApi, 'reportIdentity'> &
+  Readonly<{ contract?: ContractSession }>;
+
+function checkRequest(input: Input, session: Session, fields: Scope['fields']) {
+  const { binding, mode, release: { hash, spec }, id } = input;
+  const state = session.flow.state;
+  const request = state.writeRequest;
+  const plan = input.contract;
+  if (!request || !plan || !session.contract || session.contract.flow !== session.flow ||
+      !isDeepStrictEqual(session.contract.plan, plan) ||
+      (plan.action ?? 'add') !== mode || plan.connector !== request.connector ||
+      !isDeepStrictEqual(plan.bind, Object.fromEntries(fields.map(({ field, variable }) => [field, variable]))) ||
+      request.action !== mode || request.hash !== hash ||
+      request.service !== spec.service || request.connector !== spec.id + '@' + spec.version ||
+      request.project !== binding.project || request.organization !== binding.organization ||
+      request.branch !== binding.branch || state.userId !== binding.owner || !openedForWrite(state) ||
+      !isDeepStrictEqual(request.fields, fields) ||
+      !(request.instances.includes(id) || (request.create && input.inlineApproval)) ||
+      (id === request.instances[0] && (request.revision !== input.selection.revision ||
+        !isDeepStrictEqual(request.configuration, input.selection.configuration)))) return reject('SCOPE_CHANGED');
+  return request;
 }
 
-// Long-poll for cancellation between local grant checks without appending
-// identical questions or extending the conversation deadline.
-export async function waitForGrant(
-  run: Pick<ReturnType<typeof leasedFlow>['flow'], 'next'>, deadline: number, available: () => boolean,
-): Promise<void> {
-  const now = Date.now();
-  if (!Number.isFinite(deadline) || now >= deadline) throw new ConversationStop('CONVERSATION_EXPIRED', false);
-  if (available()) return;
-  const event = await run.next(Math.min(deadline, now + 5000));
-  if (event.kind === 'ended')
-    throw new ConversationStop(event.outcome === 'expired' ? 'CONVERSATION_EXPIRED' : 'CONVERSATION_ENDED', true);
-  if (event.kind !== 'timeout') return reject('SCOPE_CHANGED');
-  return waitForGrant(run, deadline, available);
+// The authenticated conversation owns execution. Re-read its sealed state at
+// each operation, including after sign-in and after any interactive decision.
+export async function providerExecution(input: Input, session: Session, deadline: number) {
+  const { binding, id, mode, release, contract } = input;
+  const fields = mode === 'configure' ? [] : mappings(mode, input.map);
+  const scope = { binding, id, mode, hash: release.hash, version: release.spec.version, fields };
+  const opened = session.flow.state;
+  const request = checkRequest(input, session, fields);
+  if (!contract || contract.action === 'rotate') return reject('SCOPE_CHANGED');
+  transferPlan(input, opened.id);
+  const routes = eligibleRoutes(scope, release, contract);
+  if (routes.length !== 1) return reject('RUNNER_UNAVAILABLE');
+  const check = () => {
+    const state = session.flow.state;
+    const now = Date.now();
+    if (state.id !== opened.id || state.transportId !== opened.transportId || state.pending ||
+        !state.pagePub || state.pagePub !== opened.pagePub || state.cliPub !== opened.cliPub ||
+        !state.unlock || state.unlock !== opened.unlock || !state.protection || state.protection !== opened.protection ||
+        state.userId !== binding.owner || state.orgId !== binding.organization || state.projectId !== binding.project ||
+        state.purpose !== (mode === 'configure' ? 'setup' : mode) ||
+        !isDeepStrictEqual(state.writeRequest, request) || !Number.isFinite(deadline) ||
+        deadline > Date.parse(state.endsAt) || now >= deadline || ConversationRun.expiredCode(state, now))
+      reject('SCOPE_CHANGED');
+  };
+  check();
+  // verify() reads the selected instance from the service and rechecks the
+  // exact approved bytes, project, active branch and configuration revision.
+  if (!isDeepStrictEqual(await input.verify(), input.selection)) return reject('SCOPE_CHANGED');
+  await session.writeCheck(deadline);
+  check();
+  return { scope, execution: { access: routes[0], expires: deadline, check } } as const;
 }
 
 // No proposed program runs before Keep approves it and the service returns
@@ -264,28 +250,26 @@ export async function retrievePortable(input: Input | Creation) {
   const { hash, spec } = release;
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
-  if (!input.contract && spec.operations.some(op => op.verb === 'mint' &&
-      op.access.some(access => oauthRoute(spec, access) === 'oauth-pkce') &&
-      fields.some(m => op.fields.includes(m.field)))) return reject('RUNNER_UNAVAILABLE');
   const names = fields.map((f) => f.variable);
   const scope = { id, binding, hash, version, mode, fields };
-  // A saved template and a new proposal use the same Add/Edit access step.
-  // Standalone configuration still requires an already authorized runner.
-  const deferred = mode !== 'configure' || 'proposal' in input;
   const singleAdd = mode === 'add' && fields.length === 1 &&
     spec.fields.some(f => f.field === fields[0].field && f.type === 'secret' && f.exposure === 'server') &&
     !/^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(names[0]);
-  if (!singleAdd && deferred && !routesFor(scope, release).length) return reject('RUNNER_UNAVAILABLE');
   const plan = input.contract;
-  const request = plan && plan.action !== 'rotate' ? writeRequest({
-    scope, plan, spec, access: spec.access.filter(route =>
-      routesFor(scope, release).some(r => r.id === route.id) && !routeIssue(plan, release, route)).map(route => route.id),
+  if (mode === 'configure') return reject('UNSUPPORTED_CONFIGURATION');
+  if (plan?.action === 'rotate') return reject('UNSUPPORTED_ROTATION');
+  if (!plan && !singleAdd) return reject('PLAN_REQUIRED');
+  const access = plan ? eligibleRoutes(scope, release, plan) : [];
+  if (plan && access.length !== 1) return reject('RUNNER_UNAVAILABLE');
+  const missingGuide = !!plan && guidedVariable(release) && !trustedGuidedPage(release);
+  if (missingGuide && !singleAdd) return reject('GUIDED_POLICY_UNAVAILABLE');
+  const request = plan ? writeRequest({
+    scope, plan, spec, access,
     ...('proposal' in input
       ? { intentRevision: input.proposal.revision, alternatives: [], createNew: false }
       : { selection: input.selection, alternatives: input.alternative ?? [], createNew: !!input.createNew }),
   }) : undefined;
   const agent = input.contract ? planAgent(input.contract, input.planEvents, input.planAgentFd) : undefined;
-  const tool = deferred ? undefined : await runnerFor(release, scope).catch(() => reject('RUNNER_UNAVAILABLE'));
   try {
     const deps = await realConversationDeps({
       apiUrl: activeConnectorDeployment().api,
@@ -303,10 +287,6 @@ export async function retrievePortable(input: Input | Creation) {
     )
       return reject('APPROVAL_UNAVAILABLE');
 
-    const about = {
-      title: 'Configure ' + label,
-      description: 'Select and save the source for this connector.',
-    };
     const begin = async (previous?: ReturnType<typeof leasedFlow>['flow']) => {
       if (previous && (
         previous.state.pending || Date.now() >= Date.parse(previous.state.endsAt) ||
@@ -321,10 +301,8 @@ export async function retrievePortable(input: Input | Creation) {
         ...(request ? { writeRequest: request } : {}),
         projectId: binding.project,
         folder: deps.folder,
-        purpose: mode === 'configure' ? 'setup' : mode,
-        ...(mode === 'configure'
-          ? { about, listing: { ...about, branch: binding.branch } }
-          : retrievalFlowDetails(mode, label, binding.branch, names)),
+        purpose: mode,
+        ...retrievalFlowDetails(mode, label, binding.branch, names),
       });
       try {
         if (previous) {
@@ -358,43 +336,38 @@ export async function retrievePortable(input: Input | Creation) {
       const run = contract?.flow ?? lease.flow;
       const session = { ...lease, flow: run, contract, reportIdentity: deps.engine.api.reportIdentity };
       try {
-        const deadline = Math.min(tool?.expires ?? Infinity, Date.parse(state.endsAt));
+        const deadline = Date.parse(state.endsAt);
         const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
         if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
         if (request && (!contract || !openedForWrite(run.state) || !isDeepStrictEqual(request, run.state.writeRequest)))
           return reject('SCOPE_CHANGED');
         await contract?.start();
-        if (deferred) {
-          const candidates = singleAdd && 'selection' in input && input.verifyCandidate
-            ? await matchingConnectors(input.selection, [...new Set(input.alternative ?? [])], input.verifyCandidate, 'add') : [];
-          if (singleAdd) {
-            const count = 'selection' in input && (input.selection.configuration || guidedVariable(release)) ? candidates.length + 1 : 0;
-            const source = await chooseAddSource(run, deadline, names[0], count);
-            if (source !== 'connector') return await directAdd(session, scope, spec.service, source, deadline, context);
-          }
-          await contract?.panel('connector.select');
-          const approved = await resolveTransferChoice(singleAdd && 'selection' in input
-            ? { ...input, alternative: candidates.map(candidate => candidate.id) } : input, run, deadline, scope, singleAdd,
-            () => lease.writeCheck(deadline));
-          const selectedScope = { ...scope, id: approved.id, hash: approved.release.hash, version: approved.release.spec.version };
-          if (!routesFor(selectedScope, approved.release).length) return reject('RUNNER_UNAVAILABLE');
-          if (contract && (approved.release.hash !== hash || approved.release.spec.version !== version))
-            return reject('SCOPE_CHANGED');
-          if (contract && (approved.inlineApproval || approved.pickerApproval)) await contract.access();
-          await waitForAccess(approved, selectedScope, run, deadline);
-          if (input.contract) {
-            const grant = localGrant(selectedScope);
-            const route = approved.release.spec.access.find(a => a.id === grant.access);
-            if (!route || routeIssue(input.contract, approved.release, route)) return reject('RUNNER_UNAVAILABLE');
-          }
-          const authorized = await runnerFor(approved.release, selectedScope).catch(() => reject('RUNNER_UNAVAILABLE'));
-          try {
-            return await transfer(approved, session, authorized, Math.min(deadline, authorized.expires), input.id);
-          } finally {
-            authorized.cleanup();
-          }
+        const candidates = singleAdd && 'selection' in input && input.verifyCandidate
+          ? await matchingConnectors(input.selection, [...new Set(input.alternative ?? [])], input.verifyCandidate, 'add') : [];
+        if (singleAdd) {
+          const count = 'selection' in input && (input.selection.configuration || guidedVariable(release)) ? candidates.length + 1 : 0;
+          const source = await chooseAddSource(run, deadline, names[0], count);
+          if (source !== 'connector') return await directAdd(session, scope, spec.service, source, deadline, context);
         }
-        return await transfer(input, session, tool ?? reject('RUNNER_UNAVAILABLE'), deadline);
+        // Manual and existing values bypass provider access. Even a connector
+        // choice cannot create a draft or review a definition without scope.
+        if (!contract || !request) return reject('PLAN_REQUIRED');
+        if (missingGuide) throw new DiscoveryFailure('GUIDED_POLICY_UNAVAILABLE');
+        await contract.panel('connector.select');
+        const approved = await resolveTransferChoice(singleAdd && 'selection' in input
+          ? { ...input, alternative: candidates.map(candidate => candidate.id) } : input, run, deadline, scope, singleAdd,
+          () => lease.writeCheck(deadline));
+        if (approved.release.hash !== hash || approved.release.spec.version !== version)
+          return reject('SCOPE_CHANGED');
+        if (approved.inlineApproval || approved.pickerApproval) await contract.access();
+        const chosen = await providerExecution(approved, session, deadline);
+        const tool = await runnerFor(approved.release, chosen.scope, chosen.execution)
+          .catch(() => reject('RUNNER_UNAVAILABLE'));
+        try {
+          return await transfer(approved, session, tool, deadline, input.id);
+        } finally {
+          tool.cleanup();
+        }
       } catch (error) {
         // The verified page end already closed the conversation and erased recovery.
         if (error instanceof StoppedBeforeEffect) return { ok: false, code: 'DECLINED' };
@@ -413,6 +386,7 @@ export async function retrievePortable(input: Input | Creation) {
           error instanceof Error &&
           [
             'RUNNER_UNAVAILABLE',
+            'PLAN_REQUIRED',
             'INVALID_FLOW_PROGRESS',
             'CONVERSATION_NOT_OPENED',
             'SIGN_IN_FAILED',
@@ -429,7 +403,6 @@ export async function retrievePortable(input: Input | Creation) {
     return await execute(await begin());
   } finally {
     agent?.close();
-    tool?.cleanup();
   }
 }
 
@@ -556,7 +529,7 @@ function transferSteps(release: Portable, mode: Input['mode'], count: number) {
 
 export async function transfer(
   input: Input,
-  session: ReturnType<typeof leasedFlow> & Pick<ConversationApi, 'reportIdentity'> & Readonly<{ contract?: ContractSession }>,
+  session: Session,
   tool: Awaited<ReturnType<typeof runnerFor | typeof apiTool>>,
   deadline: number,
   pinnedId = input.id,
@@ -569,19 +542,12 @@ export async function transfer(
   const names = fields.map((f) => f.variable);
   const { flow: run, leased, contract } = session;
   const flow = interactiveFlow(run);
-  const request = run.state.writeRequest;
-  if (request && (!contract || request.action !== mode || request.hash !== hash ||
-      request.service !== service || request.connector !== spec.id + '@' + version ||
-      request.project !== binding.project || request.organization !== binding.organization ||
-      request.branch !== binding.branch || run.state.userId !== binding.owner || !openedForWrite(run.state) ||
-      !isDeepStrictEqual(request.fields, fields) ||
-      !(request.instances.includes(id) || (request.create && input.inlineApproval)) ||
-      (id === request.instances[0] && (request.revision !== input.selection.revision ||
-        !isDeepStrictEqual(request.configuration, input.selection.configuration))))) return reject('SCOPE_CHANGED');
+  const request = checkRequest(input, session, fields);
   const valid = async () =>
     isDeepStrictEqual(binding, (await location(activeConnectorDeployment().api, true)).binding) && Date.now() < deadline;
   const check = async () => {
     if (flow.state.pending || !(await valid())) reject('SCOPE_CHANGED');
+    await session.writeCheck(deadline);
     tool.check();
   };
   const verb = mode === 'add' ? 'Add' : 'Replace';
@@ -590,7 +556,8 @@ export async function transfer(
   const { selected: alreadySelected, steps, upcoming, completed } = transferPlan(input, run.state.id);
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, async () => {
     if (!await valid()) return false;
-    if (request) await session.writeCheck(deadline);
+    await session.writeCheck(deadline);
+    tool.check();
     return true;
   }, true, undefined, upcoming, completed);
   const synced = mode === 'configure' ? false : await sync();
@@ -661,7 +628,7 @@ export async function transfer(
       (mode === 'edit' && (previous?.account_id !== undefined || previous?.provider !== service ||
         previous.source !== fields[0].field || previous.definition_id !== id || id !== pinnedId || !originalHash))))
     return reject('SCOPE_CHANGED');
-  if (!variableOnly && contract && mode === 'edit' && (!originalHash || !priorSource || !configuration ||
+  if (!variableOnly && mode === 'edit' && (!originalHash || !priorSource || !configuration ||
       previous?.definition_id !== id || id !== pinnedId)) return reject('SCOPE_CHANGED');
   const expected = configuration?.resource_id ?? priorSource;
   const requireCurrent = async (selection: Selection) => {
@@ -689,14 +656,14 @@ export async function transfer(
   }
   await requireCurrent(input.selection);
   const validate = async (current: Selection) => {
-    await check();
     await requireCurrent(current);
+    await check();
   };
   const accessStep = () => progress(1);
   const writeValues = async (
     base: ResolvedContext, current: ResolvedContext, seen: Awaited<ReturnType<typeof checkedSnapshot>>,
     active: Selection, values: readonly Readonly<{ field: string; variable: string; value: string }>[],
-    method: string, source?: string,
+    method: string, source?: string, issued = false,
   ) => {
     if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
     const entries = values.flatMap(({ field, variable, value }) => {
@@ -727,14 +694,20 @@ export async function transfer(
     await checkedSnapshot(base, await snapshot(), names);
     if (flow.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
     if (entries.length) {
-      if (request) await session.writeCheck(deadline);
-      await writeImportedAndSync(current, entries, { push: true, seen });
+      await session.writeCheck(deadline);
+      tool.check();
+      try {
+        await writeImportedAndSync(current, entries, { push: true, seen });
+      } catch (error) {
+        if (issued) throw new CredentialStorageFailure('CREDENTIAL_ISSUED_STORAGE_UNCONFIRMED');
+        throw error;
+      }
     }
     return entries.map((e) => e.varName);
   };
   const refresh = async () => {
     if (!initial) return reject('SCOPE_CHANGED');
-    if (contract && (mode === 'edit' || run.state.goals.some(g => g.id === 'save' && g.status === 'started')))
+    if (mode === 'edit' || run.state.goals.some(g => g.id === 'save' && g.status === 'started'))
       return reject('SCOPE_CHANGED');
     await sync();
     const fresh = await snapshot();
@@ -762,7 +735,7 @@ export async function transfer(
       const seen = await checkedSnapshot(candidate, current, names);
       return { candidate, current, seen };
     };
-    return request ? withFreshSnapshot(base, inspect, refresh) : inspect(base);
+    return withFreshSnapshot(base, inspect, refresh);
   };
   const finishTransfer = async (saved: readonly string[], method: string) => {
     const finish = async () => {
@@ -807,7 +780,7 @@ export async function transfer(
         return writeValues(candidate, current, seen, input.selection, [{ ...fields[0], value }], 'dashboard');
       });
     };
-    return finishTransfer(await (request ? save(initial) : withFreshSnapshot(initial, save, refresh)), 'dashboard');
+    return finishTransfer(await save(initial), 'dashboard');
   }
   const attempt = async ({ selection, inputs: previousInputs }: Checkpoint) => {
     await validate(selection);
@@ -817,7 +790,7 @@ export async function transfer(
     const login = async () => {
       try {
         return 'authenticate' in tool
-          ? await tool.authenticate(flow, deadline, check).then(authorized => ({ authorized, revoke: authorized.revoke }))
+          ? await tool.authenticate(flow, deadline, () => validate(selection)).then(authorized => ({ authorized, revoke: authorized.revoke }))
           : { authorized: tool, revoke: undefined };
       } catch (error) {
         if (error instanceof Error && error.message === 'SIGN_IN_FAILED') throw new ProviderFailure('signin', 'signin');
@@ -828,7 +801,7 @@ export async function transfer(
     const api = 'method' in authorized ? authorized : undefined;
     const method = api ? 'api' : 'cli';
     try {
-      if (!(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
+      if (!(await authorized.login(flow, deadline, () => validate(selection)))) throw new ProviderFailure('signin', 'signin');
       await progress(2);
       await validate(selection);
       const rows = await authorized.discover();
@@ -840,7 +813,7 @@ export async function transfer(
         value: id,
         label: displayName(label, [id, account_id ?? '']) ?? '',
       }));
-      const sourceOptions = request && !expected ? projects.map(project => ({
+      const sourceOptions = !expected ? projects.map(project => ({
         id: project.id, account: project.account_id ?? reject('ACCOUNT_UNVERIFIED'),
       })) : undefined;
       if (sourceOptions && new Set(sourceOptions.map(item => item.id)).size !== sourceOptions.length)
@@ -863,8 +836,7 @@ export async function transfer(
       if (!discovered?.account_id) return reject('ACCOUNT_UNVERIFIED');
       const ready = async (): Promise<void> => {
         if (!api?.inspect) return;
-        await check();
-        await requireCurrent(selection);
+        await validate(selection);
         const inspection = await api.inspect(discovered);
         if (inspection.ready) return;
         const details = inspection.records.map(record => JSON.stringify(record)).join('\n');
@@ -878,9 +850,8 @@ export async function transfer(
         sourceRecord({ id, organization: binding.organization, release }, revision + 1, discovered);
       const active = { configuration: chosen, revision: chosen.revision };
       if (!configuration) {
-        await check();
-        await requireCurrent(selection);
-        if (request && !request.configure) return reject('SCOPE_CHANGED');
+        await validate(selection);
+        if (!request.configure) return reject('SCOPE_CHANGED');
         if (!(await requestSourceSave(flow, deadline, chosen, selected.label, !!candidate))) return cancel();
         await requireCurrent(active);
       }
@@ -945,12 +916,12 @@ export async function transfer(
           await check();
           const priorHash = mode === 'edit' && priorSource && previous?.definition_id === pinnedId
             ? before.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash : undefined;
-          if (contract && mode === 'edit' && priorHash !== originalHash) return reject('SCOPE_CHANGED');
+          if (mode === 'edit' && priorHash !== originalHash) return reject('SCOPE_CHANGED');
           const plan = await api?.prepare(discovered, mode, inputs, priorHash);
           const approval = plan?.approval;
-          if (contract && mode === 'edit' && !!approval !== (input.contract?.action === 'rotate'))
+          if (mode === 'edit' && approval)
             return reject('SCOPE_CHANGED');
-          if (approval && request) {
+          if (approval) {
             if (!api) return reject('SCOPE_CHANGED');
             checkIssuer(request, spec, api.access, approval.scopes);
           }
@@ -993,6 +964,7 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
+            await validate(active);
             const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
             if (!accessible.length) throw new ProviderFailure('source', 'discover');
             if (accessible.length !== 1) return reject('SCOPE_CHANGED');
@@ -1002,17 +974,24 @@ export async function transfer(
             const seen = await checkedSnapshot(base, current, names);
             await validate(active);
             if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
-            const beforeIssue = request && approval ? async () => {
+            const beforeIssue = approval ? async () => {
               if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
               await checkedSnapshot(base, await snapshot(), names);
               await validate(active);
               await session.writeCheck(deadline);
             } : undefined;
-            const values = plan ? await plan.collect(approval, beforeIssue) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
-            return writeValues(base, current, seen, active, values, method, source);
+            const values = plan ? await plan.collect(approval, beforeIssue, () => validate(active)) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
+            // A successful collection with an issuance approval has sealed a
+            // newly minted credential. Never retry it if the writer is blocked.
+            try {
+              return await writeValues(base, current, seen, active, values, method, source, !!approval);
+            } catch (error) {
+              if (!approval || error instanceof CredentialStorageFailure) throw error;
+              throw new CredentialStorageFailure('CREDENTIAL_ISSUED_NOT_STORED');
+            }
           });
         };
-        const saved = await (request ? save(initial) : withFreshSnapshot(initial, save, refresh));
+        const saved = await save(initial);
         await remember(true);
         return finishTransfer(saved, method);
       } catch (error) {

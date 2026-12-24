@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { failRetrieval } from '../../src/commands/retrieveCommand';
-import { DiscoveryFailure } from '../../src/portable/discoveryFailure';
+import { CredentialStorageFailure, DiscoveryFailure } from '../../src/portable/discoveryFailure';
 import { ProviderFailure } from '../../src/portable/providerFailure';
 import { terminalSources } from '../../src/portable/terminalCapability';
 import { terminal } from './fixtures/transportProfiles';
@@ -39,6 +39,9 @@ test('only known host failures reach the conversation, never arbitrary message t
   for (const [error, expected] of [
     [new DiscoveryFailure('DISCOVERY_RESPONSE_INVALID'), 'DISCOVERY_RESPONSE_INVALID'],
     [new ProviderFailure('source', 'discover'), 'SOURCE_UNAVAILABLE'],
+    [new CredentialStorageFailure('CREDENTIAL_ISSUED_NOT_STORED'), 'CREDENTIAL_ISSUED_NOT_STORED'],
+    [new CredentialStorageFailure('CREDENTIAL_ISSUED_STORAGE_UNCONFIRMED'), 'CREDENTIAL_ISSUED_STORAGE_UNCONFIRMED'],
+    [new Error('CREDENTIAL_ISSUED_NOT_STORED'), 'RETRIEVAL_FAILED'],
     [new Error('arbitrary input'), 'RETRIEVAL_FAILED'],
   ] as const) {
     const run = { end: async (...args: Parameters<Parameters<typeof failRetrieval>[0]['end']>) => {
@@ -49,11 +52,15 @@ test('only known host failures reach the conversation, never arbitrary message t
   }
 });
 
-test('detached local receipts retain only enumerated discovery failures', () => {
+test('detached receipts keep confirmed issuance separate from unknown storage or provider errors', () => {
   const home = mkdtempSync(join(tmpdir(), 'discovery-'));
   try {
     for (const [status, code, expected] of [
       ['failed','DISCOVERY_TOOL_FAILED','DISCOVERY_TOOL_FAILED'],
+      ['failed','CREDENTIAL_ISSUED_NOT_STORED','CREDENTIAL_ISSUED_NOT_STORED'],
+      ['failed','CREDENTIAL_ISSUED_STORAGE_UNCONFIRMED','CREDENTIAL_ISSUED_STORAGE_UNCONFIRMED'],
+      ['unconfirmed','CREDENTIAL_ISSUED_NOT_STORED','CREDENTIAL_ISSUED_NOT_STORED'],
+      ['succeeded','CREDENTIAL_ISSUED_NOT_STORED',undefined],
       ['failed','arbitrary input',undefined],
       ['unconfirmed','SOURCE_UNAVAILABLE',undefined],
     ] as const) {

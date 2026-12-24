@@ -1,5 +1,5 @@
 import { openedForWrite } from './writeRequest';
-import { discoveryCode } from './discoveryFailure';
+import { discoveryCode, storageCode } from './discoveryFailure';
 import type { PublicRequest } from './publicInputs';
 import { isDeepStrictEqual } from 'node:util';
 import type { ConversationState } from '../conversation/recovery';
@@ -126,12 +126,21 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
     end: async (...args) => {
       const state = raw.state;
       if (args[0] === 'succeeded' && current(state).turn.goal.status !== 'succeeded') return refuse();
-      const ended = await raw.end(...args);
+      const storage = args[0] === 'failed' ? storageCode(args[2]) : undefined;
+      const ended = await raw.end(...args).catch(error => {
+        if (storage) return false;
+        throw error;
+      });
       const receipt: unknown = args[1];
+      // A confirmed pre-effect handoff closes this conversation only. The same
+      // owner will publish the replacement's checklist under the same run ID.
+      if (ended && args[0] === 'cancelled' && args[2] === 'SOURCE_RESTARTED' &&
+          row(receipt) && typeof receipt.nextFlow === 'string' && receipt.nextFlow && receipt.nextFlow !== id)
+        return ended;
       const names = Object.values(plan.bind);
       const saved = ended && args[0] === 'succeeded' && row(receipt) && Array.isArray(receipt.saved)
         ? receipt.saved.filter((v): v is string => typeof v === 'string' && names.includes(v)) : undefined;
-      const code = ended && args[0] === 'failed' ? discoveryCode(args[2]) : undefined;
+      const code = storage ?? (ended && args[0] === 'failed' ? discoveryCode(args[2]) : undefined);
       emit({ event: 'receipt', ...(code ? { code } : {}), status: ended ? args[0] : 'unconfirmed', step: current(state).turn.goal.id,
         turn: state.sent, ...(saved ? { saved } : {}) });
       return ended;
@@ -142,21 +151,8 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
       const cursor = current(before);
       const step = cursor.turn.goal.id;
       const t = body.turn;
-      if (t.kind === 'goal') {
-        // Legacy checklist broadcasts have no authority here. Keep the private
-        // runner handoff marker on the active row, never on the public wire.
-        if (!change && !(row(t.goal) && t.goal.working)) return before.sent;
-        const { goal, goals } = cursor.turn;
-        const working = row(t.goal) && typeof t.goal.working === 'string' ? t.goal.working : undefined;
-        const progress = { kind: 'goal', flowContract: 1, goal: { ...goal, ...(working ? { working } : {}) }, goals };
-        return raw.send(kind, { v: 1, turn: progress }, state => {
-          check(state, before);
-          if (!change) return state;
-          const marker = change(state).goals.find(g => g.code === 'RUNNER_AUTHORIZATION_REQUIRED');
-          return { ...state, goals: goals.map(g => g.id === step && marker
-            ? { ...g, code: marker.code, result: marker.result } : g) };
-        });
-      }
+      // Only the authenticated cursor controls checklist progress.
+      if (t.kind === 'goal') return before.sent;
       if (t.kind === 'display') return raw.send(kind, body, change);
       const name = interaction(t, cursor);
       const source = t.goal === 'existing' || t.goal === 'manual' ? t.goal : 'connector';
@@ -173,5 +169,5 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
       return sent;
     },
   };
-  return { flow, start, panel, access, save, finish, candidate };
+  return { flow, plan, start, panel, access, save, finish, candidate };
 }

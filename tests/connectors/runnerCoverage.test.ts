@@ -19,10 +19,11 @@ function release(spec: Portable['spec']): Portable {
   };
 }
 
-test('a static route needs every operation on the same supported path', () => {
+test('an ambient route cannot supply its own execution authority', () => {
   const sample = release(ambient);
   const { access, operations } = ambient;
-  expect(runnerCoverage(sample).completeRoutes).toEqual(['management']);
+  expect(runnerCoverage(sample).completeRoutes).toEqual([]);
+  expect(runnerCoverage(sample).routes[0].problems).toContain('AUTH_UNSUPPORTED');
   expect(runnerCoverage(sample).executionAuthorized).toBe(false);
   for (const invalid of [
     release({ ...ambient, access: [{ ...access[0], auth: 'client_sealed' }] }),

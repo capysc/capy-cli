@@ -1,3 +1,4 @@
+import { CredentialStorageFailure } from './discoveryFailure';
 import type { InputRule } from './inputRules';
 import { savedFields } from './savedFields';
 import { isDeepStrictEqual } from 'node:util';
@@ -14,14 +15,14 @@ type Approval = Readonly<{ request: Request; scopes: readonly string[] }>;
 type Inspection = Readonly<{ ready: boolean; records: readonly Row[] }>;
 
 // The local host owns authentication, exact allowed requests and sealed handles.
-// Neither the backend nor the provider program can supply or change the grant.
+// A proposed operation cannot change independently verified transport policy.
 export type ApiHost = Readonly<{
   access: string;
   account: string;
   hash: string;
   check: () => void;
   login: Local['login'];
-  expected: (operation: string, resource?: Source) => Request;
+  expected: (operation: string, resource?: Source, proposal?: unknown) => Request;
   request: (approved: Request, stage: 'discover' | 'inspect' | 'read' | 'issue') => Promise<unknown>;
   inputRules?: readonly InputRule[];
   inspection?: 'absent';
@@ -49,7 +50,7 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     host.check();
     if (resource && resource.account_id !== account) return refuse();
     const request = invoke(verb, access, { phase: 'request', resource, account_id: account });
-    const allowed = host.expected(operation(verb).id, resource);
+    const allowed = host.expected(operation(verb).id, resource, request);
     return isDeepStrictEqual(request, allowed) ? allowed : refuse();
   };
   const query = async (verb: 'discover' | 'inspect' | 'read', resource?: Source, inputs: Row = {}) => {
@@ -89,8 +90,12 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     const approval: Approval | undefined = secret && !existing
       ? { request: describe('mint', resource), scopes: operation('mint').scopes }
       : undefined;
-    const collect = async (authorized?: Approval, beforeIssue?: () => Promise<void>): Promise<readonly Value[]> => {
+    const collect = async (
+      authorized?: Approval, beforeIssue?: () => Promise<void>, beforeRead?: () => Promise<void>,
+    ): Promise<readonly Value[]> => {
       if (!isDeepStrictEqual(authorized, approval) || (inspect && !(await inspect(resource)).ready)) return refuse();
+      // Inspection can outlive the user's permission to perform the next read.
+      if (inspect && beforeRead) await beforeRead();
       const values = await query('read', resource, inputs) as Readonly<Record<string, string>>;
       if (emails.some(({field}) => inputs[field] !== values[field])) return refuse();
       const credentials = new Map(await Promise.all(sealed.map(async ({ field }) => {
@@ -117,12 +122,17 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
         return value;
       };
       const credential = approval ? await issue() : existing;
-      host.check();
-      return fields.map(m => {
-        const value = m.field === secret?.field ? credential : credentials.get(m.field) ?? values[m.field];
-        if (!value || /[\r\n\0]/.test(value)) return refuse();
-        return { ...m, value };
-      });
+      try {
+        host.check();
+        return fields.map(m => {
+          const value = m.field === secret?.field ? credential : credentials.get(m.field) ?? values[m.field];
+          if (!value || /[\r\n\0]/.test(value)) return refuse();
+          return { ...m, value };
+        });
+      } catch (error) {
+        if (approval && credential) throw new CredentialStorageFailure('CREDENTIAL_ISSUED_NOT_STORED');
+        throw error;
+      }
     };
     return { approval, collect, sealed: !!existing };
   };

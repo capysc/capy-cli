@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { FlowDeclined } from '../connectors/resolveFlowConflicts';
 import { type interactiveFlow } from '../connectors/retrievalEngine';
 import { operationRunner, type Portable } from './exercise';
-import { type Scope, localGrant } from './localTool';
+import type { Scope } from './localTool';
+import type { Execution } from './runnerFor';
+import { connectorRelease } from '../config/connectorRelease';
 
 type Row = Readonly<Record<string, unknown>>;
 type Flow = ReturnType<typeof interactiveFlow>;
@@ -24,26 +26,34 @@ export function guidedRoute({ spec, implementations }: Portable, id: string) {
   return { field: field.field };
 }
 
-export function guidedEntry(release: Portable, scope: Scope, grant: ReturnType<typeof localGrant>) {
-  const route = guidedRoute(release, grant.access);
+export function trustedGuidedPage(release: Portable) {
+  const page = connectorRelease?.guidedPages?.[release.hash];
+  if (typeof page !== 'string') return;
+  try {
+    const url = new URL(page);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port && url.href === page &&
+        release.spec.hosts.includes(url.hostname)) return page;
+  } catch { return; }
+}
+
+export function guidedEntry(release: Portable, scope: Scope, execution: Execution) {
+  const { access, expires, check } = execution;
+  check();
+  const route = guidedRoute(release, access);
   const mapping = scope.fields[0];
   if (!route || !['add','edit'].includes(scope.mode) || scope.fields.length !== 1 ||
       scope.hash !== release.hash || scope.version !== release.spec.version || mapping.field !== route.field ||
-      /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(mapping.variable) ||
-      grant.file !== process.execPath || !('entry' in grant)) return refuse();
-  const { page } = row(grant.entry);
-  if (typeof page !== 'string') return refuse();
-  const url = new URL(page);
-  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
-      !release.spec.hosts.includes(url.hostname)) return refuse();
-  const check = () => { if (!isDeepStrictEqual(localGrant(scope), grant)) refuse(); };
+      /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(mapping.variable)) return refuse();
+  const page = trustedGuidedPage(release) ?? refuse();
   const collectGuided = async (flow: Flow, deadline: number, validate: () => Promise<void>) => {
     await validate();
+    check();
     const invoke = await operationRunner(release);
-    const guide = row(invoke('read', grant.access, { phase: 'request', page }));
+    const guide = row(invoke('read', access, { phase: 'request', page }));
     const line = row(guide.line)[mapping.field];
     if (guide.url !== page || typeof line !== 'string' || !line || line.length > 300) return refuse();
     await validate();
+    check();
     const n = flow.nextNumber;
     const id = 'guided-' + n;
     const field = { name:mapping.variable, service:release.spec.service, exists:scope.mode === 'edit', find:{url:page,line} };
@@ -55,9 +65,10 @@ export function guidedEntry(release: Portable, scope: Scope, grant: ReturnType<t
     if (event.kind !== 'answer' || !event.secret || event.question.fingerprint !== id ||
         event.answer.turn !== id || !('values' in event.answer)) throw new FlowDeclined();
     await validate();
+    check();
     const value = event.answer.values[field.name];
     if (typeof value !== 'string' || !value) throw new FlowDeclined();
     return value;
   };
-  return { collectGuided, check, expires: grant.expires, cleanup: () => undefined };
+  return { collectGuided, check, expires, cleanup: () => undefined };
 }

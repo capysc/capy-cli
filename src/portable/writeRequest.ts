@@ -36,7 +36,7 @@ export const openedForWrite = (state: ConversationState) =>
 const refuse = (): never => { throw Error('SCOPE_CHANGED'); };
 
 // Only the validated operation and pinned release define the effects. A row
-// title, current grant, discovery reply or later input cannot add an issuer.
+// title, discovery reply or later input cannot add an issuer.
 export function requestedIssue(spec: Spec, fields: Scope['fields'], access: readonly string[]): Issue | null {
   const issuers = spec.operations.filter(op => op.verb === 'mint' &&
     op.access.some(id => access.includes(id)) && fields.some(pair => op.fields.includes(pair.field)));

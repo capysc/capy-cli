@@ -1,5 +1,5 @@
 import { base, oauth } from './fixtures/transportProfiles';
-import { oauthGrant, readProfiles } from '../../src/portable/transportPolicy';
+import { oauthLogin, readProfiles } from '../../src/portable/transportPolicy';
 import { expect, test } from 'bun:test';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { authenticatedAccount, authorizedToken, registeredClient } from '../../src/portable/oauthTool';
@@ -21,7 +21,7 @@ const token = (claims: Readonly<Record<string, unknown>>) => {
 import { testData } from '../connectorTestData';
 const { primary, named, alternate, conflict, changed } =
   testData<Readonly<Record<string, Readonly<Record<string, unknown>>>>>('claims.json');
-const claims = oauthGrant(oauth.cli.login).paths;
+const claims = oauthLogin(oauth.cli.login).paths;
 const account = (jwt: string) => authenticatedAccount(jwt, keys, auth, 'client', claims, oauth.cli.labels);
 test('OAuth binds the session to a signed account and rejects conflicting or missing identities', () => {
   expect(account(token(primary))).toEqual({account:'right',expires:exp*1000});
