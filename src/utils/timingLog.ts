@@ -13,6 +13,8 @@
  */
 import { appendFileSync } from 'fs';
 import { performance } from 'perf_hooks';
+import { DEFAULT_KEEP_ORIGIN } from '../config/keepOrigin';
+import { DEFAULT_CLOUD_URL } from '../config/profileConfig';
 
 export const TIMING_LOG_ENV = 'CAPY_TIMING_LOG';
 
@@ -94,25 +96,21 @@ const COLLECTIONS = new Set([
  * collection word; everything else (ids, slugs, project or branch names, anything under `repos/`) becomes `:id`.
  */
 export function routeOf(pathname: string): string {
-  const out: string[] = [];
-  let prev = '';
-  let underRepos = false;
-  for (const seg of pathname.split('/')) {
-    if (seg === '') { out.push(seg); continue; }
-    const word = /^[a-z][a-z-]{0,23}$/.test(seg) && !COLLECTIONS.has(prev) && !underRepos;
+  return pathname.split('/').reduce((path, seg, index) => {
+    const prefix = index === 0 ? '' : path.route + '/';
+    if (!seg) return { ...path, route: prefix };
+    const word = /^[a-z][a-z-]{0,23}$/.test(seg) && !COLLECTIONS.has(path.prev) && !path.underRepos;
     // `v9`, `v10`: API versions are kept.
-    out.push(word || (/^v\d{1,2}$/.test(seg) && out.length <= 2) ? seg : ':id');
-    if (seg === 'repos') underRepos = true;
-    prev = word ? seg : '';
-  }
-  return out.join('/');
+    const part = word || (/^v\d{1,2}$/.test(seg) && index <= 2) ? seg : ':id';
+    return { route: prefix + part, underRepos: path.underRepos || seg === 'repos', prev: word ? seg : '' };
+  }, { route: '', prev: '', underRepos: false }).route;
 }
 
 /** Which service a call went to, never the host itself (a BYOC host names the customer's infrastructure). */
 export function serviceOf(host: string, env: NodeJS.ProcessEnv = process.env): string {
   const hostOf = (u?: string): string | null => { try { return u ? new URL(u).host : null; } catch { return null; } };
-  if (host === hostOf(env.CAPY_API_URL) || /(^|\.)api\.capy\.sc$/.test(host) || host === 'staging-api.capy.sc') return 'capy-api';
-  if (host === hostOf(env.CAPY_KEEP_ORIGIN) || /(^|\.)keep\.capy\.sc$/.test(host) || host === 'staging-keep.capy.sc') return 'keep';
+  if (host === hostOf(env.CAPY_API_URL || DEFAULT_CLOUD_URL)) return 'capy-api';
+  if (host === hostOf(env.CAPY_KEEP_ORIGIN || DEFAULT_KEEP_ORIGIN)) return 'keep';
   if (/(^|\.)vercel\.com$/.test(host)) return 'vercel';
   if (/(^|\.)workos\.com$/.test(host)) return 'workos';
   if (/(^|\.)github\.com$/.test(host)) return 'github';
@@ -122,10 +120,9 @@ export function serviceOf(host: string, env: NodeJS.ProcessEnv = process.env): s
 /** The top-level `code` of the JSON answer the command printed, when it is a result code. Never a nested one. */
 export function resultCodeOf(stdout: string): string | null {
   const text = stdout.trim();
-  const candidates = [text];
   const first = text.search(/^\{/m);
   const last = text.lastIndexOf('}');
-  if (first > 0 && last > first) candidates.push(text.slice(first, last + 1));
+  const candidates = first > 0 && last > first ? [text, text.slice(first, last + 1)] : [text];
   for (const c of candidates) {
     try {
       const parsed = JSON.parse(c);

@@ -1,3 +1,4 @@
+import './fixtureServices';
 import { describe, expect, mock, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -9,7 +10,7 @@ import { setupSummary } from '../../src/core/summary';
 import { readFindingsInput, summaryOutcome, type SummaryDeps } from '../../src/commands/summaryCommand';
 import { CapyError, ERROR_CODES } from '../../src/types/index';
 
-const NAMES = ['STRIPE_SECRET_KEY', 'DATABASE_URL', 'REDIS_URL', 'APP_NAME', 'MUX_TOKEN_ID'];
+const NAMES = ['STRIPE_SECRET_KEY', 'DATABASE_URL', 'REDIS_URL', 'APP_NAME', 'HALL_NUMBER'];
 const SCAN: Discovery = { catalog_version: 4, services: [], unmapped: [], infrastructure: [], scanned: { files: 3, truncated: false, names_capped: false } };
 const env = (set: readonly string[] = []) => ({ envIsSet: (name: string) => set.includes(name), bin: 'capy' });
 
@@ -18,7 +19,7 @@ describe('the agent\'s findings (CAP-971)', () => {
     const parsed = parseFindings({
       services: [
         { name: 'Stripe', variables: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'], evidence: ['src/billing.ts:4'] },
-        { name: 'Postgres (Neon)', variables: ['DATABASE_URL'], evidence: ['src/db.ts:2'] },
+        { name: 'Storage (Private)', variables: ['DATABASE_URL'], evidence: ['src/db.ts:2'] },
       ],
       deployments: [{ target: 'Dokploy', evidence: ['README.md:12'] }, { target: 'render', evidence: ['render.yaml:1'] }],
     }, NAMES);
@@ -27,7 +28,7 @@ describe('the agent\'s findings (CAP-971)', () => {
       findings: {
         services: [
           { name: 'Stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['src/billing.ts:4'] },
-          { name: 'Postgres (Neon)', variables: ['DATABASE_URL'], evidence: ['src/db.ts:2'] },
+          { name: 'Storage (Private)', variables: ['DATABASE_URL'], evidence: ['src/db.ts:2'] },
         ],
         deployments: [{ target: 'dokploy', evidence: ['README.md:12'] }],
       },
@@ -84,7 +85,7 @@ describe('the agent\'s findings (CAP-971)', () => {
   test('the summary is the agent\'s: catalog services get their label and logo, others keep the agent\'s name, the rest is Other', () => {
     const findings: Findings = {
       services: [
-        { name: 'Mux', variables: ['MUX_TOKEN_ID'], evidence: ['src/video.ts:3'] },
+        { name: 'Museum', variables: ['HALL_NUMBER'], evidence: ['src/video.ts:3'] },
         { name: 'stripe', variables: ['STRIPE_SECRET_KEY'], evidence: ['src/billing.ts:4'] },
         { name: 'Nothing here', variables: [], evidence: ['x.ts:1'] },
       ],
@@ -93,7 +94,7 @@ describe('the agent\'s findings (CAP-971)', () => {
     const summary = setupSummary({ project: 'web', org: null, branch: 'dev', names: NAMES, discovery: { infrastructure: [] }, findings });
     expect(summary.services).toEqual([
       { id: 'stripe', label: 'Stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] },
-      { id: 'mux', label: 'Mux', names: ['MUX_TOKEN_ID'] },
+      { id: 'museum', label: 'Museum', names: ['HALL_NUMBER'] },
     ]);
     expect(summary.other).toEqual(['APP_NAME', 'DATABASE_URL', 'REDIS_URL']);
   });
@@ -139,15 +140,15 @@ describe('.capy/discovery.json', () => {
 });
 
 describe('capy summary --findings (CAP-971)', () => {
-  const base = (extra: Partial<SummaryDeps> = {}): { deps: SummaryDeps; kept: Findings[] } => {
-    const kept: Findings[] = [];
+  const base = (extra: Partial<SummaryDeps> = {}): { deps: SummaryDeps; kept: readonly (readonly [Findings])[] } => {
+    const writeFindings = mock((_findings: Findings) => '/x/.capy/discovery.json');
     return {
-      kept,
+      kept: writeFindings.mock.calls,
       deps: {
         linked: async () => ({ projectId: 'p1', projectName: 'web', activeBranch: 'dev' }),
         envNames: () => NAMES,
         discovery: () => SCAN,
-        writeFindings: (f) => { kept.push(f); return '/x/.capy/discovery.json'; },
+        writeFindings,
         readFindings: () => undefined,
         target: (t): DiscoveredTarget => targetFor(t, env()),
         ...extra,
@@ -221,9 +222,9 @@ describe('capy summary --findings (CAP-971)', () => {
 
   test('CAP-976: a service outside the catalog gets an id of lowercase words joined by dashes', async () => {
     const recordServices = mock(async (_found: unknown): Promise<string | undefined> => undefined);
-    const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Azure OpenAI', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
+    const given = base({ recordServices, readFindingsInput: () => JSON.stringify({ services: [{ name: 'Visitor Map', variables: ['STRIPE_SECRET_KEY'], evidence: ['a.ts:1'] }], deployments: [] }) });
     await summaryOutcome({ json: true, findings: '-' }, given.deps);
-    expect(recordServices.mock.calls).toEqual([[new Map([['STRIPE_SECRET_KEY', { id: 'azure-openai', label: 'Azure OpenAI', known: false }]])]]);
+    expect(recordServices.mock.calls).toEqual([[new Map([['STRIPE_SECRET_KEY', { id: 'visitor-map', label: 'Visitor Map', known: false }]])]]);
   });
 
   test('findings that cannot be used refuse with what to fix and the command to run again', async () => {

@@ -1,0 +1,8 @@
+{
+  "default": { "api": "https://api.capy.sc", "keep": "https://keep.capy.sc" },
+  "sealed": {
+    "api": "https://staging-api.capy.sc",
+    "keep": "https://staging-keep.capy.sc",
+    "state": ".capy-staging"
+  }
+}

@@ -1,31 +1,17 @@
 {
   "format": 1,
-  "service": "supabase",
-  "label": "Supabase",
+  "service": "sketchpad",
+  "label": "Drawing previews",
   "authentication": "tool_login",
-  "dependencies": [
-    "supabase@latest"
-  ],
-  "hosts": [
-    "api.supabase.com",
-    "supabase.com"
-  ],
-  "operations": [
-    "discover",
-    "read"
-  ],
+  "dependencies": ["sketchctl@latest"],
+  "hosts": ["studio.example.test"],
+  "operations": ["discover", "read"],
   "outputs": [
     {
-      "field": "url",
-      "suffix": "SUPABASE_URL",
+      "field": "preview",
+      "suffix": "GALLERY_ORIGIN",
       "type": "url",
-      "label": "Project URL"
-    },
-    {
-      "field": "publishable",
-      "suffix": "SUPABASE_PUBLISHABLE_KEY",
-      "type": "publishable",
-      "label": "Existing publishable key"
+      "label": "Preview server"
     }
   ]
 }

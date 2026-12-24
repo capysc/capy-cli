@@ -1,0 +1,71 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { Spec } from './definition';
+import type { Source } from './configuration';
+import type { localGrant } from './localTool';
+import { displayName } from './sourceIdentity';
+import { candidate, identity, installed, marked, matches, refuse, sameScopes, validId, valueAt,
+  type Profiles, type Terminal } from './transportPolicy';
+
+type Grant = ReturnType<typeof localGrant>;
+export const pairingScope = 'runner:terminal-pairing';
+
+export function terminalProfile(spec: Spec, access: string, profiles: Profiles = installed) {
+  const ops = spec.operations.filter(op => op.access.includes(access));
+  const profile = candidate(spec, access, profiles);
+  const read = ops.find(op => op.verb === 'read');
+  if (profile?.protocol !== 'terminal-pairing' || ops.length !== 2 ||
+      !read?.fields.length || read.resource !== profile.resource || !sameScopes(read.scopes, profile.read) ||
+      !sameScopes(read.fields, spec.fields.map(f => f.field)) ||
+      !spec.fields.every(f => f.exposure === profile.exposure && profile.types.includes(f.type))) return;
+  return profile;
+}
+
+export function terminalRoute(spec: Spec, access: string, profiles: Profiles = installed) {
+  if (!marked(spec, 'terminal-pairing')) return 'legacy';
+  return terminalProfile(spec, access, profiles) ? 'terminal-pairing' : 'unsupported';
+}
+
+export function terminalProof(spec: Spec, grant: Pick<Grant, 'access' | 'challenge' | 'login' |
+    'discover' | 'read' | 'tool' | 'version'>, hash: string, profiles: Profiles = installed) {
+  const profile = terminalProfile(spec, grant.access, profiles);
+  if (!profile) return refuse();
+  const { endpoint, sessionParam, publicKeyParam, tool, exact, cli } = profile;
+  const challenge = { base: endpoint, session: sessionParam, publicKey: publicKeyParam };
+  if (grant.tool !== tool || grant.version !== exact ||
+      !isDeepStrictEqual(grant.challenge, challenge) || !isDeepStrictEqual(grant.login, cli.login) ||
+      !isDeepStrictEqual(grant.discover, cli.discover) || !isDeepStrictEqual(grant.read, cli.read)) return refuse();
+  const wire = marked(spec, 'terminal-pairing') ?
+    { protocol: 'terminal-pairing', tool, hash, endpoint, sessionParam, publicKeyParam } as const : undefined;
+  return { profile, wire };
+}
+
+// Display only the approved labels from a unique authenticated source.
+export function terminalSource(policy: Terminal['cli']['source'], source: Source, response: unknown): Source {
+  if (!Array.isArray(response) || !source.account_id || !validId(source.id, policy)) return refuse();
+  const rows = response.filter(row => identity(row, policy) === source.id);
+  if (rows.length !== 1 || valueAt(rows[0], policy.account) !== source.account_id) return refuse();
+  const ids = [source.id, source.account_id];
+  const label = displayName(valueAt(rows[0], policy.label), ids);
+  const account = policy.accountLabel && displayName(valueAt(rows[0], policy.accountLabel), ids);
+  if (!label) return refuse();
+  return { id: source.id, account_id: source.account_id, label, ...(account ? { account_label: account } : {}) };
+}
+
+// Only the projected public rows reach a handler. Check its result against
+// the same independent projection before returning a field to the writer.
+export function publicRead(policy: Terminal['cli'], id: string, response: unknown) {
+  if (!validId(id, policy.source) || !Array.isArray(response)) return refuse();
+  const outputs = Object.entries(policy.outputs).map(([type, rule]) => {
+    if ('template' in rule) return { type, value: rule.template.replaceAll('{resource}', id) };
+    const rows = response.filter(row => matches(row, rule.match));
+    const value = valueAt(rows[0], rule.key);
+    if (rows.length !== 1 || typeof value !== 'string' || !new RegExp(rule.pattern).test(value)) return refuse();
+    return { type, value, row: { ...rule.match, [rule.key]: value } };
+  });
+  return {
+    response: outputs.flatMap(output => output.row ? [output.row] : []),
+    check: (type: string | undefined, value: string) => {
+      if (!value || outputs.find(item => item.type === type)?.value !== value) refuse();
+    },
+  };
+}

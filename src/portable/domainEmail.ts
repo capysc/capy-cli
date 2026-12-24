@@ -1,9 +1,46 @@
+import { installed, candidate } from './transportPolicy';
 import type { Spec } from './definition';
 
 const invalid = (): never => { throw Error('INVALID_VARIABLES'); };
 
-// The agent identifies the inputs that use the selected domain. The destination
-// variable's spelling and every other email input are irrelevant to that choice.
+const prefix = 'runner:email-domain:';
+
+// Only narrow existing email inputs. A scope cannot create a mapping, expose
+// another resource type or supply a pattern for the agent or Keep to execute.
+export function declaredDomainFields(spec: Spec): readonly string[] {
+  const names = spec.operations.flatMap(op => op.scopes
+    .filter(scope => scope === 'runner:email-domain' || scope.startsWith(prefix))
+    .map(scope => {
+      const field = scope.slice(prefix.length);
+      if (op.verb !== 'read' || op.resource !== 'domain' || !op.fields.includes(field) ||
+          !spec.fields.some(f => f.field === field && f.type === 'email' && f.exposure === 'server') ||
+          op.access.some(id => !spec.access.some(a => a.id === id && a.method === 'api') ||
+            !spec.operations.some(o => o.verb === 'discover' && o.access.includes(id) && o.resource === 'domain')))
+        return invalid();
+      return field;
+    }));
+  if (names.length && (spec.operations.some(op => op.verb === 'discover' && op.resource !== 'domain') ||
+      spec.operations.some(op => op.verb === 'read' && op.fields.some(field =>
+        names.includes(field) && !op.scopes.includes(prefix + field))))) return invalid();
+  return [...new Set(names)];
+}
+
+// Legacy releases can still be narrowed by --email-domain. The flag cannot
+// turn off a package constraint, even when only a subset is mapped.
+export function domainFields(spec: Spec, mappings: readonly Readonly<{ field: string }>[],
+  flags: readonly string[] = []): readonly string[] {
+  checkDomainFields(spec, mappings, flags);
+  const declared = declaredDomainFields(spec).filter(name => mappings.some(m => m.field === name));
+  const approved = spec.access.some(access => {
+    const profile = candidate(spec, access.id, installed);
+    return profile?.protocol === 'oauth-pkce' && profile.emailDomain;
+  });
+  const required = approved ? spec.fields.filter(field =>
+    field.type === 'email' && mappings.some(m => m.field === field.field)).map(field => field.field) : [];
+  checkDomainFields(spec, mappings, required);
+  return [...new Set([...declared, ...required, ...flags])];
+}
+
 export function checkDomainFields(spec: Pick<Spec, 'operations' | 'fields'>, mappings: readonly Readonly<{ field: string }>[],
   names: readonly string[] = []) {
   if (!names.length) return;

@@ -3,7 +3,7 @@
  * a folder shows signs of, from NAMES and files only. It replaces pre-discovery (3g).
  *
  * - Services: a variable name in `.env`, a name the code reads (`process.env.X` and the like), or a package
- *   dependency, matched against the catalog in `catalog.json`.
+ *   dependency, matched against the reviewed service catalog.
  * - Unmapped: names that match no provider (for example `DATABASE_URL`), with where the code reads them.
  * - Infrastructure: Dokploy, Vercel, AWS SSM and Cloudflare only (Vincent, 2026-11-26), from local files.
  *
@@ -12,7 +12,8 @@
  *
  * Pure: every input is a parameter. `walk.ts` supplies the real files.
  */
-import catalogData from './catalog.json';
+import defaults from '../../config/discovery.json';
+import { connectorRelease } from '../../config/connectorRelease';
 import { basename, isCode } from './targets/common';
 import { targetPlugins, targetRegistry } from './targets';
 
@@ -48,7 +49,34 @@ export interface Catalog {
   };
 }
 
-export const CATALOG: Catalog = catalogData as Catalog;
+// Only reviewed external data can contribute service names or commands.
+// Invalid catalogs fail closed, independently of deployment target detection.
+const textList = (values: unknown): values is readonly string[] => Array.isArray(values) &&
+  values.length > 0 && values.every(value => typeof value === 'string' && value.trim().length > 0);
+
+function validService(value: unknown): value is CatalogService {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { id, label, logo, env, packages, connector } = value as CatalogService;
+  return typeof id === 'string' && /^[a-z][a-z0-9_-]{0,62}$/.test(id) &&
+    typeof label === 'string' && !!label.trim() && !/\p{C}/u.test(label) &&
+    (logo === undefined || (typeof logo === 'string' && /^[a-z0-9]+$/.test(logo))) &&
+    (connector === undefined || typeof connector === 'boolean') &&
+    textList(env) && env.every(pattern => pattern.startsWith('^') && !!new RegExp(pattern, 'i')) &&
+    (packages === undefined || (!!packages && typeof packages === 'object' && !Array.isArray(packages) &&
+      Object.entries(packages).every(([key, names]) => ['npm','pypi','go','gem'].includes(key) && textList(names))));
+}
+
+export function readServices(input: unknown): readonly CatalogService[] {
+  try {
+    if (!Array.isArray(input) || !input.every(validService) ||
+        new Set(input.map(service => service.id)).size !== input.length) return [];
+    return input;
+  } catch { return []; }
+}
+
+export const CATALOG: Catalog = {
+  ...defaults, services: readServices(connectorRelease?.discovery),
+};
 
 /** The files a scan saw. Paths are relative to the folder, with `/` separators. */
 export interface ScanFile {
@@ -134,7 +162,7 @@ const MAX_UNMAPPED = 100;
 
 /**
  * The usual environment-name shape only: upper case, digits and `_`. A lowercase or mixed-case capture is most likely
- * a value pasted where the name belongs (`getenv("sk_live_...")`) or a method (`process.env.toString`), and is never
+ * a value pasted where the name belongs (`getenv("opaqueValue")`) or a method (`process.env.toString`), and is never
  * reported.
  */
 const NAME = '([A-Z_][A-Z0-9_]*)(?![A-Za-z0-9_])';
@@ -214,7 +242,7 @@ export function namesReadByCode(files: readonly ScanFile[]): NamesRead {
   return { places, capped: names.length > MAX_NAMES_PER_FILE };
 }
 
-/** The name with a framework's public prefix removed, so `NEXT_PUBLIC_STRIPE_KEY` matches `^STRIPE_`. */
+/** The name with a framework's public prefix removed. */
 function withoutPublicPrefix(name: string, catalog: Catalog): string {
   const upper = name.toUpperCase();
   const prefix = catalog.publicPrefixes.find((p) => upper.startsWith(p) && upper.length > p.length);

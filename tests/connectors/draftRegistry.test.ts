@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { expect, mock, test } from 'bun:test';
 import { createIntent, registry, verifyFolders } from '../../src/connectors/draftRegistry';
 import { parseDraft } from '../../src/connectors/connectorBundle';
-import input from './examples/sampledb/draft.json';
+import { testData } from '../connectorTestData';
+const input = testData<Readonly<Record<string, unknown>>>('examples/sampledb/draft.json');
 
 const draft = parseDraft(input);
 const key = '11111111-2222-4333-8444-555555555555';
@@ -85,6 +86,7 @@ test('installed registry verbs refuse a mismatched API or Keep origin before aut
     for (const override of [
       { CAPY_API_URL: 'http://127.0.0.1:1' },
       { CAPY_KEEP_ORIGIN: 'https://example.invalid' },
+      { CAPY_KEEP_ORIGIN: pair.CAPY_KEEP_ORIGIN + '/' },
       { CAPY_KEEP_ORIGIN: '' },
       { CAPY_API_URL: 'https://api.capy.sc', CAPY_KEEP_ORIGIN: 'https://keep.capy.sc' },
     ]) {

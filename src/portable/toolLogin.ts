@@ -1,3 +1,4 @@
+import type { terminalProof } from './terminalCapability';
 import { validPairingChallenge, validPairingReply } from '../conversation/terminalPairing';
 import { ProviderFailure } from './providerFailure';
 import { generateKeyPairSync, privateDecrypt } from 'node:crypto';
@@ -9,7 +10,8 @@ type Flow = Pick<ConversationRun, 'state' | 'send' | 'nextNumber' | 'next' | 'up
 export type Launch = Readonly<{ file: string; cwd: string; env: Readonly<Record<string, string>> }>;
 export type Challenge = Readonly<{ base: string; session: string; publicKey: string }>;
 
-export function challengeIn(text: string, challenge: Challenge) {
+type ParametersPolicy = Readonly<Record<string, string>>;
+export function challengeIn(text: string, challenge: Challenge, params?: ParametersPolicy) {
   const plain = stripVTControlCharacters(text).replace(/\r?\n[ \t]+/g, '');
   const start = plain.indexOf(challenge.base + '?');
   if (start < 0) return;
@@ -30,6 +32,8 @@ export function challengeIn(text: string, challenge: Challenge) {
     publicKey &&
     url.searchParams.getAll(challenge.session).length === 1 &&
     url.searchParams.getAll(challenge.publicKey).length === 1 &&
+    (!params || (url.searchParams.size === Object.keys(params).length + 2 &&
+      Object.entries(params).every(([key, value]) => url.searchParams.get(key) === value))) &&
     validPairingChallenge(session, publicKey)
   )
     return { session, publicKey };
@@ -39,9 +43,10 @@ export async function code(
   run: Flow,
   provider: string,
   challenge: NonNullable<ReturnType<typeof challengeIn>> | Readonly<{
-    protocol: 'oauth-pkce'; session: string; challenge: string; clientId: string; endpoint: string; scope: string;
+    protocol: 'oauth-pkce'; hash?: string; session: string; challenge: string; clientId: string; endpoint: string; scope: string;
   }>,
   deadline: number,
+  proof?: ReturnType<typeof terminalProof>['wire'],
 ) {
   if (run.state.pending || Date.now() >= deadline) return;
   const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -57,7 +62,7 @@ export async function code(
     fields: [{ name: 'sealed' }],
   } as const;
   const oauth = 'protocol' in challenge;
-  const turn = { kind: 'provider-auth', id, provider, ...challenge, modulus, ...(oauth ? {} : { attempt: 1 }) };
+  const turn = { kind: 'provider-auth', id, provider, ...challenge, modulus, ...(oauth ? {} : { attempt: 1, ...proof }) };
   await run.send('turn', { v: 1, turn }, (s) => ({ ...s, pending }));
   const event = await run.next(deadline);
   if (
@@ -96,6 +101,8 @@ export async function terminalLogin(
   run: Flow,
   deadline: number,
   check: () => Promise<void>,
+  proof?: ReturnType<typeof terminalProof>['wire'],
+  params?: ParametersPolicy,
 ) {
   const terminal = await import('@lydell/node-pty');
   await check();
@@ -119,9 +126,9 @@ export async function terminalLogin(
     if (sent) return step('', true);
     const transcript = text + frame.value;
     if (transcript.length > 65536) return false;
-    const parsed = challengeIn(transcript, challenge);
+    const parsed = challengeIn(transcript, challenge, params);
     if (!parsed) return step(transcript, false);
-    const reply = await code(run, provider, parsed, deadline);
+    const reply = await code(run, provider, parsed, deadline, proof);
     if (!reply) return false;
     await check();
     child.write(reply + '\r');

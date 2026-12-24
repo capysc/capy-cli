@@ -1,3 +1,4 @@
+import { approvedPolicy } from '../portable/transportPolicy';
 import { inlineDefinitionStep } from './inlineDefinitionStep';
 import { runnerContract, runnerCoverage } from '../portable/coverage';
 import { selectionOf } from '../portable/configuration';
@@ -102,6 +103,7 @@ async function scoped(id: string, opts: Pick<Options, 'checkout' | 'hash'>, insp
       specText: string;
       configuration?: unknown;
       configuration_revision?: unknown;
+      capability_digest?: unknown;
     }>;
     const checked = parsePortable(data.artifact, data.specText);
     if (
@@ -111,6 +113,7 @@ async function scoped(id: string, opts: Pick<Options, 'checkout' | 'hash'>, insp
       checked.spec.version !== version ||
       data.hash !== opts.hash ||
       checked.hash !== opts.hash ||
+      !approvedPolicy(checked.spec, data.capability_digest) ||
       (draft.service_id
         ? checked.spec.service !== draft.service_id
         : checked.spec.label !== draft.service_name)

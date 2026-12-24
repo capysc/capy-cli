@@ -1,4 +1,8 @@
-import { activeConnectorDeployment, grantHandoffEnabled } from '../config/connectorDeployment';
+import { oauthRoute } from '../portable/oauthCapability';
+import { mappings } from '../portable/mappings';
+export { mappings } from '../portable/mappings';
+import { activeConnectorDeployment } from '../config/connectorDeployment';
+import { continuousId } from './continuousFlow';
 import { guidedRoute } from '../portable/guidedEntry';
 import { bindPlan, type ContractSession } from '../portable/planSession';
 import { planAgent } from '../portable/planAgent';
@@ -7,7 +11,7 @@ import { SourceRestart } from '../connectors/sourceRestart';
 import { ProviderFailure, UnconfirmedIssue } from '../portable/providerFailure';
 import { AfterSelection, withAccessRecovery, type Checkpoint } from '../portable/recoverAccess';
 import { isPublicResource } from '../portable/publicInputs';
-import { checkDomainFields, checkedEmail, emailRule, selectedEmailDomain } from '../portable/domainEmail';
+import { domainFields, checkedEmail, emailRule, selectedEmailDomain } from '../portable/domainEmail';
 import { sourceRecord, requestSourceSave, type Selection } from '../portable/configuration';
 import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
@@ -74,24 +78,6 @@ type Input = Readonly<{
   verify: () => Promise<Selection>;
   verifyCandidate?: (id: string) => Promise<Selection>;
 }>;
-
-export function mappings(mode: Mode, pairs: readonly string[]) {
-  const fields = pairs.map((pair) => {
-    const [field, variable, ...extra] = pair.split('=');
-    if (extra.length || !field || !variable || !/^[A-Z][A-Z0-9_]{0,127}$/.test(variable))
-      reject('INVALID_VARIABLES');
-    return { field, variable };
-  });
-  if (
-    !['add', 'edit'].includes(mode) ||
-    !fields.length ||
-    fields.length > (mode === 'edit' ? 1 : 12) ||
-    new Set(fields.map((f) => f.variable)).size !== fields.length ||
-    new Set(fields.map((f) => f.field)).size !== fields.length
-  )
-    reject('INVALID_VARIABLES');
-  return fields;
-}
 
 type Creation = Omit<Input, 'selection' | 'createNew' | 'alternative' | 'inlineApproval' | 'pickerApproval'> & Readonly<{
   proposal: Parameters<typeof reviewVersion>[2];
@@ -163,16 +149,19 @@ export async function waitForAccess(
   const localGoal = { ...goal, code: 'RUNNER_AUTHORIZATION_REQUIRED', result: { scopeDigest } };
   await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } },
     state => ({ ...state, goals: [localGoal] }));
-  // A supervising launcher can attach a separate grant for this exact selection.
-  // Neither the page answer nor the request notification authorizes a provider.
-  if (input.json && grantHandoffEnabled()) {
-    console.error(JSON.stringify({ code: 'RUNNER_AUTHORIZATION_REQUIRED', flow: run.state.id,
-      connector: input.id, scopeDigest }));
+  // Detached supervisors observe the local goal. Direct JSON callers receive
+  // the same request on stderr. Only a matching grant can satisfy it.
+  if (input.json) {
+    if (!continuousId()) {
+      console.error(JSON.stringify({ code: 'RUNNER_AUTHORIZATION_REQUIRED', flow: run.state.id,
+        connector: input.id, scopeDigest }));
+    }
     const until = Math.min(deadline, Date.now() + 15000);
     const available = async (): Promise<boolean> => {
       if (hasAccess(scope, input.release)) return true;
-      if (Date.now() >= until) return false;
-      await new Promise(resolve => setTimeout(resolve, 400));
+      const remaining = until - Date.now();
+      if (remaining <= 0) return false;
+      await new Promise(resolve => setTimeout(resolve, Math.min(remaining, 400)));
       return available();
     };
     if (await available()) {
@@ -262,13 +251,16 @@ export async function retrievePortable(input: Input | Creation) {
   const { hash, spec } = release;
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
-  checkDomainFields(spec, fields, input.emailDomain);
+  const domains = domainFields(spec, fields, input.emailDomain);
+  if (!input.contract && spec.operations.some(op => op.verb === 'mint' &&
+      op.access.some(access => oauthRoute(spec, access) === 'oauth-pkce') &&
+      fields.some(m => op.fields.includes(m.field)))) return reject('RUNNER_UNAVAILABLE');
   const names = fields.map((f) => f.variable);
   const scope = { id, binding, hash, version, mode, fields };
   // A saved template and a new proposal use the same Add/Edit access step.
   // Standalone configuration still requires an already authorized runner.
   const deferred = mode !== 'configure' || 'proposal' in input;
-  const singleAdd = mode === 'add' && fields.length === 1 && !input.emailDomain?.length &&
+  const singleAdd = mode === 'add' && fields.length === 1 && !domains.length &&
     spec.fields.some(f => f.field === fields[0].field && f.type === 'secret' && f.exposure === 'server') &&
     !/^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(names[0]);
   if (!singleAdd && deferred && !routesFor(scope, release).length) return reject('RUNNER_UNAVAILABLE');
@@ -541,7 +533,7 @@ export async function transfer(
   const { service, label, version } = spec;
 
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
-  checkDomainFields(spec, fields, input.emailDomain);
+  const domains = domainFields(spec, fields, input.emailDomain);
   const names = fields.map((f) => f.variable);
   const { flow: run, leased, contract } = session;
   const flow = interactiveFlow(run);
@@ -784,7 +776,7 @@ export async function transfer(
         (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
       );
       if (!projects.length) throw new ProviderFailure('source', 'discover');
-      if (input.emailDomain?.length && !api) return reject('INVALID_VARIABLES');
+      if (domains.length && !api) return reject('INVALID_VARIABLES');
       const choices = projects.map((p) => ({ value: p.id, label: p.label }));
       const choose = () => ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel,
         'source', '^[A-Za-z0-9._-]{1,128}$', choices);
@@ -861,7 +853,7 @@ export async function transfer(
       const inputs = previousInputs ?? await emailFields.reduce(async (previous, field) => {
         const values = await previous;
         await contract?.panel('text');
-        const domain = selectedEmailDomain(field.field, input.emailDomain, selected.label);
+        const domain = selectedEmailDomain(field.field, domains, selected.label);
         const rule = emailRule(domain);
         const suggestion = domain && discovered.account_id ? await contract?.candidate(field.field, discovered.account_id, deadline,
           v => new RegExp(rule.pattern, 'u').test(v), { inputKind: 'email', parent: source }) : undefined;

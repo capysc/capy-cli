@@ -12,6 +12,7 @@ import { config } from 'dotenv';
 import { join, resolve } from 'path';
 import { execSync } from 'child_process';
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
+import { connectorOptions, usesConnector } from './commands/connectorOptions';
 import { Command, Option } from 'commander';
 import { CapyCommand } from './commands/capyCommand';
 import { CliOptions } from './types/index';
@@ -354,21 +355,10 @@ program
     await cmd.execute({ json: options.json });
   });
 
-program
-  .command('edit [name]')
+connectorOptions(program
+  .command('edit [name]'))
   // COPY-FLAG — minimal-neutral; names the two modes.
   .description('Edit secrets interactively or replace one value from a connector or stdin')
-  .option('--from <id>', 'connector or draft ID')
-  .option('--create-connector <directory>', 'review an unpublished connector in this same Keep flow')
-  .option('--plan <file>', 'execute a public connector flow plan')
-  .option('--plan-events', 'emit public flow progress as JSON lines on stderr')
-  .option('--plan-agent-fd <fd>', 'inherited duplex socket for public flow events and scoped suggestions')
-  .option('--definition-version <number>', 'exact version from fetch or package')
-  .option('--hash <sha256>', 'exact digest from fetch or package')
-  .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
-  .option('--email-domain <field>', 'require this mapped email input to use the selected domain, repeat per input', (v: string, prev: readonly string[] = []) => [...prev, v])
-  .option('--alternative <id>', 'offer another compatible saved connector, repeat per candidate', (v: string, prev: readonly string[] = []) => [...prev, v])
-  .option('--checkout <directory>', 'paired checkout, repeat for all selected projects', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--no-push', 'piped value: write .env only; do not push to Capy')
   .option('--json', 'emit machine-readable JSON instead of the human UI (piped value)')
   .option('--non-tty', 'treat stdin as not a terminal; never prompt (agents/CI)')
@@ -386,7 +376,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (name, options, command) => {
-    if (['from', 'plan', 'planEvents', 'planAgentFd', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
+    if (usesConnector(options)) {
       const { fromConnector } = await import('./commands/fromConnector');
       return fromConnector('edit', name ? [name] : [], command.optsWithGlobals());
     }
@@ -1263,20 +1253,9 @@ program
     process.exit(code);
   });
 
-program
-  .command('add <vars...>')
+connectorOptions(program
+  .command('add <vars...>'))
   .description('Add project variables from a connector or local input (encrypts + syncs)')
-  .option('--from <id>', 'connector or draft ID')
-  .option('--create-connector <directory>', 'review an unpublished connector in this same Keep flow')
-  .option('--plan <file>', 'execute a public connector flow plan')
-  .option('--plan-events', 'emit public flow progress as JSON lines on stderr')
-  .option('--plan-agent-fd <fd>', 'inherited duplex socket for public flow events and scoped suggestions')
-  .option('--definition-version <number>', 'exact version from fetch or package')
-  .option('--hash <sha256>', 'exact digest from fetch or package')
-  .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
-  .option('--email-domain <field>', 'require this mapped email input to use the selected domain, repeat per input', (v: string, prev: readonly string[] = []) => [...prev, v])
-  .option('--alternative <id>', 'offer another compatible saved connector, repeat per candidate', (v: string, prev: readonly string[] = []) => [...prev, v])
-  .option('--checkout <directory>', 'paired checkout, repeat for all selected projects', (v: string, prev: readonly string[] = []) => [...prev, v])
   .option('--no-push', 'write to .env only; do not push to Capy')
   .option('-f, --force', 'overwrite existing values without prompting')
   .option('--non-tty', 'never prompt; resolve from flags or fail fast (agents/CI)')
@@ -1295,7 +1274,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (varNames, options, command) => {
-    if (['from', 'plan', 'planEvents', 'planAgentFd', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
+    if (usesConnector(options)) {
       const { fromConnector } = await import('./commands/fromConnector');
       return fromConnector('add', varNames, command.optsWithGlobals());
     }
@@ -1426,7 +1405,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (varName, options, command) => {
-    if (['from', 'plan', 'planEvents', 'planAgentFd', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
+    if (usesConnector(options)) {
       const { fromConnector } = await import('./commands/fromConnector');
       return fromConnector('rotate', varName ? [varName] : [], command.optsWithGlobals());
     }

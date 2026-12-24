@@ -40,6 +40,9 @@ ISOLATED_FILES=(
   tests/commands/inviteCommand.test.ts
   tests/config/globalConfig.test.ts
   tests/core/projectManager.test.ts
+  tests/core/discovery.test.ts
+  tests/core/findings.test.ts
+  tests/core/summary.test.ts
   tests/crypto/keyResolver.test.ts
   tests/crypto/keyResolverLegacyKeychainMode.test.ts
   tests/crypto/localKey.test.ts

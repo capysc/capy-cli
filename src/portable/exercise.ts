@@ -99,7 +99,7 @@ export async function operationRunner(portable: Portable) {
     const result = evaluate(wasm, portable.scripts[handler.path], { ...input, access });
     if (phase === 'response') {
       const fields = scriptFields(portable.spec, op);
-      const required = verb === 'read' && route.tool === 'oauth-pkce'
+      const required = verb === 'read' && route.method === 'api' && route.auth === 'tool_login'
         ? fields.filter(name => Object.hasOwn(input, name) ||
           !portable.spec.fields.some(f => f.field === name && f.type === 'email'))
         : fields;

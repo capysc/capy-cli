@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Run the installed staging build against the three synthetic examples.
+// Run the installed build against the three synthetic examples.
 // Always invoke the executable directly. No provider, registry, or pairing is used.
 const { execFileSync, spawnSync } = require('node:child_process');
 const assert = require('node:assert/strict');
@@ -7,14 +7,12 @@ const { mkdtempSync, rmSync, readFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 
-const executable = process.argv[2] || resolve(__dirname, '../bin/capy-staging');
-const root = resolve(__dirname, '../tests/connectors/examples');
+const executable = process.argv[2] || resolve(__dirname, '../bin/capy');
+const root = resolve(process.env.CAPY_TEST_DATA ?? resolve(__dirname, '../../capy-connectors/testdata'), 'cli/examples');
 const home = mkdtempSync(join(tmpdir(), 'capy-offline-'));
 const env = {
   PATH: process.env.PATH,
   HOME: home,
-  CAPY_API_URL: 'http://127.0.0.1:1',
-  CAPY_KEEP_ORIGIN: 'https://example.invalid',
 };
 try {
   const version = execFileSync(executable, ['--version'], { env, cwd: home, encoding: 'utf8' }).trim();
@@ -47,9 +45,9 @@ try {
     assert.equal(valid.hash, checked.hash);
     for (const key of ['wrongBranchRejected', 'wrongAccountRejected', 'crossProjectGrantRejected', 'revocationEnforced', 'staleApprovalRejected',
       'malformedOutputRejected', 'browserSecretRejected']) assert.equal(valid.results[key], true);
-    const wrong = test('wrong-branch.json', 1);
-    assert.equal(wrong.file, 'wrong-branch.json');
-    assert(wrong.location.endsWith('/branch'));
+    const wrong = test('wrong-project.json', 1);
+    assert.equal(wrong.file, 'wrong-project.json');
+    assert(wrong.location.endsWith('/project_id'));
     if (service === 'sampledb') {
       for (const file of ['browser-secret.json', 'browser-direct-secret.json']) {
         assert.equal(test(file, 1).location, '/projects/0/variables');

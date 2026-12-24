@@ -1,3 +1,4 @@
+import { fixtureServiceCount } from './fixtureServices';
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -13,14 +14,14 @@ const vercel: DiscoveredTarget = {
   needs: 'A Vercel access token, saved by an organization owner or admin.',
 };
 
-const NAMES = ['STRIPE_SECRET_KEY', 'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'WORKOS_API_KEY', 'OPENAI_API_KEY', 'DATABASE_URL', 'APP_NAME', 'STRIPE_SECRET_KEY'];
+const NAMES = ['STRIPE_SECRET_KEY', 'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'WORKOS_API_KEY', 'BED_WIDTH', 'DATABASE_URL', 'APP_NAME', 'STRIPE_SECRET_KEY'];
 
 describe('setup summary (CAP-952)', () => {
   const summary = setupSummary({ project: 'northwind', org: 'Doan 55512', branch: 'development', names: NAMES, discovery: { infrastructure: [vercel] } });
 
   test('groups names by integration, connectors first, with Other last and every name once', () => {
     expect(summary.variable_count).toBe(6);
-    expect(summary.services.map((v) => v.id)).toEqual(['stripe', 'workos', 'openai']);
+    expect(summary.services.map((v) => v.id)).toEqual(['stripe', 'workos', 'garden']);
     expect(summary.services[0]!.names).toEqual(['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'STRIPE_SECRET_KEY']);
     expect(summary.other).toEqual(['APP_NAME', 'DATABASE_URL']);
   });
@@ -33,7 +34,7 @@ describe('setup summary (CAP-952)', () => {
 
   test('every logo slug is a plain simple-icons slug', () => {
     const slugs = [...CATALOG.services.map((s) => s.logo), ...Object.values(CATALOG.infrastructure).map((t) => t.logo)].filter((s) => s !== undefined);
-    expect(slugs.length).toBeGreaterThan(30);
+    expect(slugs.length).toBe(fixtureServiceCount + Object.keys(CATALOG.infrastructure).length);
     for (const slug of slugs) expect(slug).toMatch(/^[a-z0-9]+$/);
   });
 
@@ -51,7 +52,7 @@ describe('setup summary (CAP-952)', () => {
       'Detected services',
       '  Stripe    2 variables',
       '  WorkOS     1 variable',
-      '  OpenAI     1 variable',
+      '  Garden     1 variable',
       '  Other     2 variables',
       '',
       'Detected Deployment Targets',

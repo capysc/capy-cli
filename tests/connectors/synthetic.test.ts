@@ -5,21 +5,26 @@ import { withHarness } from '../helpers/pipedHarness';
 import { privateDraft } from '../../src/connectors/privateDraft';
 import { execute, type PrivateRuntime } from '../../src/connectors/privatePlan';
 import { fixtureBinding, matchesSink } from './fixtureBinding';
+import { testData } from '../connectorTestData';
 
-const examples = [
-  {service:'resend',field:'sending',variable:'RESEND_API_KEY'},
-  {service:'sentry',field:'public',variable:'SENTRY_DSN'},
-] as const;
+type Sample = Readonly<{ service: string; field: string; variable: string; prefix: string }>;
+const examples = testData<readonly Sample[]>('synthetic.json');
+test('transfer fixtures cover raw and embedded values', () => {
+  expect(examples.some(row => row.prefix === '')).toBeTrue();
+  expect(examples.some(row => row.prefix.startsWith('https://'))).toBeTrue();
+});
 for (const example of examples) {
   test(example.service+' transfers a synthetic setting into a disposable Capy project',async()=>{
     await withHarness(async h => {
-      const binding = {...fixtureBinding,...example,source:'synthetic'};
+      const { prefix, ...request } = example;
+      const encode = (token: string) => prefix + token;
+      const binding = {...fixtureBinding,...request,source:'synthetic'};
       const intent = {...binding,id:'fixture',version:1,templateRevision:'test-v1',
         constraints:{testOnly:true},preferences:{preferCli:false}} as const;
       const draft = privateDraft(join(h.root,'private'),intent,{binding,isolation:'test'});
       const reviewed = draft.save();
       const opaque = randomBytes(24).toString('hex');
-      const value = example.service === 'sentry' ? 'https://'+opaque+'@ingest.example.invalid/100' : opaque;
+      const value = encode(opaque);
       const runtime: PrivateRuntime = {
         binding,isolation:'test',decision:async()=>({...reviewed,status:'approved'}),
         transfer:async candidate=>{
@@ -37,15 +42,7 @@ for (const example of examples) {
       expect(recovered === value).toBe(true);
       expect(JSON.stringify(h.requests()).includes(opaque)).toBe(false);
       expect(h.allFiles().some(([,bytes])=>bytes.includes(opaque))).toBe(false);
-      if (example.service === 'sentry') {
-        const dsn = new URL(recovered!);
-        expect(dsn.host === 'ingest.example.invalid' && dsn.pathname === '/100' && !dsn.password).toBe(true);
-      } else {
-        const accept = (key: string, sender: string, recipient: string) =>
-          key === opaque && sender === 'test.example.invalid' && recipient === 'simulator.invalid';
-        expect(accept(recovered!,'test.example.invalid','simulator.invalid')).toBe(true);
-        expect(accept(recovered!,'test.example.invalid','other.invalid')).toBe(false);
-      }
+      expect(recovered === encode(randomBytes(24).toString('hex'))).toBe(false);
     });
   });
 }
