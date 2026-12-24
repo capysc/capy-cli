@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { expect, mock, test } from 'bun:test';
 import { createIntent, registry, verifyFolders } from '../../src/connectors/draftRegistry';
 import { parseDraft } from '../../src/connectors/connectorBundle';
-import input from './examples/sampledb/draft.json';
+import { testData } from '../connectorTestData';
+const input = testData<Readonly<Record<string, unknown>>>('examples/sampledb/draft.json');
 
 const draft = parseDraft(input);
 const key = '11111111-2222-4333-8444-555555555555';

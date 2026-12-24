@@ -3,7 +3,9 @@ const { mock } = require('node:test');
 const fs = require('node:fs');
 const { join, basename } = require('node:path');
 const { lstatSync, openSync, fstatSync } = fs;
-const directory = '/etc/capy/connectors';
+const etc = process.platform === 'darwin' ? '/private/etc' : '/etc';
+const parents = process.platform === 'darwin' ? ['/', '/private', etc] : ['/', etc];
+const directory = etc + '/capy/connectors';
 const file = path => [directory + '/release.json', directory + '/release.sha256'].includes(path);
 const fault = join(__dirname, 'external/fault');
 const variant = fs.existsSync(fault) ? fs.readFileSync(fault, 'utf8') : '';
@@ -13,8 +15,8 @@ const stat = data => ({
   isFile: () => data.isFile(), isDirectory: () => data.isDirectory(),
 });
 mock.method(fs, 'lstatSync', (path, ...args) => {
-  if (path === '/etc/capy' && variant === 'symlink') return { ...stat(lstatSync(__dirname)), isDirectory: () => false };
-  if (path === '/etc' && variant === 'writable') return { ...stat(lstatSync(__dirname)), mode: 0o777 };
+  if (path === etc + '/capy' && variant === 'symlink') return { ...stat(lstatSync(__dirname)), isDirectory: () => false };
+  if (path === etc && variant === 'writable') return { ...stat(lstatSync(__dirname)), mode: 0o777 };
   if (file(path)) {
     const info = stat(lstatSync(fixture(path)));
     if (variant === 'owner') return { ...info, uid: 101 };
@@ -22,7 +24,7 @@ mock.method(fs, 'lstatSync', (path, ...args) => {
     if (variant === 'inode') return { ...info, ino: 0 };
     return info;
   }
-  if (['/', '/etc', '/etc/capy', directory].includes(path)) return stat(lstatSync(__dirname));
+  if ([...parents, etc + '/capy', directory].includes(path)) return stat(lstatSync(__dirname));
   return lstatSync(path, ...args);
 });
 mock.method(fs, 'openSync', (path, flags, ...args) => {

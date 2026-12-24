@@ -12,12 +12,13 @@ import {
 } from '../../src/connectors/connectorBundle';
 import { readFileSync } from 'node:fs';
 import { exerciseBundle, verifyFixture } from '../../src/connectors/exerciseBundle';
-import implementation from './examples/sampledb/bundle.json';
-import selected from './examples/sampledb/draft.json';
-import privateData from './examples/sampledb/bindings.json';
+import { examplesRoot } from '../connectorTestData';
 
 const readJson = (file: string, service = 'sampledb') =>
-  JSON.parse(readFileSync(join(__dirname, 'examples', service, file), 'utf8'));
+  JSON.parse(readFileSync(join(examplesRoot, service, file), 'utf8'));
+const implementation = readJson('bundle.json');
+const selected = readJson('draft.json');
+const privateData = readJson('bindings.json');
 const bundle = parseBundle(implementation);
 const draft = parseDraft(selected);
 const bindings = parseBindings(privateData, bundle, draft);
@@ -139,7 +140,7 @@ test('agent gets the right file, pointer and remedy for bad dependencies, projec
       'node',
       [join(__dirname, '../../bin/capy-staging'), 'connector', 'test', file, ...extra, '--json'],
       {
-        cwd: join(__dirname, 'examples/sampledb'),
+        cwd: join(examplesRoot, 'sampledb'),
         env: { PATH: process.env.PATH, CAPY_API_URL: 'http://127.0.0.1:1' },
         encoding: 'utf8',
       },
@@ -201,7 +202,7 @@ test('the independent contract catches typos, wrong classification and swapped c
 
 test('one staging CLI accepts all three synthetic bundles and rejects incorrect scope and authority', () => {
   for (const service of ['sampledb', 'samplemailer', 'sampleinbox']) {
-    const cwd = join(__dirname, 'examples', service);
+    const cwd = join(examplesRoot, service);
     const run = (file: string, extra: readonly string[], status: number) => {
       const result = spawnSync(
         'node',

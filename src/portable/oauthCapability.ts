@@ -21,12 +21,14 @@ export function oauthProfile(spec: Spec, access: string, profiles: Profiles = in
       inspect?.fields.length !== 0 || !read?.fields.length) return;
   const fields = spec.fields.filter(f => read.fields.includes(f.field));
   const emails = fields.filter(f => f.type === 'email').map(f => 'runner:email-domain:' + f.field);
+  const narrowed = profile.resource === 'domain' && sameScopes(read.scopes, [...profile.read, ...emails]);
+  const ordinary = (!optIn || !profile.emailDomain) && sameScopes(read.scopes, profile.read);
   if (fields.length !== read.fields.length || fields.some(f => !['email','text'].includes(f.type)) ||
       (mint && (mint.fields.length !== 1 || read.fields.includes(mint.fields[0]) || !spec.fields.some(f =>
         f.field === mint.fields[0] && f.type === 'secret' && f.exposure === 'server')))) return;
   if (!ops.every(op => op.resource === profile.resource) || !sameScopes(inspect.scopes, profile.inspect) ||
       !fields.every(f => f.exposure === profile.exposure && profile.types.includes(f.type)) ||
-      (!sameScopes(read.scopes, [...profile.read, ...emails]) && (optIn || !sameScopes(read.scopes, profile.read))) ||
+      (!narrowed && !ordinary) ||
       (mint && (!profile.issuance || !sameScopes(mint.scopes, profile.issuance.scopes)))) return;
   return profile;
 }

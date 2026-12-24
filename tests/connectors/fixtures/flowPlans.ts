@@ -1,9 +1,11 @@
 import { profiles } from './transportProfiles';
 import { digest, parsePortable } from '../../../src/portable/definition';
 import { validateAddPlan } from '../../../src/portable/flowContract';
-import guided from './plan-guided.json';
+import { testData } from '../../connectorTestData';
+import type { FlowPlan } from '../../../src/portable/flowContract';
 import { printPlan, printShop, studio, previewPlan } from './transportExamples';
-import guidedSpec from './plan-guided-spec.json';
+const guided = testData<FlowPlan>('plan-guided.json');
+const guidedSpec = testData<Definition>('plan-guided-spec.json');
 
 // Same capability shapes as the three Add examples. No installed tools or grants.
 type Definition = Readonly<{ operations: readonly Readonly<{ id: string; access: readonly string[] }>[] }>;
@@ -15,7 +17,7 @@ export function fixtureRelease(spec: Definition) {
   const bundle = { spec, generated: { by: 'agent', spec_sha256: digest(text) }, implementations };
   return parsePortable(JSON.stringify({ bundle, scripts: { 'ops/check.mjs': 'throw Error("must never execute")' } }), text);
 }
-const fixture = <P extends typeof guided | typeof printPlan | typeof previewPlan>(plan: P, spec: Definition) => {
+const fixture = <P extends FlowPlan>(plan: P, spec: Definition) => {
   const release = fixtureRelease(spec);
   const map = Object.entries(plan.bind).map(([field, variable]) => field + '=' + variable);
   return { plan, release, map, validate: (raw: unknown) => validateAddPlan(raw, release, release.hash, map, profiles) };

@@ -1,3 +1,4 @@
+import { installed, candidate } from './transportPolicy';
 import type { Spec } from './definition';
 
 const invalid = (): never => { throw Error('INVALID_VARIABLES'); };
@@ -30,7 +31,14 @@ export function domainFields(spec: Spec, mappings: readonly Readonly<{ field: st
   flags: readonly string[] = []): readonly string[] {
   checkDomainFields(spec, mappings, flags);
   const declared = declaredDomainFields(spec).filter(name => mappings.some(m => m.field === name));
-  return [...new Set([...declared, ...flags])];
+  const approved = spec.access.some(access => {
+    const profile = candidate(spec, access.id, installed);
+    return profile?.protocol === 'oauth-pkce' && profile.emailDomain;
+  });
+  const required = approved ? spec.fields.filter(field =>
+    field.type === 'email' && mappings.some(m => m.field === field.field)).map(field => field.field) : [];
+  checkDomainFields(spec, mappings, required);
+  return [...new Set([...declared, ...required, ...flags])];
 }
 
 export function checkDomainFields(spec: Pick<Spec, 'operations' | 'fields'>, mappings: readonly Readonly<{ field: string }>[],

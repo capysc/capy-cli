@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, type Stats } from 'node:fs';
 
-const directory = '/etc/capy/connectors';
+const etc = process.platform === 'darwin' ? '/private/etc' : '/etc';
+const parents = process.platform === 'darwin' ? ['/', '/private', etc] : ['/', etc];
+const directory = etc + '/capy/connectors';
 const trusted = (info: Stats) => info.uid === 0 && (info.mode & 0o022) === 0;
 const regular = (info: Stats, max: number) => trusted(info) && info.isFile() &&
   info.nlink === 1 && info.size > 0 && info.size <= max;
@@ -28,7 +30,7 @@ type Release = Readonly<{ policy: Readonly<{ version: 1; profiles: readonly unkn
 function load(): Release | undefined {
   try {
     if (process.platform === 'win32' || !constants.O_NOFOLLOW) return;
-    for (const path of ['/', '/etc', '/etc/capy', directory]) {
+    for (const path of [...parents, etc + '/capy', directory]) {
       const info = lstatSync(path);
       if (!trusted(info) || !info.isDirectory()) return;
     }

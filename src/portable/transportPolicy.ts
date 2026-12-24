@@ -23,7 +23,7 @@ export type Terminal = Common & Readonly<{
   }>;
 }>;
 export type OAuth = Common & Readonly<{
-  protocol: 'oauth-pkce'; exposure: 'server'; scope: string; inspect: Strings;
+  protocol: 'oauth-pkce'; emailDomain?: true; exposure: 'server'; scope: string; inspect: Strings;
   issuance?: Readonly<{ scopes: Strings }>;
   cli: Readonly<{
     login: Strings; labels: MapOf<string>; requests: MapOf<string>;
@@ -81,6 +81,7 @@ function validProfile(p: Profiles[number]) {
         : tests(rule.match) && Object.keys(rule.match).length && text(rule.key) && pattern(rule.pattern));
   }
   if (p.protocol !== 'oauth-pkce' || p.exposure !== 'server' || p.legacy?.panel ||
+      (p.emailDomain !== undefined && (p.emailDomain !== true || p.resource !== 'domain')) ||
       !p.types.every(type => ['email','text'].includes(type)) || !strings(p.inspect) ||
       !text(p.scope) || login[4] !== p.scope || login.length < 6 ||
       !record(p.cli.labels) || !Object.values(p.cli.labels).every(text) ||

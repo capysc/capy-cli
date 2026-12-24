@@ -19,7 +19,7 @@ export const runnerContract = {
   api: {
     pkce: {
       scope: oauthScope,
-      description: 'Use one api/tool_login route with the reviewed tool, version, endpoint host and resource. Discovery needs the reviewed scopes and runner:oauth-pkce. An optional oauth:PERMISSION must exactly match the granted permission. Match the inspect and read scopes. Add runner:email-domain:FIELD for each server email in read. Other read outputs must be server text.',
+      description: 'Use one api/tool_login route with the reviewed tool, version, endpoint host and resource. Discovery needs the reviewed scopes and runner:oauth-pkce. An optional oauth:PERMISSION must exactly match the granted permission. Match the inspect and read scopes. A domain profile may require runner:email-domain:FIELD for each server email in read. Other read outputs must be server text.',
       requests: 'Use the reviewed GET templates for discovery, inspection and read. Discovery must return authenticated resource IDs and labels. Inspection and read must verify the selected resource.',
       issuance: 'Optional mint of one additional server secret using only the reviewed scope, POST endpoint and resource-bound body. Requires planned Add, explicit creation consent and protected mapping approval. No rotation.',
     },

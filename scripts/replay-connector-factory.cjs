@@ -8,7 +8,7 @@ const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 
 const executable = process.argv[2] || resolve(__dirname, '../bin/capy');
-const root = resolve(__dirname, '../tests/connectors/examples');
+const root = resolve(process.env.CAPY_TEST_DATA ?? resolve(__dirname, '../../capy-connectors/testdata'), 'cli/examples');
 const home = mkdtempSync(join(tmpdir(), 'capy-offline-'));
 const env = {
   PATH: process.env.PATH,

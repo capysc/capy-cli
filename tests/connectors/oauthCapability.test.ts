@@ -96,3 +96,19 @@ test('an explicit OAuth permission must match the existing login permission exac
   expect(validateChecklist(rows, other, other.hash, map, 'add', profiles).ok).toBeFalse();
   expect(() => oauthProof(other.spec, { ...scope, hash: other.hash }, grant, api, profiles)).toThrow();
 });
+
+test('a team contact needs no domain rule while a required domain constraint cannot be removed', () => {
+  const ordinary = {
+    ...spec,
+    operations: spec.operations.map(op => op.verb === 'read' ? { ...op, scopes: oauth.read } : op),
+  };
+  expect(oauthRoute(fixtureRelease(ordinary).spec, 'oauth', profiles)).toBe('unsupported');
+  const team = {
+    ...ordinary,
+    resources: [{ id: 'team', label: 'Team' }],
+    operations: ordinary.operations.map(op => ({ ...op, resource: 'team' })),
+  };
+  const { emailDomain, ...policy } = oauth;
+  expect(emailDomain).toBeTrue();
+  expect(oauthRoute(fixtureRelease(team).spec, 'oauth', [{ ...policy, resource: 'team' }])).toBe('oauth-pkce');
+});
