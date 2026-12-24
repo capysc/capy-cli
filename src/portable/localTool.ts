@@ -76,7 +76,7 @@ export async function localTool(release: Portable, scope: Scope, execution: Exec
       DO_NOT_TRACK: '1',
     },
   };
-  const execute = (argv: readonly string[]) => {
+  const execute = (argv: readonly string[], discovery = false) => {
     check();
     const result = spawnSync(launch.file, argv, {
       ...launch,
@@ -87,17 +87,18 @@ export async function localTool(release: Portable, scope: Scope, execution: Exec
       shell: false,
     });
     check();
-    if (result.status !== 0) return refuse();
-    return JSON.parse(result.stdout) as unknown;
+    // A stopped or expired flow is a scope failure. Only classify tool
+    // output after the live flow and binary checks above have succeeded.
+    try {
+      if (result.status !== 0) return refuse();
+      return JSON.parse(result.stdout) as unknown;
+    } catch {
+      if (discovery) throw new DiscoveryFailure('DISCOVERY_TOOL_FAILED');
+      return refuse();
+    }
   };
   const discover = () => {
-    const response = (() => {
-      try {
-        return execute(discoverArgs);
-      } catch {
-        throw new DiscoveryFailure('DISCOVERY_TOOL_FAILED');
-      }
-    })();
+    const response = execute(discoverArgs, true);
     try {
       const rows = invoke('discover', access, { phase: 'response', response }) as readonly Resource[];
       if (rows.length > 50) return refuse();
