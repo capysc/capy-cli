@@ -1,3 +1,4 @@
+import { terminalRoute } from './terminalCapability';
 import { supportsReplacement, pairingFor, legacyPairingPanel } from '../commands/connectors/portable';
 import { isPublicResource, publicResources } from './publicInputs';
 import { runnerCoverage } from './coverage';
@@ -109,10 +110,11 @@ function requirements(plan: Pick<FlowPlan, 'action'|'bind'> & Partial<Pick<FlowP
   const ops = spec.operations.filter(op => op.access.includes(access.id));
   const requested = (f: string) => Object.hasOwn(plan.bind, f);
   const guided = guidedRoute(release, access.id);
-  const oauth = access.auth === 'tool_login' && access.tool === 'oauth-pkce';
-  const pairing = access.method === 'cli' && access.auth === 'tool_login' &&
+  const oauth = access.method === 'api' && access.auth === 'tool_login' && access.tool === 'oauth-pkce';
+  const transport = terminalRoute(spec, access.id);
+  const pairing = transport === 'legacy' && access.method === 'cli' && access.auth === 'tool_login' &&
     spec.tools.some(tool => tool.name === access.tool) && pairingFor(spec.service, access.tool);
-  if (!guided && !oauth && !pairing) return invalid('UNSUPPORTED_ACCESS', 'steps');
+  if (transport === 'unsupported' || (!guided && !oauth && !pairing && transport !== 'terminal-pairing')) return invalid('UNSUPPORTED_ACCESS', 'steps');
   const email = spec.fields.filter(f => requested(f.field) && f.type === 'email');
   const mint = ops.some(op => op.verb === 'mint' && op.fields.some(requested));
   if (plan.action === 'rotate' && (!oauth || !mint ||

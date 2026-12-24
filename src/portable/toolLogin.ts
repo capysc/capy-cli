@@ -1,3 +1,4 @@
+import type { terminalProof } from './terminalCapability';
 import { validPairingChallenge, validPairingReply } from '../conversation/terminalPairing';
 import { ProviderFailure } from './providerFailure';
 import { generateKeyPairSync, privateDecrypt } from 'node:crypto';
@@ -39,9 +40,10 @@ export async function code(
   run: Flow,
   provider: string,
   challenge: NonNullable<ReturnType<typeof challengeIn>> | Readonly<{
-    protocol: 'oauth-pkce'; session: string; challenge: string; clientId: string; endpoint: string; scope: string;
+    protocol: 'oauth-pkce'; hash?: string; session: string; challenge: string; clientId: string; endpoint: string; scope: string;
   }>,
   deadline: number,
+  proof?: ReturnType<typeof terminalProof>,
 ) {
   if (run.state.pending || Date.now() >= deadline) return;
   const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -57,7 +59,7 @@ export async function code(
     fields: [{ name: 'sealed' }],
   } as const;
   const oauth = 'protocol' in challenge;
-  const turn = { kind: 'provider-auth', id, provider, ...challenge, modulus, ...(oauth ? {} : { attempt: 1 }) };
+  const turn = { kind: 'provider-auth', id, provider, ...challenge, modulus, ...(oauth ? {} : { attempt: 1, ...proof }) };
   await run.send('turn', { v: 1, turn }, (s) => ({ ...s, pending }));
   const event = await run.next(deadline);
   if (
@@ -96,6 +98,7 @@ export async function terminalLogin(
   run: Flow,
   deadline: number,
   check: () => Promise<void>,
+  proof?: ReturnType<typeof terminalProof>,
 ) {
   const terminal = await import('@lydell/node-pty');
   await check();
@@ -121,7 +124,7 @@ export async function terminalLogin(
     if (transcript.length > 65536) return false;
     const parsed = challengeIn(transcript, challenge);
     if (!parsed) return step(transcript, false);
-    const reply = await code(run, provider, parsed, deadline);
+    const reply = await code(run, provider, parsed, deadline, proof);
     if (!reply) return false;
     await check();
     child.write(reply + '\r');

@@ -1,3 +1,4 @@
+import { terminalCapability, terminalRoute } from './terminalCapability';
 import { guidedRoute } from './guidedEntry';
 import type { Portable } from './exercise';
 
@@ -22,6 +23,8 @@ export const runnerContract = {
   },
   cli: {
     auth: 'tool_login', required: ['discover', 'read'], fields: 'public only',
+    pairing: { scope: terminalCapability.scope, tool: terminalCapability.tool, version: terminalCapability.version,
+      description: 'Request terminal pairing on project discovery with projects:read. Read public URL and publishable fields under secrets:read. The installed transport, independent grant and Keep must agree.' },
     login: 'Discover requires a positive login exercise with input {phase:"login"}. Return {tool,args,challenge:"https://example.test/authorize",reply:"sealed_verification_code"}. Replace the example with the exact HTTPS URL string on an allowed host. No query, fragment or localhost callback. Match the pinned grant.',
     request: 'Return {tool,args} with string arguments. Discovery receives response. Read receives resource:{id} and response. Never use an implicit linked project.',
   },
@@ -43,6 +46,7 @@ export function runnerCoverage(release: Portable) {
       spec.tools.some(t => t.name === route.tool && t.exact === '1.0.0') &&
       read.every(field => spec.fields.some(f => f.field === field && f.exposure === 'server' && (f.type === 'email' || f.type === 'text')));
     const problems = method === 'browser' ? ['GUIDANCE_ONLY'] : [
+      ...(terminalRoute(spec, id) === 'unsupported' ? ['UNSUPPORTED_PAIRING'] : []),
       ...(oauth || route.auth === runnerContract[method].auth ? [] : ['AUTH_UNSUPPORTED']),
       ...required.filter(verb => byVerb(verb).length !== 1).map(verb => 'REQUIRE_ONE_' + verb.toUpperCase()),
       ...(ops.some(op => !implementations.some(i => i.operation === op.id && i.access === id &&
