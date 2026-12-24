@@ -25,7 +25,15 @@ describe('timing log (CAP-953)', () => {
   });
 
   test('names the service, never the host', () => {
-    expect(serviceOf('staging-api.capy.sc', {})).toBe('capy-api');
+    expect(serviceOf('api.capy.sc', {})).toBe('capy-api');
+    expect(serviceOf('keep.capy.sc', {})).toBe('keep');
+    const env = { CAPY_API_URL: 'https://api.example:8443', CAPY_KEEP_ORIGIN: 'https://screen.example' };
+    expect(serviceOf('api.example:8443', env)).toBe('capy-api');
+    expect(serviceOf('screen.example', env)).toBe('keep');
+    expect(serviceOf('api.example', env)).toBe('other');
+    expect(serviceOf('api.capy.sc', env)).toBe('other');
+    expect(serviceOf('staging-api.capy.sc', {})).toBe('other');
+    expect(serviceOf('staging-keep.capy.sc', {})).toBe('other');
     expect(serviceOf('dokploy.acme-internal.com', { CAPY_API_URL: 'https://dokploy.acme-internal.com' })).toBe('capy-api');
     expect(serviceOf('api.vercel.com', {})).toBe('vercel');
     expect(serviceOf('internal.acme.example', {})).toBe('other');
@@ -108,7 +116,7 @@ describe('timing log (CAP-953)', () => {
     });
     const rec = JSON.parse(readFileSync(log, 'utf8').trim().split('\n')[0]);
     expect(rec.command).toEqual(['setup']);
-    expect(rec.flags.sort()).toEqual(['--description', '--json', '--title']);
+    expect(rec.flags.toSorted()).toEqual(['--description', '--json', '--title']);
     expect(readFileSync(log, 'utf8')).not.toContain('secretish');
     expect(rec.bin).toBe('capy-staging');
   });

@@ -1,4 +1,4 @@
-import { DEFAULT_KEEP_ORIGIN, resolveKeepOrigin } from './keepOrigin';
+import { DEFAULT_KEEP_ORIGIN } from './keepOrigin';
 import { DEFAULT_CLOUD_URL, resolveActiveUrl } from './profileConfig';
 
 // Existing endpoint pairs from the authenticated knowledge reader. A profile
@@ -30,8 +30,9 @@ export function protectedPair(api: string | undefined, keep: string | undefined)
 }
 
 export function selectedDeployment() {
-  return process.env.CAPY_KEEP_ORIGIN
-    ? protectedPair(resolveActiveUrl(true), resolveKeepOrigin()) : undefined;
+  // Validate the raw Keep origin before any URL normalization. A profile can
+  // supply the API, but cannot opt into a different Keep or a fallback origin.
+  return protectedPair(resolveActiveUrl(true), process.env.CAPY_KEEP_ORIGIN);
 }
 
 export function activeConnectorDeployment(): Deployment {
@@ -48,8 +49,3 @@ export function supportsDetachedFlow() {
 // Protocol identifier for legacy sealed setup and the registered Keep
 // capability. Never derive an authorized target from ambient configuration.
 export const sealedLinkOrigin = preview.keep;
-
-// Compatibility with existing supervisors. Neither notification supplies
-// a grant, nor does it choose an endpoint.
-export const grantHandoffEnabled = () => process.env.CAPY_STAGING_GRANT_HANDOFF === '1';
-export const tailnetPipeEnabled = () => process.env.CAPY_STAGING_TAILNET_PIPE === '1';

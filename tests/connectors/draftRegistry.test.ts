@@ -85,6 +85,7 @@ test('installed registry verbs refuse a mismatched API or Keep origin before aut
     for (const override of [
       { CAPY_API_URL: 'http://127.0.0.1:1' },
       { CAPY_KEEP_ORIGIN: 'https://example.invalid' },
+      { CAPY_KEEP_ORIGIN: pair.CAPY_KEEP_ORIGIN + '/' },
       { CAPY_KEEP_ORIGIN: '' },
       { CAPY_API_URL: 'https://api.capy.sc', CAPY_KEEP_ORIGIN: 'https://keep.capy.sc' },
     ]) {

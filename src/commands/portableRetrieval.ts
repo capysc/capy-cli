@@ -1,4 +1,5 @@
-import { activeConnectorDeployment, grantHandoffEnabled } from '../config/connectorDeployment';
+import { activeConnectorDeployment } from '../config/connectorDeployment';
+import { continuousId } from './continuousFlow';
 import { guidedRoute } from '../portable/guidedEntry';
 import { bindPlan, type ContractSession } from '../portable/planSession';
 import { planAgent } from '../portable/planAgent';
@@ -163,16 +164,19 @@ export async function waitForAccess(
   const localGoal = { ...goal, code: 'RUNNER_AUTHORIZATION_REQUIRED', result: { scopeDigest } };
   await flow.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } },
     state => ({ ...state, goals: [localGoal] }));
-  // A supervising launcher can attach a separate grant for this exact selection.
-  // Neither the page answer nor the request notification authorizes a provider.
-  if (input.json && grantHandoffEnabled()) {
-    console.error(JSON.stringify({ code: 'RUNNER_AUTHORIZATION_REQUIRED', flow: run.state.id,
-      connector: input.id, scopeDigest }));
+  // Detached supervisors observe the local goal. Direct JSON callers receive
+  // the same request on stderr. Only a matching grant can satisfy it.
+  if (input.json) {
+    if (!continuousId()) {
+      console.error(JSON.stringify({ code: 'RUNNER_AUTHORIZATION_REQUIRED', flow: run.state.id,
+        connector: input.id, scopeDigest }));
+    }
     const until = Math.min(deadline, Date.now() + 15000);
     const available = async (): Promise<boolean> => {
       if (hasAccess(scope, input.release)) return true;
-      if (Date.now() >= until) return false;
-      await new Promise(resolve => setTimeout(resolve, 400));
+      const remaining = until - Date.now();
+      if (remaining <= 0) return false;
+      await new Promise(resolve => setTimeout(resolve, Math.min(remaining, 400)));
       return available();
     };
     if (await available()) {
