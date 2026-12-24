@@ -1,5 +1,4 @@
 import { guidedRoute } from './guidedEntry';
-import { deviceRoute } from './deviceBrowser';
 import type { Portable } from './exercise';
 
 // This describes the installed executor. It never probes sessions, signs in,
@@ -36,9 +35,6 @@ export function runnerCoverage(release: Portable) {
     const ops = spec.operations.filter(op => op.access.includes(id));
     const entry = guidedRoute(release,id);
     if (entry) return {id,method,problems:[],fields:[entry.field]};
-    const device = deviceRoute(release,id);
-    if (device && implementations.every(i=>i.handler.kind==='script'))
-      return {id,method,problems:[],fields:[device.field.field]};
     const byVerb = (verb: string) => ops.filter(op => op.verb === verb);
     const read = byVerb('read').flatMap(op => op.fields);
     const minted = byVerb('mint').flatMap(op => op.fields);

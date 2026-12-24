@@ -24,8 +24,6 @@ type Recovery = Readonly<{
   label: string;
   check: (selection: Selection) => Promise<void>;
   accessStep: () => Promise<void>;
-  resource?: string;
-  resetSession?: () => void;
   canRetry?: () => boolean;
 }>;
 
@@ -38,8 +36,6 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
     const error = caught instanceof AfterSelection ? caught.failure : caught;
     if (!(error instanceof ProviderFailure || error instanceof UnconfirmedIssue)) throw caught;
     if (ctx.canRetry && !ctx.canRetry()) throw error;
-    // Guided entry handles its own correction without restarting sign-in.
-    if (ctx.resetSession && error instanceof ProviderFailure && error.stage === 'inspect') throw error;
     const validate = async () => {
       if (ctx.flow.state.pending || Date.now() >= ctx.deadline) throw error;
       await ctx.check(next.selection);
@@ -47,7 +43,7 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
     await validate();
     await ctx.accessStep();
     const message = error instanceof UnconfirmedIssue ? ambiguousIssueCopy(ctx.label)
-      : recoveryCopy(ctx.label, error.reason, error.stage, error.status, ctx.resource);
+      : recoveryCopy(ctx.label, error.reason, error.stage, error.status);
     const ask = async (): Promise<void> => {
       await validate();
       if (!await confirm(ctx.flow, ctx.deadline, 'connector', message.question, message.detail, message.action,
@@ -56,7 +52,6 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
       if (error instanceof UnconfirmedIssue && !error.saved()) return ask();
     };
     await ask();
-    ctx.resetSession?.();
     return withAccessRecovery(ctx, next, attempt);
   }
 }

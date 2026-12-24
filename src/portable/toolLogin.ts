@@ -39,8 +39,6 @@ export async function code(
   run: Flow,
   provider: string,
   challenge: NonNullable<ReturnType<typeof challengeIn>> | Readonly<{
-    protocol: 'oauth-app'; session: string; clientId: string; endpoint: string; environment: 'sandbox' | 'test';
-  }> | Readonly<{
     protocol: 'oauth-pkce'; session: string; challenge: string; clientId: string; endpoint: string; scope: string;
   }>,
   deadline: number,

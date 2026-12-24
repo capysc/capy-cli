@@ -216,7 +216,7 @@ function request(
   if (phase === 'login' || route.method === 'cli') {
     if (phase === 'login' && (verb !== 'discover' || route.auth !== 'tool_login' ||
         typeof value.challenge !== 'string' || !allowed(value.challenge) || /[?#]/.test(value.challenge) ||
-        (value.reply !== 'sealed_verification_code' && !(value.reply === 'device_code' && Array.isArray(value.complete) && value.complete.every(validText) && validText(value.next))))) return reject();
+        value.reply !== 'sealed_verification_code')) return reject();
     if (
       !route.tool ||
       value.tool !== route.tool ||

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { chooseAddSource } from '../../src/commands/directAdd';
 import { decodeDashboardAnswer, decodeSavedPick, encodeBody } from '../../src/conversation/protocol';
 
-const name = 'STRIPE_SECRET_KEY';
+const name = 'APP_SECRET_KEY';
 const turn = 'existing-7';
 const pick = { name: 'OTHER_NAME', project_id: '00000000-0000-4000-8000-000000000123', branch: 'development', value_hash: 'a'.repeat(16) };
 const answer = { v: 1, turn, values: {}, from: { [name]: pick }, entered: { [name]: 'existing' } };

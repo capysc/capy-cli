@@ -2,7 +2,7 @@ import { mock } from 'bun:test';
 import assert from 'node:assert/strict';
 import { hashValue } from '../../../src/commands/statusCommand';
 const binding = { project: 'dest', organization: 'org', owner: 'owner', branch: 'development' };
-const variable = 'STRIPE_SECRET_KEY';
+const variable = 'APP_SECRET_KEY';
 const scope = { binding, mode: 'add', fields: [{ variable, field: 'secret_key' }], id: 'connector', version: 2, hash: 'a'.repeat(64) } as const;
 const ctx = { projectId: 'dest', userId: 'owner', orgId: 'org', branch: 'development', localPlaintext: {},
   keep: { project_name: 'Northwind', variables: {} } };
@@ -34,7 +34,7 @@ async function scenario(method: 'manual' | 'existing', approve = true, drift = f
       return { kind: 'answer', question, secret, answer: { turn: question.id, ...(secret ? input : { yes: approve }) } };
     } };
   const session = { flow, leased: async (save: (writer: typeof flow) => Promise<void>) => save(flow) };
-  const result = await directAdd(session as never, scope, 'stripe', method, Date.now() + 10000,
+  const result = await directAdd(session as never, scope, 'example', method, Date.now() + 10000,
     async () => ({ ...ctx, branch: drift ? 'other' : ctx.branch }) as never);
   assert(!JSON.stringify([send.mock.calls, end.mock.calls, result]).includes(value));
   assert.equal(result.ended, true);

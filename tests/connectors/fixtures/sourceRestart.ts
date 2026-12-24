@@ -52,7 +52,7 @@ const sessions = mock((state: ConversationState) => {
 mock.module('../../../src/portable/leasedFlow', () => ({ leasedFlow: (_deps: unknown, state: ConversationState) => sessions(state) }));
 const { retrievePortable } = await import('../../../src/commands/portableRetrieval');
 const result = await retrievePortable({ id, binding, mode: 'add', map: ['secret=APP_KEY'], selection, verify: async () => selection,
-  createNew, release: { hash, spec: { service: 'stripe', label: 'Stripe', version: 1,
+  createNew, release: { hash, spec: { service: 'example', label: 'Example', version: 1,
     fields: [{ field: 'secret', type: 'secret', exposure: 'server' }], resources: [{ id: 'account', label: 'Account' }], operations: [{ verb: 'discover', resource: 'account' }] } } } as never);
 assert.equal(result.code, process.argv.includes('drift') ? 'SCOPE_CHANGED' :
   process.argv.includes('lost') ? 'CONVERSATION_ENDED' : 'FLOW_ENDED');

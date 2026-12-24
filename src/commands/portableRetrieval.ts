@@ -338,9 +338,7 @@ export async function retrievePortable(input: Input | Creation) {
       const protectedEngine = {...deps.engine, ...(singleAdd ? { reuseVariable: names[0] } : {}), validateDashboardValue:(turn:string,name:string,value:string) =>
         name === names[0] && ((singleAdd && /^manual-[0-9]+$/.test(turn)) ||
           (guidedVariable(release) && /^guided-[0-9]+$/.test(turn)))
-          ? value.length > 0 && value.length <= 65536 && !value.includes('\0')
-          : /^guided-[0-9]+$/.test(turn) && fields.length===1 && fields[0].variable===name &&
-        value.length>0 && value.length<=512 && !/[\r\n\0]/.test(value)};
+          && value.length > 0 && value.length <= 65536 && !value.includes('\0')};
       const lease = leasedFlow(protectedEngine, state);
       const contract = input.contract && channel ? bindPlan(lease.flow, input.contract, channel.emit, channel.suggest) : undefined;
       const run = contract?.flow ?? lease.flow;
@@ -555,12 +553,7 @@ export async function transfer(
   const verb = mode === 'add' ? 'Add' : 'Replace';
   const variableOnly = 'collectGuided' in tool;
   const sourceLabel = variableOnly ? label : resourceLabel(release);
-  const { selected: alreadySelected, steps: planSteps, upcoming, completed } = transferPlan(input, run.state.id);
-  const steps = contract ? planSteps : 'guide' in tool ? planSteps.map(step => {
-    if (step.id === 'discover' && input.selection.configuration) return { ...step, name: 'Use the saved ' + sourceLabel };
-    if (step.id === 'refine') return { ...step, name: (tool.inspectsKey ? 'Enter and verify the ' : 'Enter the ') + label + ' key' };
-    return step;
-  }) : planSteps;
+  const { selected: alreadySelected, steps, upcoming, completed } = transferPlan(input, run.state.id);
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, upcoming, completed);
   const synced = mode === 'configure' ? false : await sync();
   const snapshot = async () => {
@@ -781,44 +774,31 @@ export async function transfer(
     };
     const { authorized, revoke } = await login();
     const api = 'method' in authorized ? authorized : undefined;
-    const guided = 'guide' in authorized ? authorized : undefined;
-    const method = guided ? 'dashboard' : api ? 'api' : 'cli';
-    // A selected account-scoped binding pins the destination, never access.
-    // Guided entry checks the credential against this identity before review.
-    const savedTarget = guided && mode !== 'configure' && configuration
-      ? guided.savedSource(configuration.resource_id, configuration.account_id, pinnedLabel, sourceLabel)
-      : undefined;
+    const method = api ? 'api' : 'cli';
     try {
-      const access = savedTarget || await authorized.login(flow, deadline, check);
-      if (!access) throw new ProviderFailure('signin', 'signin');
+      if (!(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
       await progress(2);
       await validate(selection);
-      const rows = savedTarget ? [savedTarget] : typeof access === 'object' && 'sources' in access
-        ? access.sources : await authorized.discover();
+      const rows = await authorized.discover();
       const projects = rows.filter(
         (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
       );
-      if (!projects.length) {
-        const reason = !guided ? 'source' : rows.length ? 'differentSource' : 'noEligibleSource';
-        throw new ProviderFailure(reason, 'discover');
-      }
+      if (!projects.length) throw new ProviderFailure('source', 'discover');
       if (input.emailDomain?.length && !api) return reject('INVALID_VARIABLES');
       const choices = projects.map((p) => ({ value: p.id, label: p.label }));
       const choose = () => ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel,
         'source', '^[A-Za-z0-9._-]{1,128}$', choices);
       const resource = spec.operations.find(op => op.verb === 'discover')?.resource;
       const account = projects[0].account_id;
-      const candidate = contract && !expected && !guided && account && resource &&
+      const candidate = contract && !expected && account && resource &&
         projects.every(p => p.account_id === account) && ['domain', 'project', 'price', 'product', 'subscription'].includes(resource)
         ? await contract.candidate(resource, account, deadline, value =>
           projects.filter(p => p.id === value).length === 1, undefined, choices.length) : undefined;
       if (candidate) await validate(selection);
-      const userChoice = !expected && !guided && contract && !candidate ? await choose() ?? cancel() : undefined;
+      const userChoice = !expected && contract && !candidate ? await choose() ?? cancel() : undefined;
       const selected = candidate || userChoice
         ? choices.find(c => c.value === (candidate ?? userChoice)) ?? cancel()
-        : guided?.explicitSelection && !configuration && choices.length === 1
-          ? (await choose()) === choices[0].value ? choices[0] : cancel()
-          : await selectSource(choices, choose);
+        : await selectSource(choices, choose);
       if (pinnedLabel !== undefined && pinnedLabel !== selected.label) return reject('SCOPE_CHANGED');
       const source = selected.value;
       const discovered = projects.find((p) => p.id === source);
@@ -848,8 +828,7 @@ export async function transfer(
       // Identity is display-only. Losing the metadata response must never repeat a provider or Keep write.
       const flowId = run.state.id;
       const remember = async (used: boolean) => {
-        if (savedTarget && !used) return;
-        const identity = sourceIdentity(chosen, savedTarget ? { ...discovered, label: '' } : discovered, used,
+        const identity = sourceIdentity(chosen, discovered, used,
           'accountLabel' in authorized ? authorized.accountLabel : undefined);
         if (identity && session.reportIdentity)
           await session.reportIdentity(flowId, identity).catch(() => undefined);
@@ -898,7 +877,6 @@ export async function transfer(
             ? base.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash : undefined;
           if (contract && mode === 'edit' && priorHash !== originalHash) return reject('SCOPE_CHANGED');
           const plan = await api?.prepare(discovered, mode, inputs, priorHash);
-          const guidedValues = await guided?.guide(flow, deadline, discovered, () => validate(active));
           const approval = plan?.approval;
           if (contract && mode === 'edit' && !!approval !== (input.contract?.action === 'rotate'))
             return reject('SCOPE_CHANGED');
@@ -929,7 +907,7 @@ export async function transfer(
                   issue: !!approval,
                   ...(plan?.sealed ? {sealed:true} : {}),
                   fields,
-                  ...(guided || api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
+                  ...(api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
                 },
               },
             ))
@@ -942,13 +920,10 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-            const boundTarget = guidedValues && (savedTarget || chosen.account_id === source || guided?.pinnedTarget);
-            if (!boundTarget) {
-              const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
-              if (!accessible.length) throw new ProviderFailure('source', 'discover');
-              if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
-            }
-            const values = guidedValues ?? (plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED'));
+            const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
+            if (!accessible.length) throw new ProviderFailure('source', 'discover');
+            if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
+            const values = plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
             return writeValues(base, current, seen, active, values, method, source);
           });
         };
@@ -964,9 +939,6 @@ export async function transfer(
       await revoke?.();
     }
   };
-  const recovery = 'resetSession' in tool
-    ? { resetSession: tool.resetSession, resource: spec.operations.find(op => op.verb === 'discover')?.resource }
-    : {};
-  return withAccessRecovery({ flow, deadline, label, check: validate, accessStep, ...recovery,
+  return withAccessRecovery({ flow, deadline, label, check: validate, accessStep,
     ...(contract ? { canRetry: () => run.state.goals.some(g => g.id === 'connector' && g.status === 'started') } : {}) }, { selection: input.selection }, attempt);
 }

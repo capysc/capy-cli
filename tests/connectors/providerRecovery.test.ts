@@ -46,13 +46,3 @@ test('Add and Edit separate provider consent from fresh approval of each variabl
     if (result.exitCode) throw Error(result.stderr.toString());
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
-
-test('guided key errors stay on the selected source and never replay an approved action', () => {
-  const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'fixtures/guidedCorrection.ts')]);
-  expect(result.exitCode, result.stderr.toString()).toBe(0);
-});
-
-test('guided entry without inspect forwards the answer unchanged after review with no provider call', () => {
-  const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'fixtures/guidedCorrection.ts'), '--entry-only']);
-  expect(result.exitCode, result.stderr.toString()).toBe(0);
-});
