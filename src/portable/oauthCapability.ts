@@ -26,6 +26,10 @@ export function oauthRoute(spec: Spec, access: string) {
   if (!ops.some(op => op.scopes.includes(policy.scope))) return 'legacy';
   const route = spec.access.find(a => a.id === access);
   const discover = ops.find(op => op.verb === 'discover');
+  // Some packages also spell out the exact permission already pinned by
+  // the transport. No alternative or additional OAuth permission is valid.
+  const explicit = 'oauth:' + policy.permission;
+  const discoveryScopes = [readScope, policy.scope, ...(discover?.scopes.includes(explicit) ? [explicit] : [])];
   const inspect = ops.find(op => op.verb === 'inspect');
   const read = ops.find(op => op.verb === 'read');
   const mint = ops.find(op => op.verb === 'mint');
@@ -33,7 +37,7 @@ export function oauthRoute(spec: Spec, access: string) {
       route.tool !== policy.tool || !spec.tools.some(t => t.name === policy.tool && t.exact === policy.version) ||
       !spec.hosts.includes(new URL(issuer).hostname) || ops.length !== (mint ? 4 : 3) ||
       ops.some(op => op.resource !== 'domain' || !op.access.includes(access)) ||
-      !discover || discover.fields.length || !sameScopes(discover.scopes, [readScope, policy.scope]) ||
+      !discover || discover.fields.length || !sameScopes(discover.scopes, discoveryScopes) ||
       !inspect || inspect.fields.length || !sameScopes(inspect.scopes, [readScope]) || !read || !read.fields.length)
     return 'unsupported';
   const fields = spec.fields.filter(f => read.fields.includes(f.field));

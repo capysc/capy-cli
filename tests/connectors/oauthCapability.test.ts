@@ -81,3 +81,16 @@ test('package response cannot substitute an unrelated or unverified domain', () 
   expect(() => verifyDomainResponse('inspect', { ...domain, status: 'pending' }, { ready: true }, source)).toThrow();
   expect(() => verifyDomainResponse('read', { ...domain, name: 'other.test' }, {}, source)).toThrow();
 });
+
+test('an explicit OAuth permission must match the existing login permission exactly', () => {
+  const declared = (permission: string) => fixtureRelease({
+    ...spec, operations: spec.operations.map(op => op.verb === 'discover'
+      ? { ...op, scopes: [...op.scopes, 'oauth:' + permission] } : op),
+  });
+  const accepted = declared('full_access');
+  expect(validateChecklist(rows, accepted, accepted.hash, map, 'add').ok).toBeTrue();
+  expect(oauthProof(accepted.spec, { ...scope, hash: accepted.hash }, grant, api)).toEqual({ hash: accepted.hash });
+  const other = declared('unapproved');
+  expect(validateChecklist(rows, other, other.hash, map, 'add').ok).toBeFalse();
+  expect(() => oauthProof(other.spec, { ...scope, hash: other.hash }, grant, api)).toThrow();
+});
