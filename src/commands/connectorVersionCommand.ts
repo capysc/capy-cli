@@ -164,6 +164,7 @@ export async function reviewVersion(
     upcoming: readonly Readonly<{ id: string; name: string }>[];
   }>,
 ) {
+  const effect = run.state.writeRequest && inline ? { effect: 'definition' as const } : {};
   const fingerprint = inline?.fingerprint ?? proposal.hash;
   const id = 'version-' + fingerprint.slice(0, 24);
   const goal = { ...(inline ? inlineDefinitionStep : definitionStep), status: 'started' } as const;
@@ -171,17 +172,19 @@ export async function reviewVersion(
   if (!run.state.pending) {
     const goals = [goal, ...upcoming.map(step => ({ ...step, status: 'pending' as const }))];
     await run.send('turn', { v: 1, turn: { kind: 'goal', goal, goals } });
-    const pending = { id, n: run.nextNumber, kind: 'confirm', fields: [], goal: goal.id, fingerprint } as const;
-    await run.send('turn', { v: 1, turn: { kind: 'connector-version', id, proposal, ...(inline ? { use: inline.use } : {}) } }, s => ({ ...s, pending }));
+    const pending = { id, n: run.nextNumber, ...effect, kind: 'confirm', fields: [], goal: goal.id, fingerprint } as const;
+    await run.send('turn', { v: 1, ...effect, turn: { kind: 'connector-version', id, proposal, ...(inline ? { use: inline.use } : {}) } }, s => ({ ...s, pending }));
   } else if (run.state.pending.id !== id || run.state.pending.fingerprint !== fingerprint)
     return fail('APPROVAL_UNAVAILABLE');
   const event = await run.next(deadline);
   if (event.kind === 'timeout') return null;
   if (event.kind !== 'answer' || event.secret || event.answer.turn !== id ||
-      event.question.fingerprint !== fingerprint || !('yes' in event.answer) || Date.now() >= deadline)
+      event.question.fingerprint !== fingerprint || Date.now() >= deadline)
     return fail('APPROVAL_UNAVAILABLE');
   run.update(s => ({ ...s, pending: null }));
-  return event.answer.yes;
+  if ('effect' in effect) return 'effect' in event.answer && event.answer.effect === 'definition'
+    ? true : fail('APPROVAL_UNAVAILABLE');
+  return 'yes' in event.answer ? event.answer.yes : fail('APPROVAL_UNAVAILABLE');
 }
 
 async function propose(context: Context, opts: Options) {
@@ -307,7 +310,7 @@ export async function executeVersion(
       return fail('INVALID_DEFINITION');
     // Selecting creation is the only action that allocates a draft. The original
     // connector, account, project bindings and runner grant remain untouched.
-    const createNew = async (requestId: string) => {
+    const createNew = async (requestId: string, beforeCreate?: () => Promise<void>) => {
       const fresh = await location(context.deployment.api, true);
       if (Object.entries(binding).some(([k,v]) => fresh.binding[k as keyof typeof binding] !== v))
         return fail('CHECKOUT_REQUIRED');
@@ -315,6 +318,8 @@ export async function executeVersion(
       if (!token) return fail('CHECKOUT_REQUIRED');
       const intent = createIntent(draft.service_id ?? 'other', draft.service_id ? undefined : draft.service_name,
         [binding.project]);
+      if (checked && !beforeCreate) return fail('CHECKOUT_REQUIRED');
+      if (beforeCreate) await beforeCreate();
       const created = await registry(context.deployment, { org: binding.organization, owner: binding.owner }, token.access_token)
         .create(intent, requestId);
       if (created.id === id) return fail('INVALID_DEFINITION');

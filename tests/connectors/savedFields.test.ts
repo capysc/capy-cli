@@ -94,3 +94,29 @@ test('Add and explicitly granted Edit require issuance approval and recover a co
   expect(await recovered.collect()).toEqual([{...key,value:'synthetic'}]);
   expect(issue).toHaveBeenCalledTimes(2);
 });
+
+test('permission and the current runner grant must survive provider reads before a credential can be issued', async () => {
+  const { mock } = await import('bun:test');
+  const { mappings, mintRequest, pkg, operation, response } = sample.issuance;
+  const issue = mock(async () => 'synthetic');
+  const read = mock(async () => response);
+  const preflight = mock(async () => {
+    expect(read).toHaveBeenCalled();
+    expect(issue).not.toHaveBeenCalled();
+    throw Error('DENIED');
+  });
+  const grant: ApiHost = {
+    ...host, issue, expected: id => id === operation ? mintRequest : request,
+    saved: async () => null, request: read,
+  };
+  const denied = await (await apiTool(pkg, grant, mappings)).prepare(source, 'add', {});
+  await expect(denied.collect(denied.approval, preflight)).rejects.toThrow('DENIED');
+  expect(preflight).toHaveBeenCalledTimes(1);
+  expect(issue).not.toHaveBeenCalled();
+  const allowed = mock(async () => undefined);
+  const expired = { ...grant, check: () => { if (allowed.mock.calls.length) throw Error('EXPIRED'); } };
+  const stale = await (await apiTool(pkg, expired, mappings)).prepare(source, 'add', {});
+  await expect(stale.collect(stale.approval, allowed)).rejects.toThrow('EXPIRED');
+  expect(allowed).toHaveBeenCalledTimes(1);
+  expect(issue).not.toHaveBeenCalled();
+});

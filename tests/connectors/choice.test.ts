@@ -15,18 +15,22 @@ const configured = (connector_id: string, account_id = 'team') => ({
   revision: 1, configuration: { configuration: 1, revision: 1, connector_id, organization_id: binding.organization,
     resource, account_id, resource_id: 'source', definition: { id: 'press', version: 1, hash: release.hash } },
 });
-function fixture(mode: 'add'|'edit', value: string, account = 'team', extra = false, stale = false) {
+function fixture(mode: 'add'|'edit', value: string, account = 'team', extra = false, stale = false, scoped = false) {
   const send = mock(async (_kind: string, _body: unknown) => undefined);
-  const createNew = mock(async (_request: string) => ({ id: 'created' }));
+  const allocate = mock(async () => ({ id: 'created' }));
+  const createNew = mock(async (_request: string, before?: () => Promise<void>) => {
+    if (before) await before();
+    return allocate();
+  });
   const input = { id, mode, binding, release, map: ['outbound=OUT'], selection: configured(id),
     verify: async () => configured(id, stale ? 'changed' : 'team'), createNew,
     alternative: extra ? [alternative] : [], verifyCandidate: async (key: string) => configured(key, account) };
-  const run = { state: { ...state, purpose: mode }, nextNumber: 4, send, update: () => undefined,
+  const run = { state: { ...state, purpose: mode, ...(scoped ? { writeRequest: { create: true } } : {}) }, nextNumber: 4, send, update: () => undefined,
     next: async () => ({ kind: 'answer', question: { fingerprint: 'connector-4' },
       answer: { turn: 'connector-4', values: { connector: value } } }) };
-  const execute = () => chooseTransfer(input as never, run as never, Date.now() + 5000,
-    { mode, binding, id, version: 1, hash: release.hash, fields: [] });
-  return { send, createNew, execute };
+  const execute = (before?: () => Promise<void>) => chooseTransfer(input as never, run as never, Date.now() + 5000,
+    { mode, binding, id, version: 1, hash: release.hash, fields: [] }, 'standard', before);
+  return { send, createNew, execute, allocate };
 }
 
 for (const mode of ['add','edit'] as const) {
@@ -133,4 +137,13 @@ test.each(['add', 'edit'] as const)('%s returns to the saved picker without clos
   expect(questions).toHaveLength(2);
   expect(questions[1]?.id).not.toBe(questions[0]?.id);
   expect(questions[1]?.elicitation.fields[0]?.options.map(option => option.value)).toEqual([id]);
+});
+
+test('a scoped creation choice cannot allocate a draft after Stop or without a live check', async () => {
+  const choice = fixture('add', 'create-new', 'team', false, false, true);
+  await expect(choice.execute()).rejects.toThrow('SCOPE_CHANGED');
+  await expect(choice.execute(async () => { throw Error('CONVERSATION_ENDED'); })).rejects.toThrow('CONVERSATION_ENDED');
+  expect(choice.allocate).not.toHaveBeenCalled();
+  await choice.execute(async () => undefined);
+  expect(choice.allocate).toHaveBeenCalledTimes(1);
 });

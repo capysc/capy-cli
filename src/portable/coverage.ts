@@ -14,14 +14,14 @@ export const runnerContract = {
     discover: 'On response return an array of unique {id,account_id,label?,account_label?}. Use only the provider’s resource name for label. Include account_label only when authenticated discovery provides a readable account or organization name. Never include opaque IDs or secrets in either label. Use authenticated identity to establish ownership. Manual text cannot establish ownership.',
     inspect: 'On response return {ready:boolean,records:[]}. When blocked, include only outstanding non-secret records as flat string or integer properties. Ready implies empty records.',
     read: 'Return exactly the declared fields as nonempty strings. Apply the approved input rules to mapped values. Never return a management credential.',
-    mint: 'Optional. Declare one secret field absent from read. Prefer a matching sealed credential. Add may request separate approval to create a missing credential. Planned Edit cannot issue a credential. Rotation is a separate action requiring a supported replacement policy, an explicit local grant for one existing credential and separate approval. Seal the result before saving it in Keep.',
+    mint: 'Optional. Declare one secret field absent from read. Prefer a matching sealed credential. A planned Add may create a missing credential only if included in the authenticated request. Planned Edit cannot issue a credential. Rotation is a separate action requiring a supported replacement policy, an explicit local grant for one existing credential and separate approval. Seal the result before saving it in Keep.',
   },
   api: {
     pkce: {
       scope: oauthScope,
       description: 'Use one api/tool_login route with the reviewed tool, version, endpoint host and resource. Discovery needs the reviewed scopes and runner:oauth-pkce. An optional oauth:PERMISSION must exactly match the granted permission. Only declare inspection when the approved profile requires it. Match the approved scopes. Use the exact input scopes required by the approved profile.',
       requests: 'Use the reviewed GET templates for discovery, inspection and read. Discovery must return authenticated resource IDs. Labels are optional presentation text. Inspection and read must verify the selected resource.',
-      issuance: 'Optional mint of one additional server secret using only the reviewed scope, POST endpoint and resource-bound body. Requires planned Add, explicit creation consent and protected mapping approval. No rotation.',
+      issuance: 'Optional mint of one additional server secret using only the reviewed scope, POST endpoint and resource-bound body. Requires an authenticated planned Add covering issuance and the exact mapping. No rotation.',
     },
     login: 'An API using tool_login with PKCE declares its authorization endpoint in discover/login.challenge and register, token, revoke, JWKS, scope and signed account claim paths in args. The runner must independently pin this exact login and each GET.',
     auth: 'ambient', required: ['discover', 'inspect', 'read'], optional: ['mint'],

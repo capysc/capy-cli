@@ -31,6 +31,7 @@ export const flowContract = {
     refine: ['mapping.confirm'], save: [],
   },
   source: 'Single server-secret Add starts with value-source. Set bySource on connector with connector equal to the approved access panel, manual equal to secret.manual and existing equal to secret.existing. The user chooses.',
+  authorization: 'For planned Add and Edit the authenticated Keep transport authorizes only the requested mappings, necessary connector and source saves, and any planned Add issuance. Keep still asks for choices and sign-in. Rotation requires separate authorization.',
   publicResources,
   dynamicRoles: { text: 'requested email field ID', 'issue.confirm': 'requested mint operation ID' },
   inputs: 'Declare only the discover resource on select or the requested email field on text. Place text and issue.confirm after discovery and before mapping review. The approved connector validates proposed inputs against the selected resource before review. Finish with save. Keep all IDs and titles stable.',

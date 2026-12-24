@@ -1,3 +1,4 @@
+import { openedForWrite } from '../portable/writeRequest';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { checkSourceRestart } from '../connectors/sourceRestart';
 import { isDeepStrictEqual } from 'node:util';
@@ -55,13 +56,22 @@ export async function directAdd(session: Session, scope: Scope, service: string,
   if (scope.mode !== 'add' || fields.length !== 1 || run.state.purpose !== 'add' ||
       run.state.projectId !== binding.project || run.state.orgId !== binding.organization ||
       run.state.userId !== binding.owner) return refuse();
+  const request = run.state.writeRequest;
+  if (request && (!session.contract || !openedForWrite(run.state) || request.action !== 'add' ||
+      request.organization !== binding.organization || request.project !== binding.project ||
+      request.branch !== binding.branch || request.instances[0] !== scope.id || request.hash !== scope.hash ||
+      request.service !== service || !isDeepStrictEqual(request.fields, fields))) return refuse();
   const flow = interactiveFlow(run);
   const name = fields[0].variable;
   const valid = async () => isDeepStrictEqual(binding, (await location(activeConnectorDeployment().api, true)).binding)
     && Date.now() < deadline;
   const steps = [{ id: method, name: method === 'existing' ? 'Choose an existing value' : 'Enter a value' },
     { id: 'save', name: 'Review and save' }] as const;
-  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, steps, completed);
+  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, async () => {
+    if (!await valid()) return false;
+    if (request) await session.writeCheck(deadline);
+    return true;
+  }, true, undefined, steps, completed);
   const progress = async (index: 0 | 1, synced = false, done = false) => {
     if (session.contract) {
       if (done) return session.contract.finish();
@@ -99,24 +109,37 @@ export async function directAdd(session: Session, scope: Scope, service: string,
   const project = initial.keep.project_name || 'Current project';
   const value = pick ? await readPickedValue(await snapshot(), pick) : values[name];
   await progress(1, synced);
-  const save = async (base: ResolvedContext) => {
-    if (base.keep.project_name !== initial.keep.project_name || !(await valid())) return refuse();
+  const review = async () => {
+    if (!(await valid())) return refuse();
     const display = [project + ' / ' + binding.branch, name, pick ? 'Use Existing Value' : 'Manually Enter'].join('\n');
     if (!await confirm(flow, deadline, 'save', 'Add ' + name + ' to the ' + binding.branch + ' branch of ' + project + '?',
-      display, 'Add variable', [binding, name, method, pick, id])) return decline();
+      display, 'Add variable', [binding, name, method, pick, id], undefined, undefined, 'save')) return decline();
+  };
+  if (request) {
+    await review();
     await session.contract?.save();
+  }
+  const save = async (base: ResolvedContext) => {
+    if (base.keep.project_name !== initial.keep.project_name || !(await valid())) return refuse();
+    if (!request) {
+      await review();
+      await session.contract?.save();
+    }
     await leased(async writer => {
       if (writer.state.pending) return refuse();
       const current = await snapshot();
       if (pick && await readPickedValue(current, pick) !== value) return refuse('SECRET_VALUE_MOVED');
       const seen = await checkedSnapshot(base, current, [name]);
       if (!await valid()) return refuse();
+      if (request) await session.writeCheck(deadline);
       await writeAndSync(current, name, value, { push: true, seen });
     });
   };
   await withFreshSnapshot(initial, save, async () => {
     await sync();
-    await progress(1, synced);
+    // The planned save already started. Resolve on that row without
+    // rewinding to mapping or sending a second receipt for the same effect.
+    if (!request) await progress(1, synced);
     return snapshot();
   });
   const saved = [name];
