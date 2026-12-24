@@ -238,3 +238,25 @@ test('duplicate JSON names cannot override plan data, including escaped aliases 
     expect(() => parsePlanText(text)).toThrow();
   expect(parsePlanText(JSON.stringify({ a: ['":', 'a:"'], nested: { a: 'key' } }))).toHaveProperty('nested.a');
 });
+
+test.skipIf(!keep)('only a confirmed discovery failure reaches the public receipt', async () => {
+  const { pair } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
+  const { plan: original, release, map } = preview;
+  const plan = check(validateChecklist(original.steps.map(({ id, title }) => ({ id, title })),
+    release, release.hash, map, 'add', profiles));
+  for (const code of ['SOURCE_UNAVAILABLE', 'unrecognized']) {
+    const { flow } = await pair();
+    const receipt = Promise.withResolvers<unknown>();
+    const session = bindPlan(flow, plan, event => {
+      if (event.event === 'receipt') receipt.resolve(event);
+    }, async () => undefined);
+    await session.start();
+    await session.panel('access.tool-login');
+    await session.panel('select');
+    expect(await session.flow.end('failed', undefined, code)).toBeTrue();
+    const event = await receipt.promise;
+    expect(event).toMatchObject({ status: 'failed', step: 'discover' });
+    if (code === 'SOURCE_UNAVAILABLE') expect(event).toHaveProperty('code', code);
+    else expect(event).not.toHaveProperty('code');
+  }
+}, 12000);

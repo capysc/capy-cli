@@ -1,3 +1,4 @@
+import { discoveryCode } from './discoveryFailure';
 import type { PublicRequest } from './publicInputs';
 import { isDeepStrictEqual } from 'node:util';
 import type { ConversationState } from '../conversation/recovery';
@@ -123,7 +124,8 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
       const names = Object.values(plan.bind);
       const saved = ended && args[0] === 'succeeded' && row(receipt) && Array.isArray(receipt.saved)
         ? receipt.saved.filter((v): v is string => typeof v === 'string' && names.includes(v)) : undefined;
-      emit({ event: 'receipt', status: ended ? args[0] : 'unconfirmed', step: current(state).turn.goal.id,
+      const code = ended && args[0] === 'failed' ? discoveryCode(args[2]) : undefined;
+      emit({ event: 'receipt', ...(code ? { code } : {}), status: ended ? args[0] : 'unconfirmed', step: current(state).turn.goal.id,
         turn: state.sent, ...(saved ? { saved } : {}) });
       return ended;
     },

@@ -1,3 +1,4 @@
+import { discoveryCode } from '../portable/discoveryFailure';
 import { supportsDetachedFlow } from '../config/connectorDeployment';
 // The existing Node Add/Edit process owns the C1 conversation. Other CLI
 // invocations may observe public status and submit an eligible suggestion.
@@ -15,6 +16,7 @@ type Row = Readonly<Record<string,unknown>>;
 type Step = Readonly<{ id:string; title:string; status:string }>;
 type State = Readonly<{
   flow:string; revision:number; owner:number; steps:readonly Step[]; status:string;
+  code?: import('../portable/discoveryFailure').DiscoveryCode;
   connector:string; action:string; step?:string; conversation?:string; terminal?:boolean;
   request?:string; field?:string; inputKind?:PublicInputKind; account?:string; parent?:string; deadline?:number;
 }>;
@@ -58,7 +60,8 @@ export function recordProgress(e:Row) {
   const old=existsSync(file(flow))?read(flow):undefined;
   if(old && (old.owner!==process.pid||old.terminal))return fail('FLOW_CLOSED');
   const steps=Array.isArray(e.checklist)?e.checklist.map(({id,title,status}:Step)=>({id,title,status})):old?.steps??[];
-  const state:State={flow,owner:process.pid,revision:(old?.revision??0)+1,connector:String(e.connector),
+  const code=e.event==='receipt' && e.status==='failed'?discoveryCode(e.code):undefined;
+  const state:State={...(code?{code}:{}),flow,owner:process.pid,revision:(old?.revision??0)+1,connector:String(e.connector),
     action:String(e.action),status:String(e.status),steps,
     step:typeof e.step==='string'?e.step:old?.step,
     conversation:uuid(e.conversation)?e.conversation:old?.conversation,
