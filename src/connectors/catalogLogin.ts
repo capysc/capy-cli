@@ -1,3 +1,4 @@
+import { validPairingReply } from '../conversation/terminalPairing';
 import { createHash } from 'node:crypto';
 import { EventEmitter, on } from 'node:events';
 import { lstatSync, readFileSync } from 'node:fs';
@@ -5,21 +6,18 @@ import { join } from 'node:path';
 import { Script } from 'node:vm';
 import { AuthService } from '../auth/authService';
 import { getGlobalCapyDir } from '../config/globalConfig';
-import { resolveActiveUrl } from '../config/profileConfig';
-import { resolveKeepOrigin } from '../config/keepOrigin';
+import { activeConnectorDeployment, selectedDeployment } from '../config/connectorDeployment';
 
-const staging='https://staging-api.capy.sc';
 type Pin = Readonly<{id:string;version:number;sha256:string}>;
 type Tool = Readonly<{name:string;version:string;file:string;cwd:string;env:Readonly<Record<string,string>>}>;
 const refuse=():never=>{throw new Error('CONNECTOR_RELEASE_UNAVAILABLE');};
 
 // The catalog server never supplies the trust decision. This pilot uses
-// separately installed, owner-only pins for reviewed built-ins on staging.
+// separately installed, owner-only pins for reviewed built-ins.
 // Organization drafts are not executable through this path.
 export function installedRelease(id:string):Pin|null {
   try {
-    if (!/^[a-z][a-z0-9-]{0,62}$/.test(id) || resolveActiveUrl(true)!==staging ||
-      resolveKeepOrigin()!=='https://staging-keep.capy.sc') return null;
+    if (!/^[a-z][a-z0-9-]{0,62}$/.test(id) || !selectedDeployment()) return null;
     const dir=join(getGlobalCapyDir(),'catalog-pins');
     const path=join(dir,id+'.json');
     const directory=lstatSync(dir);
@@ -42,11 +40,12 @@ type LoginSpec = Readonly<{
 
 export async function loadLogin(pin:Pin,tool:Pick<Tool,'name'|'version'>) {
   if (installedRelease(pin.id)?.sha256!==pin.sha256) return refuse();
-  const authService=new AuthService(staging,true);
+  const { api } = activeConnectorDeployment();
+  const authService=new AuthService(api,true);
   if (!(await authService.authenticateSilent()).success) return refuse();
   const session=await authService.getValidToken();
   if (!session) return refuse();
-  const response=await fetch(staging+'/connector-releases/'+pin.id+'/'+pin.version,{
+  const response=await fetch(api+'/connector-releases/'+pin.id+'/'+pin.version,{
     headers:{Authorization:'Bearer '+session.access_token},redirect:'error',signal:AbortSignal.timeout(12000),
   });
   if (!response.ok || !response.body) return refuse();
@@ -104,7 +103,7 @@ export async function runLogin(pin:Pin,tool:Tool,prompt:Prompt,deadline:number) 
     const target=action.kind==='ask' && !attempt ? action.url : action.kind==='repeat' ? url : undefined;
     if (!target || !target.startsWith(auth.challenge+'?') || attempt>=auth.maxAttempts) return false;
     const reply=await prompt(target,attempt+1);
-    if (!reply || !/^[A-Za-z0-9-]{4,32}$/.test(reply) || Date.now()>=deadline ||
+    if (!reply || !validPairingReply(reply) || Date.now()>=deadline ||
         installedRelease(pin.id)?.sha256!==pin.sha256) return false;
     child.write(reply+'\r');
     return step('',attempt+1,target);

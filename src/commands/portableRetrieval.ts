@@ -1,3 +1,4 @@
+import { activeConnectorDeployment, grantHandoffEnabled } from '../config/connectorDeployment';
 import { guidedRoute } from '../portable/guidedEntry';
 import { bindPlan, type ContractSession } from '../portable/planSession';
 import { planAgent } from '../portable/planAgent';
@@ -5,7 +6,8 @@ import { routeIssue, type FlowPlan } from '../portable/flowContract';
 import { SourceRestart } from '../connectors/sourceRestart';
 import { ProviderFailure, UnconfirmedIssue } from '../portable/providerFailure';
 import { AfterSelection, withAccessRecovery, type Checkpoint } from '../portable/recoverAccess';
-import { checkDomainFields, checkedEmail, emailRule } from '../portable/domainEmail';
+import { isPublicResource } from '../portable/publicInputs';
+import { checkDomainFields, checkedEmail, emailRule, selectedEmailDomain } from '../portable/domainEmail';
 import { sourceRecord, requestSourceSave, type Selection } from '../portable/configuration';
 import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
@@ -39,7 +41,6 @@ import { variableExists, classifyPipedWrite } from './pipedWrite';
 import { checkedSnapshot, failRetrieval, waitForPage, withFreshSnapshot } from './retrieveCommand';
 import { realConversationDeps } from './setupConversation';
 
-const origin = 'https://staging-api.capy.sc';
 const reject = (code: string): never => {
   throw new Error(code);
 };
@@ -48,7 +49,7 @@ const cancel = (): never => {
 };
 const context = () =>
   resolveContext({
-    apiUrl: origin,
+    apiUrl: activeConnectorDeployment().api,
     devMode: true,
     interactive: false,
     json: true,
@@ -164,7 +165,7 @@ export async function waitForAccess(
     state => ({ ...state, goals: [localGoal] }));
   // A supervising launcher can attach a separate grant for this exact selection.
   // Neither the page answer nor the request notification authorizes a provider.
-  if (input.json && process.env.CAPY_STAGING_GRANT_HANDOFF === '1') {
+  if (input.json && grantHandoffEnabled()) {
     console.error(JSON.stringify({ code: 'RUNNER_AUTHORIZATION_REQUIRED', flow: run.state.id,
       connector: input.id, scopeDigest }));
     const until = Math.min(deadline, Date.now() + 15000);
@@ -275,7 +276,7 @@ export async function retrievePortable(input: Input | Creation) {
   const tool = deferred ? undefined : await runnerFor(release, scope).catch(() => reject('RUNNER_UNAVAILABLE'));
   try {
     const deps = await realConversationDeps({
-      apiUrl: origin,
+      apiUrl: activeConnectorDeployment().api,
       devMode: true,
       setup: async () => reject('APPROVAL_UNAVAILABLE'),
     });
@@ -297,7 +298,7 @@ export async function retrievePortable(input: Input | Creation) {
     const begin = async (previous?: ReturnType<typeof leasedFlow>['flow']) => {
       if (previous && (
         previous.state.pending || Date.now() >= Date.parse(previous.state.endsAt) ||
-        !isDeepStrictEqual(binding, (await location(origin, true)).binding) ||
+        !isDeepStrictEqual(binding, (await location(activeConnectorDeployment().api, true)).binding) ||
         ('selection' in input && !isDeepStrictEqual(input.selection, await input.verify())) ||
         deps.engine.store.list(identity.userId).some(s => s.folder === deps.folder &&
           s.orgId === identity.orgId && s.id !== previous.state.id)
@@ -545,7 +546,7 @@ export async function transfer(
   const { flow: run, leased, contract } = session;
   const flow = interactiveFlow(run);
   const valid = async () =>
-    isDeepStrictEqual(binding, (await location(origin, true)).binding) && Date.now() < deadline;
+    isDeepStrictEqual(binding, (await location(activeConnectorDeployment().api, true)).binding) && Date.now() < deadline;
   const check = async () => {
     if (flow.state.pending || !(await valid())) reject('SCOPE_CHANGED');
     tool.check();
@@ -575,8 +576,7 @@ export async function transfer(
   const progress = async (index: number, status: 'started' | 'succeeded' = 'started') => {
     if (contract) {
       if (index === 0) return contract.panel('connector.review');
-      if (index === 1) return contract.panel(variableOnly ? 'access.guided'
-        : 'authenticate' in tool ? 'access.oauth-pkce' : 'access.supabase');
+      if (index === 1) return contract.access();
       if (index === 2) return contract.panel('select');
       if (index === 4) return status === 'succeeded' ? contract.finish() : contract.save();
       return;
@@ -791,9 +791,9 @@ export async function transfer(
       const resource = spec.operations.find(op => op.verb === 'discover')?.resource;
       const account = projects[0].account_id;
       const candidate = contract && !expected && account && resource &&
-        projects.every(p => p.account_id === account) && ['domain', 'project', 'price', 'product', 'subscription'].includes(resource)
+        projects.every(p => p.account_id === account) && isPublicResource(resource)
         ? await contract.candidate(resource, account, deadline, value =>
-          projects.filter(p => p.id === value).length === 1, undefined, choices.length) : undefined;
+          projects.filter(p => p.id === value).length === 1, { inputKind: 'reference', count: choices.length }) : undefined;
       if (candidate) await validate(selection);
       const userChoice = !expected && contract && !candidate ? await choose() ?? cancel() : undefined;
       const selected = candidate || userChoice
@@ -861,10 +861,10 @@ export async function transfer(
       const inputs = previousInputs ?? await emailFields.reduce(async (previous, field) => {
         const values = await previous;
         await contract?.panel('text');
-        const domain = input.emailDomain?.includes(field.field) || (contract && resource === 'domain') ? selected.label : undefined;
+        const domain = selectedEmailDomain(field.field, input.emailDomain, selected.label);
         const rule = emailRule(domain);
         const suggestion = domain && discovered.account_id ? await contract?.candidate(field.field, discovered.account_id, deadline,
-          v => new RegExp(rule.pattern, 'u').test(v), source) : undefined;
+          v => new RegExp(rule.pattern, 'u').test(v), { inputKind: 'email', parent: source }) : undefined;
         const value = suggestion ?? await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
           field.field, rule.pattern, undefined, undefined, undefined, rule.hint);
         if (!value) return cancel();

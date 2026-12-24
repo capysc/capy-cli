@@ -1,4 +1,4 @@
-import { projectDisplay } from './sourceIdentity';
+import { pairingFor } from '../commands/connectors/portable';
 import { createHash } from 'node:crypto';
 import { readdirSync, lstatSync, readFileSync, realpathSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
@@ -191,7 +191,8 @@ export async function localTool(release: Portable, scope: Scope) {
       rows.some((r) => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(r.id) || r.label.length > 200)
     )
       return refuse();
-    return grant.tool === 'supabase' ? rows.map(source => projectDisplay(source, response)) : rows;
+    const pairing = pairingFor(spec.service, grant.tool);
+    return pairing ? rows.map(source => pairing.display(source, response)) : rows;
   };
   const read = (id: string) => {
     if (scope.mode === 'configure') return refuse();

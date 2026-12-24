@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { checkedEmail, checkDomainFields, emailRule } from '../../src/portable/domainEmail';
+import { checkedEmail, checkDomainFields, emailRule, selectedEmailDomain } from '../../src/portable/domainEmail';
 import { checkedRequest } from '../../src/commands/fromConnector';
 import { mappings } from '../../src/commands/portableRetrieval';
 
@@ -31,11 +31,13 @@ test('one rule works before submit and on receipt, preserving the local part and
   }
   expect(valid.test('Ab.c+news@MAIL.EXAMPLE.TEST')).toBe(true);
   expect(checkedEmail('Ab.c+news@MAIL.EXAMPLE.TEST', domain)).toBe('Ab.c+news@mail.example.test');
+  expect(selectedEmailDomain('sender', undefined, domain)).toBeUndefined();
+  expect(selectedEmailDomain('outbound', ['reply'], domain)).toBeUndefined();
   const req = checkedRequest('add', ['SENDER_EMAIL', 'CONTACT'], { ...options, map: ['outbound=SENDER_EMAIL', 'reply=CONTACT'] });
   const entries = mappings('add', req.map);
   checkDomainFields(spec, entries, req.emailDomain);
   expect(entries.map(({ field }, i) => checkedEmail(i ? 'help@elsewhere.test' : 'info@mail.example.test',
-    req.emailDomain?.includes(field) ? domain : undefined))).toEqual(['info@mail.example.test', 'help@elsewhere.test']);
+    selectedEmailDomain(field, req.emailDomain, domain)))).toEqual(['info@mail.example.test', 'help@elsewhere.test']);
 });
 
 test('only mapped email fields on domain resources may be constrained', () => {

@@ -1,8 +1,9 @@
+import { protectedPair, type Deployment } from '../config/connectorDeployment';
 import { parseDraft, parseProjectBinding, type Draft, type ProjectBinding } from './connectorBundle';
 
 export const draftErrors = {
   DRAFT_INVALID: 'Use a valid service, draft ID, project IDs and a stable request UUID.',
-  DRAFT_UNAVAILABLE: 'The draft registry is unavailable. Check staging and retry with the same request ID.',
+  DRAFT_UNAVAILABLE: 'The draft registry is unavailable. Check the connection and retry with the same request ID.',
   DRAFT_FORBIDDEN: 'Check your organization and access to every selected project in Keep.',
   DRAFT_STALE: 'Refresh the draft in Keep and review its latest scope.',
   DRAFT_MISMATCH: 'Check the signed-in organization, project and service.',
@@ -10,7 +11,7 @@ export const draftErrors = {
   CHECKOUT_REQUIRED:
     'Open the paired project folders and include each with --checkout. Verify each folder with capy info --json.',
   NOT_SIGNED_IN: 'Sign in to the selected Capy organization and resume this draft.',
-  STAGING_REQUIRED: 'Use the staging CLI and the matching staging Keep origin.',
+  DEPLOYMENT_REQUIRED: 'Configure a matching API and Keep origin.',
   FILE_EXISTS: 'Choose a new output path. The existing file was preserved.',
   FILE_UNAVAILABLE: 'Check the local output folder and permissions.',
 } as const;
@@ -62,9 +63,10 @@ export function createIntent(service: string, other: string | undefined, pairs: 
     : { service_id: service, bindings };
 }
 
-export function registry(scope: Scope, token: string, request: typeof fetch = fetch) {
+export function registry(deployment: Deployment, scope: Scope, token: string, request: typeof fetch = fetch) {
   if (!validId(scope.org) || !validId(scope.owner) || !token) return reject('NOT_SIGNED_IN');
-  const root = 'https://staging-api.capy.sc/orgs/' + encodeURIComponent(scope.org) + '/connector-drafts';
+  if (protectedPair(deployment.api, deployment.keep) !== deployment) return reject('DEPLOYMENT_REQUIRED');
+  const root = deployment.api + '/orgs/' + encodeURIComponent(scope.org) + '/connector-drafts';
   const call = async (path: string, body?: Create, key?: string): Promise<unknown> => {
     if (body && (!key || !uuid.test(key))) return reject('DRAFT_INVALID');
     const response = await request(root + path, {

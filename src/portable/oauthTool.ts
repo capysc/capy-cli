@@ -1,3 +1,5 @@
+import { activeConnectorDeployment } from '../config/connectorDeployment';
+import { oauthFor } from '../commands/connectors/portable';
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { apiTool, type ApiHost } from './apiTool';
@@ -9,7 +11,6 @@ import { code } from './toolLogin';
 
 type Row = Readonly<Record<string, unknown>>;
 type Grant = ReturnType<typeof localGrant>;
-const redirect = 'https://staging-keep.capy.sc/flow/oauth/callback';
 const stop = (reason = 'RUNNER_UNAVAILABLE'): never => { throw Error(reason); };
 const row = (x: unknown): Row => x && typeof x === 'object' && !Array.isArray(x) ? x as Row : stop();
 const identifier = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(x);
@@ -18,7 +19,7 @@ const field = (input: unknown, key: string): unknown => input && typeof input ==
 
 // A profile name, an email address and a domain are not account identities.
 // Only use signed claims explicitly named by both the connector and the local grant.
-export function authenticatedAccount(token: string, jwks: unknown, issuer: string, client: string, paths: readonly string[]) {
+export function authenticatedAccount(token: string, jwks: unknown, issuer: string, client: string, paths: readonly string[], service: string) {
   const [header, body, signature, ...extra] = token.split('.');
   const parse = (part: string) => row(JSON.parse(Buffer.from(part, 'base64url').toString('utf8')));
   const h = parse(header);
@@ -36,10 +37,7 @@ export function authenticatedAccount(token: string, jwks: unknown, issuer: strin
       typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp) || claims.exp * 1000 <= Date.now() ||
       (claims.nbf !== undefined && (typeof claims.nbf !== 'number' || claims.nbf * 1000 > Date.now())))
     return stop('ACCOUNT_UNVERIFIED');
-  // Signed display names are hints only. Only the verified team identifier binds access.
-  const team = field(claims.team,'id') === account ? field(claims.team,'name') : undefined;
-  const label = team ?? (claims.team_id === account ? claims.team_name : undefined)
-    ?? (claims.teamId === account ? claims.teamName : undefined);
+  const label = oauthFor(service, issuer)?.accountLabel(claims, account);
   return {account, expires: claims.exp * 1000, ...(typeof label === 'string' ? {accountLabel:label} : {})};
 }
 
@@ -63,25 +61,23 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
       route?.method !== 'api' || route.auth !== 'tool_login' || route.tool !== 'oauth-pkce' ||
       grant.tool !== route.tool || grant.version !== '1.0.0' || grant.file !== process.execPath ||
       !spec.tools.some(t => t.name === route.tool && t.exact === grant.version) || !('api' in grant)) return stop();
+  const redirect = activeConnectorDeployment().keep + '/flow/oauth/callback';
+  const endpoint = grant.challenge.base;
+  const issuer = new URL(endpoint).origin;
   const policy = row(grant.api);
   const requests = row(policy.requests);
   const mintPolicy = secret && scope.fields.some(m => m.field === secret) ? row(policy.issuance) : undefined;
   const replaceHash = mintPolicy?.replaceHash;
   if (mintPolicy && scope.mode === 'edit' &&
-      (spec.service !== 'resend' || secret !== 'sending' || scope.fields.length !== 1 ||
-       mintPolicy.url !== 'https://api.resend.com/api-keys' || mintPolicy.operation !== 'issue' ||
-       !isDeepStrictEqual(mintPolicy.scopes, ['api-keys:create:sending_access']) ||
-       !isDeepStrictEqual(mintPolicy.body, {name:row(mintPolicy.body).name,permission:'sending_access',domain_id:'{resource}'}) ||
+      (!oauthFor(spec.service, issuer)?.permitsReplacement(spec, route.id, scope.fields.map(f => f.field), mintPolicy) ||
        typeof replaceHash !== 'string' || !/^[a-f0-9]{16}$/.test(replaceHash))) return stop();
   if (mintPolicy && (mintPolicy.operation !== mint?.id || mintPolicy.field !== secret ||
       !isDeepStrictEqual(mintPolicy.scopes, mint?.scopes) || (scope.mode === 'add' && replaceHash !== undefined))) return stop();
   const replacement = typeof replaceHash === 'string' ? replaceHash : undefined;
   const invoke = await operationRunner(release);
   const login = invoke('discover',route.id,{phase:'login'});
-  const endpoint = grant.challenge.base;
   if (!isDeepStrictEqual(login,{tool:grant.tool,args:grant.login,challenge:endpoint,reply:'sealed_verification_code'}))
     return stop();
-  const issuer = new URL(endpoint).origin;
   const [registration,exchange,revocation,keyset,permission,...paths] = grant.login;
   if (endpoint !== issuer+'/oauth/authorize' || !paths.length || !paths.every(p=>/^[a-zA-Z_][a-zA-Z0-9_.]{0,63}$/.test(p)) ||
       !/^[a-zA-Z0-9._:-]{1,80}$/.test(permission) ||
@@ -95,7 +91,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
     };
     await guard();
     const client = row(await (await request(registration,{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({client_name:'Capy staging',redirect_uris:[redirect],token_endpoint_auth_method:'none',
+      body:JSON.stringify({client_name:'Capy',redirect_uris:[redirect],token_endpoint_auth_method:'none',
         grant_types:['authorization_code','refresh_token'],response_types:['code'],scope:permission})})).json());
     const clientId = client.client_id;
     if (typeof clientId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(clientId) ||
@@ -120,7 +116,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
       if (typeof access !== 'string' || typeof token.token_type !== 'string' || token.token_type.toLowerCase() !== 'bearer' ||
           typeof refresh !== 'string' || !refresh) return stop('SIGN_IN_FAILED');
       await guard();
-      const {account,expires,accountLabel} = authenticatedAccount(access,await (await request(keyset)).json(),issuer,clientId,paths);
+      const {account,expires,accountLabel} = authenticatedAccount(access,await (await request(keyset)).json(),issuer,clientId,paths,spec.service);
       const active = () => {
         check();
         if (Date.now() >= Math.min(deadline,expires)) throw new ProviderFailure('expired', 'signin');

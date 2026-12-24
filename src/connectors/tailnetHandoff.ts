@@ -1,4 +1,5 @@
-import { validSealedLocator } from '../conversation/sealedLink';
+import { activeConnectorDeployment, tailnetPipeEnabled } from '../config/connectorDeployment';
+import { sealedLinkOrigin, validSealedLocator } from '../conversation/sealedLink';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fstatSync, writeSync } from 'node:fs';
@@ -40,7 +41,7 @@ export function selectHandoff(state:State,routes:Route) {
 }
 const policy={
   'Cache-Control':'no-store',Connection:'close','Referrer-Policy':'same-origin',
-  'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; form-action 'self' https://staging-keep.capy.sc; base-uri 'none'",
+  'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; form-action 'self' " + sealedLinkOrigin + "; base-uri 'none'",
   'X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin',
 };
 type Handoff = ReturnType<typeof selectHandoff>;
@@ -49,7 +50,7 @@ type Handoff = ReturnType<typeof selectHandoff>;
 // approvals and answers remain inside the actual Keep conversation.
 function verifyTarget(target:string) {
   const url = new URL(target);
-  if(url.origin!=='https://staging-keep.capy.sc' || url.pathname!=='/flow/conversation'
+  if(url.origin!==sealedLinkOrigin || url.pathname!=='/flow/conversation'
     || url.username || url.password) return unavailable();
   const value = url.searchParams.get('f');
   if (!value || url.search !== '?f=' + value) return unavailable();
@@ -66,7 +67,7 @@ export function privateEntry(target:string, config:Handoff) {
       || h['x-forwarded-proto']!=='https' || !server.listening) return deny();
     if(req.method==='GET') return res.writeHead(200,{...policy,'Content-Type':'text/html; charset=utf-8'})
       .end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Capy Keep</title>'
-        +'<h1>Capy connector</h1><p>Review the request on staging Keep. Only continue if you started it.</p>'
+        +'<h1>Capy connector</h1><p>Review the request in Keep. Only continue if you started it.</p>'
         +'<form method="post" action="/connector"><button name="open" value="'+nonce+'">Open Keep</button></form>');
     if(req.method!=='POST' || h.origin!=='https://'+config.authority || h['sec-fetch-dest']!=='document'
       || h['content-type']!=='application/x-www-form-urlencoded' || h['content-length']!==String(expected.length))return deny();
@@ -81,9 +82,10 @@ export function privateEntry(target:string, config:Handoff) {
 }
 
 export async function presentOnTailnet(target:string) {
+  if (new URL(target).origin !== activeConnectorDeployment().keep) return unavailable();
   // A VM without tailscaled can delegate only the one-use Keep navigation to its
   // trusted local host over an inherited anonymous pipe. Never stdout, a file or a terminal.
-  if (process.platform === 'linux' && process.env.CAPY_STAGING_TAILNET_PIPE === '1') {
+  if (process.platform === 'linux' && tailnetPipeEnabled()) {
     verifyTarget(target);
     const payload = Buffer.from(target + '\n');
     if (payload.length > 4096 || /[\r\n]/.test(target) || !fstatSync(3).isFIFO()

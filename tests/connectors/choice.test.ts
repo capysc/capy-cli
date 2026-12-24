@@ -60,9 +60,9 @@ test('Add can choose another configured tenant, Edit preserves the existing sour
   expect((await fixture('add',alternative,'other',true).execute()).id).toBe(alternative);
   await expect(fixture('edit',alternative,'other',true).execute()).rejects.toThrow();
 });
-test('access titles use the service identity and preserve other providers’ wording', () => {
+test('access titles use the supplied label consistently', () => {
   const steps = retrievalSteps({ service: 'supabase', label: 'Supabase' }, 'project', 'Save');
-  expect(steps[1]).toEqual({ id: 'connector', name: 'Choose how to access Supabase' });
+  expect(steps[1]).toEqual({ id: 'connector', name: 'Access Supabase' });
 });
 
 test('alternate IDs must be explicit, distinct and valid', () => {

@@ -3,13 +3,10 @@ type Stage = 'signin' | 'discover' | 'inspect' | 'read' | 'issue';
 type RecoveryCopy = Readonly<{ question: string; detail: string; action: string }>;
 
 // Never echo an arbitrary connector label or a provider response in a recovery prompt.
-const providerName = (label: string) =>
-  label === 'Resend' ? 'Resend' : label === 'Supabase' ? 'Supabase' : 'the provider';
-
-export function recoveryCopy(label: string, reason: Reason, stage: Stage, status?: number): RecoveryCopy {
-  const provider = providerName(label);
-  const subject = provider === 'the provider' ? 'The provider' : provider;
-  const source = provider === 'Resend' ? 'sending domain' : provider === 'Supabase' ? 'project' : 'source';
+export function recoveryCopy(_label: string, reason: Reason, stage: Stage, status?: number): RecoveryCopy {
+  const provider = 'the provider';
+  const subject = 'The provider';
+  const source = 'source';
   const operation = {
     signin: 'sign in',
     discover: 'list available ' + source + 's',
@@ -27,21 +24,19 @@ export function recoveryCopy(label: string, reason: Reason, stage: Stage, status
   switch (reason) {
     case 'permission':
       return retry(subject + ' refused permission to ' + operation + code +
-        '. Sign in again, choose the correct team, and use a different role or account with the required access.');
+        '. Sign in again, choose the correct account, and use a role with the required access.');
     case 'scope':
       return retry('The permissions you approved don’t allow Capy to ' + operation + code + '. ' +
-        (provider === 'Resend'
-          ? 'This Resend connector needs Full access to read domains and manage API keys. Sign in again and review the request for the correct team.'
-          : 'Sign in again and review the permissions requested by the connector.'));
+        'Sign in again and review only the permissions needed for this operation.');
     case 'denied':
       return retry('Access to ' + provider + ' was declined' + code +
-        '. Sign in again to review the request and choose the correct team.');
+        '. Sign in again to review the request and choose the correct account.');
     case 'expired':
       return retry('Capy could no longer use your session with ' + provider + ' to ' + operation + code +
         '. Sign in again to renew access.');
     case 'source':
       return retry('The selected ' + source + ' isn’t available to this account on ' + provider + code +
-        '. Sign in with an account on the team that owns it.');
+        '. Sign in with an account that can access it.');
     case 'unavailable':
       return retry('Capy couldn’t complete the request to ' + operation + ' with ' + provider + code +
         '. Wait a moment, then sign in again.');
@@ -54,8 +49,8 @@ export function recoveryCopy(label: string, reason: Reason, stage: Stage, status
   }
 }
 
-export function ambiguousIssueCopy(label: string): RecoveryCopy {
-  const provider = providerName(label);
+export function ambiguousIssueCopy(_label: string): RecoveryCopy {
+  const provider = 'the provider';
   return {
     question: 'Check whether the key was saved on this device?',
     detail: 'Capy can’t confirm whether ' + provider + ' created the API key. This check only looks for a saved key on this device. It won’t create another key. You can also cancel and check the API keys in ' + provider + '.',

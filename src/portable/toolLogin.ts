@@ -1,3 +1,4 @@
+import { validPairingChallenge, validPairingReply } from '../conversation/terminalPairing';
 import { ProviderFailure } from './providerFailure';
 import { generateKeyPairSync, privateDecrypt } from 'node:crypto';
 import { EventEmitter, on } from 'node:events';
@@ -29,8 +30,7 @@ export function challengeIn(text: string, challenge: Challenge) {
     publicKey &&
     url.searchParams.getAll(challenge.session).length === 1 &&
     url.searchParams.getAll(challenge.publicKey).length === 1 &&
-    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(session) &&
-    /^04[a-f0-9]{128}$/.test(publicKey)
+    validPairingChallenge(session, publicKey)
   )
     return { session, publicKey };
 }
@@ -82,8 +82,8 @@ export async function code(
   ).toString('utf8');
   if (oauth && (reply === '!denied' || reply === '!scope' || reply === '!unavailable'))
     throw new ProviderFailure(reply === '!scope' ? 'scope' : reply === '!denied' ? 'denied' : 'unavailable', 'signin');
-  const pattern = oauth ? /^[A-Za-z0-9._~-]{1,180}$/ : /^[A-Za-z0-9-]{4,32}$/;
-  return pattern.test(reply) ? reply : undefined;
+  const valid = oauth ? /^[A-Za-z0-9._~-]{1,180}$/.test(reply) : validPairingReply(reply);
+  return valid ? reply : undefined;
 }
 
 // Only the pinned tool receives the answer. Terminal data never enters the

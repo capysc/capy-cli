@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fstatSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { continuousId, publicReply, recordProgress } from '../commands/continuousFlow';
+import { validPublicInput, type PublicInputKind, type PublicRequest } from './publicInputs';
 import type { FlowPlan } from './flowContract';
 
 type Event = Readonly<{
@@ -12,11 +13,10 @@ type Event = Readonly<{
   event?: 'progress' | 'receipt'; previous?: Readonly<{ step: string; status: string }>;
   step?: string; status: string; panel?: string; turn?: number; field?: string;
   count?: number; parent?: string; account?: string; deadline?: number;
-  request?: string; inputs?: readonly string[]; source?: 'keep' | 'agent' | 'prefill';
+  request?: string; inputKind?: PublicInputKind; inputs?: readonly string[]; source?: 'keep' | 'agent' | 'prefill';
 }>;
 type Candidate = Readonly<{ field: string; account: string; value: string; parent?: string }>;
-const reference = (v: unknown): v is string => typeof v === 'string' &&
-  /^[a-zA-Z0-9._-]{1,128}$/.test(v) && !/^(sk_|rk_|sb_secret_|re_|eyJ)/i.test(v);
+const reference = (v: unknown): v is string => validPublicInput('reference', v);
 const row = (x: unknown): x is Readonly<Record<string, unknown>> =>
   !!x && typeof x === 'object' && !Array.isArray(x);
 
@@ -98,16 +98,20 @@ export function planAgent(plan: FlowPlan, events?: boolean, fd?: string) {
       checklist: plan.steps.map(({id,title})=>({id,title,status:'pending'})) });
     const prefills = inputs.length ? await request({ status: 'prefill', inputs }, Date.now() + 3000) : [];
     const suggest = async (step: string, turn: number, field: string, account: string, deadline: number,
-      eligible: (value: string) => boolean, parent?: string, count?: number) => {
-      if (!plan.steps.find(s => s.id === step)?.inputs?.includes(field) || !reference(account) ||
+      eligible: (value: string) => boolean, input: PublicRequest) => {
+      const owner = plan.steps.find(s => s.id === step && s.inputs?.includes(field));
+      const { inputKind } = input;
+      const parent = inputKind === 'email' ? input.parent : undefined;
+      if (!owner || !('panels' in owner) || !owner.panels.includes(inputKind === 'email' ? 'text' : 'select') ||
+          !reference(account) ||
           (parent !== undefined && !reference(parent))) return;
       const accept = (items: readonly Candidate[]) => {
         const matches = items.filter(c => c.field === field && c.account === account && c.parent === parent);
-        return matches.length === 1 && (parent !== undefined || reference(matches[0].value)) &&
+        return matches.length === 1 && validPublicInput(inputKind, matches[0].value) &&
           eligible(matches[0].value) ? matches[0].value : undefined;
       };
       const early = accept(prefills);
-      const facts = { step, turn, field, account, parent, count };
+      const facts = { step, turn, field, account, ...input } as const;
       const value = early ?? accept(await request({ ...facts, status: 'input' }, Math.min(deadline, Date.now() + 30000)));
       emit({ step, turn, field, status: 'decision', source: early ? 'prefill' : value ? 'agent' : 'keep' });
       return value;

@@ -21,11 +21,11 @@ export type Provider = Readonly<{
 }>;
 
 export const syncGoal = {id:'sync',name:'Resolve conflicting variables'} as const;
-export function retrievalSteps({service,label}:Pick<Manifest,'service'|'label'>,sourceLabel:string,save:string,existing?:boolean) {
+export function retrievalSteps({label}:Pick<Manifest,'service'|'label'>,sourceLabel:string,save:string,existing?:boolean) {
   return [
     {id:'find',name:existing===undefined ? 'Choose a '+label+' connector' :
       existing ? 'Verify the selected '+label+' connector' : 'Set up a '+label+' connector'},
-    {id:'connector',name:service === 'resend' ? 'Access Resend' : 'Choose how to access '+label},
+    {id:'connector',name:'Access '+label},
     {id:'discover',name:'Choose a '+sourceLabel},
     {id:'refine',name:'Review variable mappings'},
     {id:'save',name:save},

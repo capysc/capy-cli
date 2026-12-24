@@ -1,3 +1,5 @@
+import { supportsReplacement, pairingFor, legacyPairingPanel } from '../commands/connectors/portable';
+import { isPublicResource, publicResources } from './publicInputs';
 import { runnerCoverage } from './coverage';
 import type { Portable } from './exercise';
 import { guidedRoute } from './guidedEntry';
@@ -7,7 +9,7 @@ import { exerciseSource, readPlanText } from './package';
 
 const panels = [
   'ValueSourceList', 'connector.select', 'connector.review', 'access.guided', 'access.oauth-pkce',
-  'access.supabase', 'select', 'requirements.confirm', 'configuration.confirm', 'text',
+  'access.tool-login', legacyPairingPanel, 'select', 'requirements.confirm', 'configuration.confirm', 'text',
   'issue.confirm', 'mapping.confirm',
 ] as const;
 export type Panel = typeof panels[number];
@@ -18,18 +20,20 @@ export const flowContract = {
   format: 'Public JSON. Supply version, action, connector (id@version), bind (field to variable), and steps. Each step has id, title, panels or bySource, and optional public inputs. Never include answers, URLs or credentials.',
   roles: {
     'value-source': ['ValueSourceList'], find: ['connector.select', 'connector.review'],
-    connector: ['access.guided', 'access.oauth-pkce', 'access.supabase'],
+    connector: ['access.guided', 'access.oauth-pkce', 'access.tool-login'],
     discover: ['select', 'requirements.confirm', 'configuration.confirm'],
     refine: ['mapping.confirm'], save: [],
   },
   source: 'Single server-secret Add starts with value-source. Set bySource on connector with connector equal to the approved access panel, manual equal to secret.manual and existing equal to secret.existing. The user chooses.',
-  inputs: 'Declare only the discover resource on select or the requested email field on text. Place text and issue.confirm after discovery and before mapping review. Finish with save. Keep all IDs and titles stable.',
+  publicResources,
+  dynamicRoles: { text: 'requested email field ID', 'issue.confirm': 'requested mint operation ID' },
+  inputs: 'Declare only the discover resource on select or the requested email field on text. Place text and issue.confirm after discovery and before mapping review. Use --email-domain FIELD on the Add or Edit operation only for mapped email inputs constrained to the chosen domain. Finish with save. Keep all IDs and titles stable.',
   agent: {
-    transport: 'Node capy-staging --plan-agent-fd N. Pass an inherited duplex socket numbered 3 or above. Use newline-delimited JSON. --plan-events mirrors public events on stderr. Never use stdin for suggestions.',
+    transport: 'Node capy --plan-agent-fd N. Pass an inherited duplex socket numbered 3 or above. Use newline-delimited JSON. --plan-events mirrors public events on stderr. Never use stdin for suggestions.',
     prefill: 'Prepare eligible references using your authorized context before launch. Answer prefill once within 3 seconds. Never choose a source, account, environment, conflict or consent.',
     input: 'On input use your own authorized tools and reasoning. Match the requested field, account and optional parent exactly. Answer by deadline or defer with an empty candidates array. Never send credentials.',
     reply: { run: 'echo run', request: 'echo request', candidates: [{ field: 'input name', account: 'provider account ID',
-      parent: 'only if dependent, selected resource ID', value: 'eligible public reference or sender' }] },
+      parent: 'only if dependent, selected resource ID', value: 'eligible public reference or requested email' }] },
   },
 } as const;
 type SourcePanels = Readonly<{
@@ -87,29 +91,32 @@ function parseStep(x: unknown): Step | undefined {
 
 // Validate the intersection of one executable route, the independent request
 // and the supplied interactions. Never import the connector or probe a session.
-const publicResources: readonly string[] = ['domain','project','product','price','subscription'];
 const roles: Readonly<Partial<Record<Panel, string>>> = {
   ValueSourceList: 'value-source', 'connector.select': 'find', 'connector.review': 'find',
-  'access.guided': 'connector', 'access.oauth-pkce': 'connector', 'access.supabase': 'connector',
+  'access.guided': 'connector', 'access.oauth-pkce': 'connector', 'access.tool-login': 'connector', [legacyPairingPanel]: 'connector',
   select: 'discover', 'requirements.confirm': 'discover', 'configuration.confirm': 'discover',
   'mapping.confirm': 'refine',
 };
 
-function requirements(plan: Pick<FlowPlan, 'action'|'bind'>, release: Portable, access: Portable['spec']['access'][number]) {
+// Keep accepted full plans immutable, including the old pairing control.
+export function pairingPanel(plan: Partial<Pick<FlowPlan, 'steps'>>) {
+  return plan.steps?.some(step => has(step, legacyPairingPanel))
+    ? legacyPairingPanel : 'access.tool-login' as const;
+}
+
+function requirements(plan: Pick<FlowPlan, 'action'|'bind'> & Partial<Pick<FlowPlan, 'steps'>>, release: Portable, access: Portable['spec']['access'][number]) {
   const { spec } = release;
   const ops = spec.operations.filter(op => op.access.includes(access.id));
   const requested = (f: string) => Object.hasOwn(plan.bind, f);
   const guided = guidedRoute(release, access.id);
   const oauth = access.auth === 'tool_login' && access.tool === 'oauth-pkce';
-  const pairing = access.method === 'cli' && access.tool === 'supabase' &&
-    spec.tools.some(tool => tool.name === access.tool);
+  const pairing = access.method === 'cli' && access.auth === 'tool_login' &&
+    spec.tools.some(tool => tool.name === access.tool) && pairingFor(spec.service, access.tool);
   if (!guided && !oauth && !pairing) return invalid('UNSUPPORTED_ACCESS', 'steps');
   const email = spec.fields.filter(f => requested(f.field) && f.type === 'email');
   const mint = ops.some(op => op.verb === 'mint' && op.fields.some(requested));
   if (plan.action === 'rotate' && (!oauth || !mint ||
-      spec.service !== 'resend' || !requested('sending') ||
-      !ops.some(op => op.verb === 'mint' && op.id === 'issue' && op.scopes.length === 1 &&
-        op.scopes[0] === 'api-keys:create:sending_access') ||
+      !supportsReplacement(spec, access.id, Object.keys(plan.bind)) ||
       !spec.fields.some(f => requested(f.field) && f.type === 'secret' && f.exposure === 'server') ||
       ops.some(op => op.verb === 'read' && op.fields.some(requested)))) return invalid('UNSUPPORTED_ROTATION', 'action');
   if (plan.action === 'edit' && mint) return invalid('ROTATION_REQUIRED', 'action');
@@ -122,7 +129,7 @@ function requirements(plan: Pick<FlowPlan, 'action'|'bind'>, release: Portable, 
   const required: readonly Panel[] = [
     ...(picker ? ['ValueSourceList' as const] : []),
     'connector.select', 'connector.review',
-    guided ? 'access.guided' : oauth ? 'access.oauth-pkce' : 'access.supabase',
+    guided ? 'access.guided' : oauth ? 'access.oauth-pkce' : pairing && pairing.legacyPanel ? pairingPanel(plan) : 'access.tool-login',
     ...(guided ? [] : ['select' as const]),
     ...(inspect ? ['requirements.confirm' as const] : []),
     ...(guided ? [] : ['configuration.confirm' as const]),
@@ -158,7 +165,7 @@ export function routeIssue(plan: FlowPlan, release: Portable, access: Portable['
   for (const [i, s] of plan.steps.entries()) {
     if ((has(s, 'access.guided') || has(s, 'access.oauth-pkce')) && picker !== ('bySource' in s)) return invalid('SOURCE_ROUTES_REQUIRED', 'steps[' + i + ']');
     for (const name of s.inputs ?? []) {
-      const publicResource = name === resource && publicResources.includes(name);
+      const publicResource = name === resource && isPublicResource(name);
       if (!(publicResource && has(s, 'select')) && !(has(s, 'text') && email.some(f => f.field === name)))
         return invalid('INELIGIBLE_INPUT', 'steps[' + i + '].inputs');
     }
@@ -217,7 +224,7 @@ export function validateChecklist(raw: unknown, release: Portable, hash: string,
     const access = panels.find(p => p === 'access.guided' || p === 'access.oauth-pkce');
     if (picker && access) return {id, title, bySource: {connector:access, manual:'secret.manual', existing:'secret.existing'}};
     const inputs = panels.includes('text') ? email.map(f => f.field) :
-      panels.includes('select') && resource && publicResources.includes(resource) ? [resource] : [];
+      panels.includes('select') && resource && isPublicResource(resource) ? [resource] : [];
     return {id, title, panels, ...(inputs.length ? {inputs} : {})};
   });
   return validatePlan({version:1, action, connector:spec.id+'@'+spec.version, bind, steps}, release, hash, map, action);

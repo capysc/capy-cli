@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { projectDisplay, sourceIdentity } from '../../src/portable/sourceIdentity';
+import { projectDisplay } from '../../src/commands/connectors/supabase';
+import { sourceIdentity } from '../../src/portable/sourceIdentity';
 import { conversationApi } from '../../src/conversation/api';
 const source = { id:'abcdefghijklmnopqrst', account_id:'org123', label:'Example (abcdefghijklmnopqrst)' };
 const config = { configuration:1, organization_id:'org', connector_id:'connector', resource:'project',

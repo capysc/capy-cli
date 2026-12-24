@@ -1,3 +1,4 @@
+import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { checkSourceRestart } from '../connectors/sourceRestart';
 import { isDeepStrictEqual } from 'node:util';
 import { ask } from '../connectors/dashboardInput';
@@ -56,7 +57,7 @@ export async function directAdd(session: Session, scope: Scope, service: string,
       run.state.userId !== binding.owner) return refuse();
   const flow = interactiveFlow(run);
   const name = fields[0].variable;
-  const valid = async () => isDeepStrictEqual(binding, (await location('https://staging-api.capy.sc', true)).binding)
+  const valid = async () => isDeepStrictEqual(binding, (await location(activeConnectorDeployment().api, true)).binding)
     && Date.now() < deadline;
   const steps = [{ id: method, name: method === 'existing' ? 'Choose an existing value' : 'Enter a value' },
     { id: 'save', name: 'Review and save' }] as const;

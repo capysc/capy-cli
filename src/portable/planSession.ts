@@ -1,6 +1,7 @@
+import type { PublicRequest } from './publicInputs';
 import { isDeepStrictEqual } from 'node:util';
 import type { ConversationState } from '../conversation/recovery';
-import type { FlowPlan, Panel } from './flowContract';
+import { pairingPanel, type FlowPlan, type Panel } from './flowContract';
 import { beginFlow } from './flowProgress';
 import type { leasedFlow } from './leasedFlow';
 import type { planAgent } from './planAgent';
@@ -78,11 +79,11 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
     await publish(before, cursor.advance('succeeded'));
   };
   const candidate = async (field: string, account: string, deadline: number, eligible: (value: string) => boolean,
-    parent?: string, count?: number) => {
+    input: PublicRequest) => {
     const before = raw.state;
     const step = current(before).turn.goal.id;
     check(before, before);
-    const result = await suggest(step, before.sent + 1, field, account, deadline, eligible, parent, count);
+    const result = await suggest(step, before.sent + 1, field, account, deadline, eligible, input);
     check(raw.state, before);
     return result;
   };
@@ -92,7 +93,7 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
     const role = turn.goal;
     if (turn.kind === 'connector-version') return 'connector.review';
     if (turn.kind === 'connector-configuration') return 'configuration.confirm';
-    if (turn.kind === 'provider-auth') return turn.protocol === 'oauth-pkce' ? 'access.oauth-pkce' : 'access.supabase';
+    if (turn.kind === 'provider-auth') return turn.protocol === 'oauth-pkce' ? 'access.oauth-pkce' : pairingPanel(plan);
     if (turn.kind !== 'question' || !row(turn.elicitation)) return refuse();
     if (role === 'sync') return 'sync';
     if (role === 'value-source') return 'ValueSourceList';

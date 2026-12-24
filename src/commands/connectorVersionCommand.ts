@@ -3,8 +3,7 @@ import { runnerContract, runnerCoverage } from '../portable/coverage';
 import { selectionOf } from '../portable/configuration';
 import { writeFileSync } from 'node:fs';
 import type { Command } from 'commander';
-import { resolveActiveUrl } from '../config/profileConfig';
-import { resolveKeepOrigin } from '../config/keepOrigin';
+import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { ConversationRun, conversationUrl, openConversation } from '../conversation/engine';
 import { presentFlow } from '../connectors/presentFlow';
 import { createIntent, registry, verifyFolders, validId } from '../connectors/draftRegistry';
@@ -15,7 +14,6 @@ import bundleSchema from '../portable/bundle.schema.json';
 import { location } from './connectorLocation';
 import { realConversationDeps } from './setupConversation';
 
-const origin = 'https://staging-api.capy.sc';
 const codes = {
   RUNNER_UNAVAILABLE: 'Check the local tool grant, approved mappings and executable digest.',
   INVALID_VARIABLES: 'Check the selected fields, variable names and mode.',
@@ -23,7 +21,7 @@ const codes = {
   LOGIN_CASE_REQUIRED: 'Exercise discover with phase login and the exact HTTPS challenge URL string.',
   EXERCISE_FAILED: 'Check synthetic cases, coverage, digest and handler outputs.',
   INVALID_DEFINITION: 'Check the v2 directory, implementation coverage and spec digest.',
-  STAGING_REQUIRED: 'Use the staging CLI and staging Keep.',
+  DEPLOYMENT_REQUIRED: 'Configure a matching API and Keep origin.',
   CHECKOUT_REQUIRED: 'Check the draft and the checkout for every selected project.',
   APPROVAL_UNAVAILABLE: 'Check the paired device and active Keep conversations.',
   DEFINITION_UNAVAILABLE: 'Check the approved version, permissions and digest in Connections.',
@@ -58,14 +56,14 @@ const readDir = (dir: string) => {
   }
 };
 async function scoped(id: string, opts: Pick<Options, 'checkout' | 'hash'>, inspect: (path: string) => Promise<Folder>) {
-  if (resolveActiveUrl(true) !== origin || resolveKeepOrigin() !== 'https://staging-keep.capy.sc')
-    return fail('STAGING_REQUIRED');
+  const deployment = activeConnectorDeployment();
+  const origin = deployment.api;
   if (!validId(id) || !validHash(opts.hash)) return fail('INVALID_DEFINITION');
   const { auth, binding } = await location(origin, true, true);
   const scope = { org: binding.organization, owner: binding.owner };
   const token = await auth.getValidToken();
   if (!token) return fail('CHECKOUT_REQUIRED');
-  const draft = await registry(scope, token.access_token).get(id);
+  const draft = await registry(deployment, scope, token.access_token).get(id);
   const folders = await Promise.all((opts.checkout ?? [process.cwd()]).map(inspect));
   if (
     verifyFolders(scope, folders, draft.bindings).length ||
@@ -129,7 +127,7 @@ async function scoped(id: string, opts: Pick<Options, 'checkout' | 'hash'>, insp
     };
   };
   const download = async (version: number) => (await findVersion(version)) ?? fail('DEFINITION_UNAVAILABLE');
-  return { draft, binding, download, findVersion };
+  return { draft, binding, download, findVersion, deployment };
 }
 
 type Context = Awaited<ReturnType<typeof scoped>>;
@@ -188,7 +186,7 @@ async function propose(context: Context, opts: Options) {
   const { draft, binding, download } = context;
   const { proposal, release: { hash, spec } } = packageProposal(draft, opts);
   const deps = await realConversationDeps({
-    apiUrl: origin,
+    apiUrl: context.deployment.api,
     devMode: true,
     setup: async () => fail('APPROVAL_UNAVAILABLE'),
   });
@@ -308,14 +306,14 @@ export async function executeVersion(
     // Selecting creation is the only action that allocates a draft. The original
     // connector, account, project bindings and runner grant remain untouched.
     const createNew = async (requestId: string) => {
-      const fresh = await location(origin, true);
+      const fresh = await location(context.deployment.api, true);
       if (Object.entries(binding).some(([k,v]) => fresh.binding[k as keyof typeof binding] !== v))
         return fail('CHECKOUT_REQUIRED');
       const token = await fresh.auth.getValidToken();
       if (!token) return fail('CHECKOUT_REQUIRED');
       const intent = createIntent(draft.service_id ?? 'other', draft.service_id ? undefined : draft.service_name,
         [binding.project]);
-      const created = await registry({ org: binding.organization, owner: binding.owner }, token.access_token)
+      const created = await registry(context.deployment, { org: binding.organization, owner: binding.owner }, token.access_token)
         .create(intent, requestId);
       if (created.id === id) return fail('INVALID_DEFINITION');
       const load = async () => {

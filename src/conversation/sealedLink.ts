@@ -1,10 +1,11 @@
+import { sealedLinkOrigin } from '../config/connectorDeployment';
 import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import { b64u, unb64u } from '../crypto/conversationWire';
 import type { ConversationState } from './recovery';
 
 export type LinkState = Pick<ConversationState, 'id' | 'k' | 'userId' | 'orgId' | 'projectId' | 'purpose' | 'transportId'>;
 const label = 'capy.conv.link.v1';
-export const sealedLinkOrigin = 'https://staging-keep.capy.sc';
+export { sealedLinkOrigin };
 
 // A versioned navigation handle only. No credential, task data or unlock
 // material is included. Keep has to unlock the same Transport to verify it.

@@ -20,6 +20,7 @@
     "dist/index.js",
     "dist/index.d.ts",
     "dist/build-info.json",
+    "dist/config/publicResources.json",
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "!dist/index-dev.*",

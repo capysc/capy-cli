@@ -12,7 +12,7 @@
  * Keep instance.
  */
 
-const DEFAULT_KEEP_ORIGIN = 'https://keep.capy.sc';
+export const DEFAULT_KEEP_ORIGIN = 'https://keep.capy.sc';
 
 /** No trailing slash. */
 export function resolveKeepOrigin(): string {

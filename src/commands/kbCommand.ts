@@ -1,3 +1,4 @@
+import { pairedOrigins } from '../config/connectorDeployment';
 import { startAgentSignInInstead } from '../auth/agentSignIn';
 import { ERROR_CODES } from '../types/index';
 import { AuthService } from '../auth/authService';
@@ -13,13 +14,7 @@ const errors = {
 } as const;
 const failure = (code: keyof typeof errors) => ({ ok: false, code, error: errors[code] } as const);
 
-// Never forward credentials to a different deployment, including arbitrary dev overrides.
-export function pairedOrigins(api: string, keep: string, dev: boolean) {
-  const loopback = /^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/;
-  return (api === 'https://api.capy.sc' && keep === 'https://keep.capy.sc')
-    || (dev && api === 'https://staging-api.capy.sc' && keep === 'https://staging-keep.capy.sc')
-    || (dev && loopback.test(api) && loopback.test(keep));
-}
+export { pairedOrigins } from '../config/connectorDeployment';
 
 const validId = (id: string) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
 const safeText = (value: unknown): value is string =>

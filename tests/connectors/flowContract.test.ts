@@ -137,7 +137,12 @@ test.skipIf(!keep)('Keep decodes each CLI progress record without reconstructing
     const { release } = resend;
     return check(validateChecklist(readPlan(file), release, release.hash, map, action));
   };
-  const plans = [...examples.map(({ plan, validate }) => check(validate(plan))), quill('add'), quill('edit')];
+  const { plan: original, release, map } = supabase;
+  const rows = original.steps.map(({ id, title }) => ({ id, title }));
+  const paired = (action: 'add' | 'edit') => check(validateChecklist(rows, release, release.hash,
+    action === 'add' ? map : ['publishable=PUBLIC_SUPABASE_PUBLISHABLE_KEY'], action));
+  const plans = [...examples.map(({ plan, validate }) => check(validate(plan))), quill('add'), quill('edit'),
+    paired('add'), paired('edit')];
   for (const plan of plans) {
     const ctx = { orgId: 'organization', projectId: 'project', purpose: plan.action ?? 'add' };
     const first = beginFlow(plan);

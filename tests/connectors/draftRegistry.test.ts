@@ -1,3 +1,4 @@
+import { protectedPair } from '../../src/config/connectorDeployment';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { expect, mock, test } from 'bun:test';
@@ -13,7 +14,7 @@ const projects = folders.map((p) => p.project_id);
 const intent = createIntent('sampledb', undefined, projects);
 const testRegistry = (answer: unknown, status = 200) => {
   const call = mock(async (_url: string, _opts: RequestInit) => Response.json(answer, { status }));
-  return { client: registry(scope, 'synthetic', call as unknown as typeof fetch), call };
+  return { client: registry(protectedPair('https://staging-api.capy.sc','https://staging-keep.capy.sc')!, scope, 'synthetic', call as unknown as typeof fetch), call };
 };
 
 test('draft client posts only the selected projects and preserves the retry key', async () => {
@@ -74,7 +75,8 @@ test('no partial scope, branch-qualified binding, redirect or alternate organiza
   }
 });
 
-test('installed registry verbs refuse a non-staging API or Keep origin before authentication', () => {
+test('installed registry verbs refuse a mismatched API or Keep origin before authentication', () => {
+  const pair = { CAPY_API_URL:'https://staging-api.capy.sc', CAPY_KEEP_ORIGIN:'https://staging-keep.capy.sc' };
   for (const args of [
     ['list'],
     ['setup', 'example'],
@@ -83,18 +85,20 @@ test('installed registry verbs refuse a non-staging API or Keep origin before au
     for (const override of [
       { CAPY_API_URL: 'http://127.0.0.1:1' },
       { CAPY_KEEP_ORIGIN: 'https://example.invalid' },
+      { CAPY_KEEP_ORIGIN: '' },
+      { CAPY_API_URL: 'https://api.capy.sc', CAPY_KEEP_ORIGIN: 'https://keep.capy.sc' },
     ]) {
       const result = spawnSync(
         'node',
-        [join(__dirname, '../../bin/capy-staging'), 'connector', ...args, '--json'],
+        [join(__dirname, '../../dist/index-dev.js'), 'connector', ...args, '--json'],
         {
-          env: { PATH: process.env.PATH, ...override },
+          env: { PATH: process.env.PATH, CAPY_BIN_NAME: 'capy', ...pair, ...override },
           encoding: 'utf8',
           timeout: 10000,
         },
       );
       expect(result.status).toBe(1);
-      expect(JSON.parse(result.stdout).code).toBe('STAGING_REQUIRED');
+      expect(JSON.parse(result.stdout).code).toBe('DEPLOYMENT_REQUIRED');
     }
   }
 }, 30000);

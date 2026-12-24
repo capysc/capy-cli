@@ -41,7 +41,8 @@ test('Add and Edit separate provider consent from fresh approval of each variabl
   try {
     writeFileSync(join(home,'marker'),'isolated');
     const result = Bun.spawnSync([process.execPath, join(import.meta.dir,'fixtures/recoverTransfer.ts')], {
-      env: { ...process.env, HOME: home, TEST_HOME: home, CAPY_GLOBAL_DIR_NAME: '.capy' }, stdout: 'pipe', stderr: 'pipe',
+      env: { ...process.env, CAPY_API_URL:'https://staging-api.capy.sc', CAPY_KEEP_ORIGIN:'https://staging-keep.capy.sc',
+        HOME: home, TEST_HOME: home, CAPY_GLOBAL_DIR_NAME: '.capy' }, stdout: 'pipe', stderr: 'pipe',
     });
     if (result.exitCode) throw Error(result.stderr.toString());
   } finally { rmSync(home, { recursive: true, force: true }); }

@@ -1,5 +1,7 @@
+import { supportsDetachedFlow } from '../config/connectorDeployment';
 // The existing Node Add/Edit process owns the C1 conversation. Other CLI
 // invocations may observe public status and submit an eligible suggestion.
+import { validPublicInput, type PublicInputKind } from '../portable/publicInputs';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
@@ -14,7 +16,7 @@ type Step = Readonly<{ id:string; title:string; status:string }>;
 type State = Readonly<{
   flow:string; revision:number; owner:number; steps:readonly Step[]; status:string;
   connector:string; action:string; step?:string; conversation?:string; terminal?:boolean;
-  request?:string; field?:string; account?:string; parent?:string; deadline?:number;
+  request?:string; field?:string; inputKind?:PublicInputKind; account?:string; parent?:string; deadline?:number;
 }>;
 type Reply = Readonly<{step:string;request:string;ifRevision:string;value?:string;defer?:boolean}>;
 const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(x);
@@ -65,6 +67,7 @@ export function recordProgress(e:Row) {
     ...(typeof e.source==='string'?{source:e.source}:{}),
     ...(typeof e.deadline==='number'?{deadline:e.deadline}:{}),
     ...(e.status==='input'&&uuid(e.request)?{request:e.request,field:String(e.field),account:String(e.account),
+      ...(e.inputKind==='email'||e.inputKind==='reference'?{inputKind:e.inputKind}:{}),
       ...(typeof e.parent==='string'?{parent:e.parent}:{}),...(typeof e.count==='number'?{count:e.count}:{})}:{}),
     ...(e.event==='receipt'?{terminal:true,...(Array.isArray(e.saved)?{saved:e.saved}:{})}:{})};
   const tmp=file(flow)+'.'+randomUUID();
@@ -75,8 +78,7 @@ function rejection(s:State,r:Row){
   if(s.revision!==Number(r.ifRevision)||s.step!==r.step)return 'STALE_REVISION';
   if(s.status!=='input'||s.terminal||!s.request||!s.field||!s.account||!s.deadline||
     s.request!==r.request||Date.now()>=s.deadline)return 'NOT_A_PUBLIC_REQUEST';
-  const good=typeof r.value==='string'&&r.value.length<=254&&!/^(?:sk_|rk_|re_|eyJ|sb_secret_)/i.test(r.value)&&
-    (s.field==='sender'?/^[a-zA-Z0-9_+.%-]+@[a-zA-Z0-9.-]+$/.test(r.value):/^[a-zA-Z0-9._-]{1,128}$/.test(r.value));
+  const good = validPublicInput(s.inputKind, r.value);
   if(r.defer===true?r.value!==undefined:!good)return 'INVALID_PUBLIC_INPUT';
   return undefined;
 }
@@ -148,8 +150,8 @@ export function operationArgs(args:readonly string[],plan:string){
   return [...args,'--plan',resolve(plan),'--json'];
 }
 async function start(args:readonly string[],plan:string):Promise<Row>{
-  if(process.versions.bun||process.platform==='win32'||process.env.CAPY_API_URL!=='https://staging-api.capy.sc'||
-    process.env.CAPY_KEEP_ORIGIN!=='https://staging-keep.capy.sc'||continuousId())return fail('STAGING_NODE_REQUIRED');
+  if(process.versions.bun||process.platform==='win32'||
+    !supportsDetachedFlow()||continuousId())return fail('CONFIGURED_NODE_REQUIRED');
   const flow=randomUUID();
   const child=fork(resolve(process.argv[1]),operationArgs(args,plan),{
     env:{...process.env,CAPY_CONTINUOUS_ID:flow},execArgv:[],detached:true,
@@ -178,7 +180,7 @@ async function output(work:()=>Promise<Row>|Row){
   }
 }
 export function registerFlowCommands(program:Command){
-  const group=program.command('flow').description('Run a staging Add or Edit and follow the same Keep conversation');
+  const group=program.command('flow').description('Run Add or Edit and follow the same Keep conversation');
   group.command('start <operation...>').requiredOption('--file <plan>','Public ordered {id,title} rows or a full public flow contract')
     .option('--json').description('Use -- add NAME ... --from ID --definition-version N --hash SHA --map FIELD=NAME')
     .action((args:readonly string[],opts:Readonly<{file:string}>)=>output(()=>start(args,opts.file)));

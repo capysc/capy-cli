@@ -14,13 +14,19 @@ const argv=['add','FIRST','SECOND','--from',randomUUID(),'--definition-version',
   '--map','a=FIRST','--map','b=SECOND'];
 if (process.argv[2]==='channel') {
   const {planAgent}=require('../dist/portable/planAgent');
-  const plan={connector:'test@1',bind:{publishable:'FIRST'},steps:[{id:'discover',title:'Choose a project',inputs:['project']}]};
+  const plan={connector:'test@1',bind:{publishable:'FIRST'},steps:[
+    {id:'discover',title:'Choose a project',panels:['select'],inputs:['project']},
+    {id:'outbound',title:'Supply the address',panels:['text'],inputs:['outbound']}]};
   const agent=planAgent(plan);
   agent.prepare().then(async channel=>{
     channel.emit({status:'started',step:'discover',turn:2});
-    const result=channel.suggest('discover',3,'project','public-account',Date.now()+12000,v=>v==='public-selection');
+    const result=channel.suggest('discover',3,'project','public-account',Date.now()+12000,v=>v==='public-selection',{inputKind:'reference',count:2});
     process.send('ready');
     assert.equal(await result,'public-selection');
+    const address=channel.suggest('outbound',4,'outbound','public-account',Date.now()+12000,
+      v=>v==='team@example.test',{inputKind:'email',parent:'public-selection'});
+    process.send('email');
+    assert.equal(await address,'team@example.test');
     channel.emit({status:'waiting',step:'review',panel:'mapping.confirm'});
     process.send('waiting');
     await once(process,'message');
@@ -49,8 +55,21 @@ test('Node detached owner and separate public replies, scope, replay and consent
     assert.equal(send(1,q.request,'public-selection').code,'STALE_REVISION');
     assert.equal(send(q.revision,randomUUID(),'public-selection').code,'NOT_A_PUBLIC_REQUEST');
     assert.equal(send(q.revision,q.request,'sk_forbidden').code,'INVALID_PUBLIC_INPUT');
-    const waiting=once(child,'message');
+    assert.equal(q.inputKind,'reference');
+    assert.equal(send(q.revision,q.request,'team@example.test').code,'INVALID_PUBLIC_INPUT');
+    const address=once(child,'message');
     assert.equal(send(q.revision,q.request,'public-selection').status,'submitted');
+    assert.equal((await address)[0],'email');
+    const email=invoke('status',flow,'--json');
+    assert.equal(email.inputKind,'email');
+    assert.equal(email.field,'outbound');
+    assert.equal(email.parent,'public-selection');
+    const reply=value=>invoke('step',flow,'--step','outbound','--request',email.request,
+      '--if-revision',String(email.revision),'--value',value,'--json');
+    assert.equal(reply('not-an-email').code,'INVALID_PUBLIC_INPUT');
+    assert.equal(reply('sk_forbidden@example.test').code,'INVALID_PUBLIC_INPUT');
+    const waiting=once(child,'message');
+    assert.equal(reply('team@example.test').status,'submitted');
     assert.equal((await waiting)[0],'waiting');
     const review=invoke('wait',flow,'--after',String(q.revision),'--seconds','1','--json');
     assert.equal(review.status,'waiting');
@@ -58,7 +77,7 @@ test('Node detached owner and separate public replies, scope, replay and consent
     assert.equal(invoke('step',flow,'--step','review','--if-revision',String(review.revision),'--request',q.request,'--value','true').code,'NOT_A_PUBLIC_REQUEST');
     const dir=join(home,'.capy-staging','active-plans',flow);
     assert.deepEqual(readdirSync(dir),['public.json']);
-    assert.equal(readFileSync(join(dir,'public.json'),'utf8').includes('public-selection'),false);
+    assert.doesNotMatch(readFileSync(join(dir,'public.json'),'utf8'), /public-selection|team@example\.test/);
   } finally {if(child.connected)child.send('stop')}
   await once(child,'exit');
   assert.equal(JSON.parse(command(home,'status',flow).stdout).status,'unconfirmed');

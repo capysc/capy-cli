@@ -2,8 +2,7 @@ import { registerVersions } from './connectorVersionCommand';
 import type { Command } from 'commander';
 import { writeFileSync } from 'node:fs';
 import { ProjectManager } from '../core/projectManager';
-import { resolveActiveUrl } from '../config/profileConfig';
-import { resolveKeepOrigin } from '../config/keepOrigin';
+import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { createIntent, draftErrors, registry, reject, verifyFolders } from '../connectors/draftRegistry';
 import { location } from './connectorLocation';
 
@@ -35,19 +34,15 @@ export async function inspectFolder(dir: string) {
 }
 
 async function perform(verb: 'list' | 'create' | 'setup', arg: string, opts: Args, guide: readonly string[]) {
-  if (
-    resolveActiveUrl(true) !== 'https://staging-api.capy.sc' ||
-    resolveKeepOrigin() !== 'https://staging-keep.capy.sc'
-  )
-    return reject('STAGING_REQUIRED');
+  const deployment = activeConnectorDeployment();
+  const origin = deployment.api;
   const intent = verb === 'create' ? createIntent(arg, opts.name, opts.binding ?? []) : undefined;
   if (intent && (!opts.requestId || opts.dryRun)) return reject('DRAFT_INVALID');
-  const origin = resolveActiveUrl(true);
   const { auth, binding } = await location(origin, true, true);
   const token = await auth.getValidToken();
   if (!token) return reject('NOT_SIGNED_IN');
   const scope = { org: binding.organization, owner: binding.owner };
-  const client = registry(scope, token.access_token);
+  const client = registry(deployment, scope, token.access_token);
   if (verb === 'list') {
     const drafts = await client.list();
     const response = await fetch(

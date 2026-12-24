@@ -1,3 +1,4 @@
+import { validPairingReply } from '../../src/conversation/terminalPairing';
 import { test, expect } from 'bun:test';
 import { mappings, selectSource, matchingConnectors } from '../../src/commands/portableRetrieval';
 import { approvedArgs } from '../../src/portable/localTool';
@@ -20,6 +21,12 @@ test('mapping cannot duplicate a destination, append flags or edit multiple name
   expect(() => mappings('add', ['url=APP_URL', 'key=APP_URL'])).toThrow();
   expect(() => mappings('add', ['url=APP_URL=OTHER'])).toThrow();
 });
+test('sealed terminal replies retain the protocol bounds', () => {
+  expect(validPairingReply('T3-A')).toBeTrue();
+  for (const bad of ['abc', 'a'.repeat(33), 'code with spaces', '1234\rmore', 'this.is.oauth'])
+    expect(validPairingReply(bad)).toBeFalse();
+});
+
 test('only a complete challenge on the pinned origin produces a Keep handoff', () => {
   const route = { base: 'https://example.test/login', session: 's', publicKey: 'k' };
   const session = '11111111-1111-1111-1111-111111111111';

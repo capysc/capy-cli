@@ -2,11 +2,25 @@ import { expect, test } from 'bun:test';
 import { request } from 'node:http';
 import { once } from 'node:events';
 import { text } from 'node:stream/consumers';
+import { configuredPair, protectedPair } from '../../src/config/connectorDeployment';
+import { sealedLinkOrigin } from '../../src/conversation/sealedLink';
 import { privateEntry, selectHandoff } from '../../src/connectors/tailnetHandoff';
 
 const state = {BackendState:'Running',Self:{DNSName:'mac.example.ts.net.',UserID:99},User:{99:{LoginName:'owner@example.invalid'}}};
 const chosen = selectHandoff(state,{});
 const target = 'https://staging-keep.capy.sc/flow/conversation?f=synthetic#k=private-pin';
+test('trusted deployments are exact pairs and handoffs use only the configured Keep', () => {
+  expect(sealedLinkOrigin).toBe('https://staging-keep.capy.sc');
+  expect(configuredPair('https://staging-api.capy.sc', sealedLinkOrigin)).toBeDefined();
+  expect(configuredPair('https://api.capy.sc','https://keep.capy.sc')).toBeDefined();
+  expect(protectedPair('https://api.capy.sc','https://keep.capy.sc')).toBeUndefined();
+  expect(protectedPair('https://staging-api.capy.sc',sealedLinkOrigin)).toBeDefined();
+  for (const origin of ['https://keep.capy.sc','https://staging-keep.capy.sc.evil.test','http://localhost:1234']) {
+    expect(configuredPair('https://staging-api.capy.sc', origin)).toBeUndefined();
+    expect(configuredPair(origin, sealedLinkOrigin)).toBeUndefined();
+    expect(() => privateEntry(target.replace(sealedLinkOrigin,origin),chosen)).toThrow();
+  }
+});
 test('chooses an unused port across background and foreground routes without starting Serve',()=>{
   expect(selectHandoff(state,{
     TCP:{3464:{HTTPS:true}},
@@ -32,6 +46,11 @@ test('only a same-origin document POST from the owner releases one protected red
     const call=(h:Readonly<Record<string,string>>,body?:string)=>new Promise<Readonly<{code?:number;location?:string;html:string}>>((resolve,reject)=>{
       const req=request({hostname:'127.0.0.1',port:addr.port,path:'/connector',method:body?'POST':'GET',
         headers:body?{...h,'content-length':String(body.length)}:h},async res=>{
+        try {
+          expect(res.headers['content-security-policy']).toBe(
+            "default-src 'none'; frame-ancestors 'none'; form-action 'self' https://staging-keep.capy.sc; base-uri 'none'");
+          expect(res.headers['cache-control']).toBe('no-store');
+        } catch (error) { reject(error); return; }
         resolve({code:res.statusCode,location:res.headers.location,html:await text(res)});
       });
       req.on('error',reject);
