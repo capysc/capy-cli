@@ -21,3 +21,19 @@ test('the authenticated reader and sealed navigation require their exact registe
     expect(protectedPair(api + suffix, keep)).toBeUndefined();
   }
 });
+
+import { resolveInstallation } from '../../src/config/installation';
+
+test('only an independently registered pair and an isolated installation select the sealed transport', () => {
+  const pair = { api: 'https://staging-api.capy.sc', keep: 'https://staging-keep.capy.sc' };
+  const target = { ...pair, state: '.capy-staging' };
+  expect(resolveInstallation({ target: null })).toBeUndefined();
+  expect(resolveInstallation({ target })).toMatchObject({ ...target, sealedLinks: true });
+  expect(resolveInstallation({ target: { ...pair, isolatedHome: '/home/dev' } }, '/home/dev')?.state).toBe('.capy');
+  for (const invalid of [null, {}, { target: { ...pair, isolatedHome: '/home/other' } },
+    { target: { ...target, state: '.capy' } }, { target: { ...target, state: '../shared' } },
+    { target: { ...target, api: pair.api + '/' } }, { target: { ...target, keep: 'https://keep.capy.sc' } },
+    { target: { ...target, sealedLinks: true } }, { target, override: true }]) {
+    expect(() => resolveInstallation(invalid, '/home/dev')).toThrow('INVALID_INSTALLATION');
+  }
+});

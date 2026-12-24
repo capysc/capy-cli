@@ -1,3 +1,4 @@
+import { installation } from './installation';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, rmSync, unlinkSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
@@ -8,7 +9,7 @@ import type { KeepFile, SyncState } from '../types/index';
 // sandbox/*/nuke.sh would clobber the user's prod `~/.capy/` (recovery-equivalent
 // state). Reading env on every call also keeps tests overriding HOME safe.
 export function getGlobalCapyDir(): string {
-  return join(homedir(), process.env.CAPY_GLOBAL_DIR_NAME || '.capy');
+  return join(homedir(), installation?.state ?? (process.env.CAPY_GLOBAL_DIR_NAME || '.capy'));
 }
 
 export function getAuthSessionPath(userId?: string): string {
