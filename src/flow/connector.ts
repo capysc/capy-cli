@@ -78,7 +78,9 @@ export function readConnector(raw: unknown): Connector {
     const step: OpenStep = { do: 'open', url: url(s.url), query: texts(s.query), expect: texts(s.expect), hold: hold(s.hold) };
     // Without the one-time state in both directions, someone else's answer could be accepted.
     const state = '{oauth.state}';
-    return Object.values(step.query).includes(state) && step.expect.state === state ? step : refuse();
+    // shortcut: Keep's return page carries only `state` and `code`. Refused here, before a person is asked. Widen both together.
+    const carried = Object.keys(step.expect).every(k => k === 'state') && Object.values(step.hold).every(k => k === 'code');
+    return carried && Object.values(step.query).includes(state) && step.expect.state === state ? step : refuse();
   };
   const signIn = list(c.signIn, 12).map(s => row(s).do === 'open' ? openStep(s) : sendStep(s));
   const signOut = list(c.signOut, 4).map(sendStep);

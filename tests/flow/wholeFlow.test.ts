@@ -27,7 +27,7 @@ const text = JSON.stringify({
   headers: { Authorization: 'Bearer {access}' }, show: [{ method: 'GET', url: base + '/domains' }],
 });
 const hash = createHash('sha256').update(text).digest('hex');
-const plan = readPlan({ version: 2, action: 'add', connector: 'examplemail@1', save: ['MAIL_KEY', 'MAIL_FROM'],
+const plan = readPlan({ version: 2, action: 'add', connector: { id: 'examplemail', version: 1 }, save: ['MAIL_KEY', 'MAIL_FROM'],
   steps: [{ id: 'connect', title: 'Connect to Example Mail' }, { id: 'sender', title: 'Choose the sender' },
     { id: 'key', title: 'Create a key' }, { id: 'finish', title: 'Save to Quill' }] });
 const signInToken = 'signin-' + randomBytes(12).toString('hex');
@@ -54,7 +54,7 @@ afterAll(() => {
   [localKey, folder].forEach(path => rmSync(path, { recursive: true, force: true }));
 });
 
-async function open(branch: string, approved: boolean) {
+async function open(branch: string, approved: boolean, signsOut = true) {
   const { connect, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
   const { approvedSignIn } = await import(resolve(keep ?? '', 'src/lib/keepApp/approvedReview.ts'));
   const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
@@ -71,6 +71,7 @@ async function open(branch: string, approved: boolean) {
       { org_id: org, id: instance, service_id: 'examplemail', bindings: [{ project_id: project }] },
       { org_id: org, id: instance, version: 1, hash, artifact: text, specText: '' }));
     requested((options?.method ?? 'GET') + ' ' + new URL(url).pathname);
+    if (url === base + '/revoke' && !signsOut) return answer({}, 500);
     if (url === base + '/token' || url === base + '/revoke') return answer({ access_token: signInToken });
     expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer ' + signInToken);
     if (url === base + '/domains') return answer({ data: [{ id: 'd1', name: 'quill.example' }] });
@@ -183,6 +184,35 @@ test.skipIf(!keep)('stopping after the key is made and starting again never make
     { name: 'MAIL_FROM', field: 'MAIL_FROM', publicInput: 'hello@quill.example', status: 'Not saved' }]);
 }, 20_000);
 
+test.skipIf(!keep)('only the person can clear a key that may exist, and a held key is never dropped', async () => {
+  const f = await open('doubt', true, false);
+  await f.signIn();
+  await f.ready();
+  const made = () => f.requests().filter(r => r === 'POST /keys').length;
+  expect(await f.send({ ...create, save: { key: 'MAIL_KEY' } }))
+    .toEqual({ ok: false, status: 201, code: 'SAVED_FIELD_MISSING', fields: ['id', 'token'] });
+  expect(f.last()?.unconfirmed).toEqual([{ name: 'MAIL_KEY', made: 'quill' }]);
+  expect((await f.send(create)).code).toBe('CREDENTIAL_UNCONFIRMED');
+  expect((await f.send({ ...create, again: true, step: 'nope' })).code).toBe('UNKNOWN_STEP');
+  const refused = f.send({ ...create, again: true });
+  const asked = await f.question('choose');
+  expect(JSON.stringify(asked)).toContain('quill');
+  await f.page.answer(asked.id, { choice: 'kept' });
+  expect((await refused).code).toBe('CREDENTIAL_UNCONFIRMED');
+  expect(made()).toBe(1);
+  const again = f.send({ ...create, again: true });
+  await until(async () => { await f.page.poll(0); return ![undefined, asked.id].includes(f.page.openQuestion()?.id); });
+  await f.page.answer(f.page.openQuestion().id, { choice: 'removed' });
+  expect(await again).toEqual({ ok: true, status: 201, held: ['MAIL_KEY'], hidden: true });
+  expect(await f.send({ ...create, again: true })).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
+  expect(made()).toBe(2);
+  const saving = f.send(finish);
+  await f.page.answer((await f.question('save')).id, false);
+  expect(await saving).toMatchObject({ code: 'DECLINED', signedOut: false });
+  await f.done;
+  expect(f.last()).toMatchObject({ terminal: true, signedOut: false });
+}, 20_000);
+
 test.skipIf(!keep)('refusing the sign-in ends the flow without contacting the provider', async () => {
   const f = await open('denied', true);
   await f.signIn(true);
@@ -194,10 +224,13 @@ test.skipIf(!keep)('refusing the sign-in ends the flow without contacting the pr
 test('a request that may have worked is never repeated by itself', () => {
   const held = heldValue({ owner, organization, project, branch: 'crash' }, 'examplemail', 'MAIL_KEY');
   expect(held.read()).toBeNull();
-  held.request();
+  expect(held.unconfirmed()).toBeNull();
+  held.request('quill');
+  expect(held.unconfirmed()).toBe('quill');
   expect(() => held.read()).toThrow('CREDENTIAL_UNCONFIRMED');
-  expect(() => held.request()).toThrow();
+  expect(() => held.request('quill')).toThrow();
   held.hold({ value: newKey, made: 'quill', source: 'token' });
+  expect(held.unconfirmed()).toBeNull();
   expect(held.read()).toEqual({ value: newKey, made: 'quill', source: 'token' });
   held.forget();
   expect(held.read()).toBeNull();

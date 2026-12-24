@@ -22,7 +22,8 @@ export type Proposal = Readonly<{ id: string; revision: number; bindings: Draft[
 
 const found = (text: string): Found =>
   ({ text, hash: createHash('sha256').update(text).digest('hex'), connector: parseConnector(text) });
-const nameOf = ({ id, version }: Connector) => id + '@' + version;
+type Name = Readonly<{ id: string; version: number }>;
+const isNamed = (connector: Connector, name: Name) => connector.id === name.id && connector.version === name.version;
 
 async function get(auth: AuthService, path: string): Promise<Response> {
   const token = await auth.getValidToken();
@@ -61,16 +62,15 @@ export async function connectors(auth: AuthService, { owner, organization, proje
     const release = found(artifact);
     return release.hash === hash ? release : refuse(ConnectorIssue.Mismatch);
   };
-  const find = async (name: string, file?: string): Promise<Found & Readonly<{ instance?: string }>> => {
-    const [id, version] = name.split('@');
+  const find = async (name: Name, file?: string): Promise<Found & Readonly<{ instance?: string }>> => {
     const { versions } = await mine();
     const own = file === undefined ? undefined : found(file);
-    const candidates = versions.toReversed().filter(v => own ? v.hash === own.hash : v.version === Number(version));
+    const candidates = versions.toReversed().filter(v => own ? v.hash === own.hash : v.version === name.version);
     const texts = await Promise.all(candidates.map(async row => ({ row, release: await approvedText(row) })));
-    const approved = texts.flatMap(({ row, release }) => release && nameOf(release.connector) === name ? [{ ...release, instance: row.id }] : [])[0];
+    const approved = texts.flatMap(({ row, release }) => release && isNamed(release.connector, name) ? [{ ...release, instance: row.id }] : [])[0];
     if (approved) return approved;
-    const release = own ?? await fromCatalog(auth, id) ?? refuse(ConnectorIssue.NotFound);
-    return nameOf(release.connector) === name ? release : refuse(ConnectorIssue.Mismatch);
+    const release = own ?? await fromCatalog(auth, name.id) ?? refuse(ConnectorIssue.NotFound);
+    return isNamed(release.connector, name) ? release : refuse(ConnectorIssue.Mismatch);
   };
   /** What Keep shows for review. An unfinished or older entry for the same provider is reused, so declining leaves no pile. */
   const propose = async ({ text, hash, connector }: Found, request: string): Promise<Proposal> => {

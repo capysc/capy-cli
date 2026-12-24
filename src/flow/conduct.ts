@@ -16,7 +16,7 @@ import type { FlowPlan } from './plan';
 import { close, enter, pending } from './progress';
 import { askText, askYes, FlowEnd, FlowStopped, signInPerson } from './question';
 import { FlowStatus, type FlowRecord, type Leftover } from './record';
-import { checkRequest, sendRequest, type Access } from './request';
+import { checkRequest, RequestRefusal, sendRequest, type Access } from './request';
 import { signIn } from './signIn';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -46,6 +46,7 @@ export type Session = Readonly<{
   socket: string;
 }>;
 
+type SignOut = () => Promise<boolean>;
 const fail = (code: string): never => { throw Error(code); };
 /** Errors that end the flow. Anything else is told to the agent, who can try something different. */
 const ends = (error: unknown) => error instanceof FlowStopped || error instanceof ConversationStop;
@@ -74,8 +75,15 @@ export async function conduct(session: Session): Promise<void> {
   const holding = () => held.flatMap(h => {
     try { return h.read() ? [h.name] : []; } catch { return []; }
   });
-  const record = (state: State, status: FlowStatus, more: Partial<FlowRecord> = {}) => session.record({
-    revision: state.revision, status, steps: state.goals, held: holding(), terminal: false, ...more });
+  const unconfirmed = () => held.flatMap(({ name, unconfirmed: madeAs }) => {
+    const made = madeAs();
+    return made === null ? [] : [{ name, made }];
+  });
+  const record = (state: State, status: FlowStatus, more: Partial<FlowRecord> = {}) => {
+    const doubtful = unconfirmed();
+    return session.record({ revision: state.revision, status, steps: state.goals, held: holding(), terminal: false,
+      ...(doubtful.length ? { unconfirmed: doubtful } : {}), ...more });
+  };
 
   const show = async (goals: readonly Goal[], opening: Row = {}) => {
     const goal = goals.findLast(g => g.status !== 'pending');
@@ -89,24 +97,37 @@ export async function conduct(session: Session): Promise<void> {
     return next;
   };
 
+  const askRemoved = async (step: string, doubtful: readonly Leftover[]) => {
+    const names = Array.from(new Set(doubtful.map(({ made }) => '“' + made + '”'))).join(', ');
+    const answer = await askText(keep, deadline, step, { kind: 'choose', id: 'removed-' + keep.nextNumber,
+      question: 'An earlier try may have left a key named ' + names + ' in ' + connector.label + ' that Capy never received. If it’s there, delete it before making a new one.', // COPY-FLAG
+      options: [{ value: 'removed', label: 'I deleted it, or it isn’t there' }, { value: 'kept', label: 'Don’t make a new key' }] }, 'choice'); // COPY-FLAG
+    return answer === 'removed';
+  };
+
   const fetching = (command: Fetch, access: Access): Work => {
     const { step, save, made, again, ...request } = command;
     const names = Object.values(save);
     const wanted = held.filter(h => names.includes(h.name));
     checkRequest({ ...request, save }, access, plan.save);
-    if (again) wanted.forEach(h => h.forget());
-    const already = wanted.filter(h => h.read() !== null);
+    const doubtful = unconfirmed().filter(({ name }) => names.includes(name));
+    if (doubtful.length && !again) return fail(HoldRefusal.Unconfirmed);
+    const already = wanted.filter(h => h.unconfirmed() === null && h.read() !== null);
     // An earlier run made this credential and stopped before the person answered. Asking again would make a second one.
     if (names.length && already.length === names.length)
       return { status: FlowStatus.Ready, act: async () => ({ reply: { ok: true, reused: true, held: names } }) };
-    if (already.length) return fail(HoldRefusal.Unconfirmed);
-    return { status: FlowStatus.Working, act: async () => {
-      wanted.forEach(h => h.request());
-      const { status, hidden, body, held: values } = await sendRequest({ ...request, save }, access, plan.save);
+    if (already.length) return fail('CREDENTIAL_ALREADY_HELD');
+    return { status: doubtful.length ? FlowStatus.Person : FlowStatus.Working, act: async () => {
+      // Only the person can see whether it exists, so only the person can clear the doubt.
+      if (doubtful.length && !await askRemoved(step, doubtful)) return fail(HoldRefusal.Unconfirmed);
+      wanted.forEach(h => h.forget());
+      wanted.forEach(h => h.request(made ?? h.name));
+      const { status, hidden, body, missing, held: values } = await sendRequest({ ...request, save }, access, plan.save);
       Object.entries(values).forEach(([name, value]) => wanted.find(h => h.name === name)?.hold({ value, made: made ?? name,
         source: Object.keys(save).find(path => save[path] === name) ?? '' }));
       // The provider said no, so nothing was made. A server error proves nothing and keeps the mark.
       if (status >= 400 && status < 500) wanted.forEach(h => h.forget());
+      if (missing) return { reply: { ok: false, status, code: RequestRefusal.MissingValue, fields: missing } };
       const ok = status < 400;
       return { reply: { ok, status, ...(ok ? {} : { code: 'PROVIDER_REFUSED' }), ...(names.length && ok ? { held: names } : {}),
         ...(hidden ? { hidden } : { body }) } };
@@ -135,7 +156,7 @@ export async function conduct(session: Session): Promise<void> {
         run.attachOutput({ take: () => [{ stream: 'stdout', text: scrub(code, secrets.map(s => s.value)) }] });
         await run.streamOutput(true);
       });
-      const yes = await askYes(keep, deadline, step, { kind: 'save', id: 'save', branch, values: plan.save.map(name => {
+      const yes = await askYes(keep, deadline, step, { kind: 'save', id: 'save', service: connector.service, branch, values: plan.save.map(name => {
         const secret = secrets.find(s => s.name === name);
         return secret ? { name, made: secret.made } : { name, value: values[name] };
       }) });
@@ -155,13 +176,16 @@ export async function conduct(session: Session): Promise<void> {
     return { status: FlowStatus.Person, act, last: true };
   };
 
-  const finish = async (state: State, outcome: Outcome) => {
+  /** Until sign-ins are kept between flows, each one ends with its flow. Says so when the provider didn't confirm it. */
+  const finish = async (state: State, outcome: Outcome, signOut: SignOut = async () => true): Promise<Row> => {
+    const left = await signOut() ? {} : { signedOut: false } as const;
     const result = { [FlowStatus.Saved]: 'succeeded', [FlowStatus.Declined]: 'cancelled', [FlowStatus.Failed]: 'failed' } as const;
     const goals = close(state.goals, result[outcome.status]);
     record({ ...state, goals, revision: state.revision + 1 }, outcome.status, { terminal: true, saved: outcome.saved,
-      ...(outcome.leftover.length ? { leftover: outcome.leftover } : {}), ...(outcome.code ? { code: outcome.code } : {}) });
+      ...(outcome.leftover.length ? { leftover: outcome.leftover } : {}), ...(outcome.code ? { code: outcome.code } : {}), ...left });
     if (goals.some(g => g.status !== 'pending')) await show(goals).catch(() => undefined);
     await keep.end(result[outcome.status], { saved: outcome.saved, project: { name: projectName }, branch: { name: branch } }, outcome.code).catch(() => false);
+    return left;
   };
   const failed = (error: unknown): Outcome => {
     const stopped = error instanceof FlowStopped || (error instanceof ConversationStop && error.code === 'CONVERSATION_ENDED');
@@ -202,25 +226,25 @@ export async function conduct(session: Session): Promise<void> {
   };
 
   // One command at a time, in the order they arrive. Between commands, notice if the person closed the page.
-  const serve = async (state: State, access: Access, next = queue.next()): Promise<void> => {
+  const serve = async (state: State, access: Access, signOut: SignOut, next = queue.next()): Promise<unknown> => {
     const got = await Promise.race([next, new Promise<undefined>(done => setTimeout(done, 15_000, undefined))]);
     if (!got) {
       const event = await keep.next(Math.min(deadline, Date.now() + 1000)).catch((error: unknown) => error instanceof Error ? error : Error('FLOW_FAILED'));
-      if (event instanceof Error) return finish(state, failed(event));
-      if (event.kind === 'ended') return finish(state, failed(new FlowStopped(event.outcome === 'expired' ? FlowEnd.Expired : FlowEnd.Closed)));
-      return Date.now() >= deadline ? finish(state, failed(new FlowStopped(FlowEnd.Expired))) : serve(state, access, next);
+      if (event instanceof Error) return finish(state, failed(event), signOut);
+      if (event.kind === 'ended') return finish(state, failed(new FlowStopped(event.outcome === 'expired' ? FlowEnd.Expired : FlowEnd.Closed)), signOut);
+      return Date.now() >= deadline ? finish(state, failed(new FlowStopped(FlowEnd.Expired)), signOut) : serve(state, access, signOut, next);
     }
     const [{ command, reply }] = got.value as readonly [Waiting];
     const done = await perform(state, command, access).catch((error: unknown) =>
       ({ state, reply: { ok: false, code: codeOf(error) }, outcome: ends(error) ? failed(error) : undefined }));
-    if (done.outcome) await finish(done.state, done.outcome);
+    if (done.outcome) return reply({ ...done.reply, ...await finish(done.state, done.outcome, signOut) });
     reply(done.reply);
-    return done.outcome ? undefined : serve(done.state, access);
+    return serve(done.state, access, signOut);
   };
 
   const first = opening(plan);
   record(first, FlowStatus.Person);
-  const run = async (): Promise<void> => {
+  const run = async (): Promise<unknown> => {
     const hello = await keep.next(Math.min(deadline, openBy));
     if (hello.kind !== 'hello') return finish(first, failed(Error('CONVERSATION_NOT_OPENED')));
     const [{ id: step }] = plan.steps;
@@ -235,13 +259,12 @@ export async function conduct(session: Session): Promise<void> {
         await new Promise<void>((done, reject) => { server.once('error', reject); server.listen(socket, done); });
         const ready = { ...started, revision: 3 };
         record(ready, FlowStatus.Ready);
-        await serve(ready, access);
-      } finally {
-        // Until sign-ins are kept between flows, each one ends with its flow.
-        await signOut();
+        return await serve(ready, access, signOut);
+      } catch (error) {
+        return await finish(started, failed(error), signOut);
       }
     } catch (error) {
-      await finish(started, failed(error));
+      return finish(started, failed(error));
     }
   };
   await run().finally(() => server.close());

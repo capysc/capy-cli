@@ -4,7 +4,7 @@ import { close, enter, pending, StepRefusal } from '../../src/flow/progress';
 import { checkRequest, RequestRefusal, sendRequest, type Access, type FlowRequest } from '../../src/flow/request';
 
 const plan = {
-  version: 2, action: 'add', connector: 'examplemail@3', save: ['MAIL_API_KEY', 'MAIL_FROM'],
+  version: 2, action: 'add', connector: { id: 'examplemail', version: 3 }, save: ['MAIL_API_KEY', 'MAIL_FROM'],
   steps: [{ id: 'choose-domain', title: 'Choose the domain Quill sends from' }, { id: 'create-key', title: 'Create a sending key' },
     { id: 'save', title: 'Save both to Quill' }],
 } as const;
@@ -60,8 +60,10 @@ describe('capy flow fetch', () => {
     expect(code(() => checkRequest({ ...make, save: { token: 'MAIL_FROM', id: 'MAIL_FROM' } }, access, plan.save))).toBe(RequestRefusal.Variable);
   });
   test('a reply is shown only for a lookup the connector marks as safe', async () => {
-    expect(await sendRequest(get('https://api.example.com/domains?limit=5'), access, plan.save, reply({ data: [1] })))
+    expect(await sendRequest(get('https://api.example.com/domains'), access, plan.save, reply({ data: [1] })))
       .toEqual({ status: 200, hidden: false, held: {}, body: { data: [1] } });
+    expect(await sendRequest(get('https://api.example.com/domains?expand=keys'), access, plan.save, reply({ secret: 's' })))
+      .toEqual({ status: 200, hidden: true, held: {} });
     expect(await sendRequest(get('https://api.example.com/domains/1'), access, plan.save, reply({ secret: 's' })))
       .toEqual({ status: 200, hidden: true, held: {} });
     expect(await sendRequest(get('https://api.example.com/domains'), access, plan.save, reply({ secret: 's' }, 422)))
@@ -71,7 +73,8 @@ describe('capy flow fetch', () => {
     const lookup = { ...access, show: [...access.show, { method: 'POST', url: make.url }] };
     expect(await sendRequest(make, lookup, plan.save, reply({ id: '1', token: 'new-key' })))
       .toEqual({ status: 200, hidden: true, held: { MAIL_API_KEY: 'new-key' } });
-    await expect(sendRequest(make, access, plan.save, reply({ id: '1' }))).rejects.toMatchObject({ code: RequestRefusal.MissingValue });
+    expect(await sendRequest(make, access, plan.save, reply({ id: '1', key: { value: 'new-key' }, n: 2 })))
+      .toEqual({ status: 200, hidden: true, held: {}, missing: ['id', 'key.value'] });
   });
   test('redirects are refused and a failure never quotes the sign-in', async () => {
     const failure = await sendRequest(get('https://api.example.com/domains'), access, plan.save, async (_url, options) => {

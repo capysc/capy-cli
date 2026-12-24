@@ -22,6 +22,10 @@ export type FlowRecord = Readonly<{
   connector: string; action: string; folder: string; conversation: string; steps: readonly Goal[];
   /** Names whose new credential is held encrypted on this computer until the person answers. */
   held: readonly string[];
+  /** Credentials that may exist at the provider, though Capy never received them. */
+  unconfirmed?: readonly Leftover[];
+  /** Present only when the provider did not confirm the sign-out. */
+  signedOut?: false;
   saved?: readonly string[];
   /** Credentials that exist at the provider and that Capy did not save. */
   leftover?: readonly Leftover[];

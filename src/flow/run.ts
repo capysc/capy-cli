@@ -58,7 +58,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   };
   createFlowFolder(flow);
   const record = (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'>) => writeRecord({ flow, owner: process.pid,
-    connector: plan.connector, action: plan.action, folder: deps.folder, conversation: id, ...facts });
+    connector: plan.connector.id + '@' + plan.connector.version, action: plan.action, folder: deps.folder, conversation: id, ...facts });
   record({ revision: 0, status: FlowStatus.Person, steps: [], held: [], terminal: false });
   try {
     process.send?.({ code: 'CONVERSATION_OPEN', elicitation: { kind: 'link', open_by: openBy, ends_at: endsAt,

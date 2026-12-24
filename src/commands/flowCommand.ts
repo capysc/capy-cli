@@ -118,7 +118,7 @@ export function registerFlowCommands(program: Command) {
   group.command('fetch <flow> <url>').requiredOption('--step <id>').option('--method <method>', 'GET, POST, PUT, PATCH or DELETE', 'GET')
     .option('--body <json>').option('--save <field=VARIABLE>', 'Keep a reply field as this variable without showing it', collect, [])
     .option('--made <name>', 'What the new credential is called at the provider')
-    .option('--again', 'Ask again, after the person removed the earlier credential').option('--json')
+    .option('--again', 'Ask again. The person confirms in Keep that the earlier credential is gone.').option('--json')
     .description('Send a request with the person’s sign-in added')
     .action((flow: string, url: string, { step, method, body, save, made, again }: Readonly<{ step: string; method: string; body?: string; save: readonly string[]; made?: string; again?: boolean }>) =>
       output(() => send(flow, { do: 'fetch', step, url, method, body, save: pairs(save), made, again }, Number(patience))));

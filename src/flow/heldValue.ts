@@ -37,18 +37,25 @@ export function heldValue({ owner, organization, project, branch }: Destination,
       info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) return refuse(HoldRefusal.Unsafe);
   const file = join(dir, createHash('sha256').update(context).digest('hex'));
   const requested = file + '.requested';
-  const read = (): HeldValue | null => {
-    if (!existsSync(file)) return existsSync(requested) ? refuse(HoldRefusal.Unconfirmed) : null;
-    const held: unknown = (() => {
-      try { return JSON.parse(Encryptor.decrypt(readFileSync(file, 'utf8'), key)); } catch { return null; }
-    })();
-    return isHeld(held) ? held : refuse(HoldRefusal.Unconfirmed);
+  const open = (path: string): unknown => {
+    try { return JSON.parse(Encryptor.decrypt(readFileSync(path, 'utf8'), key)); } catch { return null; }
   };
+  const seal = (path: string, value: unknown) =>
+    writeFileSync(path, Encryptor.encrypt(JSON.stringify(value), key), { flag: 'wx', mode: 0o600, flush: true });
+  const kept = () => { const held = open(file); return isHeld(held) ? held : null; };
+  const asked = () => existsSync(file) || existsSync(requested);
+  const read = (): HeldValue | null => kept() ?? (asked() ? refuse(HoldRefusal.Unconfirmed) : null);
   return {
     read,
+    /** What a credential that may exist at the provider would be called there, or null when there is no doubt. */
+    unconfirmed: (): string | null => {
+      if (!asked() || kept()) return null;
+      const made = open(requested);
+      return typeof made === 'string' ? made : variable;
+    },
     /** Call right before the provider is asked. Fails if anyone already asked. */
-    request: () => writeFileSync(requested, '', { flag: 'wx', mode: 0o600, flush: true }),
-    hold: (held: HeldValue) => writeFileSync(file, Encryptor.encrypt(JSON.stringify(held), key), { flag: 'wx', mode: 0o600, flush: true }),
+    request: (made: string) => seal(requested, made),
+    hold: (held: HeldValue) => seal(file, held),
     /** The value was saved or declined, or the provider refused to make it. */
     forget: () => [file, requested].forEach(path => rmSync(path, { force: true })),
   };

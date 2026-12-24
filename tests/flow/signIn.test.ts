@@ -19,7 +19,7 @@ const boards = {
   connector: 3, id: 'boards', service: 'boards', label: 'Boards', version: 2, addresses: ['https://boards.example.net', 'https://id.example.net'],
   signIn: [
     { do: 'open', url: 'https://id.example.net/consent', query: { app: 'public', s: '{oauth.state}', c: '{oauth.challenge}', to: '{redirect}' },
-      expect: { state: '{oauth.state}' }, hold: { grant: 'ticket' } },
+      expect: { state: '{oauth.state}' }, hold: { grant: 'code' } },
     { do: 'send', method: 'PUT', url: 'https://id.example.net/session', json: { grant: '{grant}', proof: '{oauth.verifier}' }, hold: { key: 'session.key' } },
   ],
   signOut: [], headers: { 'X-Board-Key': '{key}' }, show: [],
@@ -40,7 +40,7 @@ test('two differently shaped providers sign in from their lists alone', async ()
     provider({ '/register': { client_id: 'app' }, '/token': { access_token: 'mail-token' }, '/revoke': {} }));
   expect(first.access.headers).toEqual({ Authorization: 'Bearer mail-token' });
   expect(await first.signOut()).toBe(true);
-  const second = await signIn(readConnector(boards), 'https://keep.test/return', person({ ticket: 't1' }),
+  const second = await signIn(readConnector(boards), 'https://keep.test/return', person({ code: 't1' }),
     provider({ '/session': { session: { key: 'board-key' } } }));
   expect(second.access.headers).toEqual({ 'X-Board-Key': 'board-key' });
 });
@@ -68,6 +68,9 @@ test('a connector that could send a sign-in elsewhere is refused', () => {
     { ...mail, signIn: [{ ...register, url: 'https://evil.test/register' }, authorize, token] },
     { ...mail, signIn: [{ ...register, url: base + '/{oauth.verifier}' }, authorize, token] },
     { ...mail, signIn: [authorize, register, token] },
+    // Keep's return page could not bring these back, so a person is never asked to approve them.
+    { ...mail, signIn: [register, { ...authorize, hold: { code: 'ticket' } }, token] },
+    { ...mail, signIn: [register, { ...authorize, expect: { ...authorize.expect, realm: 'main' } }, token] },
     { ...mail, signIn: [register, token] },
     { ...mail, signIn: [register, { ...authorize, expect: {} }, token] },
     { ...mail, headers: { Authorization: 'Bearer {missing}' } },

@@ -4,8 +4,8 @@ export type FlowStep = Readonly<{ id: string; title: string }>;
 export type FlowPlan = Readonly<{
   version: 2;
   action: 'add' | 'edit';
-  /** The one provider this flow works with, as id@version. */
-  connector: string;
+  /** The one connector this flow works with. */
+  connector: Readonly<{ id: string; version: number }>;
   /** Every variable the flow may save. The person approves these names. */
   save: readonly string[];
   /** The agent's own steps. Capy never adds, rewords or interprets one. */
@@ -47,12 +47,13 @@ export function readPlan(raw: unknown): FlowPlan {
   const { version, action, connector, save, steps } = raw;
   if (version !== 2) return refuse(PlanIssue.Version);
   if (action !== 'add' && action !== 'edit') return refuse(PlanIssue.Shape);
-  if (typeof connector !== 'string' || !/^[a-z][a-z0-9_-]{0,63}@[1-9]\d{0,8}$/.test(connector)) return refuse(PlanIssue.Connector);
+  if (!row(connector) || !only(connector, ['id', 'version']) || typeof connector.id !== 'string' || !/^[a-z][a-z0-9_-]{0,62}$/.test(connector.id) ||
+      typeof connector.version !== 'number' || !Number.isSafeInteger(connector.version) || connector.version < 1) return refuse(PlanIssue.Connector);
   if (!Array.isArray(save) || !save.length || save.length > 12 ||
       !save.every((v): v is string => typeof v === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(v)) || !distinct(save))
     return refuse(PlanIssue.Variables);
   if (!Array.isArray(steps) || !steps.length || steps.length > 32 || !steps.every(isStep) || !distinct(steps.map(s => s.id)))
     return refuse(PlanIssue.Steps);
-  return Object.freeze({ version, action, connector, save: Object.freeze([...save]),
+  return Object.freeze({ version, action, connector: Object.freeze({ id: connector.id, version: connector.version }), save: Object.freeze([...save]),
     steps: Object.freeze(steps.map(({ id, title }) => Object.freeze({ id, title }))) });
 }

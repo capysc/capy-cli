@@ -1,11 +1,12 @@
 /** Sends the agent's own request with the person's sign-in. A thin wrapper on the built-in fetch(). */
+import { scrub } from '../utils/scrub';
 
 export type Access = Readonly<{
   /** Origins the approved connector lists. Nothing else is contacted. */
   addresses: readonly string[];
   /** Headers that carry the sign-in, already filled in. */
   headers: Readonly<Record<string, string>>;
-  /** Lookups whose replies the agent may read. */
+  /** Lookups whose replies the agent may read. The whole address must match, since a query can change what comes back. */
   show: readonly Readonly<{ method: string; url: string }>[];
 }>;
 export type FlowRequest = Readonly<{
@@ -21,6 +22,8 @@ export type FlowReply = Readonly<{
   body?: unknown;
   hidden: boolean;
   held: Readonly<Record<string, string>>;
+  /** Set when the provider accepted the request but a value to save wasn't in its reply: the field names that were. */
+  missing?: readonly string[];
 }>;
 export enum RequestRefusal {
   Address = 'ADDRESS_NOT_ALLOWED',
@@ -29,7 +32,6 @@ export enum RequestRefusal {
   Variable = 'VARIABLE_NOT_IN_PLAN',
   /** No complete reply. A request that creates something may still have worked, so never repeat it blindly. */
   Unconfirmed = 'REPLY_UNCONFIRMED',
-  /** The provider accepted the request but the value to save wasn't in its reply. */
   MissingValue = 'SAVED_FIELD_MISSING',
 }
 export class RequestRefused extends Error {
@@ -44,6 +46,12 @@ const address = (text: string, access: Access) => {
 };
 const at = (value: unknown, path: string): unknown => path.split('.').reduce<unknown>((x, key) =>
   x && typeof x === 'object' && Object.hasOwn(x, key) ? (x as Readonly<Record<string, unknown>>)[key] : undefined, value);
+/** Names of the text fields in a reply, never their contents. */
+const fieldNames = (value: unknown, before = '', depth = 3): readonly string[] =>
+  !value || typeof value !== 'object' || Array.isArray(value) || !depth ? [] : Object.entries(value).flatMap(([key, inner]) => {
+    if (!/^[A-Za-z_][\w-]{0,40}$/.test(key) || scrub(key) !== key) return [];
+    return typeof inner === 'string' ? [before + key] : fieldNames(inner, before + key + '.', depth - 1);
+  }).slice(0, 50);
 const json = (text: string): unknown => { try { return JSON.parse(text); } catch { return undefined; } };
 
 /** Checks everything that can be checked before the provider is contacted. */
@@ -74,12 +82,12 @@ export async function sendRequest(request: FlowRequest, access: Access, allowed:
   const { status, ok, text } = await exchange().catch(() => refuse(RequestRefusal.Unconfirmed));
   if (!ok) return { status, hidden: true, held: {} };
   const parsed = json(text);
-  const held = Object.fromEntries(Object.entries(request.save).map(([path, name]) => {
-    const value = at(parsed, path);
-    return [name, typeof value === 'string' && value ? value : refuse(RequestRefusal.MissingValue)] as const;
-  }));
+  const found = Object.entries(request.save).map(([path, name]) => [name, at(parsed, path)] as const);
+  const values = found.filter((entry): entry is readonly [string, string] => typeof entry[1] === 'string' && entry[1] !== '');
+  if (values.length < found.length) return { status, hidden: true, held: {}, missing: fieldNames(parsed) };
+  const held = Object.fromEntries(values);
   // A reply that holds a value being saved is never shown, whatever the connector says.
   const shown = !Object.keys(held).length && access.show.some(rule =>
-    rule.method === request.method && rule.url === url.origin + url.pathname);
+    rule.method === request.method && rule.url === url.href);
   return { status, hidden: !shown, held, ...(shown ? { body: parsed } : {}) };
 }
