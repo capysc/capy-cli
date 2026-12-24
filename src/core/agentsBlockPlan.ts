@@ -25,7 +25,7 @@ export const AGENTS_BLOCK = [
   "This repo's secrets are managed by Capy. `.env` holds ciphertext.",
   '- Run anything that needs the secrets with `capy run -- <command>`, unless its package.json script already does.',
   '- Never print, log, commit or ask for a secret value. To check something about one, test it inside `capy run` and print only the answer.',
-  '- Pipe a new value straight in: `<command that prints it> | capy add NAME --json`, or `capy edit NAME --json` when the name exists. Never put a value in an argument, an `echo` or a heredoc. When only the human has it, they enter it themselves.',
+  '- Get a new value yourself when a command can print it (the provider\'s CLI first, or a file) and pipe it straight in: `<command that prints it> | capy add NAME --json`, or `capy edit NAME --json` when the name exists. Never run that command on its own, and never save the value or put it in an argument, a URL, an `echo` or a heredoc. When only the human has it, they enter it themselves.',
   '- Send secrets to a platform (GitHub, a host) only with `capy deploy --json`. If no target is set up, ask the human before setting one up.',
   '- Pass `--json` and decide only from its fields, such as `code`, never from message text. When it has `instructions` or a `next_command`, follow them. An `"ok": false` inside a successful result is a step that did not happen: tell the human.',
   '- An `elicitation`, `unanswered` or `conflicts` in a result is a question for the human. Ask it with your question tool, wait, then run the command it gives. Never answer it yourself or add `--yes`.',

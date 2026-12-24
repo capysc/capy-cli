@@ -197,7 +197,8 @@ program
     '\n' +
       'With a name on a terminal, asks for the value (hidden) and sets that variable, like: capy add NAME --force\n' +
       'With a name and a piped value, sets that one variable. The value is read from stdin only:\n' +
-      '  <cmd> | capy edit NAME --json\n',
+      '  <cmd> | capy edit NAME --json\n' +
+      'Agents may get the value from the provider\'s CLI or another command and pipe it straight in. A new variable takes: <cmd> | capy add NAME --json\n',
   )
   .addOption(resolveOption())
   .addOption(conflictOption())
@@ -1218,8 +1219,9 @@ program
     'after',
     // COPY-FLAG
     '\n' +
-      'With a value piped in and one name, adds that variable (an existing one needs --force):\n' +
-      '  <cmd> | capy add NAME --json\n',
+      'With a value piped in and one name, adds that variable:\n' +
+      '  <cmd> | capy add NAME --json\n' +
+      'Agents may get the value from the provider\'s CLI or another command and pipe it straight in. A variable that exists takes: <cmd> | capy edit NAME --json\n',
   )
   .addOption(resolveOption())
   .addOption(conflictOption())
