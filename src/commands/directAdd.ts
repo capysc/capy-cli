@@ -67,7 +67,11 @@ export async function directAdd(session: Session, scope: Scope, service: string,
     && Date.now() < deadline;
   const steps = [{ id: method, name: method === 'existing' ? 'Choose an existing value' : 'Enter a value' },
     { id: 'save', name: 'Review and save' }] as const;
-  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, steps, completed);
+  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, async () => {
+    if (!await valid()) return false;
+    if (request) await session.writeCheck(deadline);
+    return true;
+  }, true, undefined, steps, completed);
   const progress = async (index: 0 | 1, synced = false, done = false) => {
     if (session.contract) {
       if (done) return session.contract.finish();
@@ -111,23 +115,31 @@ export async function directAdd(session: Session, scope: Scope, service: string,
     if (!await confirm(flow, deadline, 'save', 'Add ' + name + ' to the ' + binding.branch + ' branch of ' + project + '?',
       display, 'Add variable', [binding, name, method, pick, id], undefined, undefined, 'save')) return decline();
   };
-  if (request) await review();
+  if (request) {
+    await review();
+    await session.contract?.save();
+  }
   const save = async (base: ResolvedContext) => {
     if (base.keep.project_name !== initial.keep.project_name || !(await valid())) return refuse();
-    if (!request) await review();
-    await session.contract?.save();
+    if (!request) {
+      await review();
+      await session.contract?.save();
+    }
     await leased(async writer => {
       if (writer.state.pending) return refuse();
       const current = await snapshot();
       if (pick && await readPickedValue(current, pick) !== value) return refuse('SECRET_VALUE_MOVED');
       const seen = await checkedSnapshot(base, current, [name]);
       if (!await valid()) return refuse();
+      if (request) await session.writeCheck(deadline);
       await writeAndSync(current, name, value, { push: true, seen });
     });
   };
   await withFreshSnapshot(initial, save, async () => {
     await sync();
-    await progress(1, synced);
+    // The planned save already started. Resolve on that row without
+    // rewinding to mapping or sending a second receipt for the same effect.
+    if (!request) await progress(1, synced);
     return snapshot();
   });
   const saved = [name];

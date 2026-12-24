@@ -52,7 +52,7 @@ export interface ConversationApi {
   readonly pageAuth: (id: string, pageAuth: string, opening?: Readonly<{ sealedLink: string; openBy: string }>) => Promise<void>;
   /** CAP-983: registers the pairing tab's handoff tag; answers whether that tab is waiting to open the conversation. */
   readonly handoff: (id: string, tag: string) => Promise<{ readonly opensInKeep: boolean }>;
-  /** `stored` covers a resend of a record the service already has. */
+  /** `stored` covers a retry of a record the service already has. */
   readonly post: (id: string, record: Omit<StoredRecord, 'direction' | 'name'>, leaseId: string) => Promise<'stored' | 'ended'>;
   readonly read: (id: string, after: number, waitMs: number) => Promise<ReadResult>;
 }

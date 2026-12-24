@@ -1,6 +1,6 @@
 import { openedForWrite } from './writeRequest';
 import { isDeepStrictEqual } from 'node:util';
-import { ConversationRun, ConversationStop, type EngineDeps, type Event } from '../conversation/engine';
+import { ConversationRun, ConversationStop, writeDigest, type EngineDeps, type Event } from '../conversation/engine';
 import type { ConversationState } from '../conversation/recovery';
 
 type Flow = Pick<ConversationRun, 'state' | 'nextNumber' | 'send' | 'next' | 'update' | 'end'>;
@@ -92,5 +92,26 @@ export function leasedFlow(deps: EngineDeps, state: ConversationState) {
         throw new ConversationStop('CONVERSATION_REFUSED', false);
     },
   };
-  return { flow, leased } as const;
+  // A lease also permits draining an ended conversation. Require live service
+  // authority again immediately before each scoped effect, including after a
+  // long provider call or a conflict decision. This check never grants access.
+  const writeCheck = async (deadline: number) => {
+    const request = state.writeRequest;
+    if (!request || !deps.api.writeCheck) throw new ConversationStop('CONVERSATION_REFUSED', false);
+    const active = () => {
+      const value = current();
+      const now = (deps.now ?? Date.now)();
+      if (value.pending || !openedForWrite(value) || value.purpose !== request.action ||
+          value.orgId !== request.organization || value.projectId !== request.project)
+        throw new ConversationStop('CONVERSATION_REFUSED', false);
+      if (!Number.isFinite(deadline) || now >= deadline || ConversationRun.expiredCode(value, now))
+        throw new ConversationStop('CONVERSATION_EXPIRED', false);
+    };
+    active();
+    const digest = writeDigest(request);
+    if (!digest) throw new ConversationStop('CONVERSATION_REFUSED', false);
+    await deps.api.writeCheck(id, { write_digest: digest, project_id: request.project, branch: request.branch });
+    active();
+  };
+  return { flow, leased, writeCheck } as const;
 }

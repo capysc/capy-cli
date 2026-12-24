@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, test, mock } from 'bun:test';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { conversationApi, type ConversationApi } from '../../src/conversation/api';
 import { openConversation } from '../../src/conversation/engine';
@@ -59,7 +59,8 @@ test('typed receipts cannot also submit a confirmation or values', () => {
 
 // Use the real CLI engine, key exchange and leased recovery store. The peer
 // sends one authenticated opening followed by exactly one answer or Stop.
-async function open(reply: 'stop' | 'yes' | WriteEffect, unlock: 'fresh' | 'remembered' = 'fresh') {
+async function pair(reply: 'stop' | 'yes' | WriteEffect, unlock: 'fresh' | 'remembered' = 'fresh',
+  writeCheck?: ConversationApi['writeCheck']) {
   const id = randomUUID();
   const expires = new Date(Date.now() + 60000).toISOString();
   const local = randomBytes(32);
@@ -76,6 +77,7 @@ async function open(reply: 'stop' | 'yes' | WriteEffect, unlock: 'fresh' | 'reme
         transport_id: transportId, write_digest: digest });
       return { status: 201, data: { id, open_by: expires, ends_at: expires } };
     }),
+    writeCheck,
     pageAuth: async () => undefined,
     lease: async () => ({ leaseId: randomUUID(), last: { p2c: 0, c2p: 0 }, pagePub, openBy: expires, endsAt: expires }),
     release: async () => undefined,
@@ -105,11 +107,29 @@ async function open(reply: 'stop' | 'yes' | WriteEffect, unlock: 'fresh' | 'reme
   const ctx = { ...state, k: wire.unb64u(state.k) };
   const auth = wire.authKey(local, id, ctx.k);
   const keys = wire.sessionKeys(page, 'page', auth, ctx, cliPub, page.publicKey);
-  const { flow } = leasedFlow(deps, state);
+  const { flow, writeCheck: check } = leasedFlow(deps, state);
   expect(await flow.next(Date.now() + 5000)).toEqual({ kind: 'hello' });
   expect(flow.state.unlock).toBe(unlock);
-  return interactiveFlow(flow);
+  return { flow: interactiveFlow(flow), check };
 }
+
+const open = async (...args: Parameters<typeof pair>) => (await pair(...args)).flow;
+
+test('each scoped effect requires a new live write check after the sealed opening', async () => {
+  const deadline = Date.now() + 5000;
+  const missing = await pair('mapping');
+  await expect(missing.check(deadline)).rejects.toThrow('CONVERSATION_REFUSED');
+  const checks = mock(async (id: string, body: unknown) => {
+    expect(body).toEqual({ write_digest: digest, project_id: binding.project, branch: binding.branch });
+    if (checks.mock.calls.length > 1) throw Error('CONVERSATION_ENDED');
+  });
+  const session = await pair('mapping', 'remembered', checks);
+  await expect(session.check(Date.now() - 1)).rejects.toThrow('CONVERSATION_EXPIRED');
+  expect(checks).not.toHaveBeenCalled();
+  await session.check(deadline);
+  await expect(session.check(deadline)).rejects.toThrow('CONVERSATION_ENDED');
+  expect(checks.mock.calls.map(([id]) => id)).toEqual([session.flow.state.id, session.flow.state.id]);
+});
 
 for (const effect of ['issue', 'mapping'] as const) {
   const check = async (reply: Parameters<typeof open>[0], unlock?: 'fresh' | 'remembered') =>

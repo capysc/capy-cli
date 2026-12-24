@@ -278,7 +278,7 @@ export class ConversationRun {
 
   /**
    * Seals one c2p record, persists it as unsent in the same save as `change` (so the state it describes and the
-   * record can't be split by a crash), then posts it. A resend after a lost reply is harmless.
+   * record can't be split by a crash), then posts it. Retrying after a lost reply is harmless.
    */
   async send(kind: CliKind, body: unknown, change: (state: ConversationState) => ConversationState = (s) => s): Promise<number> {
     // CAP-930: what the run wrote so far goes first, so Keep reads it in the order it happened.

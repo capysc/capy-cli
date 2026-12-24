@@ -31,7 +31,7 @@ for (const count of [0, 1, 2]) test('Add chooses only an offered route for ' + c
   expect(await choose('manual')).toBe('manual');
   await expect(choose('connector-9')).rejects.toThrow();
 });
-test('both direct Add paths use the reviewed destination, refuse scope drift and recheck the exact saved value', () => {
+test('direct Add rechecks saved values, stops on cancellation and retries a stale snapshot without rewinding', () => {
   const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'fixtures/directAdd.ts')]);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
 });

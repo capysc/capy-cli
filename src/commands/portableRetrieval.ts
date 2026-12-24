@@ -17,7 +17,7 @@ import { sourceRecord, requestSourceSave, type Selection } from '../portable/con
 import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
 import { createHash } from 'node:crypto';
-import { ConversationStop, conversationUrl, openConversation, writeDigest } from '../conversation/engine';
+import { ConversationStop, conversationUrl, openConversation } from '../conversation/engine';
 import { chooseAddSource, directAdd } from './directAdd';
 import { ask } from '../connectors/dashboardInput';
 import {
@@ -74,7 +74,7 @@ type Input = Readonly<{
   inlineApproval?: string;
   pickerApproval?: string;
   alternative?: readonly string[];
-  createNew?: (requestId: string) => Promise<Creation>;
+  createNew?: (requestId: string, beforeCreate?: () => Promise<void>) => Promise<Creation>;
   verify: () => Promise<Selection>;
   verifyCandidate?: (id: string) => Promise<Selection>;
 }>;
@@ -247,9 +247,10 @@ export async function approveForTransfer(
 
 export async function resolveTransferChoice(
   input: Input | Creation, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope, restartable = false,
+  beforeCreate?: () => Promise<void>,
 ): Promise<Input> {
   if ('proposal' in input) return approveForTransfer(input, run, deadline);
-  const picked = await chooseTransfer(input, run, deadline, scope, restartable ? 'initial-source' : 'standard');
+  const picked = await chooseTransfer(input, run, deadline, scope, restartable ? 'initial-source' : 'standard', beforeCreate);
   if (!('proposal' in picked)) return picked;
   const approved = await reviewTransfer(picked, run, deadline, true);
   if (approved) return approved;
@@ -355,7 +356,7 @@ export async function retrievePortable(input: Input | Creation) {
       const lease = leasedFlow(protectedEngine, state);
       const contract = input.contract && channel ? bindPlan(lease.flow, input.contract, channel.emit, channel.suggest) : undefined;
       const run = contract?.flow ?? lease.flow;
-      const session = { ...lease, flow: run, contract, writeCheck: deps.engine.api.writeCheck, reportIdentity: deps.engine.api.reportIdentity };
+      const session = { ...lease, flow: run, contract, reportIdentity: deps.engine.api.reportIdentity };
       try {
         const deadline = Math.min(tool?.expires ?? Infinity, Date.parse(state.endsAt));
         const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
@@ -373,7 +374,8 @@ export async function retrievePortable(input: Input | Creation) {
           }
           await contract?.panel('connector.select');
           const approved = await resolveTransferChoice(singleAdd && 'selection' in input
-            ? { ...input, alternative: candidates.map(candidate => candidate.id) } : input, run, deadline, scope, singleAdd);
+            ? { ...input, alternative: candidates.map(candidate => candidate.id) } : input, run, deadline, scope, singleAdd,
+            () => lease.writeCheck(deadline));
           const selectedScope = { ...scope, id: approved.id, hash: approved.release.hash, version: approved.release.spec.version };
           if (!routesFor(selectedScope, approved.release).length) return reject('RUNNER_UNAVAILABLE');
           if (contract && (approved.release.hash !== hash || approved.release.spec.version !== version))
@@ -463,7 +465,7 @@ export async function matchingConnectors(
 // verification, issuance and writes still use their independent checks.
 export async function chooseTransfer(
   input: Input, run: ReturnType<typeof leasedFlow>['flow'], deadline: number, scope: Scope,
-  picker: 'standard' | 'initial-source' | 'existing-only' = 'standard',
+  picker: 'standard' | 'initial-source' | 'existing-only' = 'standard', beforeCreate?: () => Promise<void>,
 ): Promise<Input | Creation> {
   const { createNew, selection, mode, release } = input;
   if (mode === 'configure' || !selection.configuration) return input;
@@ -509,7 +511,10 @@ export async function chooseTransfer(
   if (!isDeepStrictEqual(await input.verify(), selection)) return reject('SCOPE_CHANGED');
   if (choice === input.id) return { ...input, pickerApproval: pickerKey(input, run.state.id) };
   if (choice === create.value && canCreate) {
-    if (run.state.writeRequest && !run.state.writeRequest.create) return reject('SCOPE_CHANGED');
+    if (run.state.writeRequest) {
+      if (!run.state.writeRequest.create || !beforeCreate) return reject('SCOPE_CHANGED');
+      return createNew(run.state.id, beforeCreate);
+    }
     return createNew(run.state.id);
   }
   if (run.state.writeRequest && !run.state.writeRequest.instances.includes(choice)) return reject('SCOPE_CHANGED');
@@ -551,7 +556,7 @@ function transferSteps(release: Portable, mode: Input['mode'], count: number) {
 
 export async function transfer(
   input: Input,
-  session: ReturnType<typeof leasedFlow> & Pick<ConversationApi, 'reportIdentity' | 'writeCheck'> & Readonly<{ contract?: ContractSession }>,
+  session: ReturnType<typeof leasedFlow> & Pick<ConversationApi, 'reportIdentity'> & Readonly<{ contract?: ContractSession }>,
   tool: Awaited<ReturnType<typeof runnerFor | typeof apiTool>>,
   deadline: number,
   pinnedId = input.id,
@@ -583,7 +588,11 @@ export async function transfer(
   const variableOnly = 'collectGuided' in tool;
   const sourceLabel = variableOnly ? label : resourceLabel(release);
   const { selected: alreadySelected, steps, upcoming, completed } = transferPlan(input, run.state.id);
-  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, upcoming, completed);
+  const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, async () => {
+    if (!await valid()) return false;
+    if (request) await session.writeCheck(deadline);
+    return true;
+  }, true, undefined, upcoming, completed);
   const synced = mode === 'configure' ? false : await sync();
   const snapshot = async () => {
     const ctx = await context();
@@ -717,7 +726,10 @@ export async function transfer(
     await requireCurrent(active);
     await checkedSnapshot(base, await snapshot(), names);
     if (flow.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
-    if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
+    if (entries.length) {
+      if (request) await session.writeCheck(deadline);
+      await writeImportedAndSync(current, entries, { push: true, seen });
+    }
     return entries.map((e) => e.varName);
   };
   const refresh = async () => {
@@ -991,15 +1003,10 @@ export async function transfer(
             await validate(active);
             if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
             const beforeIssue = request && approval ? async () => {
-              if (!session.writeCheck || writer.state.pending || Date.now() >= deadline)
-                return reject('SCOPE_CHANGED');
+              if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
               await checkedSnapshot(base, await snapshot(), names);
               await validate(active);
-              await session.writeCheck(writer.state.id, {
-                write_digest: writeDigest(request) ?? reject('SCOPE_CHANGED'),
-                project_id: binding.project, branch: binding.branch,
-              });
-              if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
+              await session.writeCheck(deadline);
             } : undefined;
             const values = plan ? await plan.collect(approval, beforeIssue) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
             return writeValues(base, current, seen, active, values, method, source);

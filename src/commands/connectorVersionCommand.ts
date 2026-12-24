@@ -310,7 +310,7 @@ export async function executeVersion(
       return fail('INVALID_DEFINITION');
     // Selecting creation is the only action that allocates a draft. The original
     // connector, account, project bindings and runner grant remain untouched.
-    const createNew = async (requestId: string) => {
+    const createNew = async (requestId: string, beforeCreate?: () => Promise<void>) => {
       const fresh = await location(context.deployment.api, true);
       if (Object.entries(binding).some(([k,v]) => fresh.binding[k as keyof typeof binding] !== v))
         return fail('CHECKOUT_REQUIRED');
@@ -318,6 +318,8 @@ export async function executeVersion(
       if (!token) return fail('CHECKOUT_REQUIRED');
       const intent = createIntent(draft.service_id ?? 'other', draft.service_id ? undefined : draft.service_name,
         [binding.project]);
+      if (checked && !beforeCreate) return fail('CHECKOUT_REQUIRED');
+      if (beforeCreate) await beforeCreate();
       const created = await registry(context.deployment, { org: binding.organization, owner: binding.owner }, token.access_token)
         .create(intent, requestId);
       if (created.id === id) return fail('INVALID_DEFINITION');
