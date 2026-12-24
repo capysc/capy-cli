@@ -7,6 +7,7 @@
  *
  * Also the preview of the PR step and the help doc's `supportsDryRun`, with fakes.
  */
+import { CREATE_PR_INSTRUCTIONS } from '../../src/commands/keepLockPr';
 import { describe, test, expect, spyOn, mock, afterEach } from 'bun:test';
 import { Command } from 'commander';
 import { EditCommand } from '../../src/commands/editCommand';
@@ -174,11 +175,11 @@ describe('previewKeepLockPrStep', () => {
     const out = await previewKeepLockPrStep({ changed: true, cwd: '/r', flags: {} }, previewRig().deps);
     expect(out.keep_lock.would_pr).toBeNull();
     expect(out.unanswered).toEqual([
-      { id: 'create_pr', flag: '--pr' },
+      { id: 'create_pr', flag: '--pr', instructions: CREATE_PR_INSTRUCTIONS },
       { id: 'pr_base', flag: '--pr-base' },
     ]);
     const withBase = await previewKeepLockPrStep({ changed: true, cwd: '/r', flags: { prBase: 'dev' } }, previewRig().deps);
-    expect(withBase.unanswered).toEqual([{ id: 'create_pr', flag: '--pr' }]);
+    expect(withBase.unanswered).toEqual([{ id: 'create_pr', flag: '--pr', instructions: CREATE_PR_INSTRUCTIONS }]);
   });
 
   test('--pr: the base is --pr-base, else the default branch READ from GitHub; never a write', async () => {

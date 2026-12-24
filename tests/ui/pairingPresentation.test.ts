@@ -7,7 +7,6 @@ import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { PAIRING_PRESENTATION, PAIRING_QR_IMAGE_RULE, PAIR_END_TURN_RULE, PAIR_LINK_INSTRUCTIONS, PAIR_LINK_TEXT_RULE, PAIR_QR_TEXT_RULE, PAIR_RENEWAL_CAP_RULE, PAIR_REPLY_RULE, SIGN_IN_OR_PAIR_RULE, createPairingQrImage, removePairingQrImage } from '../../src/ui/pairingPresentation';
 import { ELICITATION_HELP } from '../../src/ui/elicitation';
-import { AGENTS_BLOCK } from '../../src/core/agentsBlockPlan';
 
 describe('pairing QR image', () => {
   test('is an independently decodable PNG of exactly the URL, a 0600 file in a 0700 directory, and a data URI of the same bytes', async () => {
@@ -192,14 +191,14 @@ describe('pairing contract', () => {
     expect(text).toContain('Never send the pairing link to an external QR service.');
   });
 
-  test('says the same thing as the agents block, the elicitation help and the README: no email is asked, show url, code and expires_at, how the wait is repeated, the mismatch, the sign-in-only result', () => {
+  test('says the same thing as the elicitation help and the README: no email is asked, show url, code and expires_at, how the wait is repeated, the mismatch, the sign-in-only result', () => {
     const readme = readFileSync(path.join(import.meta.dir, '../../README.md'), 'utf8');
     const readmeSection = readme.slice(readme.indexOf('### Signing in and pairing from an agent'), readme.indexOf('## Syncing'));
     expect(text).toContain('without asking the human anything first');
     expect(text).not.toMatch(/email/i);
     expect(text).toContain('Always show the human its `url`, `code`, `fingerprint` and `expires_at`.');
     // CAP-987: the link ends the agent's turn, and every source says so in the same sentences, QR text fallback included.
-    for (const source of [text, AGENTS_BLOCK, PAIR_LINK_INSTRUCTIONS, readmeSection.replace(/\s+/g, ' ')]) {
+    for (const source of [text, PAIR_LINK_INSTRUCTIONS, readmeSection.replace(/\s+/g, ' ')]) {
       for (const rule of [PAIR_QR_TEXT_RULE, PAIR_END_TURN_RULE, PAIR_REPLY_RULE, PAIR_RENEWAL_CAP_RULE]) expect(source).toContain(rule);
       expect(source).not.toContain('at once in the foreground');
       expect(source).not.toContain('without stopping to ask the human');
@@ -207,7 +206,7 @@ describe('pairing contract', () => {
     expect(ELICITATION_HELP).toContain('then end your turn');
     expect(ELICITATION_HELP).not.toContain('`answer.wait` at once in the foreground (it can take');
     // CAP-900: the link always reaches the human as text, in the same sentence everywhere; the QR is only an addition.
-    for (const source of [text, AGENTS_BLOCK, PAIR_LINK_INSTRUCTIONS, readmeSection.replace(/\s*\n\s*/g, ' ')]) {
+    for (const source of [text, PAIR_LINK_INSTRUCTIONS, readmeSection.replace(/\s*\n\s*/g, ' ')]) {
       expect(source).toContain(PAIR_LINK_TEXT_RULE);
     }
     expect(PAIR_LINK_INSTRUCTIONS.startsWith(PAIR_LINK_TEXT_RULE)).toBe(true);
@@ -226,7 +225,7 @@ describe('pairing contract', () => {
     expect(PAIR_LINK_TEXT_RULE).toContain('clickable link');
     expect(PAIR_LINK_TEXT_RULE).toContain('never the only way');
     // CAP-899: one wait can take up to 9 minutes, and every source says to give it a long enough tool timeout.
-    for (const source of [text, AGENTS_BLOCK, ELICITATION_HELP, PAIR_LINK_INSTRUCTIONS]) {
+    for (const source of [text, ELICITATION_HELP, PAIR_LINK_INSTRUCTIONS]) {
       expect(source).toContain('up to 9 minutes');
       expect(source).toContain('tool timeout of at least 10 minutes');
     }
@@ -237,29 +236,22 @@ describe('pairing contract', () => {
     expect(waitHelp).toContain('tool timeout of at least 10 minutes');
     expect(text).toContain('"keys": "already_present"');
     // CAP-1039: one sentence tells every agent when to sign in and when to pair.
-    for (const source of [text, AGENTS_BLOCK, ELICITATION_HELP]) expect(source).not.toContain('capy login');
+    for (const source of [text, ELICITATION_HELP]) expect(source).not.toContain('capy login');
     expect(readmeSection).not.toContain('capy login');
     expect(text).toContain(SIGN_IN_OR_PAIR_RULE);
-    expect(AGENTS_BLOCK).toContain(SIGN_IN_OR_PAIR_RULE);
     expect(SIGN_IN_OR_PAIR_RULE).toContain('You never run a sign-in command');
     expect(SIGN_IN_OR_PAIR_RULE).toContain('ORG_KEYS_MISSING');
     expect(SIGN_IN_OR_PAIR_RULE).toContain('run `rerun`');
-    expect(AGENTS_BLOCK).toContain('run `capy pair --title "<what you are doing and why>" --description "<what you will do once signed in>" --json` in your own words');
     // CAP-1035: every source says signing in sends no keys.
-    for (const source of [text, AGENTS_BLOCK, readmeSection]) expect(source).toContain('"keys": "not_sent"');
-    expect(AGENTS_BLOCK).toContain('without asking the human anything first and with no other flags');
-    expect(AGENTS_BLOCK).not.toContain('--signup');
+    for (const source of [text, readmeSection]) expect(source).toContain('"keys": "not_sent"');
     expect(text).not.toContain('--signup');
-    expect(AGENTS_BLOCK).toContain('show the human its `url`, `code`, `fingerprint` and `expires_at`');
     // CAP-877: the one-time code Keep shows the approver comes from the human, never from the agent.
+    // A refusal for missing keys and the link say what to do themselves, so the AGENTS block does not repeat it.
+    expect(text).toContain('run `capy pair --title "<what you are doing and why>" --description "<what you will do once signed in>" --json` in your own words');
     expect(text).toContain('PAIR_CODE_REQUIRED');
     expect(text).toContain('Never fill in the code yourself');
-    expect(AGENTS_BLOCK).toContain('capy pair --wait --code <code>');
-    expect(AGENTS_BLOCK).toContain('Never fill in the code yourself');
-    expect(AGENTS_BLOCK).not.toContain('email will approve');
     expect(ELICITATION_HELP).toContain('PAIR_CODE_REQUIRED');
     expect(readmeSection).toContain('capy pair --wait --code <code>');
-    expect(AGENTS_BLOCK).toContain('"keys": "already_present"');
     expect(ELICITATION_HELP).toContain('write the `url` as a clickable link, with the `code`, the `fingerprint` (the page shows the same one) and `expires_at`, as plain text');
     expect(readmeSection).toContain('in your own words, without asking the human\nanything first, and add no other flags.');
     expect(readmeSection).not.toContain('PAIR_ACCOUNT_MISMATCH');
@@ -267,14 +259,14 @@ describe('pairing contract', () => {
   });
 
   // CAP-888: in run 7 the agent followed "attach or send `qr.image.file`" and the human got a file they could not scan,
-  // while the AGENTS block said to show the image inline. The three texts must carry one rule, word for word.
-  test('the AGENTS block, conventions.pairing and the README all say to show the QR inline as an image, and none says to attach the file', () => {
+  // while the AGENTS block said to show the image inline. The texts must carry one rule, word for word.
+  test('conventions.pairing and the README both say to show the QR inline as an image, and none says to attach the file', () => {
     const readme = readFileSync(path.join(import.meta.dir, '../../README.md'), 'utf8');
     const readmeSection = readme.slice(readme.indexOf('### Signing in and pairing from an agent'), readme.indexOf('## Syncing'));
     const flat = (s: string): string => s.replace(/\s+/g, ' ');
     expect(PAIRING_QR_IMAGE_RULE).toContain('show the PNG inline with `qr.image.data_uri` as the image source');
     expect(PAIRING_QR_IMAGE_RULE).toContain('An attached file, a download link or a file path is not showing the QR.');
-    for (const source of [text, AGENTS_BLOCK, flat(readmeSection)]) {
+    for (const source of [text, flat(readmeSection)]) {
       expect(source).toContain(PAIRING_QR_IMAGE_RULE);
       expect(source).not.toMatch(/attach or send/i);
       expect(source).not.toMatch(/\battach (the|`qr\.image\.file`)/i);

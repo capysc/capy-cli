@@ -4,7 +4,7 @@
  * elicitation asking the terminal's question. The field's values are the two flags, so `answer.rerun` takes the
  * answer as typed. Nothing is created until it is answered.
  */
-import type { ElicitationForm } from '../ui/elicitation';
+import { withInstructions, type ElicitationForm } from '../ui/elicitation';
 import { binName } from './binName';
 import { ASK_FOR_CHOICE } from './agentConfirm';
 import { SETUP_COPY } from '../core/setupCopy';
@@ -51,7 +51,7 @@ export function protectionRefusal(branchName: string, devMode: boolean, route: {
     code: 'BRANCH_PROTECTION_REQUIRED',
     error: `\`capy checkout -b\` needs to know whether "${branchName}" is protected. ${ASK_FOR_CHOICE}`, // COPY-FLAG
     ...route,
-    elicitation: protectionElicitation(branchName, devMode),
+    elicitation: withInstructions(protectionElicitation(branchName, devMode)),
   };
 }
 

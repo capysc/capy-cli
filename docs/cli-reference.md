@@ -351,7 +351,7 @@ JSON support: no
 Show help information
 
 ```
-capy help [options]
+capy help [command...] [options]
 ```
 
 | Option | Description | Default |
@@ -1162,6 +1162,7 @@ Every refusal carries a stable `code` — branch on it, never on message text.
 - `ENCRYPTION_ERROR`
 - `DECRYPT_KEY_MISMATCH`
 - `INVALID_FORMAT`
+- `COMMAND_NOT_FOUND`
 - `DISCOVERY_FINDINGS_INVALID`
 - `CONFLICT_RESOLUTION`
 - `SERVICE_ERROR`

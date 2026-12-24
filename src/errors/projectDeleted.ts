@@ -28,6 +28,16 @@ export function keepLockProject(dir: string): { name?: string; id?: string } | u
   }
 }
 
+/** What an agent does about it, for a JSON result. It names the restore command when keep.lock names the project. */
+export function projectDeletedInstructions(dir: string): string {
+  const restore = restoreCommandFor(dir);
+  return [
+    "This folder's project was deleted. Stop and tell the human.", // COPY-FLAG
+    restore === undefined ? 'An organization owner or admin can restore it.' : `An organization owner or admin can restore it with \`${restore}\`.`, // COPY-FLAG
+    'Never create a new project in its place and never edit keep.lock.', // COPY-FLAG
+  ].join(' ');
+}
+
 /** The command an owner or admin runs to bring the folder's project back, or `undefined` when keep.lock names no project id. */
 export function restoreCommandFor(dir: string): string | undefined {
   const id = keepLockProject(dir)?.id;

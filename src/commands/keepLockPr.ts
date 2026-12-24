@@ -88,7 +88,13 @@ export interface PrFlags {
 export interface UnansweredStop {
   readonly id: 'create_pr' | 'pr_base';
   readonly flag: '--pr' | '--pr-base';
+  /** What to ask the human and what to run on the answer. */
+  readonly instructions?: string;
 }
+
+// COPY-FLAG: what the agent tells the human, in the result that leaves the question open.
+export const CREATE_PR_INSTRUCTIONS =
+  'Until a pull request with the new keep.lock is merged, this repo keeps using the version from before this change, and a deploy that runs when keep.lock changes does not run. Tell the human that and ask whether to open the pull request. Never pass --pr or --no-pr before they answer.';
 
 export interface KeepLockError {
   readonly code: string;
@@ -206,7 +212,7 @@ export function refuseBadPrFlags(flags: PrFlags, json: boolean): void {
 /** Questions a flag could still have answered, in the order they are asked. */
 export function unansweredStops(flags: PrFlags): readonly UnansweredStop[] {
   return [
-    ...(flags.pr === true || flags.noPr === true ? [] : [{ id: 'create_pr', flag: '--pr' } as const]),
+    ...(flags.pr === true || flags.noPr === true ? [] : [{ id: 'create_pr', flag: '--pr', instructions: CREATE_PR_INSTRUCTIONS } as const]),
     ...(flags.prBase === undefined ? [{ id: 'pr_base', flag: '--pr-base' } as const] : []),
   ];
 }

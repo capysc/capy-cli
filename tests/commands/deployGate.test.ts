@@ -225,7 +225,7 @@ describe('Vince\'s case: folder 120, .env 120, Capy 180, deploy a target deliver
     const out = await run(f, { yes: true }, w.folder.dir);
     expect(out.code).toBe(3);
     const payload = JSON.parse(out.stdout) as Record<string, unknown>;
-    expect(Object.keys(payload).toSorted()).toEqual(['code', 'conflict_id', 'conflicts', 'ok']);
+    expect(Object.keys(payload).toSorted()).toEqual(['code', 'conflict_id', 'conflicts', 'instructions', 'ok']);
     expect(payload).toMatchObject({ ok: false, code: 'SECRETS_CONFLICT' });
     expect(payload.conflicts).toEqual([row]);
     expect(f).not.toHaveBeenCalled();

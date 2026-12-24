@@ -1,3 +1,4 @@
+import { withInstructions } from '../ui/elicitation';
 import { noTerminalTyped } from './requestedOrg';
 import { startAgentSignInInstead } from '../auth/agentSignIn';
 import { CapyError, ERROR_CODES } from '../types/index';
@@ -20,7 +21,7 @@ export function exitOrgSelectionRequired(err: CapyError): never {
     code: err.code,
     message: err.message,
     orgs: err.details?.orgs ?? [],
-    ...(err.details?.elicitation === undefined ? {} : { elicitation: err.details.elicitation }),
+    ...(err.details?.elicitation === undefined ? {} : { elicitation: withInstructions(err.details.elicitation) }),
   }, null, 2));
   // A choice only the human can make (spec 3l): exit 3, like every other elicitation.
   return process.exit(3);

@@ -8,6 +8,7 @@
  * by comparing every byte of the project folder and the home keep cache before and
  * after, and by the mock service's and the fake gh's request logs.
  */
+import { CREATE_PR_INSTRUCTIONS } from '../../src/commands/keepLockPr';
 import { describe, test, expect } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,7 +19,7 @@ import { gitInit, ghCalls, ghWrites, installFakeGh } from '../helpers/ghWorld';
 const NAME = 'DRY_TEST_TOKEN';
 const SENTINEL = 'SENTINEL_7b8e1f0a2c4d6e8091a3b5c7d9e1f203_DRY';
 const UNANSWERED = [
-  { id: 'create_pr', flag: '--pr' },
+  { id: 'create_pr', flag: '--pr', instructions: CREATE_PR_INSTRUCTIONS },
   { id: 'pr_base', flag: '--pr-base' },
 ];
 

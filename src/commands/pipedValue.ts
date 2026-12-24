@@ -19,6 +19,7 @@
  * this file formats, logs or throws the value; refusals name a variable at most.
  * Every refusal is coded (callers branch on `code`, never on the sentence).
  */
+import { projectDeletedInstructions } from '../errors/projectDeleted';
 import { ERROR_CODES } from '../types/index';
 import { EXIT_NEEDS_INPUT } from '../ui/interactive';
 import type { KeepLockPrOutcome, KeepLockPreviewOutcome } from './keepLockPr';
@@ -149,7 +150,8 @@ export function exitCodeForRefusal(code: string): number {
  */
 export function refusePiped(json: boolean, code: string, error: string, extra: Readonly<Record<string, unknown>> = {}): never {
   if (json) {
-    console.log(JSON.stringify({ ok: false, code, error, ...extra }, null, 2));
+    const deleted = code === ERROR_CODES.PROJECT_DELETED ? { instructions: projectDeletedInstructions(process.cwd()) } : {};
+    console.log(JSON.stringify({ ok: false, code, error, ...deleted, ...extra }, null, 2));
   } else {
     console.error(error);
   }

@@ -96,6 +96,16 @@ export interface CliHelpDoc {
   };
 }
 
+/** `capy help <command> --json`: that command alone, so an agent never loads every command to use one. */
+export interface CliCommandHelpDoc {
+  ok: true;
+  name: string;
+  version: string;
+  command: CliCommandDoc;
+  /** The plan schemas the command's modes read, when it has any. */
+  schemas?: Record<string, unknown>;
+}
+
 /** Commander doesn't expose a public getter for a hidden command — `._hidden` is the only signal. */
 function isHiddenCommand(cmd: Command): boolean {
   return (cmd as unknown as { _hidden?: boolean })._hidden === true;
@@ -194,6 +204,40 @@ function commandDoc(cmd: Command, parentPath: string): CliCommandDoc {
 const ROOT_DESCRIPTION =
   'Bare `capy` syncs a folder that is a Capy project. In a folder that is not one, in a terminal it asks how to set it up; with --json, --non-tty or no terminal it asks nothing: with questions left it refuses with INIT_INPUT_REQUIRED (exit 3) and one elicitation form, and when every answer is given as a flag it creates the project and first branch, links the folder (keep.lock) and pushes the .env. Linking to an existing project always needs --branch naming one of that project\'s branches.';
 
+const versionOf = (program: Command): string => (program.version() ?? '').split('+')[0];
+
+/** The registered command `words` names (`['branch']`, `['secrets', 'set']`), by name or alias; undefined when there is none. */
+export function findCommand(program: Command, words: readonly string[]): Command | undefined {
+  return words.reduce<Command | undefined>(
+    (parent, word) => parent?.commands.find((c) => !isHiddenCommand(c) && (c.name() === word || c.aliases().includes(word))),
+    program,
+  );
+}
+
+/** Pure: the document of one command, or undefined when `words` names none. */
+export function buildCommandHelpDoc(program: Command, words: readonly string[]): CliCommandHelpDoc | undefined {
+  const found = findCommand(program, words);
+  if (found === undefined || found === program) return undefined;
+  const parentPath = words.slice(0, -1).reduce<{ readonly cmd: Command; readonly path: string }>(
+    ({ cmd, path }, word) => {
+      const next = findCommand(cmd, [word])!;
+      return { cmd: next, path: path ? `${path} ${next.name()}` : next.name() };
+    },
+    { cmd: program, path: '' },
+  ).path;
+  const command = commandDoc(found, parentPath);
+  const schemas = Object.fromEntries(
+    (command.modes ?? []).flatMap((m) => (m.planSchema === undefined ? [] : [[m.planSchema, HELP_SCHEMAS[m.planSchema]]])),
+  );
+  return {
+    ok: true,
+    name: program.name(),
+    version: versionOf(program),
+    command,
+    ...(Object.keys(schemas).length === 0 ? {} : { schemas }),
+  };
+}
+
 /** Pure: walks the fully-registered `program` tree into a stable JSON document. */
 export function buildCliHelpDoc(program: Command): CliHelpDoc {
   const commands = program.commands.filter((c) => !isHiddenCommand(c)).map((c) => commandDoc(c, ''));
@@ -201,7 +245,7 @@ export function buildCliHelpDoc(program: Command): CliHelpDoc {
   return {
     ok: true,
     name: program.name(),
-    version: (program.version() ?? '').split('+')[0],
+    version: versionOf(program),
     root: { description: ROOT_DESCRIPTION, options: [...bareSetupOptions(), new Option('--remote', REMOTE_OPTION_DESCRIPTION), ...bareSignInOptions()].map(optionDoc), supportsJson: true },
     commands,
     schemas: { ...HELP_SCHEMAS },

@@ -3,6 +3,7 @@
  * both end through it, so an elicitation rides in the same `{ok:false, code, error, ...extra}` object everywhere.
  */
 
+import { withInstructions } from '../ui/elicitation';
 import { scrub, scrubValue } from '../utils/scrub';
 import { startAgentSignInInstead } from '../auth/agentSignIn';
 
@@ -21,7 +22,8 @@ export interface Refusal {
  * agent got.
  */
 export function refusalJson(r: Refusal): string {
-  return JSON.stringify({ ok: false, code: r.code, error: scrub(r.message), ...scrubValue(r.extra ?? {}, [], { shapes: false }) });
+  const extra = r.extra?.elicitation === undefined ? r.extra : { ...r.extra, elicitation: withInstructions(r.extra.elicitation) };
+  return JSON.stringify({ ok: false, code: r.code, error: scrub(r.message), ...scrubValue(extra ?? {}, [], { shapes: false }) });
 }
 
 /**

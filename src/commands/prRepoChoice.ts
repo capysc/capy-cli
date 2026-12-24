@@ -9,7 +9,7 @@
  * Pure: no network, no git, no prompt. Only GitHub rows count (only they can get a PR); every other link passes through.
  */
 import type { OrgRepoLink } from '../service/serviceClient';
-import type { ElicitationForm } from '../ui/elicitation';
+import { withInstructions, type ElicitationForm } from '../ui/elicitation';
 import { chooseRepoDisplay } from '../ui/elicitationDisplay';
 
 const GITHUB_HOST = 'github.com';
@@ -165,5 +165,5 @@ export function prRepoElicitation(unanswered: readonly AmbiguousProject[], rerun
 /** What a `PR_REPO_AMBIGUOUS` refusal carries next to its code. */
 export const prRepoRefusalExtra = (unanswered: readonly AmbiguousProject[], rerunBase: string) => ({
   unanswered: prRepoStop(unanswered),
-  elicitation: prRepoElicitation(unanswered, rerunBase),
+  elicitation: withInstructions(prRepoElicitation(unanswered, rerunBase)),
 });

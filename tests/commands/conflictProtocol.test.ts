@@ -143,7 +143,7 @@ describe('bare capy first, off a terminal (built cli)', () => {
     expect(result.code).toBe(3);
     const out = json(result);
     expect(out).toMatchObject({ ok: false, code: 'SECRETS_CONFLICT' });
-    expect(Object.keys(out).toSorted()).toEqual(['code', 'conflict_id', 'conflicts', 'ok']);
+    expect(Object.keys(out).toSorted()).toEqual(['code', 'conflict_id', 'conflicts', 'instructions', 'ok']);
     expect(out.conflict_id).toMatch(/^c_[0-9a-f]{12}$/);
     expect(out.conflicts).toEqual([rowX(OLD.X, OLD.X, THEIRS)]);
     noValuesIn(result);
@@ -199,7 +199,7 @@ describe('bare capy first, off a terminal (built cli)', () => {
     test('bare capy: stdout is the payload alone (no banner), prose on stderr', async () => {
       const result = await h().run([], '');
       expect(result.code).toBe(3);
-      expect(Object.keys(json(result)).toSorted()).toEqual(['code', 'conflict_id', 'conflicts', 'ok']);
+      expect(Object.keys(json(result)).toSorted()).toEqual(['code', 'conflict_id', 'conflicts', 'instructions', 'ok']);
       noValuesIn(result);
       expect(h().pushCount()).toBe(0);
     });
@@ -607,7 +607,7 @@ describe('every other write path meets bare capy first (built cli)', () => {
     const result = await h().run(args);
     expect(result.code).toBe(3);
     expect(json(result)).toMatchObject({ ok: false, code: 'SECRETS_CONFLICT' });
-    expect(Object.keys(json(result)).toSorted()).toEqual(['code', 'conflict_id', 'conflicts', 'ok']);
+    expect(Object.keys(json(result)).toSorted()).toEqual(['code', 'conflict_id', 'conflicts', 'instructions', 'ok']);
     expect(json(result).conflicts).toEqual([rowX(OLD.X, OLD.X, THEIRS)]);
     noValuesIn(result);
     expect(writesSeen()).toEqual([]);

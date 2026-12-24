@@ -130,7 +130,8 @@ describe('gateConflicts', () => {
 
   test('without --conflict: SECRETS_CONFLICT with every row and the id (exit 3 is the caller\'s)', () => {
     const refusal = refusalOf(() => gateConflicts({ resolutions: {}, conflictId: undefined }, scopes));
-    expect(refusal.payload).toEqual({ ok: false, code: 'SECRETS_CONFLICT', conflict_id: id, conflicts: gemini });
+    expect(refusal.payload).toEqual({ ok: false, code: 'SECRETS_CONFLICT', conflict_id: id, conflicts: gemini, instructions: expect.stringContaining('`--resolve NAME=<choice>` for every name and `--conflict <conflict_id>`') });
+    expect(refusal.payload.instructions).toContain('Never answer for the human.');
   });
 
   test('every row answered against the right id: the answers', () => {
@@ -153,7 +154,7 @@ describe('gateConflicts', () => {
 
   test('--dry-run reports the rows with dry_run and never applies, even with the right answers', () => {
     const refusal = refusalOf(() => gateConflicts({ resolutions: { GEMINI_TIMEOUT_SECONDS: 'local' }, conflictId: id }, scopes, { dryRun: true }));
-    expect(refusal.payload).toEqual({ ok: false, code: 'SECRETS_CONFLICT', conflict_id: id, conflicts: gemini, dry_run: true });
+    expect(refusal.payload).toEqual({ ok: false, code: 'SECRETS_CONFLICT', conflict_id: id, conflicts: gemini, instructions: expect.any(String), dry_run: true });
   });
 
   test('a platform row is answered as NAME@TARGET, and bound to the fingerprints it was answered against', () => {

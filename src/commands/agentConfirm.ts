@@ -3,7 +3,7 @@
  * question is the terminal's, word for word; `display` lists what the yes acts on; `answer.yes` is the same command
  * with the flag that answers it. The refusal's message never tells the agent to add that flag itself.
  */
-import type { ElicitationConfirm, ElicitationField, ElicitationForm } from '../ui/elicitation';
+import { withInstructions, type ElicitationConfirm, type ElicitationField, type ElicitationForm } from '../ui/elicitation';
 import { rowsDisplay } from '../ui/elicitationDisplay';
 import { binName } from './binName';
 
@@ -54,7 +54,7 @@ export function confirmElicitation(input: {
   readonly details: Readonly<Record<string, unknown>>;
   readonly yes: string;
 }): ElicitationConfirm {
-  return { kind: 'confirm', question: input.question, details: input.details, display: rowsDisplay(input.rows), answer: { yes: input.yes } };
+  return withInstructions({ kind: 'confirm', question: input.question, details: input.details, display: rowsDisplay(input.rows), answer: { yes: input.yes } });
 }
 
 /**
@@ -112,7 +112,7 @@ export function formElicitation(input: {
   readonly fields: readonly ElicitationField[];
   readonly rerun: string;
 }): ElicitationForm {
-  return { kind: 'form', question: input.question, details: input.details, display: rowsDisplay(input.rows), fields: input.fields, answer: { rerun: input.rerun } };
+  return withInstructions({ kind: 'form', question: input.question, details: input.details, display: rowsDisplay(input.rows), fields: input.fields, answer: { rerun: input.rerun } });
 }
 
 /** The refusal message of a pick: says a human must choose, never which flag answers it. */

@@ -6,6 +6,7 @@
  * API. No `gh`, no network, no real git remote, no browser, and no
  * `mock.module` — so this file needs no process isolation.
  */
+import { CREATE_PR_INSTRUCTIONS } from '../../src/commands/keepLockPr';
 import { describe, test, expect, mock, spyOn } from 'bun:test';
 import { PassThrough } from 'node:stream';
 import {
@@ -305,7 +306,7 @@ describe('no terminal and no flags', () => {
     expect(out).toEqual({
       keep_lock: { changed: true, committed: false },
       unanswered: [
-        { id: 'create_pr', flag: '--pr' },
+        { id: 'create_pr', flag: '--pr', instructions: CREATE_PR_INSTRUCTIONS },
         { id: 'pr_base', flag: '--pr-base' },
       ],
     });
@@ -314,7 +315,7 @@ describe('no terminal and no flags', () => {
   });
 
   test('--pr-base alone leaves only create_pr; --pr alone leaves only pr_base', () => {
-    expect(unansweredStops({ prBase: 'dev' })).toEqual([{ id: 'create_pr', flag: '--pr' }]);
+    expect(unansweredStops({ prBase: 'dev' })).toEqual([{ id: 'create_pr', flag: '--pr', instructions: CREATE_PR_INSTRUCTIONS }]);
     expect(unansweredStops({ pr: true })).toEqual([{ id: 'pr_base', flag: '--pr-base' }]);
     expect(unansweredStops({ noPr: true })).toEqual([{ id: 'pr_base', flag: '--pr-base' }]);
   });
@@ -327,7 +328,7 @@ describe('no terminal and no flags', () => {
       branch: 'development',
       keep_lock: { changed: true, committed: false },
       unanswered: [
-        { id: 'create_pr', flag: '--pr' },
+        { id: 'create_pr', flag: '--pr', instructions: CREATE_PR_INSTRUCTIONS },
         { id: 'pr_base', flag: '--pr-base' },
       ],
     });

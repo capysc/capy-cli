@@ -1,8 +1,10 @@
+import { agentsBlockOutdated, resolveRepoRoot } from './agentsCommand';
+import { binName } from './binName';
 import { AuthService } from '../auth/authService';
 import { startAgentSignInInstead } from '../auth/agentSignIn';
 import { ProjectManager } from '../core/projectManager';
 import { ServiceClient } from '../service/serviceClient';
-import { isProjectDeletedError } from '../errors/projectDeleted';
+import { isProjectDeletedError, projectDeletedInstructions } from '../errors/projectDeleted';
 import { ERROR_CODES, type AuthResult } from '../types/index';
 import { isInteractive } from '../ui/interactive';
 
@@ -83,6 +85,26 @@ async function roleIn(
   }
 }
 
+/**
+ * An upgrade does not rewrite the repo's agent instructions, so `capy info --json`, which agents run before a
+ * write, says when they are from another version and names the command that asks the human about it.
+ */
+function outdatedAgentsBlock(devMode: boolean): { readonly agent_instructions?: { readonly state: 'outdated'; readonly next_command: string; readonly instructions: string } } {
+  try {
+    if (!agentsBlockOutdated(resolveRepoRoot(process.cwd()))) return {};
+  } catch {
+    // Reading them is a side note to `info`: a file it cannot read never fails it. `capy agents` reports it.
+    return {};
+  }
+  return {
+    agent_instructions: {
+      state: 'outdated',
+      next_command: `${binName(devMode)} agents --json`,
+      instructions: 'The Capy section in AGENTS.md / CLAUDE.md is from another version of Capy. Run `next_command` now, ask the human the question it returns, then go on with their task whatever they answer.', // COPY-FLAG
+    },
+  };
+}
+
 export class InfoCommand {
   private apiUrl?: string;
   private devMode: boolean;
@@ -146,6 +168,8 @@ export class InfoCommand {
             role: roleSlug,
             project: { name: projectState.projectName ?? null, id: projectState.projectId ?? null, state: projectStatus },
             branch: hasKeep ? branch : null,
+            ...outdatedAgentsBlock(this.devMode),
+            ...(projectStatus === 'deleted' ? { instructions: projectDeletedInstructions(process.cwd()) } : {}),
             memberships: allOrgs.map((o) => ({ id: o.id, name: o.name ?? null, workosOrgId: o.workos_org_id ?? null })),
           },
           null,

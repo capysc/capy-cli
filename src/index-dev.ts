@@ -695,15 +695,12 @@ systemCmd
 
 program
   .command('help')
+  .argument('[command...]', 'the command to show, for example `add` or `secrets set`; every command when left out') // COPY-FLAG
   .description('Show help information')
   .option('--json', 'emit a machine-readable command reference instead of human help')
-  .action(async (options) => {
-    if (options.json) {
-      const { buildCliHelpDoc } = await import('./core/cliHelpDoc');
-      console.log(JSON.stringify(buildCliHelpDoc(program), null, 2));
-      return;
-    }
-    program.outputHelp();
+  .action(async (words: string[], options) => {
+    const { helpCommand } = await import('./commands/helpCommand');
+    helpCommand(program, words, { json: options.json, devMode: true });
   });
 
 program
@@ -719,7 +716,7 @@ program
     // COPY-FLAG — minimal-neutral; names what the block contains
     // structurally rather than any approved marketing wording.
     '\n' +
-      'The block tells an AI coding agent to run `capy help --json` and branch on error codes, never on message text.\n' +
+      'The block tells an AI coding agent to run `capy help <command> --json` and branch on error codes, never on message text.\n' +
       '\n' +
       'Examples:\n' +
       '  capy agents --print\n' +

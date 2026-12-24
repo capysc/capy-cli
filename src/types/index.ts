@@ -558,6 +558,8 @@ export const ERROR_CODES = {
   // AES-GCM auth-tag failure: wrong decryption key for this ciphertext.
   DECRYPT_KEY_MISMATCH: 'DECRYPT_KEY_MISMATCH',
   INVALID_FORMAT: 'INVALID_FORMAT',
+  /** `capy help <command>` with a command this CLI does not have. */
+  COMMAND_NOT_FOUND: 'COMMAND_NOT_FOUND',
   /** CAP-971: `capy summary --findings` got findings it can't use; the message says what to fix. */
   DISCOVERY_FINDINGS_INVALID: 'DISCOVERY_FINDINGS_INVALID',
   CONFLICT_RESOLUTION: 'CONFLICT_RESOLUTION',

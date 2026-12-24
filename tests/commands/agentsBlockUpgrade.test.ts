@@ -56,7 +56,7 @@ describe('capy agents with the old block already in the repo', () => {
       expect(upgraded).toBe(`${BEFORE}${AGENTS_BLOCK}${AFTER}`);
       expect(upgraded.startsWith(BEFORE)).toBe(true);
       expect(upgraded.endsWith(AFTER)).toBe(true);
-      expect(upgraded).toContain('`<cmd> | capy edit NAME --json`');
+      expect(upgraded).toContain('`capy edit NAME --json`');
 
       const second = runAgents(root, home);
       expect(second).toEqual({ action: 'unchanged', code: 0 });

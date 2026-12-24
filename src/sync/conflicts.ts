@@ -137,6 +137,8 @@ export interface ConflictPayload {
   readonly code: typeof ERROR_CODES.SECRETS_CONFLICT | typeof ERROR_CODES.SECRETS_CONFLICT_STALE;
   readonly conflict_id: string;
   readonly conflicts: readonly Conflict[];
+  /** How to put the rows to the human and what to run on the answers. Absent when nothing is listed. */
+  readonly instructions?: string;
   readonly dry_run?: true;
 }
 
@@ -155,6 +157,25 @@ export const isConflictRefusal = (err: unknown): err is ConflictRefusal => err i
 
 const namesOf = (conflicts: readonly Conflict[]): string => [...new Set(conflicts.map((c) => (isTargetConflict(c) ? `${c.name} on ${c.target}` : c.name)))].join(', ');
 
+/** What an agent does with `listed`, in the payload itself, so it needs no rule about it beforehand. */
+export function conflictInstructions(listed: readonly Conflict[]): string | undefined {
+  if (listed.length === 0) return undefined;
+  const folderOnly = listed.some((c) => !isTargetConflict(c) && c.choices !== undefined);
+  const sources = listed.some((c) => !isTargetConflict(c));
+  const targets = listed.some(isTargetConflict);
+  // COPY-FLAG
+  return [
+    'Nothing was written. Ask the human which side to keep for each name, with your question tool if you have one (otherwise end your reply with the question and wait):',
+    'local is the value in this folder, remote is the value in Capy.',
+    ...(sources && !folderOnly ? ['pinned (the version keep.lock names) and delete (remove the name) can be offered too.'] : []),
+    ...(folderOnly ? ['Offer only the `choices` of the row. Choosing a side that is null removes the name.'] : []),
+    'Never answer for the human. Then run the same command again with',
+    [...(sources ? ['`--resolve NAME=<choice>`'] : []), ...(targets ? ['`--resolve NAME@TARGET=<local or remote>`'] : [])].join(' or '),
+    'for every name and `--conflict <conflict_id>`.',
+    'If it was a command that reads a piped value, pipe the value again.',
+  ].join(' ');
+}
+
 /** The refusal for `listed` (of the rows in `scopes`, whose id it carries). */
 export function conflictRefusalFor(
   code: ConflictPayload['code'],
@@ -166,8 +187,9 @@ export function conflictRefusalFor(
     code === ERROR_CODES.SECRETS_CONFLICT_STALE
       ? `${namesOf(listed) || 'This folder'}: the state changed since that id was issued. Nothing was written.` // COPY-FLAG
       : `${namesOf(listed)} differ between this folder and Capy. Nothing was written.`; // COPY-FLAG
+  const instructions = conflictInstructions(listed);
   return new ConflictRefusal(
-    { ok: false, code, conflict_id: conflictIdOf(scopes), conflicts: sortedConflicts(listed), ...(opts.dryRun === true ? { dry_run: true as const } : {}) },
+    { ok: false, code, conflict_id: conflictIdOf(scopes), conflicts: sortedConflicts(listed), ...(instructions === undefined ? {} : { instructions }), ...(opts.dryRun === true ? { dry_run: true as const } : {}) },
     message,
   );
 }

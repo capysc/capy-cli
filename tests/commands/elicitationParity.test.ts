@@ -1,6 +1,6 @@
 /**
  * CAP-942: a form is asked the same way everywhere. A local agent's question tool, a chat card and plain chat all offer
- * the choices the CLI works out in `askOf`, and `capy help`, the AGENTS block and a setup form's `instructions` state
+ * the choices the CLI works out in `askOf`, and `capy help` and a setup form's `instructions` state
  * the same rules from the same sentences. This file fails when any of them drift apart.
  */
 import { describe, expect, test } from 'bun:test';
@@ -10,7 +10,6 @@ import { formInstructions, withFormAsk, withSetupGuidance } from '../../src/comm
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SETUP_COPY } from '../../src/core/setupCopy';
-import { AGENTS_BLOCK } from '../../src/core/agentsBlockPlan';
 import { ERROR_CODES } from '../../src/types/index';
 import {
   ASK_RULES,
@@ -46,9 +45,8 @@ const guided = (input: SetupFormInput) => {
 };
 
 describe('the rules are stated once', () => {
-  test('capy help, the AGENTS block and setup instructions use the shared sentences', () => {
+  test('capy help and setup instructions use the shared sentences', () => {
     expect(ELICITATION_HELP).toContain(ASK_RULES_TEXT);
-    expect(AGENTS_BLOCK).toContain(ASK_RULES_TEXT);
     expect(formInstructions(setupForm(SETUP_FORMS.newProject!).fields)).toContain(ASK_RULES_TEXT);
     expect(readFileSync('docs/cli-reference.md', 'utf-8')).toContain(ASK_RULES.ask);
   });
@@ -66,7 +64,7 @@ describe('the rules are stated once', () => {
   });
 
   test('no older, different rule is left beside them', () => {
-    for (const text of [ELICITATION_HELP, AGENTS_BLOCK]) {
+    for (const text of [ELICITATION_HELP]) {
       expect(text).not.toContain('the `default` and "Cancel"');
       expect(text).not.toContain('add one more choice, "Other"');
       expect(text).not.toContain('a choice longer than your question tool holds');

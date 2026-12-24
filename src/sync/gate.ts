@@ -40,7 +40,7 @@ import {
   type FolderContext,
 } from './commit';
 import { CapyError, ERROR_CODES } from '../types/index';
-import { restoreCommandFor } from '../errors/projectDeleted';
+import { projectDeletedInstructions, restoreCommandFor } from '../errors/projectDeleted';
 import type { SyncOutcome } from '../commands/capyCommand';
 
 export interface GateOptions {
@@ -203,7 +203,7 @@ async function failedSync(err: unknown, opts: GateOptions): Promise<never> {
   if (opts.refuse !== undefined) return opts.refuse(err);
   const coded = err instanceof CapyError ? err : new CapyError('The sync did not complete.', ERROR_CODES.SERVICE_ERROR); // COPY-FLAG
   if (opts.json === true) {
-    console.log(JSON.stringify({ ok: false, code: coded.code, error: coded.message, ...nextStepOf(coded) }, null, 2));
+    console.log(JSON.stringify({ ok: false, code: coded.code, error: coded.message, ...nextStepOf(coded), ...(coded.code === ERROR_CODES.PROJECT_DELETED ? { instructions: projectDeletedInstructions(opts.cwd ?? process.cwd()) } : {}) }, null, 2));
     return process.exit(1);
   }
   // Off a terminal (no one to read the error screen, stdout reserved for payloads): the code and what to do, on stderr.

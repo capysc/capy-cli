@@ -102,6 +102,7 @@ describe('capy kick without --yes in agent mode', () => {
       question: QUESTION,
       details: { org: ORG, member: { email: 'Alice@Acme.com' } },
       display: '|  |  |\n| --- | --- |\n| Org | Acme |\n| Member | Alice@Acme.com |',
+      instructions: expect.stringContaining('Run `answer.yes` only after the human says yes'),
       answer: { yes: 'capy kick alice@acme.com --yes --json' },
     });
     expect(calls.kickMember).not.toHaveBeenCalled();

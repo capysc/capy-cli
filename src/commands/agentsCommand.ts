@@ -24,12 +24,13 @@ import { join, sep } from 'path';
 import { spawnSync } from 'child_process';
 import inquirer from 'inquirer';
 import { isInteractive, EXIT_NEEDS_INPUT } from '../ui/interactive';
-import type { ElicitationConfirm } from '../ui/elicitation';
+import { withInstructions, type ElicitationConfirm } from '../ui/elicitation';
 import { agentsFilesDisplay } from '../ui/elicitationDisplay';
 import { binName } from './binName';
 import { CapyError, ERROR_CODES } from '../types/index';
 import {
   AGENTS_BLOCK,
+  classifyMarkers,
   hasCurrentBlock,
   removeAgentsBlock,
   upsertAgentsBlock,
@@ -103,9 +104,22 @@ function existingAgentsFileNames(root: string): string[] {
 }
 
 /**
+ * True when a file at `root` carries Capy's markers but not the block this CLI writes: it is from another version.
+ * Read only; a file it cannot judge (outside the repo, broken markers) counts as not outdated.
+ */
+export function agentsBlockOutdated(root: string): boolean {
+  return AGENTS_FILE_NAMES.some((name) => {
+    const path = join(root, name);
+    const content = isInsideRoot(root, path) ? readIfExists(path) : null;
+    return content !== null && classifyMarkers(content).kind === 'present' && !hasCurrentBlock(content);
+  });
+}
+
+/**
  * Which file(s) a write targets: always both AGENTS.md and CLAUDE.md, creating whichever is missing. Agents read
  * different files (Claude Code reads CLAUDE.md, others read AGENTS.md), and an agent that never sees the block asks its
- * own questions instead of letting the CLI's elicitations ask.
+ * own questions instead of letting the CLI's elicitations ask. Both get the whole block: an `@AGENTS.md` import in
+ * CLAUDE.md is not loaded when the agent starts in a subfolder.
  */
 function writeTargetFileNames(_root: string): string[] {
   return [...AGENTS_FILE_NAMES];
@@ -208,7 +222,7 @@ function refuseNeedsConfirmation(root: string, remove: boolean, devMode: boolean
     code: ERROR_CODES.AGENTS_SETUP_NEEDS_TTY,
     error: `\`capy agents\` needs a yes before it changes AGENTS.md / CLAUDE.md. ${ASK_FOR_YES}`, // COPY-FLAG
     unanswered: [{ id: 'confirm', flag: '--yes' }],
-    elicitation: agentsConfirmElicitation(files, remove, devMode),
+    elicitation: withInstructions(agentsConfirmElicitation(files, remove, devMode)),
   });
   process.exit(EXIT_NEEDS_INPUT);
 }
