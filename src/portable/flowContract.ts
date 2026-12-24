@@ -3,7 +3,7 @@ import { isPublicResource, publicResources } from './publicInputs';
 import { runnerCoverage } from './coverage';
 import type { Portable } from './exercise';
 import { guidedRoute } from './guidedEntry';
-import { mappings } from '../commands/portableRetrieval';
+import { mappings } from './mappings';
 import { scrub } from '../utils/scrub';
 import { exerciseSource, readPlanText } from './package';
 

@@ -1,3 +1,5 @@
+import { mappings } from '../portable/mappings';
+export { mappings } from '../portable/mappings';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { continuousId } from './continuousFlow';
 import { guidedRoute } from '../portable/guidedEntry';
@@ -75,24 +77,6 @@ type Input = Readonly<{
   verify: () => Promise<Selection>;
   verifyCandidate?: (id: string) => Promise<Selection>;
 }>;
-
-export function mappings(mode: Mode, pairs: readonly string[]) {
-  const fields = pairs.map((pair) => {
-    const [field, variable, ...extra] = pair.split('=');
-    if (extra.length || !field || !variable || !/^[A-Z][A-Z0-9_]{0,127}$/.test(variable))
-      reject('INVALID_VARIABLES');
-    return { field, variable };
-  });
-  if (
-    !['add', 'edit'].includes(mode) ||
-    !fields.length ||
-    fields.length > (mode === 'edit' ? 1 : 12) ||
-    new Set(fields.map((f) => f.variable)).size !== fields.length ||
-    new Set(fields.map((f) => f.field)).size !== fields.length
-  )
-    reject('INVALID_VARIABLES');
-  return fields;
-}
 
 type Creation = Omit<Input, 'selection' | 'createNew' | 'alternative' | 'inlineApproval' | 'pickerApproval'> & Readonly<{
   proposal: Parameters<typeof reviewVersion>[2];

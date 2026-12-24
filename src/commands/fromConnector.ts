@@ -1,6 +1,6 @@
 import { inspectFolder } from './connectorRegistryCommand';
 import { executeVersion } from './connectorVersionCommand';
-import { mappings } from './portableRetrieval';
+import { mappings } from '../portable/mappings';
 
 type Options = Readonly<{
   from?: string;
