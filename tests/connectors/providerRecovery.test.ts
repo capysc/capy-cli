@@ -1,3 +1,5 @@
+import { oauth } from './fixtures/transportProfiles';
+import { testData } from '../connectorTestData';
 import { recovery } from './fixtures/recovery';
 import { expect, mock, test } from 'bun:test';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,16 +10,23 @@ import { withAccessRecovery } from '../../src/portable/recoverAccess';
 import { recoveryCopy } from '../../src/portable/recoveryCopy';
 
 test('explicit provider refusals, narrow scopes, stale sessions and transient reads have distinct safe prompts', async () => {
-  for (const [status, code, reason] of [[403, 'permission_denied', 'permission'], [403, 'restricted_api_key', 'scope'],
-    [401, 'unknown', 'expired'], [400, 'invalid_scope', 'scope'], [429, 'limit', 'limited'], [503, 'unknown', 'unavailable']] as const) {
-    const response = Response.json({ name: code, message: 'private-response', secret: 'never-log' }, { status });
-    const failure = await providerResponse(response,'discover').catch(error => error);
+  const { errors } = testData<Readonly<{
+    errors: readonly Readonly<{ status: number; body: Record<string, unknown>; reason: string }>[];
+  }>>('recovery.json');
+  expect(errors.length).toBeGreaterThanOrEqual(6);
+  for (const {status,body,reason} of errors) {
+    const response = Response.json({ ...body, message: 'private-response', secret: 'never-log' }, { status });
+    const failure = await providerResponse(response,'discover',oauth.cli.errors).catch(error => error);
     expect(failure).toBeInstanceOf(ProviderFailure);
     expect(failure).toMatchObject({ stage: 'discover', status, reason });
     const copy = recoveryCopy(recovery.spec.label, failure.reason, failure.stage, failure.status);
     expect(copy.detail).toContain(String(status));
     expect(JSON.stringify([copy, failure])).not.toMatch(/private-response|never-log/);
     if (reason === 'permission') expect(copy.detail).toMatch(/role/);
+    if (status === 403 && reason === 'scope') {
+      const noPolicy = await providerResponse(Response.json(body, {status}), 'discover').catch(error => error);
+      expect(noPolicy).toMatchObject({ reason:'permission' });
+    }
   }
 });
 

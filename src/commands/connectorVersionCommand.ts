@@ -41,7 +41,6 @@ type Options = Readonly<{
   planAgentFd?: string;
   directory: string;
   createConnector?: string;
-  emailDomain?: readonly string[];
   alternative?: readonly string[];
   hash: string;
   definitionVersion: string;
@@ -266,7 +265,7 @@ async function propose(context: Context, opts: Options) {
 }
 
 export async function executeVersion(
-  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'plan' | 'action' | 'planEvents' | 'planAgentFd' | 'createConnector' | 'emailDomain' | 'alternative'>,
+  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'plan' | 'action' | 'planEvents' | 'planAgentFd' | 'createConnector' | 'alternative'>,
   mode: 'add' | 'edit' | 'configure', map: readonly string[], inspect: (path: string) => Promise<Folder>,
 ) {
   const { readPlan, validatePlan, validateChecklist } = await import('../portable/flowContract');
@@ -296,7 +295,7 @@ export async function executeVersion(
   const checked = opts.plan && opts.action && releaseForPlan
     ? validate(raw, releaseForPlan, opts.hash, map, opts.action) : undefined;
   if (checked && !checked.ok) return checked;
-  const base = { id, binding, verify, verifyCandidate: verify, mode, map, emailDomain: opts.emailDomain, json: opts.json,
+  const base = { id, binding, verify, verifyCandidate: verify, mode, map, json: opts.json,
     ...(checked ? { contract: checked.plan, planEvents: opts.planEvents, planAgentFd: opts.planAgentFd } : {}) };
   if (saved) {
     // Reuse stays pinned. A newer package is only proposed for a separate

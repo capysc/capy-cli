@@ -10,10 +10,9 @@ export function connectorOptions(command: Command) {
     .option('--definition-version <number>', 'exact version from fetch or package')
     .option('--hash <sha256>', 'exact digest from fetch or package')
     .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
-    .option('--email-domain <field>', 'require this mapped email input to use the selected domain, repeat per input', (v: string, prev: readonly string[] = []) => [...prev, v])
     .option('--alternative <id>', 'offer another compatible saved connector, repeat per candidate', (v: string, prev: readonly string[] = []) => [...prev, v])
     .option('--checkout <directory>', 'paired checkout, repeat for all selected projects', (v: string, prev: readonly string[] = []) => [...prev, v]);
 }
 
 export const usesConnector = (options: Readonly<Record<string, unknown>>) =>
-  ['from', 'plan', 'planEvents', 'planAgentFd', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined);
+  ['from', 'plan', 'planEvents', 'planAgentFd', 'createConnector', 'definitionVersion', 'hash', 'map', 'alternative', 'checkout'].some(key => options[key] !== undefined);

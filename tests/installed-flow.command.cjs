@@ -45,7 +45,7 @@ for (const command of commands) test(command + ' pins deployment, installed data
   assert.ok(!standard().panels.includes('access.demo'));
   const data = process.env.CAPY_TEST_DATA ?? resolve(__dirname, '../../capy-connectors/testdata');
   const { release, services } = JSON.parse(require('node:fs').readFileSync(join(data, 'cli/installed.json'), 'utf8'));
-  const bytes = JSON.stringify({ services: [], policy: release, discovery: services, releases: [] }) + '\n';
+  const bytes = JSON.stringify({ services: [], policy: release, discovery: services, inputHandlers: {}, releases: [] }) + '\n';
   const hash = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
   const certificate = hash(bytes) + '\n';
   const path = join(root, 'external/release.json');

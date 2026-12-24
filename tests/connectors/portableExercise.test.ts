@@ -128,7 +128,7 @@ test.each(['add','edit'] as const)('%s can compose a version review without clos
   const saved = { ...release, selection:()=>selection };
   const input = { id, release, binding, mode, map:opts.map, proposal, verify:async()=>selection, reload:async()=>saved };
   const key = digest(JSON.stringify(['flow',id,binding.owner,binding.organization,binding.project,binding.branch,
-    mode,hash,1,opts.map,null]));
+    mode,hash,1,opts.map]));
   const turn = 'version-' + key.slice(0,24);
   const flow = (yes:boolean, fingerprint=key): Parameters<typeof approveForTransfer>[1] => ({
     state: { id:'flow', purpose:mode, projectId:'project', orgId:'org', userId:'user', pending:null } as ConversationState,

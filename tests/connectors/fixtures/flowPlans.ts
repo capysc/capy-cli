@@ -3,7 +3,7 @@ import { digest, parsePortable } from '../../../src/portable/definition';
 import { validateAddPlan } from '../../../src/portable/flowContract';
 import { testData } from '../../connectorTestData';
 import type { FlowPlan } from '../../../src/portable/flowContract';
-import { printPlan, printShop, studio, previewPlan } from './transportExamples';
+import { studio, previewPlan } from './transportExamples';
 const guided = testData<FlowPlan>('plan-guided.json');
 const guidedSpec = testData<Definition>('plan-guided-spec.json');
 
@@ -22,4 +22,13 @@ const fixture = <P extends FlowPlan>(plan: P, spec: Definition) => {
   const map = Object.entries(plan.bind).map(([field, variable]) => field + '=' + variable);
   return { plan, release, map, validate: (raw: unknown) => validateAddPlan(raw, release, release.hash, map, profiles) };
 };
-export const examples = [fixture(guided, guidedSpec), fixture(printPlan, printShop), fixture(previewPlan, studio)] as const;
+const external = testData<Readonly<{
+  spec: import('../../../src/portable/definition').Spec;
+  map: readonly string[];
+  steps: FlowPlan['steps'];
+}>>('oauth.json');
+const plan: FlowPlan = {
+  connector: external.spec.id + '@' + external.spec.version, version: 1, steps: external.steps,
+  bind: Object.fromEntries(external.map.map(m => m.split('='))),
+};
+export const examples = [fixture(guided, guidedSpec), fixture(plan, external.spec), fixture(previewPlan, studio)] as const;

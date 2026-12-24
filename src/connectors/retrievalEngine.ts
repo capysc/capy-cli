@@ -47,7 +47,7 @@ type ConnectorFacts = Readonly<{
   service:string; project:string; organization:string; branch:string;
   definition?:Readonly<{id:string;version:number}>;
   existing?:Readonly<{id:string;version:number;variable:string}>; source?:string;
-  review?:Readonly<{sourceLabel?:string;method:'cli'|'api'|'dashboard'; issue:boolean; fields:readonly Mapping[]}>;
+  review?:Readonly<{sourceLabel?:string;method:'cli'|'api'|'dashboard'; issue:boolean; fields:readonly (Mapping & Readonly<{ publicInput?:string }>)[]}>;
 }>;
 // Provider consent and the subsequent protected write share a legacy question
 // role. Only the write needs fresh proof. Guided writes have no review facts.
@@ -63,6 +63,7 @@ export async function confirm(run:Flow, deadline:number, step:ConfirmationStep, 
     (typeof step !== 'string' && step.action === 'write');
   const fresh = protectedWrite && (run.state.purpose === 'add' || run.state.purpose === 'edit');
   await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:false,elicitation,
+    ...(typeof step !== 'string' && step.action === 'issue' ? {action:'issue'} : {}),
     ...(fresh ? {fresh:true} : {}),...(connector ? {connector} : {})}},s=>({...s,pending}));
   const event = await run.next(deadline);
   if (event.kind !== 'answer' || event.secret || event.question.fingerprint !== fingerprint || event.answer.turn !== id || Date.now() >= deadline) return false;

@@ -1,5 +1,5 @@
 import type { terminalProof } from './terminalCapability';
-import { validPairingChallenge, validPairingReply } from '../conversation/terminalPairing';
+import { validPairingChallenge, validPairingReply, type PairingRules } from '../conversation/terminalPairing';
 import { ProviderFailure } from './providerFailure';
 import { generateKeyPairSync, privateDecrypt } from 'node:crypto';
 import { EventEmitter, on } from 'node:events';
@@ -11,11 +11,13 @@ export type Launch = Readonly<{ file: string; cwd: string; env: Readonly<Record<
 export type Challenge = Readonly<{ base: string; session: string; publicKey: string }>;
 
 type ParametersPolicy = Readonly<Record<string, string>>;
-export function challengeIn(text: string, challenge: Challenge, params?: ParametersPolicy) {
-  const plain = stripVTControlCharacters(text).replace(/\r?\n[ \t]+/g, '');
+export function challengeIn(text: string, challenge: Challenge, rules: PairingRules, params: ParametersPolicy) {
+  const plain = stripVTControlCharacters(text);
   const start = plain.indexOf(challenge.base + '?');
-  if (start < 0) return;
-  const raw = plain.slice(start).split(/\s/)[0];
+  if (start < 0 || (start > 0 && !/\s/.test(plain[start - 1])) ||
+      plain.indexOf(challenge.base + '?', start + 1) !== -1) return;
+  const raw = plain.slice(start).replace(/\r?\n[ \t]+/g, '').split(/\s/)[0];
+  if (!URL.canParse(raw)) return;
   const url = new URL(raw);
   if (
     url.protocol !== 'https:' ||
@@ -32,9 +34,9 @@ export function challengeIn(text: string, challenge: Challenge, params?: Paramet
     publicKey &&
     url.searchParams.getAll(challenge.session).length === 1 &&
     url.searchParams.getAll(challenge.publicKey).length === 1 &&
-    (!params || (url.searchParams.size === Object.keys(params).length + 2 &&
-      Object.entries(params).every(([key, value]) => url.searchParams.get(key) === value))) &&
-    validPairingChallenge(session, publicKey)
+    (url.searchParams.size === Object.keys(params).length + 2 &&
+      Object.entries(params).every(([key, value]) => url.searchParams.get(key) === value)) &&
+    validPairingChallenge(session, publicKey, rules)
   )
     return { session, publicKey };
 }
@@ -47,6 +49,7 @@ export async function code(
   }>,
   deadline: number,
   proof?: ReturnType<typeof terminalProof>['wire'],
+  rules?: PairingRules,
 ) {
   if (run.state.pending || Date.now() >= deadline) return;
   const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -87,7 +90,7 @@ export async function code(
   ).toString('utf8');
   if (oauth && (reply === '!denied' || reply === '!scope' || reply === '!unavailable'))
     throw new ProviderFailure(reply === '!scope' ? 'scope' : reply === '!denied' ? 'denied' : 'unavailable', 'signin');
-  const valid = oauth ? /^[A-Za-z0-9._~-]{1,180}$/.test(reply) : validPairingReply(reply);
+  const valid = oauth ? /^[A-Za-z0-9._~-]{1,180}$/.test(reply) : rules && validPairingReply(reply, rules);
   return valid ? reply : undefined;
 }
 
@@ -101,8 +104,9 @@ export async function terminalLogin(
   run: Flow,
   deadline: number,
   check: () => Promise<void>,
-  proof?: ReturnType<typeof terminalProof>['wire'],
-  params?: ParametersPolicy,
+  proof: ReturnType<typeof terminalProof>['wire'],
+  params: ParametersPolicy,
+  rules: PairingRules,
 ) {
   const terminal = await import('@lydell/node-pty');
   await check();
@@ -126,9 +130,9 @@ export async function terminalLogin(
     if (sent) return step('', true);
     const transcript = text + frame.value;
     if (transcript.length > 65536) return false;
-    const parsed = challengeIn(transcript, challenge, params);
+    const parsed = challengeIn(transcript, challenge, rules, params);
     if (!parsed) return step(transcript, false);
-    const reply = await code(run, provider, parsed, deadline, proof);
+    const reply = await code(run, provider, parsed, deadline, proof, rules);
     if (!reply) return false;
     await check();
     child.write(reply + '\r');

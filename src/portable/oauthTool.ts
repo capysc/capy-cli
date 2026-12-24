@@ -1,6 +1,6 @@
 import { oauthProof, verifySource } from './oauthCapability';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
-import { valueAt, type OAuth } from './transportPolicy';
+import { oauthGrant, valueAt, type OAuth } from './transportPolicy';
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { apiTool, type ApiHost } from './apiTool';
@@ -14,13 +14,14 @@ type Row = Readonly<Record<string, unknown>>;
 type Grant = ReturnType<typeof localGrant>;
 const stop = (reason = 'RUNNER_UNAVAILABLE'): never => { throw Error(reason); };
 const row = (x: unknown): Row => x && typeof x === 'object' && !Array.isArray(x) ? x as Row : stop();
+type Authentication = OAuth['cli']['authentication'];
 const identifier = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(x);
 const field = (input: unknown, key: string): unknown => input && typeof input === 'object' && Object.hasOwn(input,key)
   ? (input as Row)[key] : undefined;
 
-// A profile name, an email address and a domain are not account identities.
-// Only use signed claims explicitly named by both the connector and the local grant.
-export function authenticatedAccount(token: string, jwks: unknown, issuer: string, client: string, paths: readonly string[], labels: OAuth['cli']['labels']) {
+// Only use signed account claims explicitly named by both the connector and the local grant.
+export function authenticatedAccount(token: string, jwks: unknown, auth: Authentication, client: string,
+  paths: readonly string[], labels: OAuth['cli']['labels']) {
   const [header, body, signature, ...extra] = token.split('.');
   const parse = (part: string) => row(JSON.parse(Buffer.from(part, 'base64url').toString('utf8')));
   const h = parse(header);
@@ -31,10 +32,10 @@ export function authenticatedAccount(token: string, jwks: unknown, issuer: strin
     key: createPublicKey({key: matches[0],format:'jwk'}),dsaEncoding:'ieee-p1363',
   },Buffer.from(signature,'base64url'))) return stop('ACCOUNT_UNVERIFIED');
   const claims = parse(body);
-  const identities = paths.map(path => path.split('.').reduce<unknown>(field, claims)).filter(x => x !== undefined);
+  const identities = paths.map(path => valueAt(claims, path)).filter(x => x !== undefined);
   const account = identities[0];
   if (!identifier(account) || identities.some(value => value !== account) ||
-      claims.iss !== issuer || (claims.client_id !== undefined && claims.client_id !== client) ||
+      claims.iss !== auth.issuer || ((auth.clientClaim === 'required' || claims.client_id !== undefined) && claims.client_id !== client) ||
       typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp) || claims.exp * 1000 <= Date.now() ||
       (claims.nbf !== undefined && (typeof claims.nbf !== 'number' || claims.nbf * 1000 > Date.now())))
     return stop('ACCOUNT_UNVERIFIED');
@@ -44,11 +45,29 @@ export function authenticatedAccount(token: string, jwks: unknown, issuer: strin
 }
 
 const form = (values: Readonly<Record<string,string>>) => ({method:'POST',body:new URLSearchParams(values)});
-async function request(url: string, options: RequestInit = {}, stage: ProviderStage = 'signin') {
+export function registeredClient(profile: OAuth, client: Row, redirect: string) {
+  const id = client.client_id;
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/.test(id) ||
+      !new RegExp(profile.clientIdPattern, 'u').test(id) || client.token_endpoint_auth_method !== 'none' ||
+      !isDeepStrictEqual(client.redirect_uris, [redirect])) return stop('SIGN_IN_FAILED');
+  return id;
+}
+
+export function authorizedToken(auth: Authentication, token: Row, permission: string) {
+  if ((auth.scope === 'required' || token.scope !== undefined) && token.scope !== permission)
+    throw new ProviderFailure('scope', 'signin');
+  if (typeof token.access_token !== 'string' || !token.access_token || typeof token.token_type !== 'string' ||
+      token.token_type.toLowerCase() !== 'bearer' ||
+      (auth.refresh === 'required' ? typeof token.refresh_token !== 'string' || !token.refresh_token :
+        token.refresh_token !== undefined)) return stop('SIGN_IN_FAILED');
+  return token.access_token;
+}
+
+const requestFor = (profile: OAuth) => async (url: string, options: RequestInit = {}, stage: ProviderStage = 'signin') => {
   const response = await fetch(url, {...options,redirect:'error',signal:AbortSignal.timeout(15000),
     headers:{'User-Agent':'Capy-Connector/1.0', ...options.headers}}).catch(() => { throw new ProviderFailure('unavailable', stage); });
-  return providerResponse(response, stage);
-}
+  return providerResponse(response, stage, profile.cli.errors);
+};
 
 // Implement the same discover/login contract as terminal tools. Connector code
 // describes every endpoint. It never receives the verifier, code or tokens.
@@ -58,8 +77,6 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
   const mint = spec.operations.find(op => op.verb === 'mint' && op.access.includes(grant.access));
   const secret = mint?.fields.length === 1 ? mint.fields[0] : undefined;
   if (release.hash !== scope.hash || scope.version !== spec.version || scope.mode === 'configure' ||
-      !scope.fields.length || scope.fields.some(m => !spec.fields.some(f => f.field === m.field && (f.type === 'email' || f.type === 'text' || (f.type === 'secret' && f.field === secret)) &&
-        f.exposure === 'server') || /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(m.variable)) ||
       route?.method !== 'api' || route.auth !== 'tool_login' || !route.tool ||
       grant.tool !== route.tool || grant.file !== process.execPath ||
       !spec.tools.some(t => t.name === route.tool && t.exact === grant.version) || !('api' in grant)) return stop();
@@ -68,6 +85,8 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
   const issuer = new URL(endpoint).origin;
   const policy = row(grant.api);
   const { profile, wire } = oauthProof(spec, scope, grant, policy);
+  const request = requestFor(profile);
+  const auth = profile.cli.authentication;
   const requests = row(policy.requests);
   const mintPolicy = secret && scope.fields.some(m => m.field === secret) ? row(policy.issuance) : undefined;
   const replaceHash = mintPolicy?.replaceHash;
@@ -76,9 +95,8 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
   const login = invoke('discover',route.id,{phase:'login'});
   if (!isDeepStrictEqual(login,{tool:grant.tool,args:grant.login,challenge:endpoint,reply:'sealed_verification_code'}))
     return stop();
-  const [registration,exchange,revocation,keyset,permission,...paths] = grant.login;
-  if (!paths.length || !paths.every(p=>/^[a-zA-Z_][a-zA-Z0-9_.]{0,63}$/.test(p)) ||
-      !/^[a-zA-Z0-9._:-]{1,80}$/.test(permission) ||
+  const { registration, exchange, revocation, keyset, permission, paths } = oauthGrant(grant.login);
+  if (auth.issuer !== issuer || permission !== profile.scope ||
       ![registration,exchange,revocation,keyset].every(u => u.startsWith(issuer+'/') && new URL(u).href===u)) return stop();
   const check = () => { if (!isDeepStrictEqual(localGrant(scope),grant)) stop(); };
   const authenticate = async (...[run, deadline, validate]: Parameters<ApiHost['login']>) => {
@@ -90,10 +108,9 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
     await guard();
     const client = row(await (await request(registration,{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({client_name:'Capy',redirect_uris:[redirect],token_endpoint_auth_method:'none',
-        grant_types:['authorization_code','refresh_token'],response_types:['code'],scope:permission})})).json());
-    const clientId = client.client_id;
-    if (typeof clientId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(clientId) ||
-        client.token_endpoint_auth_method !== 'none' || !isDeepStrictEqual(client.redirect_uris,[redirect])) return stop('SIGN_IN_FAILED');
+        grant_types:auth.refresh === 'required' ? ['authorization_code','refresh_token'] : ['authorization_code'],
+        response_types:['code'],scope:permission})})).json());
+    const clientId = registeredClient(profile, client, redirect);
     const verifier = randomBytes(32).toString('base64url');
     const challenge = createHash('sha256').update(verifier).digest('base64url');
     await guard();
@@ -109,12 +126,9 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
       })).catch(()=>console.error(JSON.stringify({code:'OAUTH_REVOCATION_UNCONFIRMED'})));
     };
     try {
-      if (token.scope !== undefined && token.scope !== permission) throw new ProviderFailure('scope', 'signin');
-      const access = token.access_token;
-      if (typeof access !== 'string' || typeof token.token_type !== 'string' || token.token_type.toLowerCase() !== 'bearer' ||
-          typeof refresh !== 'string' || !refresh) return stop('SIGN_IN_FAILED');
+      const access = authorizedToken(auth, token, permission);
       await guard();
-      const {account,expires,accountLabel} = authenticatedAccount(access,await (await request(keyset)).json(),issuer,clientId,paths,profile.cli.labels);
+      const {account,expires,accountLabel} = authenticatedAccount(access,await (await request(keyset)).json(),auth,clientId,paths,profile.cli.labels);
       const active = () => {
         check();
         if (Date.now() >= Math.min(deadline,expires)) throw new ProviderFailure('expired', 'signin');
@@ -132,6 +146,8 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
       };
       const host: ApiHost = {
         account,access:route.id,hash:release.hash,parameters:{},check:active,replaceHash:replacement,
+        inputRules: profile.inputs,
+        ...(profile.inspect === null ? { inspection: 'absent' as const } : {}),
         verifyResponse: (...args) => verifySource(profile.cli.source, ...args),
         login:async (_run,_until,valid) => { await valid(); active(); return true; },
         expected:(op,resource) => {

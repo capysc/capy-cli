@@ -2,13 +2,13 @@ import { testData } from '../connectorTestData';
 import { expect, test } from 'bun:test';
 import { oauthProfile, oauthProof } from '../../src/portable/oauthCapability';
 import { terminalProfile } from '../../src/portable/terminalCapability';
-import { oldOAuth, profiles } from './fixtures/transportProfiles';
-import { flowContract, validateChecklist, validatePlan } from '../../src/portable/flowContract';
+import { oauth, profiles } from './fixtures/transportProfiles';
+import { flowContract, validateChecklist, validatePlan, type FlowPlan } from '../../src/portable/flowContract';
 import { examples, fixtureRelease } from './fixtures/flowPlans';
-import { printShop as mail } from './fixtures/transportExamples';
+import type { Spec } from '../../src/portable/definition';
 import { studio as project } from './fixtures/transportExamples';
 
-const [, printExample, preview] = examples;
+const [, , preview] = examples;
 const rows = preview.plan.steps.map(({id,title}) => ({id,title}));
 
 test('old plans retain the pairing alias, compact plans use the access capability', () => {
@@ -18,7 +18,9 @@ test('old plans retain the pairing alias, compact plans use the access capabilit
   if (!current.ok) throw Error(current.code);
   expect(current.plan.steps[1]).toMatchObject({panels:['access.tool-login']});
   expect(validate(plan)).toMatchObject({ok:true,plan});
-  for (const panels of [['access.tool-login', 'access.sketchpad'], ['access.oauth-pkce']]) {
+  const alias = profiles.find(profile => profile.legacy?.service === release.spec.service)?.legacy?.panel;
+  expect(alias).toBeDefined();
+  for (const panels of [['access.tool-login', alias], ['access.oauth-pkce']]) {
     const steps = plan.steps.map(s => s.id === 'connector' ? {...s, panels} : s);
     expect(validate({...plan, steps}).ok).toBeFalse();
   }
@@ -26,7 +28,7 @@ test('old plans retain the pairing alias, compact plans use the access capabilit
 
 test('no fallback to a different service, tool or auth method', () => {
   expect(terminalProfile(preview.release.spec, 'cli', [])).toBeUndefined();
-  expect(oauthProfile(printExample.release.spec, 'oauth', [])).toBeUndefined();
+  expect(oauthProfile(replacement, grant.access, [])).toBeUndefined();
   for (const spec of [
     {...project,service:'unknown'},
     {...project, tools:[{name:'other',exact:project.tools[0].exact}], access:project.access.map(a => a.method === 'cli' ? {...a,tool:'other'} : a)},
@@ -37,13 +39,21 @@ test('no fallback to a different service, tool or auth method', () => {
   }
 });
 
-const replacement = mail;
-const bind = {permit:'PRINT_PERMIT'};
-const steps = printExample.plan.steps.filter(step => step.id !== 'contact');
-const map = ['permit=PRINT_PERMIT'];
-const valid = (spec: typeof replacement, action: 'rotate' | 'edit' = 'rotate') => {
+const { spec: current } = testData<Readonly<{ spec: Spec }>>('oauth.json');
+const { policy, grant, requests, plan } = testData<Readonly<{
+  policy: Readonly<{ url: string; field: string; body: Readonly<Record<string, string>> }>;
+  grant: Parameters<typeof oauthProof>[2];
+  requests: Readonly<Record<string, unknown>>;
+  plan: FlowPlan;
+}>>('rotation.json');
+const replacement = { ...current, operations: current.operations.map(op => ({
+  ...op, scopes: op.scopes.filter(scope => scope !== 'runner:oauth-pkce'),
+})) };
+const approved = [{ ...oauth, legacy: { service: replacement.service } }];
+const map = Object.entries(plan.bind).map(([field, variable]) => field + '=' + variable);
+const valid = (spec: Spec, action: 'rotate' | 'edit' = 'rotate') => {
   const release = fixtureRelease(spec);
-  return validatePlan({...printExample.plan, action, bind, steps}, release, release.hash, map, action, profiles).ok;
+  return validatePlan({ ...plan, action }, release, release.hash, map, action, approved).ok;
 };
 
 test('only the exact rotation request can reach the grant check', () => {
@@ -51,44 +61,25 @@ test('only the exact rotation request can reach the grant check', () => {
   expect(valid(replacement,'edit')).toBeFalse();
   expect(valid({...replacement,service:'other'})).toBeFalse();
   expect(valid({...replacement,hosts:['other.example.test']})).toBeFalse();
-  expect(valid({...replacement,operations:mail.operations.map(op => ({...op, scopes:['other']}))})).toBeFalse();
+  expect(valid({...replacement,operations:replacement.operations.map(op => ({...op, scopes:['other']}))})).toBeFalse();
 });
 
 test('a supported plan cannot change the grant endpoint, resource binding, field or scope', () => {
   const {spec,hash} = fixtureRelease(replacement);
-  const { policy, grant, requests } = testData<Readonly<{
-    policy: Readonly<{ url: string; body: Readonly<Record<string, string>> }>;
-    grant: Parameters<typeof oauthProof>[2];
-    requests: Readonly<Record<string, unknown>>;
-  }>>('rotation.json');
   const { body } = policy;
+  const bound = Object.entries(oauth.cli.issuance!.body).filter(([, value]) => value !== '{label}');
+  const altered = bound.map(([key]) => ({body:{...body, [key]:'foreign'}}));
+  expect(altered.length).toBeGreaterThan(0);
   const check = (fields: readonly string[], issuance: unknown) => oauthProof(spec, {
     mode: 'edit', id: 'instance', hash, version: spec.version, fields: fields.map(field => ({ field, variable: field.toUpperCase() })),
     binding: { owner: 'user', organization: 'org', project: 'app', branch: 'demo' },
-  }, grant, { requests, issuance }, profiles);
-  expect(check(['permit'], policy).wire).toBeUndefined();
-  expect(() => check(['permit','contact'], policy)).toThrow();
-  for (const patch of [{url:policy.url + '/other'}, {url:'https://example.test/permit'}, {replaceHash:'bad'},
-    {body:{...body,action:'admin'}}, {body:{...body,zone:'foreign'}}, {body:{...body,other:true}},
+  }, grant, { requests, issuance }, approved);
+  expect(check([policy.field], policy).wire).toBeUndefined();
+  expect(() => check([policy.field, 'extra'], policy)).toThrow();
+  for (const patch of [{url:policy.url + '/other'}, {url:'https://example.test/unrelated'}, {replaceHash:'bad'},
+    ...altered, {body:{...body,other:true}},
     {operation:'read'}, {field:'other'}, {scopes:['read','extra']}])
-    expect(() => check(['permit'], {...policy,...patch})).toThrow();
-});
-
-test('a different OAuth package can name an email field without inheriting replacement authority', () => {
-  const rename = (field: string) => field === 'contact' ? 'reply' : field;
-  const spec = {...mail, id:'maildemo', service:'maildemo', fields:mail.fields.map(f => ({...f,field:rename(f.field)})),
-    operations:mail.operations.map(op => ({...op,fields:op.fields.map(rename)}))};
-  const release = fixtureRelease(spec);
-  const request = printExample.plan.steps.filter(s => s.id !== 'authorize').map(s => ({id:rename(s.id),title:s.title}));
-  const independent = [{ ...oldOAuth, legacy: { service: spec.service }, cli: { ...oldOAuth.cli,
-    issuance: { ...oldOAuth.cli.issuance, replacement: undefined } } }];
-  const validated = validateChecklist(request,release,release.hash,['reply=REPLY_ADDRESS'],'edit', independent);
-  if (!validated.ok) throw Error(validated.code);
-  expect(validated.plan.steps.find(s => s.id === 'reply')).toEqual({
-    id:'reply',title:'Choose a proof reviewer',panels:['text'],inputs:['reply'],
-  });
-  expect(validated.plan.steps.some(s => s.id === 'authorize')).toBeFalse();
-  expect(oauthProfile(release.spec, 'oauth', profiles)).toBeUndefined();
+    expect(() => check([policy.field], {...policy,...patch})).toThrow();
 });
 
 test('unclassified discovery IDs stay out of the agent channel', () => {

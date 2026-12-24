@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { expect, test, mock } from 'bun:test';
 import { chooseTransfer, resolveTransferChoice, transferPlan } from '../../src/commands/portableRetrieval';
 import { retrievalSteps } from '../../src/connectors/retrievalEngine';
@@ -7,12 +7,13 @@ import { checkedRequest } from '../../src/commands/fromConnector';
 const id = '10000000-0000-4000-8000-000000000001';
 const alternative = '10000000-0000-4000-8000-000000000002';
 const binding = { project: 'project', organization: 'org', owner: 'actor', branch: 'development' };
+const resource = 'r' + randomUUID();
 const release = { hash: 'a'.repeat(64), spec: { service: 'press', label: 'Print studio', version: 1,
-  resources: [{ id: 'domain', label: 'Domain' }], operations: [{ verb: 'discover', resource: 'domain' }] } };
+  resources: [{ id: resource, label: resource }], operations: [{ verb: 'discover', resource }] } };
 const state = { id: 'flow', userId: 'actor', projectId: 'project', orgId: 'org' };
 const configured = (connector_id: string, account_id = 'team') => ({
   revision: 1, configuration: { configuration: 1, revision: 1, connector_id, organization_id: binding.organization,
-    resource: 'domain', account_id, resource_id: 'source', definition: { id: 'press', version: 1, hash: release.hash } },
+    resource, account_id, resource_id: 'source', definition: { id: 'press', version: 1, hash: release.hash } },
 });
 function fixture(mode: 'add'|'edit', value: string, account = 'team', extra = false, stale = false) {
   const send = mock(async (_kind: string, _body: unknown) => undefined);
@@ -116,7 +117,7 @@ test.each(['add', 'edit'] as const)('%s returns to the saved picker without clos
       if (turn.kind === 'connector-version') expect(turn.use.return_to_picker).toBe(true);
       const fingerprint = turn.kind === 'connector-version'
         ? createHash('sha256').update(JSON.stringify([state.id, proposal.id, binding.owner, binding.organization,
-          binding.project, binding.branch, mode, release.hash, 1, input.map, undefined])).digest('hex')
+          binding.project, binding.branch, mode, release.hash, 1, input.map])).digest('hex')
         : turn.id;
       return { kind: 'answer', question: { fingerprint }, answer: { turn: turn.id, ...answer } };
     },

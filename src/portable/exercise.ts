@@ -44,6 +44,15 @@ function evaluate(wasm: QuickJSWASMModule, source: string, input: Row) {
   });
 }
 
+// Only data crosses the sandbox. Each evaluation starts with a fresh runtime.
+export async function isolatedEvaluator(source: string) {
+  const wasm = await newQuickJSWASMModuleFromVariant(variant);
+  return (input: Row): Row => {
+    const { output } = evaluate(wasm, source, input);
+    return record(output) ? output : reject();
+  };
+}
+
 const validText = (s: unknown) => typeof s === 'string' && s.length > 0 && !/[\p{C}]/u.test(s);
 function validResponse(verb: string, fields: readonly string[], output: unknown) {
   if (verb === 'inspect') {

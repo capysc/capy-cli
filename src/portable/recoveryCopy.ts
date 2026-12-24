@@ -12,7 +12,7 @@ export function recoveryCopy(_label: string, reason: Reason, stage: Stage, statu
     discover: 'list available ' + source + 's',
     inspect: 'check the selected ' + source,
     read: 'read settings for the selected ' + source,
-    issue: 'create an API key',
+    issue: 'issue a credential',
   }[stage];
   const code = typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599
     ? ' (HTTP ' + status + ')' : '';
@@ -52,8 +52,8 @@ export function recoveryCopy(_label: string, reason: Reason, stage: Stage, statu
 export function ambiguousIssueCopy(_label: string): RecoveryCopy {
   const provider = 'the provider';
   return {
-    question: 'Check whether the key was saved on this device?',
-    detail: 'Capy can’t confirm whether ' + provider + ' created the API key. This check only looks for a saved key on this device. It won’t create another key. You can also cancel and check the API keys in ' + provider + '.',
-    action: 'Check saved key',
+    question: 'Check whether the credential was saved on this device?',
+    detail: 'Capy can’t confirm whether ' + provider + ' issued the credential. This check only looks for a saved credential on this device. It won’t issue another one. You can also cancel and check your credentials with ' + provider + '.',
+    action: 'Check saved credential',
   };
 }

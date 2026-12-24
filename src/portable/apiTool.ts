@@ -1,3 +1,4 @@
+import type { InputRule } from './inputRules';
 import { savedFields } from './savedFields';
 import { isDeepStrictEqual } from 'node:util';
 import { operationRunner, type Portable } from './exercise';
@@ -22,6 +23,8 @@ export type ApiHost = Readonly<{
   login: Local['login'];
   expected: (operation: string, resource?: Source) => Request;
   request: (approved: Request, stage: 'discover' | 'inspect' | 'read' | 'issue') => Promise<unknown>;
+  inputRules?: readonly InputRule[];
+  inspection?: 'absent';
   verifyResponse?: (verb: 'discover' | 'inspect' | 'read', response: unknown, output: unknown, resource?: Source) => void;
   replaceHash?: string;
   issue?: (resource: Source, field: string, approved: Request) => Promise<string>;
@@ -63,7 +66,8 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
         !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(row.id) || row.label.length > 200)) return refuse();
     return rows;
   };
-  const inspect = async (resource: Source) => await query('inspect', resource) as Inspection;
+  const inspect = host.inspection === 'absent' ? undefined :
+    async (resource: Source) => await query('inspect', resource) as Inspection;
   const prepare = async (resource: Source, mode: 'add' | 'edit', inputs: Readonly<Record<string, string>>, priorHash?: string) => {
     const emails = fields.filter(m => release.spec.fields.some(f => f.field === m.field && f.type === 'email'));
     if (emails.length !== Object.keys(inputs).length || emails.some(({field}) =>
@@ -84,7 +88,7 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
       ? { request: describe('mint', resource), scopes: operation('mint').scopes }
       : undefined;
     const collect = async (authorized?: Approval): Promise<readonly Value[]> => {
-      if (!isDeepStrictEqual(authorized, approval) || !(await inspect(resource)).ready) return refuse();
+      if (!isDeepStrictEqual(authorized, approval) || (inspect && !(await inspect(resource)).ready)) return refuse();
       const values = await query('read', resource, inputs) as Readonly<Record<string, string>>;
       if (emails.some(({field}) => inputs[field] !== values[field])) return refuse();
       const credentials = new Map(await Promise.all(sealed.map(async ({ field }) => {
@@ -117,5 +121,5 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     };
     return { approval, collect, sealed: !!existing };
   };
-  return { method: 'api' as const, check: host.check, login: host.login, discover, inspect, prepare };
+  return { method: 'api' as const, access: host.access, inputRules: host.inputRules ?? [], check: host.check, login: host.login, discover, inspect, prepare };
 }

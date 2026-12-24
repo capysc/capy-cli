@@ -33,7 +33,7 @@ export const flowContract = {
   source: 'Single server-secret Add starts with value-source. Set bySource on connector with connector equal to the approved access panel, manual equal to secret.manual and existing equal to secret.existing. The user chooses.',
   publicResources,
   dynamicRoles: { text: 'requested email field ID', 'issue.confirm': 'requested mint operation ID' },
-  inputs: 'Declare only the discover resource on select or the requested email field on text. Place text and issue.confirm after discovery and before mapping review. A read scope runner:email-domain:FIELD binds a mapped server email to the selected domain. For older packages, use --email-domain FIELD on Add or Edit. Finish with save. Keep all IDs and titles stable.',
+  inputs: 'Declare only the discover resource on select or the requested email field on text. Place text and issue.confirm after discovery and before mapping review. The approved connector validates proposed inputs against the selected resource before review. Finish with save. Keep all IDs and titles stable.',
   agent: {
     transport: 'Node capy --plan-agent-fd N. Pass an inherited duplex socket numbered 3 or above. Use newline-delimited JSON. --plan-events mirrors public events on stderr. Never use stdin for suggestions.',
     prefill: 'Prepare eligible references using your authorized context before launch. Answer prefill once within 3 seconds. Never choose a source, account, environment, conflict or consent.',
@@ -175,7 +175,7 @@ export function routeIssue(plan: FlowPlan, release: Portable, access: Portable['
   for (const [i, s] of plan.steps.entries()) {
     if ((has(s, 'access.guided') || has(s, 'access.oauth-pkce')) && picker !== ('bySource' in s)) return invalid('SOURCE_ROUTES_REQUIRED', 'steps[' + i + ']');
     for (const name of s.inputs ?? []) {
-      const publicResource = name === resource && isPublicResource(name);
+      const publicResource = name === resource && isPublicResource(name, profiles);
       if (!(publicResource && has(s, 'select')) && !(has(s, 'text') && email.some(f => f.field === name)))
         return invalid('INELIGIBLE_INPUT', 'steps[' + i + '].inputs');
     }
@@ -234,7 +234,7 @@ export function validateChecklist(raw: unknown, release: Portable, hash: string,
     const access = panels.find(p => p === 'access.guided' || p === 'access.oauth-pkce');
     if (picker && access) return {id, title, bySource: {connector:access, manual:'secret.manual', existing:'secret.existing'}};
     const inputs = panels.includes('text') ? email.map(f => f.field) :
-      panels.includes('select') && resource && isPublicResource(resource) ? [resource] : [];
+      panels.includes('select') && resource && isPublicResource(resource, profiles) ? [resource] : [];
     return {id, title, panels, ...(inputs.length ? {inputs} : {})};
   });
   return validatePlan({version:1, action, connector:spec.id+'@'+spec.version, bind, steps}, release, hash, map, action, profiles);
