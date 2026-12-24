@@ -49,7 +49,7 @@ test('a browser companion hands off the same protected value without retaining i
   }
 });
 
-for (const scenario of ['again', 'drift', 'lost']) test('source restart before any effect — ' + scenario, () => {
+for (const scenario of ['again', 'drift', 'lost', 'unplanned']) test('source restart before any effect — ' + scenario, () => {
   const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'fixtures/sourceRestart.ts'), scenario]);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
 });

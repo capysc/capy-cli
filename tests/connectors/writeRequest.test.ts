@@ -12,7 +12,8 @@ import { checkIssuer, writeRequest } from '../../src/portable/writeRequest';
 import { examples } from './fixtures/flowPlans';
 import { validateChecklist } from '../../src/portable/flowContract';
 import { bindPlan } from '../../src/portable/planSession';
-import { providerExecution } from '../../src/commands/portableRetrieval';
+import { executeVersion } from '../../src/commands/connectorVersionCommand';
+import { providerExecution, retrievePortable, transfer } from '../../src/commands/portableRetrieval';
 
 const binding = { owner: 'tester', organization: 'org', project: 'project', branch: 'test' };
 const inputFor = ({ release, plan, map }: typeof examples[number]) => ({
@@ -24,6 +25,18 @@ const inputFor = ({ release, plan, map }: typeof examples[number]) => ({
 const input = inputFor(examples[1]);
 const request = writeRequest(input);
 const digest = createHash('sha256').update(JSON.stringify(request)).digest('hex');
+
+test('unsupported portable operations fail before loading the draft or inspecting the checkout', async () => {
+  const inspect = mock(async () => { throw Error('unexpected checkout'); });
+  const opts = { hash: request.hash, definitionVersion: '1' };
+  const id = request.instances[0];
+  await expect(executeVersion(id, opts, 'configure', [], inspect)).rejects.toThrow('UNSUPPORTED_CONFIGURATION');
+  await expect(executeVersion(id, { ...opts, plan: 'unused', action: 'rotate' }, 'edit', ['key=KEY'], inspect))
+    .rejects.toThrow('UNSUPPORTED_ROTATION');
+  await expect(executeVersion(id, opts, 'edit', ['key=KEY'], inspect)).rejects.toThrow('PLAN_REQUIRED');
+  await expect(executeVersion(id, opts, 'add', ['key=KEY', 'host=HOST'], inspect)).rejects.toThrow('PLAN_REQUIRED');
+  expect(inspect).not.toHaveBeenCalled();
+});
 
 test('a planned credential requires precisely its operation, mapped field, route, and scope', () => {
   const op = input.spec.operations.find(op => op.verb === 'mint')!;
@@ -212,6 +225,25 @@ for (const mode of ['add', 'edit'] as const) {
     }
     store.erase(state.userId, state.id);
     expect(chosen.execution.check).toThrow();
+  });
+  test(mode + ' refuses an unplanned provider even when the sealed request is also absent', async () => {
+    const permission = mock(async () => undefined);
+    const { approved, session, deadline } = await setup(permission);
+    const input = { ...approved, contract: undefined };
+    const flow = { ...session.flow, state: { ...session.flow.state, writeRequest: undefined } };
+    const missing = { ...session, flow, contract: undefined };
+    await expect(providerExecution(input, missing, deadline)).rejects.toThrow('SCOPE_CHANGED');
+    await expect(transfer(input, missing, {} as never, deadline)).rejects.toThrow('SCOPE_CHANGED');
+    await expect(providerExecution(approved, missing, deadline)).rejects.toThrow('SCOPE_CHANGED');
+    const swapped = { ...approved, contract: { ...approved.contract, steps: [] } };
+    await expect(providerExecution(swapped, session, deadline)).rejects.toThrow('SCOPE_CHANGED');
+    expect(permission).not.toHaveBeenCalled();
+    expect(approved.verify).not.toHaveBeenCalled();
+    const release = examples[2].release;
+    const map = examples[2].map;
+    await expect(retrievePortable({ ...input, release, map: map.slice(0, 1) })).rejects.toThrow('PLAN_REQUIRED');
+    if (mode === 'add') await expect(retrievePortable({ ...input, release, map })).rejects.toThrow('PLAN_REQUIRED');
+    await expect(retrievePortable({ ...input, mode: 'configure', map: [] })).rejects.toThrow('UNSUPPORTED_CONFIGURATION');
   });
   test(mode + ' blocks access on permission denial, stale readback, expiry or substitution', async () => {
     const denied = mock(async () => { throw Error('DENIED'); });

@@ -1,13 +1,13 @@
 import { checkIssuer, openedForWrite, writeRequest } from '../portable/writeRequest';
-import { oauthRoute } from '../portable/oauthCapability';
 import { mappings } from '../portable/mappings';
 export { mappings } from '../portable/mappings';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
-import { guidedRoute } from '../portable/guidedEntry';
+import { guidedRoute, trustedGuidedPage } from '../portable/guidedEntry';
 import { bindPlan, StoppedBeforeEffect, type ContractSession } from '../portable/planSession';
 import { planAgent } from '../portable/planAgent';
 import { routeIssue, type FlowPlan } from '../portable/flowContract';
 import { SourceRestart } from '../connectors/sourceRestart';
+import { CredentialStorageFailure, DiscoveryFailure } from '../portable/discoveryFailure';
 import { ProviderFailure, UnconfirmedIssue } from '../portable/providerFailure';
 import { AfterSelection, withAccessRecovery, type Checkpoint } from '../portable/recoverAccess';
 import { isPublicResource, validPublicInput, validReviewAddress } from '../portable/publicInputs';
@@ -124,10 +124,10 @@ function routesFor(scope: Scope, release: Portable) {
     !(route.method === 'api' && scope.fields.some(m => /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(m.variable))));
 }
 
-function eligibleRoutes(scope: Scope, release: Portable, plan?: FlowPlan) {
+function eligibleRoutes(scope: Scope, release: Portable, plan: FlowPlan) {
   const available = routesFor(scope, release);
   return release.spec.access.filter(route => available.some(r => r.id === route.id) &&
-    (!plan || !routeIssue(plan, release, route))).map(route => route.id);
+    !routeIssue(plan, release, route)).map(route => route.id);
 }
 
 type Session = ReturnType<typeof leasedFlow> & Pick<ConversationApi, 'reportIdentity'> &
@@ -137,14 +137,19 @@ function checkRequest(input: Input, session: Session, fields: Scope['fields']) {
   const { binding, mode, release: { hash, spec }, id } = input;
   const state = session.flow.state;
   const request = state.writeRequest;
-  if (request && (!session.contract || request.action !== mode || request.hash !== hash ||
+  const plan = input.contract;
+  if (!request || !plan || !session.contract || session.contract.flow !== session.flow ||
+      !isDeepStrictEqual(session.contract.plan, plan) ||
+      (plan.action ?? 'add') !== mode || plan.connector !== request.connector ||
+      !isDeepStrictEqual(plan.bind, Object.fromEntries(fields.map(({ field, variable }) => [field, variable]))) ||
+      request.action !== mode || request.hash !== hash ||
       request.service !== spec.service || request.connector !== spec.id + '@' + spec.version ||
       request.project !== binding.project || request.organization !== binding.organization ||
       request.branch !== binding.branch || state.userId !== binding.owner || !openedForWrite(state) ||
       !isDeepStrictEqual(request.fields, fields) ||
       !(request.instances.includes(id) || (request.create && input.inlineApproval)) ||
       (id === request.instances[0] && (request.revision !== input.selection.revision ||
-        !isDeepStrictEqual(request.configuration, input.selection.configuration))))) return reject('SCOPE_CHANGED');
+        !isDeepStrictEqual(request.configuration, input.selection.configuration)))) return reject('SCOPE_CHANGED');
   return request;
 }
 
@@ -156,7 +161,7 @@ export async function providerExecution(input: Input, session: Session, deadline
   const scope = { binding, id, mode, hash: release.hash, version: release.spec.version, fields };
   const opened = session.flow.state;
   const request = checkRequest(input, session, fields);
-  if (!!contract !== !!request || contract?.action === 'rotate') return reject('SCOPE_CHANGED');
+  if (!contract || contract.action === 'rotate') return reject('SCOPE_CHANGED');
   transferPlan(input, opened.id);
   const routes = eligibleRoutes(scope, release, contract);
   if (routes.length !== 1) return reject('RUNNER_UNAVAILABLE');
@@ -176,7 +181,7 @@ export async function providerExecution(input: Input, session: Session, deadline
   // verify() reads the selected instance from the service and rechecks the
   // exact approved bytes, project, active branch and configuration revision.
   if (!isDeepStrictEqual(await input.verify(), input.selection)) return reject('SCOPE_CHANGED');
-  if (request) await session.writeCheck(deadline);
+  await session.writeCheck(deadline);
   check();
   return { scope, execution: { access: routes[0], expires: deadline, check } } as const;
 }
@@ -245,20 +250,19 @@ export async function retrievePortable(input: Input | Creation) {
   const { hash, spec } = release;
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
-  if (!input.contract && spec.operations.some(op => op.verb === 'mint' &&
-      op.access.some(access => oauthRoute(spec, access) === 'oauth-pkce') &&
-      fields.some(m => op.fields.includes(m.field)))) return reject('RUNNER_UNAVAILABLE');
   const names = fields.map((f) => f.variable);
   const scope = { id, binding, hash, version, mode, fields };
   const singleAdd = mode === 'add' && fields.length === 1 &&
     spec.fields.some(f => f.field === fields[0].field && f.type === 'secret' && f.exposure === 'server') &&
     !/^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(names[0]);
   const plan = input.contract;
-  const access = singleAdd && !plan ? [] : eligibleRoutes(scope, release, plan);
-  // Rotation needs independent replacement authority. Never derive it from
-  // an Edit or from an Add that covers initial credential creation.
-  if (plan?.action === 'rotate' || ((!singleAdd || plan) && access.length !== 1))
-    return reject('RUNNER_UNAVAILABLE');
+  if (mode === 'configure') return reject('UNSUPPORTED_CONFIGURATION');
+  if (plan?.action === 'rotate') return reject('UNSUPPORTED_ROTATION');
+  if (!plan && !singleAdd) return reject('PLAN_REQUIRED');
+  const access = plan ? eligibleRoutes(scope, release, plan) : [];
+  if (plan && access.length !== 1) return reject('RUNNER_UNAVAILABLE');
+  const missingGuide = !!plan && guidedVariable(release) && !trustedGuidedPage(release);
+  if (missingGuide && !singleAdd) return reject('GUIDED_POLICY_UNAVAILABLE');
   const request = plan ? writeRequest({
     scope, plan, spec, access,
     ...('proposal' in input
@@ -283,10 +287,6 @@ export async function retrievePortable(input: Input | Creation) {
     )
       return reject('APPROVAL_UNAVAILABLE');
 
-    const about = {
-      title: 'Configure ' + label,
-      description: 'Select and save the source for this connector.',
-    };
     const begin = async (previous?: ReturnType<typeof leasedFlow>['flow']) => {
       if (previous && (
         previous.state.pending || Date.now() >= Date.parse(previous.state.endsAt) ||
@@ -301,10 +301,8 @@ export async function retrievePortable(input: Input | Creation) {
         ...(request ? { writeRequest: request } : {}),
         projectId: binding.project,
         folder: deps.folder,
-        purpose: mode === 'configure' ? 'setup' : mode,
-        ...(mode === 'configure'
-          ? { about, listing: { ...about, branch: binding.branch } }
-          : retrievalFlowDetails(mode, label, binding.branch, names)),
+        purpose: mode,
+        ...retrievalFlowDetails(mode, label, binding.branch, names),
       });
       try {
         if (previous) {
@@ -351,13 +349,17 @@ export async function retrievePortable(input: Input | Creation) {
           const source = await chooseAddSource(run, deadline, names[0], count);
           if (source !== 'connector') return await directAdd(session, scope, spec.service, source, deadline, context);
         }
-        await contract?.panel('connector.select');
+        // Manual and existing values bypass provider access. Even a connector
+        // choice cannot create a draft or review a definition without scope.
+        if (!contract || !request) return reject('PLAN_REQUIRED');
+        if (missingGuide) throw new DiscoveryFailure('GUIDED_POLICY_UNAVAILABLE');
+        await contract.panel('connector.select');
         const approved = await resolveTransferChoice(singleAdd && 'selection' in input
           ? { ...input, alternative: candidates.map(candidate => candidate.id) } : input, run, deadline, scope, singleAdd,
           () => lease.writeCheck(deadline));
-        if (contract && (approved.release.hash !== hash || approved.release.spec.version !== version))
+        if (approved.release.hash !== hash || approved.release.spec.version !== version)
           return reject('SCOPE_CHANGED');
-        if (contract && (approved.inlineApproval || approved.pickerApproval)) await contract.access();
+        if (approved.inlineApproval || approved.pickerApproval) await contract.access();
         const chosen = await providerExecution(approved, session, deadline);
         const tool = await runnerFor(approved.release, chosen.scope, chosen.execution)
           .catch(() => reject('RUNNER_UNAVAILABLE'));
@@ -384,6 +386,7 @@ export async function retrievePortable(input: Input | Creation) {
           error instanceof Error &&
           [
             'RUNNER_UNAVAILABLE',
+            'PLAN_REQUIRED',
             'INVALID_FLOW_PROGRESS',
             'CONVERSATION_NOT_OPENED',
             'SIGN_IN_FAILED',
@@ -544,7 +547,7 @@ export async function transfer(
     isDeepStrictEqual(binding, (await location(activeConnectorDeployment().api, true)).binding) && Date.now() < deadline;
   const check = async () => {
     if (flow.state.pending || !(await valid())) reject('SCOPE_CHANGED');
-    if (request) await session.writeCheck(deadline);
+    await session.writeCheck(deadline);
     tool.check();
   };
   const verb = mode === 'add' ? 'Add' : 'Replace';
@@ -553,7 +556,7 @@ export async function transfer(
   const { selected: alreadySelected, steps, upcoming, completed } = transferPlan(input, run.state.id);
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, async () => {
     if (!await valid()) return false;
-    if (request) await session.writeCheck(deadline);
+    await session.writeCheck(deadline);
     return true;
   }, true, undefined, upcoming, completed);
   const synced = mode === 'configure' ? false : await sync();
@@ -624,7 +627,7 @@ export async function transfer(
       (mode === 'edit' && (previous?.account_id !== undefined || previous?.provider !== service ||
         previous.source !== fields[0].field || previous.definition_id !== id || id !== pinnedId || !originalHash))))
     return reject('SCOPE_CHANGED');
-  if (!variableOnly && contract && mode === 'edit' && (!originalHash || !priorSource || !configuration ||
+  if (!variableOnly && mode === 'edit' && (!originalHash || !priorSource || !configuration ||
       previous?.definition_id !== id || id !== pinnedId)) return reject('SCOPE_CHANGED');
   const expected = configuration?.resource_id ?? priorSource;
   const requireCurrent = async (selection: Selection) => {
@@ -659,7 +662,7 @@ export async function transfer(
   const writeValues = async (
     base: ResolvedContext, current: ResolvedContext, seen: Awaited<ReturnType<typeof checkedSnapshot>>,
     active: Selection, values: readonly Readonly<{ field: string; variable: string; value: string }>[],
-    method: string, source?: string,
+    method: string, source?: string, issued = false,
   ) => {
     if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
     const entries = values.flatMap(({ field, variable, value }) => {
@@ -690,14 +693,19 @@ export async function transfer(
     await checkedSnapshot(base, await snapshot(), names);
     if (flow.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
     if (entries.length) {
-      if (request) await session.writeCheck(deadline);
-      await writeImportedAndSync(current, entries, { push: true, seen });
+      await session.writeCheck(deadline);
+      try {
+        await writeImportedAndSync(current, entries, { push: true, seen });
+      } catch (error) {
+        if (issued) throw new CredentialStorageFailure('CREDENTIAL_ISSUED_STORAGE_UNCONFIRMED');
+        throw error;
+      }
     }
     return entries.map((e) => e.varName);
   };
   const refresh = async () => {
     if (!initial) return reject('SCOPE_CHANGED');
-    if (contract && (mode === 'edit' || run.state.goals.some(g => g.id === 'save' && g.status === 'started')))
+    if (mode === 'edit' || run.state.goals.some(g => g.id === 'save' && g.status === 'started'))
       return reject('SCOPE_CHANGED');
     await sync();
     const fresh = await snapshot();
@@ -725,7 +733,7 @@ export async function transfer(
       const seen = await checkedSnapshot(candidate, current, names);
       return { candidate, current, seen };
     };
-    return request ? withFreshSnapshot(base, inspect, refresh) : inspect(base);
+    return withFreshSnapshot(base, inspect, refresh);
   };
   const finishTransfer = async (saved: readonly string[], method: string) => {
     const finish = async () => {
@@ -770,7 +778,7 @@ export async function transfer(
         return writeValues(candidate, current, seen, input.selection, [{ ...fields[0], value }], 'dashboard');
       });
     };
-    return finishTransfer(await (request ? save(initial) : withFreshSnapshot(initial, save, refresh)), 'dashboard');
+    return finishTransfer(await save(initial), 'dashboard');
   }
   const attempt = async ({ selection, inputs: previousInputs }: Checkpoint) => {
     await validate(selection);
@@ -803,7 +811,7 @@ export async function transfer(
         value: id,
         label: displayName(label, [id, account_id ?? '']) ?? '',
       }));
-      const sourceOptions = request && !expected ? projects.map(project => ({
+      const sourceOptions = !expected ? projects.map(project => ({
         id: project.id, account: project.account_id ?? reject('ACCOUNT_UNVERIFIED'),
       })) : undefined;
       if (sourceOptions && new Set(sourceOptions.map(item => item.id)).size !== sourceOptions.length)
@@ -843,7 +851,7 @@ export async function transfer(
       if (!configuration) {
         await check();
         await requireCurrent(selection);
-        if (request && !request.configure) return reject('SCOPE_CHANGED');
+        if (!request.configure) return reject('SCOPE_CHANGED');
         if (!(await requestSourceSave(flow, deadline, chosen, selected.label, !!candidate))) return cancel();
         await requireCurrent(active);
       }
@@ -908,12 +916,12 @@ export async function transfer(
           await check();
           const priorHash = mode === 'edit' && priorSource && previous?.definition_id === pinnedId
             ? before.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash : undefined;
-          if (contract && mode === 'edit' && priorHash !== originalHash) return reject('SCOPE_CHANGED');
+          if (mode === 'edit' && priorHash !== originalHash) return reject('SCOPE_CHANGED');
           const plan = await api?.prepare(discovered, mode, inputs, priorHash);
           const approval = plan?.approval;
-          if (contract && mode === 'edit' && !!approval !== (input.contract?.action === 'rotate'))
+          if (mode === 'edit' && approval)
             return reject('SCOPE_CHANGED');
-          if (approval && request) {
+          if (approval) {
             if (!api) return reject('SCOPE_CHANGED');
             checkIssuer(request, spec, api.access, approval.scopes);
           }
@@ -965,17 +973,24 @@ export async function transfer(
             const seen = await checkedSnapshot(base, current, names);
             await validate(active);
             if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
-            const beforeIssue = request && approval ? async () => {
+            const beforeIssue = approval ? async () => {
               if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
               await checkedSnapshot(base, await snapshot(), names);
               await validate(active);
               await session.writeCheck(deadline);
             } : undefined;
             const values = plan ? await plan.collect(approval, beforeIssue) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
-            return writeValues(base, current, seen, active, values, method, source);
+            // A successful collection with an issuance approval has sealed a
+            // newly minted credential. Never retry it if the writer is blocked.
+            try {
+              return await writeValues(base, current, seen, active, values, method, source, !!approval);
+            } catch (error) {
+              if (!approval || error instanceof CredentialStorageFailure) throw error;
+              throw new CredentialStorageFailure('CREDENTIAL_ISSUED_NOT_STORED');
+            }
           });
         };
-        const saved = await (request ? save(initial) : withFreshSnapshot(initial, save, refresh));
+        const saved = await save(initial);
         await remember(true);
         return finishTransfer(saved, method);
       } catch (error) {

@@ -46,7 +46,7 @@ test('never retries scope/identity failures, pending answers, expired deadlines 
   }
 });
 
-test('Add and Edit separate provider consent from fresh approval of each variable write', () => {
+test('Scoped Add and Edit retain recovery and report issuance separately from storage', () => {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'capy-retry-'));
   try {
     writeFileSync(join(home,'marker'),'isolated');

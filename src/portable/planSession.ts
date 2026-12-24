@@ -1,5 +1,5 @@
 import { openedForWrite } from './writeRequest';
-import { discoveryCode } from './discoveryFailure';
+import { discoveryCode, storageCode } from './discoveryFailure';
 import type { PublicRequest } from './publicInputs';
 import { isDeepStrictEqual } from 'node:util';
 import type { ConversationState } from '../conversation/recovery';
@@ -126,12 +126,16 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
     end: async (...args) => {
       const state = raw.state;
       if (args[0] === 'succeeded' && current(state).turn.goal.status !== 'succeeded') return refuse();
-      const ended = await raw.end(...args);
+      const storage = args[0] === 'failed' ? storageCode(args[2]) : undefined;
+      const ended = await raw.end(...args).catch(error => {
+        if (storage) return false;
+        throw error;
+      });
       const receipt: unknown = args[1];
       const names = Object.values(plan.bind);
       const saved = ended && args[0] === 'succeeded' && row(receipt) && Array.isArray(receipt.saved)
         ? receipt.saved.filter((v): v is string => typeof v === 'string' && names.includes(v)) : undefined;
-      const code = ended && args[0] === 'failed' ? discoveryCode(args[2]) : undefined;
+      const code = storage ?? (ended && args[0] === 'failed' ? discoveryCode(args[2]) : undefined);
       emit({ event: 'receipt', ...(code ? { code } : {}), status: ended ? args[0] : 'unconfirmed', step: current(state).turn.goal.id,
         turn: state.sent, ...(saved ? { saved } : {}) });
       return ended;
@@ -160,5 +164,5 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
       return sent;
     },
   };
-  return { flow, start, panel, access, save, finish, candidate };
+  return { flow, plan, start, panel, access, save, finish, candidate };
 }

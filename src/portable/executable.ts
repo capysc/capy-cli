@@ -1,11 +1,22 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { refuse, type Terminal } from './transportPolicy';
+
+// The OS reopens the canonical path at spawn. Check from the root down so
+// another account cannot replace a directory or file after verification.
+function trustedDirectory(path: string): boolean {
+  const parent = dirname(path);
+  if (path !== parent && !trustedDirectory(parent)) return false;
+  const dir = lstatSync(path);
+  return dir.isDirectory() && (dir.uid === 0 || dir.uid === process.getuid?.()) &&
+    ((dir.mode & 0o022) === 0 || (dir.uid === 0 && (dir.mode & 0o1000) !== 0));
+}
 
 // PATH is only a locator. A name, version string or user-supplied checksum
 // never authorizes a process. Hash the open file without invoking the tool.
 function verified(path: string, expected: string) {
+  if (!trustedDirectory(dirname(path))) return false;
   const before = lstatSync(path);
   if (!before.isFile() || (before.uid !== 0 && before.uid !== process.getuid?.()) ||
       (before.mode & 0o022) || !(before.mode & 0o111) || !constants.O_NOFOLLOW) return false;

@@ -16,6 +16,10 @@ import { location } from './connectorLocation';
 import { realConversationDeps } from './setupConversation';
 
 const codes = {
+  PLAN_REQUIRED: 'Use a validated Add or Edit plan for provider access. Unplanned single server-secret Add supports manual entry and Use Existing only.',
+  UNSUPPORTED_CONFIGURATION: 'Standalone configuration needs separate authority and is unavailable in this release.',
+  UNSUPPORTED_ROTATION: 'Portable rotation needs separate authority and is unavailable in this release.',
+  GUIDED_POLICY_UNAVAILABLE: 'The installed policy lacks a trusted page for this package. Use manual entry or Use Existing for a single server-secret Add.',
   RUNNER_UNAVAILABLE: 'Check the installed connector release, approved mappings and required tools.',
   INVALID_VARIABLES: 'Check the selected fields, variable names and mode.',
   CONVERSATION_NOT_OPENED: 'Restart the request and open the new Keep link before its deadline.',
@@ -271,11 +275,14 @@ export async function executeVersion(
   id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'plan' | 'action' | 'planEvents' | 'planAgentFd' | 'createConnector' | 'alternative'>,
   mode: 'add' | 'edit' | 'configure', map: readonly string[], inspect: (path: string) => Promise<Folder>,
 ) {
+  if (mode === 'configure') return fail('UNSUPPORTED_CONFIGURATION');
+  if (opts.action === 'rotate') return fail('UNSUPPORTED_ROTATION');
+  if (!opts.plan && (mode !== 'add' || map.length !== 1)) return fail('PLAN_REQUIRED');
   const { readPlan, validatePlan, validateChecklist } = await import('../portable/flowContract');
   const { continuousId } = await import('./continuousFlow');
   const raw = opts.plan ? readPlan(opts.plan) : undefined;
   const checklist = Array.isArray(raw) && !!continuousId();
-  if (opts.plan && (!raw || typeof raw !== 'object' || !opts.action || mode !== (opts.action === 'rotate' ? 'edit' : opts.action) ||
+  if (opts.plan && (!raw || typeof raw !== 'object' || !opts.action || mode !== opts.action ||
       (!checklist && ('action' in raw ? raw.action : 'add') !== opts.action))) return { ok: false, code: 'INVALID_PLAN', path: 'plan' };
   const context = await scoped(id, opts, inspect);
   const { binding, draft } = context;
@@ -318,8 +325,8 @@ export async function executeVersion(
       if (!token) return fail('CHECKOUT_REQUIRED');
       const intent = createIntent(draft.service_id ?? 'other', draft.service_id ? undefined : draft.service_name,
         [binding.project]);
-      if (checked && !beforeCreate) return fail('CHECKOUT_REQUIRED');
-      if (beforeCreate) await beforeCreate();
+      if (!checked || !beforeCreate) return fail('CHECKOUT_REQUIRED');
+      await beforeCreate();
       const created = await registry(context.deployment, { org: binding.organization, owner: binding.owner }, token.access_token)
         .create(intent, requestId);
       if (created.id === id) return fail('INVALID_DEFINITION');
@@ -336,9 +343,9 @@ export async function executeVersion(
       return { ...base, id: created.id, release: candidate, reload, verify: async () => (await reload()).selection(),
         proposal: { id: created.id, revision: created.intent_revision, bindings: created.bindings, artifact, specText, hash } };
     };
-    return retrievePortable({ ...base, release: saved, selection: saved.selection(), alternative: opts.alternative, ...(checked && mode === 'edit' ? {} : { createNew }) });
+    return retrievePortable({ ...base, release: saved, selection: saved.selection(), alternative: opts.alternative, ...(checked && mode === 'add' ? { createNew } : {}) });
   }
-  if (mode === 'configure' || !opts.createConnector) return fail('DEFINITION_UNAVAILABLE');
+  if (!opts.createConnector) return fail('DEFINITION_UNAVAILABLE');
   const { release, proposal } = packageProposal(draft, { hash: opts.hash, directory: opts.createConnector });
   if (release.spec.version !== version) return fail('INVALID_DEFINITION');
   return retrievePortable({ ...base, release, proposal, reload: () => recheck() });
@@ -379,7 +386,7 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
   connector
     .command('validate-plan <source>')
     .description('Check a connector flow offline against the exact package and requested outputs')
-    .option('--action <action>', 'add, edit or rotate', 'add')
+    .option('--action <action>', 'add or edit', 'add')
     .option('--plan <file>', 'public flow plan JSON')
     .option('--file <file>', 'ordered {id,title} rows for one unambiguous Add/Edit route')
     .requiredOption('--hash <sha256>', 'expected package digest')
@@ -436,13 +443,14 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
     invoke(() => executeVersion(id, opts, mode, map, inspect));
   base(
     'configure',
-    'Confirm a provider account and source in Keep without reading or writing application variables',
+    'Standalone configuration requires separate authority and is unavailable in this release',
   )
     .requiredOption('--definition-version <number>')
     .action((id: string, _opts: unknown, cmd: Command) =>
       execute(id, cmd.optsWithGlobals<Options>(), 'configure', []),
     );
-  base('retrieve', 'Use an approved connector and review the write in Keep')
+  base('retrieve', 'Use a planned connector in Keep or add one server secret manually or from an existing value')
+    .option('--plan <file>', 'validated public flow plan JSON required for provider access')
     .requiredOption('--definition-version <number>')
     .requiredOption('--mode <mode>', 'add or edit')
     .requiredOption(
@@ -455,7 +463,7 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
         Options & Readonly<{ mode: 'add' | 'edit'; map: readonly string[] }>
       >();
       if (opts.mode !== 'add' && opts.mode !== 'edit') return invoke(async () => fail('INVALID_VARIABLES'));
-      return execute(id, opts, opts.mode, opts.map);
+      return execute(id, { ...opts, action: opts.mode }, opts.mode, opts.map);
     });
   base('fetch', 'Verify an approved version without running it')
     .requiredOption('--definition-version <number>')

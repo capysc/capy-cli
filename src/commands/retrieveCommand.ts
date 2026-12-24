@@ -1,4 +1,4 @@
-import { DiscoveryFailure, discoveryCode } from '../portable/discoveryFailure';
+import { CredentialStorageFailure, DiscoveryFailure, discoveryCode } from '../portable/discoveryFailure';
 import { ProviderFailure } from '../portable/providerFailure';
 import { isDeepStrictEqual } from 'node:util';
 import type { Plan } from '../connectors/privatePlan';
@@ -132,6 +132,7 @@ export async function failRetrieval(run:Pick<ConversationRun,'end'>,error:unknow
 }
 
 function failure(err:unknown) {
+  if (err instanceof CredentialStorageFailure) return fail(err.code);
   if (err instanceof DiscoveryFailure) return fail(discoveryCode(err.code) ?? 'RETRIEVAL_FAILED');
   if (err instanceof ProviderFailure && err.stage === 'discover' && err.reason === 'source')
     return fail('SOURCE_UNAVAILABLE');

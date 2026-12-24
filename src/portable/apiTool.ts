@@ -1,3 +1,4 @@
+import { CredentialStorageFailure } from './discoveryFailure';
 import type { InputRule } from './inputRules';
 import { savedFields } from './savedFields';
 import { isDeepStrictEqual } from 'node:util';
@@ -117,12 +118,17 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
         return value;
       };
       const credential = approval ? await issue() : existing;
-      host.check();
-      return fields.map(m => {
-        const value = m.field === secret?.field ? credential : credentials.get(m.field) ?? values[m.field];
-        if (!value || /[\r\n\0]/.test(value)) return refuse();
-        return { ...m, value };
-      });
+      try {
+        host.check();
+        return fields.map(m => {
+          const value = m.field === secret?.field ? credential : credentials.get(m.field) ?? values[m.field];
+          if (!value || /[\r\n\0]/.test(value)) return refuse();
+          return { ...m, value };
+        });
+      } catch (error) {
+        if (approval && credential) throw new CredentialStorageFailure('CREDENTIAL_ISSUED_NOT_STORED');
+        throw error;
+      }
     };
     return { approval, collect, sealed: !!existing };
   };

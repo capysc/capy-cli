@@ -50,3 +50,17 @@ test('an untrusted first candidate cannot fall through to another tool or retarg
     expect(tool.check).toThrow();
   } finally { rmSync(root, { recursive: true }); }
 });
+
+test('a writable ancestor disqualifies even a matching binary before each launch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tool-policy-'));
+  try {
+    const bin = mkdtempSync(join(root, 'bin-'));
+    writeFileSync(join(bin, profile.tool), contents, { mode: 0o700 });
+    const tool = pinnedExecutable(profile, bin);
+    for (const mode of [0o770, 0o707]) {
+      chmodSync(root, mode);
+      expect(tool.check).toThrow();
+      expect(() => pinnedExecutable(profile, bin)).toThrow();
+    }
+  } finally { rmSync(root, { recursive: true }); }
+});

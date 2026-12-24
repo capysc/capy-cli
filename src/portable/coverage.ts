@@ -1,7 +1,7 @@
 import { installed, type Profiles } from './transportPolicy';
 import { oauthScope, oauthRoute, oauthProfile } from './oauthCapability';
 import { pairingScope, terminalRoute, terminalProfile } from './terminalCapability';
-import { guidedRoute } from './guidedEntry';
+import { guidedRoute, trustedGuidedPage } from './guidedEntry';
 import type { Portable } from './exercise';
 
 // This describes the installed executor. It never probes sessions, signs in,
@@ -39,7 +39,7 @@ export const runnerContract = {
     login: 'Discover requires a positive login exercise with input {phase:"login"}. Return {tool,args,challenge:"https://example.test/authorize",reply:"sealed_verification_code"}. Replace the example with the exact HTTPS URL string on an allowed host. No query, fragment or localhost callback. Match the reviewed transport and executable digest.',
     request: 'Return {tool,args} with string arguments. Discovery receives response. Read receives resource:{id} and response. Never use an implicit linked project.',
   },
-  browser: 'A single client_sealed browser read guides protected variable entry after connector approval. No provider API or account configuration is used.',
+  browser: 'A single client_sealed browser read requires a trusted page pinned to the exact package hash. Without one, only manual entry and Use Existing are available for a single server-secret Add. No provider API or account configuration is used.',
 } as const;
 
 export function runnerCoverage(release: Portable, profiles: Profiles = installed) {
@@ -50,7 +50,8 @@ export function runnerCoverage(release: Portable, profiles: Profiles = installed
     const entry = guidedRoute(release,id);
     if (terminalRoute(spec, id, profiles) === 'unsupported' || oauthRoute(spec, id, profiles) === 'unsupported')
       return { id, method, problems: ['UNSUPPORTED_TRANSPORT'], fields: [] };
-    if (entry) return {id,method,problems:[],fields:[entry.field]};
+    if (entry) return { id, method, problems: [], fields: [entry.field],
+      ...(!trustedGuidedPage(release) ? { connectorUnavailable: 'GUIDED_POLICY_UNAVAILABLE' as const } : {}) };
     const byVerb = (verb: string) => ops.filter(op => op.verb === verb);
     const read = byVerb('read').flatMap(op => op.fields);
     const minted = byVerb('mint').flatMap(op => op.fields);
@@ -73,7 +74,7 @@ export function runnerCoverage(release: Portable, profiles: Profiles = installed
     const fields = problems.length ? [] : [...read, ...(method === 'api' ? minted : [])];
     return { id, method, problems, fields };
   });
-  const completeRoutes = routes.filter(route => !route.problems.length &&
+  const completeRoutes = routes.filter(route => !route.problems.length && !('connectorUnavailable' in route && route.connectorUnavailable) &&
     spec.fields.every(f => route.fields.includes(f.field))).map(route => route.id);
   return { completeRoutes, routes, executionAuthorized: false, check: 'static' } as const;
 }

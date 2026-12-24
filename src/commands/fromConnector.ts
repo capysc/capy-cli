@@ -52,6 +52,7 @@ export async function fromConnector(mode: 'add' | 'edit' | 'rotate', names: read
   })().catch((error: unknown) => {
     const code = error instanceof Error && [
       'INVALID_VARIABLES', 'CHECKOUT_REQUIRED', 'SCOPE_CHANGED', 'NOT_SIGNED_IN',
+      'PLAN_REQUIRED', 'GUIDED_POLICY_UNAVAILABLE', 'UNSUPPORTED_ROTATION',
       'RUNNER_UNAVAILABLE', 'DEPLOYMENT_REQUIRED', 'DEFINITION_UNAVAILABLE', 'APPROVAL_UNAVAILABLE',
       'INVALID_DEFINITION', 'CONVERSATION_NOT_OPENED', 'INVALID_AGENT_CHANNEL', 'INVALID_FLOW_PROGRESS',
     ].includes(error.message) ? error.message : 'CONNECTOR_UNAVAILABLE';

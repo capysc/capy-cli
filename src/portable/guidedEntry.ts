@@ -26,6 +26,16 @@ export function guidedRoute({ spec, implementations }: Portable, id: string) {
   return { field: field.field };
 }
 
+export function trustedGuidedPage(release: Portable) {
+  const page = connectorRelease?.guidedPages?.[release.hash];
+  if (typeof page !== 'string') return;
+  try {
+    const url = new URL(page);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port && url.href === page &&
+        release.spec.hosts.includes(url.hostname)) return page;
+  } catch { return; }
+}
+
 export function guidedEntry(release: Portable, scope: Scope, execution: Execution) {
   const { access, expires, check } = execution;
   check();
@@ -34,11 +44,7 @@ export function guidedEntry(release: Portable, scope: Scope, execution: Executio
   if (!route || !['add','edit'].includes(scope.mode) || scope.fields.length !== 1 ||
       scope.hash !== release.hash || scope.version !== release.spec.version || mapping.field !== route.field ||
       /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(mapping.variable)) return refuse();
-  const page = connectorRelease?.guidedPages?.[release.hash];
-  if (typeof page !== 'string') return refuse();
-  const url = new URL(page);
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.href !== page ||
-      !release.spec.hosts.includes(url.hostname)) return refuse();
+  const page = trustedGuidedPage(release) ?? refuse();
   const collectGuided = async (flow: Flow, deadline: number, validate: () => Promise<void>) => {
     await validate();
     check();

@@ -54,8 +54,12 @@ const valid = (spec: Spec, action: 'rotate' | 'edit' = 'rotate') => {
   return validatePlan({ ...plan, action }, release, release.hash, map, action, approved).ok;
 };
 
-test('only the exact rotation request can pass offline validation', () => {
-  expect(valid(replacement)).toBeTrue();
+test('portable rotation requires separate authority even with a legacy replacement policy', () => {
+  const release = fixtureRelease(replacement);
+  expect(flowContract.actions).not.toContain('rotate');
+  expect(validatePlan({ ...plan, action: 'rotate' }, release, release.hash, map, 'rotate', approved))
+    .toMatchObject({ ok: false, code: 'UNSUPPORTED_ROTATION', path: 'action' });
+  expect(valid(replacement)).toBeFalse();
   expect(valid(replacement,'edit')).toBeFalse();
   expect(valid({...replacement,service:'other'})).toBeFalse();
   expect(valid({...replacement,hosts:['other.example.test']})).toBeFalse();
