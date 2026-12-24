@@ -10,21 +10,21 @@ import { readFileSync } from 'node:fs';
 const binding = { project: 'project', organization: 'org', owner: 'user', branch: 'development' };
 const hash = 'a'.repeat(64);
 const id = 'connector';
-const release = { hash, spec: { service: 'resend', label: 'Resend', version: 1, id: 'resend',
-  fields: [{ field: 'sending', type: 'secret', label: 'Sending key' },{ field:'domain_id', type:'text', label:'Domain' }],
-  resources: [{ id: 'domain', label: 'Domain' }], operations: [{ verb: 'discover', resource: 'domain' }] } };
-const source = { id: 'domain', label: 'mail.example.test', account_id: 'team' };
+const release = { hash, spec: { service: 'press', label: 'Print studio', version: 1, id: 'press',
+  fields: [{ field: 'permit', type: 'secret', label: 'Print permit' },{ field:'queue', type:'text', label:'Queue' }],
+  resources: [{ id: 'project', label: 'Queue' }], operations: [{ verb: 'discover', resource: 'project', scopes: ['queue:list'] }] } };
+const source = { id: 'project', label: 'Print queue', account_id: 'team' };
 const selection = { revision: 1, configuration: { configuration: 1, connector_id: id, organization_id: 'org',
-  account_id: source.account_id, resource_id: source.id, resource: 'domain', revision: 1,
-  definition: { id: 'resend', version: 1, hash } } };
+  account_id: source.account_id, resource_id: source.id, resource: 'project', revision: 1,
+  definition: { id: 'press', version: 1, hash } } };
 const write = mock(async () => undefined);
 const destination = { orgId: 'org', projectId: 'project', userId: 'user', branch: 'development',
   keep: { variables: {
-    RESEND_DOMAIN_ID: [{ branch:'development' }],
+    PRINT_QUEUE: [{ branch:'development' }],
     EXISTING_KEY: [{ branch: binding.branch, value_hash: 'a'.repeat(16), connector: {
-      provider: 'resend', source: 'sending', account_id: source.id, definition_id: id, definition_hash: hash, definition_version: 1,
+      provider: 'press', source: 'permit', account_id: source.id, definition_id: id, definition_hash: hash, definition_version: 1,
     } }],
-  }, project_name: 'Quill' }, localPlaintext: {} };
+  }, project_name: 'Workshop' }, localPlaintext: {} };
 const original0 = await import('../../../src/commands/connectorLocation');
 mock.module('../../../src/commands/connectorLocation', () => ({ ...original0, location: async () => ({ binding }) }));
 const original1 = await import('../../../src/commands/connectors/shared');
@@ -42,8 +42,8 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
   decline: boolean | 'Create' | 'Replace' = false, fresh = false) {
   const cancel = decline !== false;
   const mode = stage === 'read' || stage === 'replace' ? 'edit' : 'add';
-  const mapping = stage === 'read' ? { field: 'domain_id', variable: 'RESEND_DOMAIN_ID' }
-    : { field: 'sending', variable: stage === 'replace' ? 'EXISTING_KEY' : 'RESEND_API_KEY' };
+  const mapping = stage === 'read' ? { field: 'queue', variable: 'PRINT_QUEUE' }
+    : { field: 'permit', variable: stage === 'replace' ? 'EXISTING_KEY' : 'PRINT_PERMIT' };
   const state = { id: 'one-flow', userId:binding.owner, orgId:binding.organization, projectId:binding.project, purpose: mode, pending: null };
   const send = mock(async (_kind: string, _body: Readonly<{ turn: Turn }>, _update?: (s: typeof state) => Pending) => undefined);
   const turns = () => send.mock.calls.map(c => c[1].turn);
@@ -76,7 +76,7 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
         if (first && stage === 'inspect') throw new ProviderFailure('expired', 'inspect', 401);
         return { ready: true };
       },
-      prepare: async () => ({ approval: stage === 'read' ? undefined : { scopes: ['sending_access'] }, collect: async () => {
+      prepare: async () => ({ approval: stage === 'read' ? undefined : { scopes: ['print:grant'] }, collect: async () => {
         if (first && stage === 'issue') throw new ProviderFailure('permission', 'issue', 403);
         if (first && stage === 'read') throw new ProviderFailure('permission','read',403);
         if (stage === 'uncertain') throw new UnconfirmedIssue(() => false);
@@ -134,7 +134,7 @@ if (!process.env.TEST_HOME || process.env.HOME !== process.env.TEST_HOME ||
     readFileSync(process.env.HOME+'/marker','utf8') !== 'isolated') throw Error('test directory required');
 saveLocalRoot('org',randomBytes(32),'user');
 const record = (variable: string) => issuedCredential({ id, binding, version: 1, hash, mode: 'add',
-  fields: [{ field: 'sending', variable }] }, source, 'sending');
+  fields: [{ field: 'permit', variable }] }, source, 'permit');
 const denied = record('DENIED');
 await expect(denied.create(async () => { throw new ProviderFailure('permission','issue',403); })).rejects.toBeInstanceOf(ProviderFailure);
 expect(denied.read()).toBeNull();
@@ -150,9 +150,9 @@ for (const status of [500,408,400,undefined]) {
 // Replacements have a separate idempotency record for the saved version.
 // The initial key must neither be silently reused nor overwritten.
 const replacement = (replaceHash: string | undefined) => issuedCredential({
-  id, binding, version: 1, hash, mode: 'edit', fields: [{ field:'sending', variable:'RESEND_API_KEY' }],
-}, source, 'sending', replaceHash);
-const first = record('RESEND_API_KEY');
+  id, binding, version: 1, hash, mode: 'edit', fields: [{ field:'permit', variable:'PRINT_PERMIT' }],
+}, source, 'permit', replaceHash);
+const first = record('PRINT_PERMIT');
 await first.create(async () => 'original');
 expect(() => replacement(undefined)).toThrow('ISSUANCE_RECONCILIATION_REQUIRED');
 const nextKey = mock(async () => 'replacement');

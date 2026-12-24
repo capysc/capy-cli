@@ -67,14 +67,14 @@ test('saved fields must be distinct, declared server secrets on an ambient API r
   expect(() => savedFields(release.spec, { ...op, verb: 'mint' })).toThrow('INVALID_SAVED_FIELD');
 });
 
-test('Resend Add and explicitly granted Edit require sending-key approval and recover a completed issuance', async () => {
+test('Add and explicitly granted Edit require permit approval and recover a completed issuance', async () => {
   const { mock } = await import('bun:test');
-  const key = {field:'sending', variable:'RESEND_API_KEY'};
-  const domain = {field:'domain_id', variable:'RESEND_VERIFIED_DOMAIN_ID'};
-  const mintRequest = {method:'POST',url:'https://fixture.test/api-keys',body:{permission:'sending_access',domain_id:source.id}} as const;
-  const read = {...op,fields:[domain.field],scopes:['domains:read']};
-  const mint = {...op,id:'issue',verb:'mint',fields:[key.field],scopes:['api-keys:create:sending_access']};
-  const spec = {...release.spec,service:'resend',fields:[
+  const key = {field:'permit', variable:'PRINT_PERMIT'};
+  const domain = {field:'queue', variable:'PRINT_QUEUE'};
+  const mintRequest = {method:'POST',url:'https://fixture.test/permits',body:{action:'dispatch',queue:source.id}} as const;
+  const read = {...op,fields:[domain.field],scopes:['queues:read']};
+  const mint = {...op,id:'issue',verb:'mint',fields:[key.field],scopes:['print:grant']};
+  const spec = {...release.spec,service:'press',fields:[
     {...release.spec.fields[0],field:domain.field}, {...release.spec.fields[1],field:key.field},
   ],operations:[read,inspect,mint]};
   const pkg = {...release,spec,implementations:[...release.implementations,
@@ -82,7 +82,7 @@ test('Resend Add and explicitly granted Edit require sending-key approval and re
     scripts:{...release.scripts,issue:'export default () => '+JSON.stringify(mintRequest).replace(/^(.+)$/, '($1)')}};
   const issue = mock(async ()=>'synthetic');
   const grant: ApiHost = {...host,issue,expected:op=>op==='issue'?mintRequest:request,
-    saved:async()=>null, request:async()=>({domain_id:source.id})};
+    saved:async()=>null, request:async()=>({queue:source.id})};
   const add = await (await apiTool(pkg,grant,[domain,key])).prepare(source,'add',{});
   expect(add.approval?.request).toEqual(mintRequest);
   await expect(add.collect()).rejects.toThrow();

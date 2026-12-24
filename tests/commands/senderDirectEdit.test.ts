@@ -12,7 +12,7 @@ function linkSender(h: Harness) {
   const prior = store.keep;
   const blob = store.blobs[SyncEngine.computeKeepHash(prior, BRANCH)];
   const connector = {
-    provider: 'resend', label: 'Resend', source: 'sender', account_id: randomUUID(), mode: 'api',
+    provider: 'postcards', label: 'Postcards', source: 'contact', account_id: randomUUID(), mode: 'api',
     definition_id: randomUUID(), definition_version: 2, definition_hash: 'a'.repeat(64),
     created_at: 1700000000, fingerprint: 'hidden',
   } as const;
@@ -29,7 +29,7 @@ for (const linked of [false, true]) {
       const edit = (name: string, value: string) =>
         h.run(['edit', name, '--json'], value, DEV_CLI, { CAPY_API_URL: h.apiUrl, CAPY_GLOBAL_DIR_NAME: '.capy', CAPY_BIN_NAME: 'capy' });
       const key = randomUUID();
-      expect((await edit('RESEND_API_KEY', key)).code).toBe(0);
+      expect((await edit('PRINT_PERMIT', key)).code).toBe(0);
       expect((await edit('EMAIL_FROM_ADDRESS', 'noreply@example.test')).code).toBe(0);
       if (linked) linkSender(h);
       const before = h.requests().length;
@@ -38,7 +38,7 @@ for (const linked of [false, true]) {
       expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, name: 'EMAIL_FROM_ADDRESS', action: 'updated' });
       expect(result.stderr).toBe('');
       expect(h.envValue('EMAIL_FROM_ADDRESS')).toBe('support@example.test');
-      expect(h.envValue('RESEND_API_KEY') === key).toBeTrue();
+      expect(h.envValue('PRINT_PERMIT') === key).toBeTrue();
       const paths = h.requests().slice(before).map(r => r.path);
       expect(paths.some(path => /connector|conversation|oauth|\/kb\//.test(path))).toBeFalse();
     });

@@ -5,7 +5,9 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { CATALOG, dependencies, discover, namesReadByCode, wranglerEnvironments, type DiscoveryInput, type ScanFile } from '../../src/core/discovery/scan';
+import { terminal } from '../connectors/fixtures/transportProfiles';
+import { readProfiles } from '../../src/portable/transportPolicy';
+import { CATALOG, withConnectorHints, dependencies, discover, namesReadByCode, wranglerEnvironments, type DiscoveryInput, type ScanFile } from '../../src/core/discovery/scan';
 import { walkFolder } from '../../src/core/discovery/walk';
 
 const file = (path: string, text: string): ScanFile => ({ path, text: () => text });
@@ -26,8 +28,8 @@ describe('discover: services', () => {
   });
 
   test('.env names map to providers; ambiguous and runtime names do not', () => {
-    const found = discover(input({ envNames: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'RESEND_API_KEY', 'DATABASE_URL', 'NODE_ENV'] }));
-    expect(found.services.map((s) => s.provider)).toEqual(['stripe', 'resend']);
+    const found = discover(input({ envNames: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'SENTRY_DSN', 'DATABASE_URL', 'NODE_ENV'] }));
+    expect(found.services.map((s) => s.provider)).toEqual(['stripe', 'sentry']);
     expect(found.services[0]).toEqual({
       provider: 'stripe',
       label: 'Stripe',
@@ -39,10 +41,24 @@ describe('discover: services', () => {
       status: 'discovered',
       next: 'capy connect stripe',
     });
-    // Resend has no Capy connector, so there is nothing to run next.
+    // A discovery hint alone cannot authorize a connection.
     expect(found.services[1].next).toBeUndefined();
     // DATABASE_URL is not mapped (decision 3); NODE_ENV is runtime noise, not a secret.
     expect(found.unmapped).toEqual([{ name: 'DATABASE_URL', in_env: true, read_in: [] }]);
+  });
+
+  test('a connector release contributes name and dependency hints without enabling access', () => {
+    const profile = { ...terminal, label: 'Paper', discovery: { env: ['^PAPER_'], packages: { npm: ['@paper/'] } } };
+    const catalog = withConnectorHints(CATALOG, readProfiles({ version: 1, profiles: [profile] }));
+    const scan = input({ envNames: ['VITE_PAPER_EMBED'], files: [
+      file('package.json', JSON.stringify({ dependencies: { '@paper/client': '2' } })),
+    ] });
+    expect(discover(scan, catalog).services).toEqual([{
+      provider: 'paper', label: 'Paper', variables: [{ name: 'VITE_PAPER_EMBED', in_env: true, read_in: [] }],
+      packages: ['package.json: @paper/client'], status: 'discovered',
+    }]);
+    expect(discover(scan).services).toEqual([]);
+    expect(readProfiles({ version: 1, profiles: [{ ...profile, discovery: { env: ['.*'], packages: {} } }] })).toEqual([]);
   });
 
   test('only known DD_ names are Datadog', () => {
@@ -52,8 +68,8 @@ describe('discover: services', () => {
   });
 
   test('a framework public prefix is removed before matching', () => {
-    const found = discover(input({ envNames: ['NEXT_PUBLIC_SUPABASE_URL', 'VITE_POSTHOG_KEY'] }));
-    expect(found.services.map((s) => s.provider)).toEqual(['supabase', 'posthog']);
+    const found = discover(input({ envNames: ['NEXT_PUBLIC_CLERK_KEY', 'VITE_POSTHOG_KEY'] }));
+    expect(found.services.map((s) => s.provider)).toEqual(['clerk', 'posthog']);
   });
 
   test('names the code reads count, with where they are read, even when .env lacks them', () => {
@@ -277,7 +293,7 @@ describe('walkFolder', () => {
     });
     try {
       const walk = walkFolder(root);
-      expect(walk.files.map((f) => f.path).sort()).toEqual(['.vercel/project.json', 'src/index.ts']);
+      expect(walk.files.map((f) => f.path).toSorted()).toEqual(['.vercel/project.json', 'src/index.ts']);
       const found = discover(input({ files: walk.files, envNames: ['STRIPE_SECRET_KEY'] }));
       expect(JSON.stringify(found)).not.toContain('sk_live_value');
       expect(found.services[0].variables).toEqual([{ name: 'STRIPE_SECRET_KEY', in_env: true, read_in: ['src/index.ts:1'] }]);

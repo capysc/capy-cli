@@ -4,11 +4,11 @@ import { oauthProof, oauthRoute, verifySource } from '../../src/portable/oauthCa
 import { validateChecklist, validatePlan } from '../../src/portable/flowContract';
 import { mappings } from '../../src/portable/mappings';
 import { examples, fixtureRelease } from './fixtures/flowPlans';
-import mail from './fixtures/plan-resend-spec.json';
+import { printShop as mail } from './fixtures/transportExamples';
 
 const scopeFor = (verb: string) => {
   if (verb === 'mint') return ['zone:permit'];
-  if (verb === 'read') return ['zone:get', 'runner:email-domain:sender'];
+  if (verb === 'read') return ['zone:get', 'runner:email-domain:contact'];
   if (verb === 'discover') return ['zone:list', 'runner:oauth-pkce'];
   return ['zone:status'];
 };
@@ -25,29 +25,29 @@ const detail = { method: 'GET', url: base + '/names/{resource}' };
 const requests = { discover: { method: 'GET', url: base + '/names' },
   inspect: { method: 'GET', url: base + '/check/{resource}' }, read: detail };
 const issuance = {
-  field: 'sending', operation: 'issue', scopes: scopeFor('mint'), url: base + '/permit',
+  field: 'permit', operation: 'authorize', scopes: scopeFor('mint'), url: base + '/permit',
   body: { title: 'Outbox', action: 'send', zone: '{resource}' },
 };
 const api = { requests, issuance };
-const map = ['sender=MAIL_FROM', 'sending=APP_KEY'];
+const map = ['contact=MAIL_FROM', 'permit=APP_KEY'];
 const scope = {
   mode: 'add', fields: mappings('add', map), hash: release.hash, version: spec.version, id: 'instance',
   binding: { owner: 'user', organization: 'org', project: 'app', branch: 'demo' },
 } as const;
 const rows = examples[1].plan.steps.map(({ id, title }) => ({ id, title }));
 
-test('new service requests approved PKCE for Add and a sender-only Edit without inheriting replacement', () => {
+test('new service requests approved PKCE for Add and a contact-only Edit without inheriting replacement', () => {
   expect(oauthRoute(release.spec, 'oauth', profiles)).toBe('oauth-pkce');
   expect(oauthProof(release.spec, scope, grant, api, profiles).wire).toEqual({ hash: release.hash });
   expect(validateChecklist(rows, release, release.hash, map, 'add', profiles).ok).toBeTrue();
   const edit = { ...scope, mode: 'edit', fields: scope.fields.slice(0, 1) } as const;
   expect(oauthProof(release.spec, edit, grant, { requests }, profiles).wire).toEqual({ hash: release.hash });
-  expect(validateChecklist(rows.filter(r => r.id !== 'issue'), release, release.hash, map.slice(0, 1), 'edit', profiles).ok).toBeTrue();
+  expect(validateChecklist(rows.filter(r => r.id !== 'authorize'), release, release.hash, map.slice(0, 1), 'edit', profiles).ok).toBeTrue();
   expect(() => oauthProof(release.spec, edit, grant, api, profiles)).toThrow();
   expect(() => oauthProof(release.spec, { ...scope, mode: 'edit' }, grant, api, profiles)).toThrow();
   const disguised = fixtureRelease({ ...spec, service: mail.service });
-  const rotate = { ...examples[1].plan, action: 'rotate', connector: 'outbox@1', bind: { sending: 'APP_KEY' },
-    steps: examples[1].plan.steps.filter(r => r.id !== 'sender') };
+  const rotate = { ...examples[1].plan, action: 'rotate', connector: 'outbox@4', bind: { permit: 'APP_KEY' },
+    steps: examples[1].plan.steps.filter(r => r.id !== 'contact') };
   expect(validatePlan(rotate, disguised, disguised.hash, map.slice(1), 'rotate', profiles).ok).toBeFalse();
 });
 
@@ -57,7 +57,7 @@ test('new packages cannot change the approved login, requests, effect scope or r
     { login: [...grant.login, 'extra'] }, { login: grant.login.with(4, 'other') },
   ]) expect(() => oauthProof(release.spec, scope, { ...grant, ...patch }, api, profiles)).toThrow();
   for (const patch of [
-    { url: base + '/other' }, { scopes: ['admin'] }, { operation: 'inspect' }, { field: 'sender' },
+    { url: base + '/other' }, { scopes: ['admin'] }, { operation: 'inspect' }, { field: 'contact' },
     { body: { ...issuance.body, action: 'admin' } },
     { body: { ...issuance.body, zone: 'other' } }, { replaceHash: 'f'.repeat(16) },
   ]) expect(() => oauthProof(release.spec, scope, grant, { requests, issuance: { ...issuance, ...patch } }, profiles)).toThrow();

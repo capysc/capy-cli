@@ -13,7 +13,7 @@ test('explicit provider refusals, narrow scopes, stale sessions and transient re
     const failure = await providerResponse(response,'discover').catch(error => error);
     expect(failure).toBeInstanceOf(ProviderFailure);
     expect(failure).toMatchObject({ stage: 'discover', status, reason });
-    const copy = recoveryCopy('Resend', failure.reason, failure.stage, failure.status);
+    const copy = recoveryCopy('Print studio', failure.reason, failure.stage, failure.status);
     expect(copy.detail).toContain(String(status));
     expect(JSON.stringify([copy, failure])).not.toMatch(/private-response|never-log/);
     if (reason === 'permission') expect(copy.detail).toMatch(/role/);
@@ -29,7 +29,7 @@ test('never retries scope/identity failures, pending answers, expired deadlines 
       throw new ProviderFailure('permission','inspect',403);
     });
     const check = async () => { if (mode === 'changed') throw Error('changed'); };
-    await expect(withAccessRecovery({ flow: flow as never, label: 'Resend', check, accessStep: async () => undefined,
+    await expect(withAccessRecovery({ flow: flow as never, label: 'Print studio', check, accessStep: async () => undefined,
       deadline: Date.now() + (mode === 'expired' ? -1000 : 10000) }, { selection: { revision: 0, configuration: null } }, attempt)).rejects.toThrow();
     expect(attempt).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();

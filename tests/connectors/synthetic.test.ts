@@ -7,7 +7,7 @@ import { execute, type PrivateRuntime } from '../../src/connectors/privatePlan';
 import { fixtureBinding, matchesSink } from './fixtureBinding';
 
 const examples = [
-  {service:'resend',field:'sending',variable:'RESEND_API_KEY'},
+  {service:'press',field:'permit',variable:'PRINT_PERMIT'},
   {service:'sentry',field:'public',variable:'SENTRY_DSN'},
 ] as const;
 for (const example of examples) {

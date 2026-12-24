@@ -5,14 +5,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { encodeBody } from '../../src/conversation/protocol';
-import { parsePlanText, readPlan, validateAddPlan, validateChecklist } from '../../src/portable/flowContract';
+import { parsePlanText, validateAddPlan, validateChecklist } from '../../src/portable/flowContract';
 import { ask } from '../../src/connectors/dashboardInput';
 import { beginFlow } from '../../src/portable/flowProgress';
 import { bindPlan } from '../../src/portable/planSession';
 import { examples, fixtureRelease } from './fixtures/flowPlans';
-import supabaseSpec from './fixtures/plan-supabase-spec.json';
+import { studio } from './fixtures/transportExamples';
 
-const [guided, resend, supabase] = examples;
+const [guided, printExample, preview] = examples;
 const check = (x: ReturnType<typeof validateAddPlan>) => {
   if (!x.ok) throw Error(x.code);
   return x.plan;
@@ -48,7 +48,7 @@ for (const { plan, release, map, validate } of examples) {
   test(plan.connector + ' refuses dropped or duplicated interactions and ineligible answers on every step', () => {
     for (const [i, step] of steps.entries()) {
       const patch = (change: object) => validate({ ...plan, steps: steps.map((s, j) => j === i ? { ...s, ...change } : s) });
-      for (const name of ['account','source','environment','secret_key','sending','approve','consent','conflict','access_token']) {
+      for (const name of ['account','source','environment','secret_key','permit','approve','consent','conflict','access_token']) {
         expect(patch({ inputs: [name] }).ok).toBeFalse();
       }
       for (const p of step.panels ?? []) {
@@ -71,7 +71,7 @@ for (const { plan, release, map, validate } of examples) {
       expect(JSON.stringify(result)).not.toContain('SYNTHETIC');
     }
     expect(validateAddPlan(plan, release, '0'.repeat(64), map).ok).toBeFalse();
-    for (const request of [[], [...map, map[0]], ['malformed'], ['wrong=VARIABLE'], ['sender=bad-name']])
+    for (const request of [[], [...map, map[0]], ['malformed'], ['wrong=VARIABLE'], ['contact=bad-name']])
       expect(validateAddPlan(plan, release, release.hash, request).ok).toBeFalse();
   });
 }
@@ -93,7 +93,7 @@ test('source selection, required value, review and save cannot be skipped', () =
 const keep = process.env.KEEP_APP;
 test.skipIf(!keep)('one authenticated Keep conversation preserves the plan through a real resource question', async () => {
   const { pair, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
-  const { plan: original, release, map } = supabase;
+  const { plan: original, release, map } = preview;
   const plan = check(validateChecklist(original.steps.map(({ id, title }) => ({ id, title })),
     release, release.hash, map, 'add', profiles));
   const { flow, page, posted } = await pair();
@@ -134,17 +134,18 @@ test.skipIf(!keep)('Keep decodes each CLI progress record without reconstructing
   const { decodeBoundTurn } = await import(resolve(root, 'boundReview.ts'));
   const { keepConversationView } = await import(resolve(root, 'view.ts'));
   const { planFiles } = await import(resolve(root, 'planYaml.ts'));
-  const quill = (action: 'add' | 'edit') => {
-    const file = resolve(import.meta.dir, 'fixtures/quill-' + action + '.json');
-    const map = ['sender=EMAIL_FROM_ADDRESS', ...(action === 'add' ? ['sending=RESEND_API_KEY'] : [])];
-    const { release } = resend;
-    return check(validateChecklist(readPlan(file), release, release.hash, map, action, profiles));
+  const print = (action: 'add' | 'edit') => {
+    const { release, plan } = printExample;
+    const map = ['contact=PROOF_REVIEWER', ...(action === 'add' ? ['permit=PRINT_PERMIT'] : [])];
+    const checklist = plan.steps.filter(step => action === 'add' || step.id !== 'authorize')
+      .map(({ id, title }) => ({ id, title: id === 'save' ? 'Save review preferences' : title }));
+    return check(validateChecklist(checklist, release, release.hash, map, action, profiles));
   };
-  const { plan: original, release, map } = supabase;
+  const { plan: original, release, map } = preview;
   const rows = original.steps.map(({ id, title }) => ({ id, title }));
   const paired = (action: 'add' | 'edit') => check(validateChecklist(rows, release, release.hash,
-    action === 'add' ? map : ['publishable=PUBLIC_SUPABASE_PUBLISHABLE_KEY'], action, profiles));
-  const plans = [...examples.map(({ plan, validate }) => check(validate(plan))), quill('add'), quill('edit'),
+    action === 'add' ? map : ['embed=PUBLIC_SKETCH_EMBED'], action, profiles));
+  const plans = [...examples.map(({ plan, validate }) => check(validate(plan))), print('add'), print('edit'),
     paired('add'), paired('edit')];
   for (const plan of plans) {
     const ctx = { orgId: 'organization', projectId: 'project', purpose: plan.action ?? 'add' };
@@ -165,7 +166,7 @@ test.skipIf(!keep)('Keep decodes each CLI progress record without reconstructing
       expect(view.goals.map((g: Readonly<{id: string; label: string}>) => [g.id, g.label]))
         .toEqual(plan.steps.map(s => [s.id, s.title]));
       if (cursor.turn.goal.status === 'started')
-        await replay(cursor.advance(cursor.turn.goal.id === 'issue' ? 'skipped' : 'succeeded'), history);
+        await replay(cursor.advance(cursor.turn.goal.id === 'authorize' ? 'skipped' : 'succeeded'), history);
     };
     await replay(first, []);
   }
@@ -194,19 +195,19 @@ test('no secret on public output or undeclared price in the key-only release', (
   }
 });
 test('allow a smaller request, different titles, grouping and public prefill opt-out', () => {
-  const { plan, release } = resend;
-  const steps = plan.steps.filter(s => !['issue', 'sender'].includes(s.id))
+  const { plan, release } = printExample;
+  const steps = plan.steps.filter(s => !['authorize', 'contact'].includes(s.id))
     .map(({inputs, ...s}) => ({ ...s, title: 'Quill ' + s.title, panels: s.panels.toReversed() }));
-  const partial = { ...plan, steps, bind: { domain_id: 'DOMAIN_ID' } };
-  expect(validateAddPlan(partial, release, release.hash, ['domain_id=DOMAIN_ID'], profiles).ok).toBeTrue();
-  const grouped = plan.steps.filter(s => s.id !== 'sender').map(s => s.id === 'issue' ?
-    { ...s, panels: ['text', 'issue.confirm'], inputs: ['sender'] } : s);
-  expect(resend.validate({ ...plan, steps: grouped }).ok).toBeTrue();
+  const partial = { ...plan, steps, bind: { zone: 'DOMAIN_ID' } };
+  expect(validateAddPlan(partial, release, release.hash, ['zone=DOMAIN_ID'], profiles).ok).toBeTrue();
+  const grouped = plan.steps.filter(s => s.id !== 'contact').map(s => s.id === 'authorize' ?
+    { ...s, panels: ['text', 'issue.confirm'], inputs: ['contact'] } : s);
+  expect(printExample.validate({ ...plan, steps: grouped }).ok).toBeTrue();
 });
 test('one executable access route must cover every binding', () => {
-  const release = fixtureRelease({ ...supabaseSpec, operations: supabaseSpec.operations.flatMap(op =>
-    op.verb === 'read' ? [{ ...op, fields: ['url'] }, { ...op, id: 'other', fields: ['publishable'], access: ['browser'] }] : [op]) });
-  expect(validateAddPlan(supabase.plan, release, release.hash, supabase.map, profiles)).toMatchObject({ ok: false, code: 'UNSUPPORTED_ROUTE' });
+  const release = fixtureRelease({ ...studio, operations: studio.operations.flatMap(op =>
+    op.verb === 'read' ? [{ ...op, fields: ['origin'] }, { ...op, id: 'other', fields: ['embed'], access: ['browser'] }] : [op]) });
+  expect(validateAddPlan(preview.plan, release, release.hash, preview.map, profiles)).toMatchObject({ ok: false, code: 'UNSUPPORTED_ROUTE' });
 });
 test('development command refuses unsafe public plans with a nonzero exit and a safe diagnostic', () => {
   const tmp = mkdtempSync(resolve(tmpdir(), 'capy-plan-test-'));

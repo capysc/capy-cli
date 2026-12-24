@@ -13,6 +13,7 @@
  * Pure: every input is a parameter. `walk.ts` supplies the real files.
  */
 import catalogData from './catalog.json';
+import { installed, type Profiles } from '../../portable/transportPolicy';
 import { basename, isCode } from './targets/common';
 import { targetPlugins, targetRegistry } from './targets';
 
@@ -48,7 +49,17 @@ export interface Catalog {
   };
 }
 
-export const CATALOG: Catalog = catalogData as Catalog;
+// Optional connector hints only match names. They do not enable a command,
+// replace a built-in rule or establish access to a service.
+export function withConnectorHints(catalog: Catalog, profiles: Profiles): Catalog {
+  const hints = profiles.flatMap(({ provider, label, discovery }) => {
+    if (!label || !discovery || catalog.services.some(service => service.id === provider)) return [];
+    return [{ id: provider, label, logo: provider, env: discovery.env, packages: discovery.packages }];
+  });
+  return { ...catalog, services: [...catalog.services, ...hints] };
+}
+
+export const CATALOG = withConnectorHints(catalogData, installed);
 
 /** The files a scan saw. Paths are relative to the folder, with `/` separators. */
 export interface ScanFile {

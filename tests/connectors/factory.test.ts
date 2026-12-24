@@ -62,7 +62,7 @@ test('another provider uses all five steps for a new connector or a verified exi
       ...binding,variable,version:reuse?2:1,service:'demo',source:'west',
     })));
     const transcript=JSON.stringify(s.send.mock.calls);
-    expect(transcript).not.toContain('Supabase');
+    expect(transcript).toContain(sample.label);
     expect(transcript).not.toContain(fixture.token);
     expect(s.send.mock.calls.filter(([,b])=>b.turn.kind==='goal'&&b.turn.goal.status==='started')
       .map(([,b])=>b.turn.goal.id)).toEqual(['find','connector','discover','refine','save']);
@@ -98,13 +98,13 @@ test('portable definitions reject extra powers, account data and ambiguous or un
   expect(never).not.toHaveBeenCalled();
 });
 
-test('staging agent commands run offline without credentials, refuse overwrite and redact invalid input',()=>{
+test('installed agent commands run offline without credentials, refuse overwrite and redact invalid input',()=>{
   const dir=mkdtempSync(join(tmpdir(),'factory-test-'));
   try {
     const run=(...args:readonly string[])=>{
       const r=spawnSync(process.execPath.includes('bun')?'node':process.execPath,
-        [join(__dirname,'../../bin/capy-staging'),'connector',...args,'--json'],{
-          encoding:'utf8',cwd:dir,env:{PATH:process.env.PATH,HOME:dir,CAPY_API_URL:'http://127.0.0.1:1'},
+        [join(__dirname,'../../bin/capy'),'connector',...args,'--json'],{
+          encoding:'utf8',cwd:dir,env:{PATH:process.env.PATH,HOME:dir},
         });
       expect(r.stderr).toBe('');
       expect(r.stdout).not.toContain(fixture.token);
@@ -114,7 +114,7 @@ test('staging agent commands run offline without credentials, refuse overwrite a
     };
     expect(run('guide').builtins).toEqual([]);
     expect(run('schema').additionalProperties).toBeFalse();
-    expect(run('init','supabase','--out','good.json').created).toBeTrue();
+    expect(run('init','warehouse','--out','good.json').created).toBeTrue();
     expect(run('init','other','--out','good.json').code).toBe('FILE_EXISTS');
     const scaffold = parseManifest(JSON.parse(readFileSync(join(dir,'good.json'),'utf8')));
     expect(run('check','good.json')).toMatchObject({builtin:false,hash:digest(scaffold)});

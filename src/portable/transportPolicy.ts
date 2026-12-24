@@ -10,6 +10,8 @@ type Identity = Readonly<{ ids: Strings; idPattern: string; label: string }>;
 type Common = Readonly<{
   id: string; provider: string; tool: string; exact: string; endpoint: string;
   resource: string; discover: Strings; read: Strings; types: Strings;
+  label?: string;
+  discovery?: Readonly<{ env: Strings; packages: MapOf<Strings> }>;
   legacy?: Readonly<{ service: string; panel?: string }>;
 }>;
 type Output = Readonly<{ template: string }> | Readonly<{ match: Tests; key: string; pattern: string }>;
@@ -68,6 +70,9 @@ function validProfile(p: Profiles[number]) {
       (p.legacy && (!text(p.legacy.service) || (p.legacy.panel !== undefined &&
         (!/^access\.[a-z][a-z0-9_-]*$/.test(p.legacy.panel) ||
          ['access.guided','access.tool-login','access.oauth-pkce','access.device'].includes(p.legacy.panel)))))) return false;
+  if (p.discovery !== undefined && (!text(p.label) || !strings(p.discovery.env) ||
+      !p.discovery.env.every(prefix => /^\^[A-Z][A-Z0-9_]*_$/.test(prefix)) ||
+      !record(p.discovery.packages) || !Object.values(p.discovery.packages).every(strings))) return false;
   if (p.protocol === 'terminal-pairing') {
     const { outputs } = p.cli;
     return p.exposure === 'public' && p.types.every(type => ['url','publishable'].includes(type)) &&

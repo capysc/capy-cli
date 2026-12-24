@@ -3,8 +3,8 @@ import { generate, review, execute, type PrivateRuntime } from '../../src/connec
 
 const intent = {
   id:'local', version:1, owner:'fixture', organization:'test', project:'sample', branch:'dev',
-  source:'isolated', field:'PUBLISHABLE_KEY', variable:'SUPABASE_PUBLISHABLE_KEY',
-  service:'supabase', templateRevision:'v1', constraints:{testOnly:true}, preferences:{preferCli:false},
+  source:'isolated', field:'EMBED', variable:'GALLERY_EMBED',
+  service:'gallery', templateRevision:'v1', constraints:{testOnly:true}, preferences:{preferCli:false},
 } as const;
 const spec = generate(intent);
 const checked = review(spec,intent,'test');

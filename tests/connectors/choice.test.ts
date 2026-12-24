@@ -7,12 +7,12 @@ import { checkedRequest } from '../../src/commands/fromConnector';
 const id = '10000000-0000-4000-8000-000000000001';
 const alternative = '10000000-0000-4000-8000-000000000002';
 const binding = { project: 'project', organization: 'org', owner: 'actor', branch: 'development' };
-const release = { hash: 'a'.repeat(64), spec: { service: 'resend', label: 'Resend', version: 1,
+const release = { hash: 'a'.repeat(64), spec: { service: 'press', label: 'Print studio', version: 1,
   resources: [{ id: 'domain', label: 'Domain' }], operations: [{ verb: 'discover', resource: 'domain' }] } };
 const state = { id: 'flow', userId: 'actor', projectId: 'project', orgId: 'org' };
 const configured = (connector_id: string, account_id = 'team') => ({
   revision: 1, configuration: { configuration: 1, revision: 1, connector_id, organization_id: binding.organization,
-    resource: 'domain', account_id, resource_id: 'source', definition: { id: 'resend', version: 1, hash: release.hash } },
+    resource: 'domain', account_id, resource_id: 'source', definition: { id: 'press', version: 1, hash: release.hash } },
 });
 function fixture(mode: 'add'|'edit', value: string, account = 'team', extra = false, stale = false) {
   const send = mock(async (_kind: string, _body: unknown) => undefined);
@@ -34,10 +34,10 @@ for (const mode of ['add','edit'] as const) {
     expect((await f.execute()).id).toBe(id);
     expect(f.createNew).not.toHaveBeenCalled();
     expect(f.send.mock.calls[0]![1]).toMatchObject({ turn: { goals: expect.arrayContaining([
-      { id: 'connector', name: 'Access Resend', status: 'pending' },
+      { id: 'connector', name: 'Access Print studio', status: 'pending' },
     ]) } });
     expect(f.send.mock.calls[1]![1]).toMatchObject({ turn: { goal: 'find', elicitation: { fields: [
-      { default: id, options: [{ value: id, label: 'Resend', description: mode === 'edit' ? 'Current connector' : 'Suggested connector' }, { value: 'create-new', label: 'Create a connector' }] },
+      { default: id, options: [{ value: id, label: 'Print studio', description: mode === 'edit' ? 'Current connector' : 'Suggested connector' }, { value: 'create-new', label: 'Create a connector' }] },
     ] } } });
   });
   test(mode + ' creates only after the explicit choice, bound to this conversation', async () => {
@@ -61,8 +61,8 @@ test('Add can choose another configured tenant, Edit preserves the existing sour
   await expect(fixture('edit',alternative,'other',true).execute()).rejects.toThrow();
 });
 test('access titles use the supplied label consistently', () => {
-  const steps = retrievalSteps({ service: 'supabase', label: 'Supabase' }, 'project', 'Save');
-  expect(steps[1]).toEqual({ id: 'connector', name: 'Access Supabase' });
+  const steps = retrievalSteps({ service: 'graphics', label: 'Sketch gallery' }, 'project', 'Save');
+  expect(steps[1]).toEqual({ id: 'connector', name: 'Access Sketch gallery' });
 });
 
 test('alternate IDs must be explicit, distinct and valid', () => {
@@ -83,7 +83,7 @@ for (const mode of ['add','edit'] as const) {
       expect(plan.completed).toEqual([{id:'find',name:'Choose a connector',status:'succeeded'}]);
       expect(plan.upcoming.map(g=>g.id)).toEqual(['connector','discover','refine','save']);
       expect(pick.send.mock.calls[1]![1]).toMatchObject({turn:{connectorChoices:{
-        service:'resend', project:'project', branch:'development',fields:[{field:'outbound',variable:'OUT'}],
+        service:'press', project:'project', branch:'development',fields:[{field:'outbound',variable:'OUT'}],
         configurations:[{connector_id:id},{connector_id:alternative}]
       }}});
       expect(()=>transferPlan(result,'different')).toThrow('SCOPE_CHANGED');

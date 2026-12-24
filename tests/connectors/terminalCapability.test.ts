@@ -5,7 +5,7 @@ import { terminalSource, publicRead, terminalProof, terminalRoute } from '../../
 import { readProfiles } from '../../src/portable/transportPolicy';
 import { examples, fixtureRelease } from './fixtures/flowPlans';
 import { profiles, terminal } from './fixtures/transportProfiles';
-import project from './fixtures/plan-supabase-spec.json';
+import { studio as project } from './fixtures/transportExamples';
 
 const [, , { plan, map }] = examples;
 const rows = plan.steps.map(({ id, title }) => ({ id, title }));

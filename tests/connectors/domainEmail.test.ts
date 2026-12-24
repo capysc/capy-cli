@@ -52,32 +52,32 @@ test('only mapped email fields on domain resources may be constrained', () => {
 
 import { domainFields } from '../../src/portable/domainEmail';
 import { fixtureRelease } from './fixtures/flowPlans';
-import mail from './fixtures/plan-resend-spec.json';
+import { printShop as mail } from './fixtures/transportExamples';
 
 const scoped = {
   ...mail,
   operations: mail.operations.map(op => op.verb === 'read'
-    ? { ...op, scopes: [...op.scopes, 'runner:email-domain:sender'] } : op),
+    ? { ...op, scopes: [...op.scopes, 'runner:email-domain:contact'] } : op),
 };
 
 test('a package constrains a mapped address before review without a flag or a fixed destination', () => {
   const { spec } = fixtureRelease(scoped);
   for (const action of ['add', 'edit'] as const) {
-    const fields = mappings(action, ['sender=APP_ADDRESS']);
+    const fields = mappings(action, ['contact=APP_ADDRESS']);
     const names = domainFields(spec, fields);
-    expect(names).toEqual(['sender']);
-    expect(domainFields(spec, fields, ['sender'])).toEqual(names);
-    const domain = selectedEmailDomain('sender', names, 'Mail.example.test');
+    expect(names).toEqual(['contact']);
+    expect(domainFields(spec, fields, ['contact'])).toEqual(names);
+    const domain = selectedEmailDomain('contact', names, 'Mail.example.test');
     expect(checkedEmail('Local+part@MAIL.EXAMPLE.TEST', domain)).toBe('Local+part@Mail.example.test');
     expect(() => checkedEmail('local@other.test', domain)).toThrow();
     expect(emailRule(domain).hint).toContain('@Mail.example.test');
   }
-  expect(domainFields(spec, [{ field: 'sending' }])).toEqual([]);
-  expect(domainFields(fixtureRelease(mail).spec, [{ field: 'sender' }])).toEqual([]);
+  expect(domainFields(spec, [{ field: 'permit' }])).toEqual([]);
+  expect(domainFields(fixtureRelease(mail).spec, [{ field: 'contact' }])).toEqual([]);
 });
 
 test('reject misplaced or ineligible package constraints at definition validation', () => {
-  for (const [verb, field] of [['discover', 'sender'], ['read', 'domain_id'], ['read', 'other'], ['read', '']]) {
+  for (const [verb, field] of [['discover', 'contact'], ['read', 'zone'], ['read', 'other'], ['read', '']]) {
     const operations = mail.operations.map(op => op.verb === verb
       ? { ...op, scopes: [...op.scopes, 'runner:email-domain:' + field] } : op);
     expect(() => fixtureRelease({ ...mail, operations })).toThrow();

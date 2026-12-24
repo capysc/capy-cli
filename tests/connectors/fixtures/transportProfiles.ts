@@ -1,7 +1,6 @@
 // Fictional release data for pure validation. No installation or grant.
 import { readProfiles, type OAuth, type Terminal } from '../../../src/portable/transportPolicy';
-import project from './plan-supabase-spec.json';
-import mail from './plan-resend-spec.json';
+import { studio as project, printShop as mail } from './transportExamples';
 
 export const base = 'https://api.example.test';
 export const terminal = {
@@ -33,7 +32,7 @@ export const oauth = {
     },
     issuance: {
       url: base + '/permit', body: { title: '{label}', action: 'send', zone: '{resource}' }, result: 'credential',
-      replacement: { field: 'sending', operation: 'issue' },
+      replacement: { field: 'permit', operation: 'authorize' },
     },
   },
 } as const satisfies OAuth;
@@ -43,7 +42,7 @@ const oldTerminal = {
   discover: ['read'], read: ['read'], legacy: { service: project.service, panel: 'access.' + project.service },
 };
 export const oldOAuth = {
-  ...oauth, id: 'letters', discover: ['read'], inspect: ['read'], read: ['read'], issuance: { scopes: ['read'] },
+  ...oauth, id: 'letters', discover: ['read'], inspect: ['read'], read: ['read'], issuance: { scopes: ['print:grant'] },
   legacy: { service: mail.service },
 };
 export const profiles = readProfiles({ version: 1, profiles: [oldTerminal, oldOAuth, terminal, oauth] });
