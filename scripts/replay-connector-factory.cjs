@@ -16,7 +16,10 @@ const env = {
 };
 try {
   const version = execFileSync(executable, ['--version'], { env, cwd: home, encoding: 'utf8' }).trim();
-  const results = ['sampledb', 'samplemailer', 'sampleinbox'].map(service => {
+  const cases = JSON.parse(readFileSync(join(root, '../examples.json'), 'utf8'));
+  assert.ok(cases.length >= 3);
+  const results = cases.map(({ service, invalid, location, projects, rejections }) => {
+    assert.match(service, /^[a-z][a-z0-9_-]*$/);
     const cwd = join(root, service);
     const run = (args, status = 0) => {
       const call = spawnSync(executable, ['connector', ...args, '--json'], {
@@ -30,10 +33,9 @@ try {
     const scaffold = run(['init', service, '--bundle']);
     assert.equal(scaffold.format, 2);
     assert.equal(scaffold.manifest.service, service);
-    const invalid = service === 'sampledb' ? 'bad-dependency.json' : 'invalid-permission.json';
     const failure = run(['check', invalid], 1);
     assert.equal(failure.file, invalid);
-    assert.equal(failure.location, service === 'sampledb' ? '/manifest/dependencies/0' : '/manifest/operations');
+    assert.equal(failure.location, location);
     const checked = run(['check', 'bundle.json']);
     const bindings = JSON.parse(readFileSync(join(cwd, 'bindings.json'), 'utf8'));
     assert.equal(checked.hash, bindings.bundle_hash);
@@ -41,18 +43,15 @@ try {
       '--fixture', 'fixture.json', '--bindings', file], status);
     const valid = test('bindings.json', 0);
     assert(valid.ok && valid.offline && valid.fixtureVerified && !valid.builtin);
-    assert.equal(valid.projects, service === 'sampledb' ? 2 : 1);
+    assert.equal(valid.projects, projects);
     assert.equal(valid.hash, checked.hash);
     for (const key of ['wrongBranchRejected', 'wrongAccountRejected', 'crossProjectGrantRejected', 'revocationEnforced', 'staleApprovalRejected',
       'malformedOutputRejected', 'browserSecretRejected']) assert.equal(valid.results[key], true);
     const wrong = test('wrong-project.json', 1);
     assert.equal(wrong.file, 'wrong-project.json');
     assert(wrong.location.endsWith('/project_id'));
-    if (service === 'sampledb') {
-      for (const file of ['browser-secret.json', 'browser-direct-secret.json']) {
-        assert.equal(test(file, 1).location, '/projects/0/variables');
-      }
-    }
+    for (const file of rejections)
+      assert.equal(test(file, 1).location, '/projects/0/variables');
     return { service, hash: checked.hash, rejected: failure.location, targets: valid.results.targets };
   });
   console.log(JSON.stringify({ version, offline: true, results }, null, 2));

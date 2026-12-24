@@ -4,7 +4,7 @@ import type { OAuth } from './transportPolicy';
 export type InputRule = Readonly<{ field: string; type: string; scope: string; handler: string }>;
 export function validInputs(rules: readonly InputRule[], types: readonly string[]) {
   return Array.isArray(rules) && rules.length <= 64 && rules.every(r =>
-    r && Object.keys(r).length === 4 && typeof r.field === 'string' && /^[a-z][a-z0-9_-]{0,62}$/.test(r.field) && types.includes(r.type) &&
+    r && Object.keys(r).length === 4 && typeof r.field === 'string' && /^[a-z][a-z0-9_-]{0,62}$/.test(r.field) && r.type === 'email' && types.includes(r.type) &&
     typeof r.scope === 'string' && r.scope.length <= 128 &&
     /^[a-zA-Z0-9._:-]+\{field\}[a-zA-Z0-9._:-]*$/.test(r.scope) &&
     typeof r.handler === 'string' && /^[a-f0-9]{64}$/.test(r.handler)) &&

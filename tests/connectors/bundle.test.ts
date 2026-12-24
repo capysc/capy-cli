@@ -14,7 +14,9 @@ import { readFileSync } from 'node:fs';
 import { exerciseBundle, verifyFixture } from '../../src/connectors/exerciseBundle';
 import { examplesRoot, testData } from '../connectorTestData';
 
-const readJson = (file: string, service = 'sampledb') =>
+const examples = testData<readonly Readonly<{ service: string; invalid: string; location: string }>[]>('examples.json');
+const primary = examples[0].service;
+const readJson = (file: string, service = primary) =>
   JSON.parse(readFileSync(join(examplesRoot, service, file), 'utf8'));
 const implementation = readJson('bundle.json');
 const selected = readJson('draft.json');
@@ -146,7 +148,7 @@ test('agent gets the right file, pointer and remedy for bad dependencies, projec
       'node',
       [join(__dirname, '../../bin/capy-staging'), 'connector', 'test', file, ...extra, '--json'],
       {
-        cwd: join(examplesRoot, 'sampledb'),
+        cwd: join(examplesRoot, primary),
         env: { PATH: process.env.PATH, CAPY_API_URL: 'http://127.0.0.1:1' },
         encoding: 'utf8',
       },
@@ -207,7 +209,8 @@ test('the independent contract catches typos, wrong classification and swapped c
 });
 
 test('one staging CLI accepts all three synthetic bundles and rejects incorrect scope and authority', () => {
-  for (const service of ['sampledb', 'samplemailer', 'sampleinbox']) {
+  expect(examples.length).toBeGreaterThanOrEqual(3);
+  for (const { service, invalid, location } of examples) {
     const cwd = join(examplesRoot, service);
     const run = (file: string, extra: readonly string[], status: number) => {
       const result = spawnSync(
@@ -245,10 +248,9 @@ test('one staging CLI accepts all three synthetic bundles and rejects incorrect 
       file: 'wrong-project.json',
       code: 'INVALID_MANIFEST',
     });
-    if (service !== 'sampledb')
-      expect(run('invalid-permission.json', [], 1)).toMatchObject({ location: '/manifest/operations' });
+    expect(run(invalid, [], 1)).toMatchObject({ location });
   }
-  const other = parseDraft(readJson('draft.json', 'sampleinbox'));
+  const other = parseDraft(readJson('draft.json', examples.at(-1)!.service));
   expect(() =>
     parseBindings(privateData, bundle, { ...draft, service_id: null, service_name: other.service_name }),
   ).toThrow('INVALID_MANIFEST');

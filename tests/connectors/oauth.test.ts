@@ -45,7 +45,9 @@ test('registration follows the pinned client identifier constraint and always ch
     {redirect_uris:[redirect,redirect]}, {redirect_uris:[redirect + '/other']}]) {
     expect(() => registeredClient(oauth, { ...client, ...patch }, redirect)).toThrow('SIGN_IN_FAILED');
   }
-  for (const patch of [{clientIdPattern:'unbounded'}, {clientIdPattern:'^[$'}, {clientIdPattern:undefined},
+  for (const patch of [
+    { types: ['text'], inputs: [{ ...oauth.inputs[0], type: 'text' }] },
+    {clientIdPattern:'unbounded'}, {clientIdPattern:'^[$'}, {clientIdPattern:undefined},
     {clientIdPattern:'^.*$'}, {clientIdPattern:'^(?=a).+$'},
     {cli:{...oauth.cli,authentication:{...auth,issuer:foreignIssuer}}},
     {cli:{...oauth.cli,authentication:{...auth,clientClaim:'never'}}},

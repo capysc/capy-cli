@@ -5,14 +5,15 @@ import { expect, mock, test } from 'bun:test';
 import { createIntent, registry, verifyFolders } from '../../src/connectors/draftRegistry';
 import { parseDraft } from '../../src/connectors/connectorBundle';
 import { testData } from '../connectorTestData';
-const input = testData<Readonly<Record<string, unknown>>>('examples/sampledb/draft.json');
+const [{ service }] = testData<readonly Readonly<{ service: string }>[]>('examples.json');
+const input = testData<Readonly<Record<string, unknown>>>('examples/' + service + '/draft.json');
 
 const draft = parseDraft(input);
 const key = '11111111-2222-4333-8444-555555555555';
 const scope = { org: draft.org_id, owner: 'member' };
 const folders = draft.bindings.map((p) => ({ ...p, ...scope, branch: 'release' }));
 const projects = folders.map((p) => p.project_id);
-const intent = createIntent('sampledb', undefined, projects);
+const intent = createIntent(service, undefined, projects);
 const testRegistry = (answer: unknown, status = 200) => {
   const call = mock(async (_url: string, _opts: RequestInit) => Response.json(answer, { status }));
   return { client: registry(protectedPair('https://staging-api.capy.sc','https://staging-keep.capy.sc')!, scope, 'synthetic', call as unknown as typeof fetch), call };
@@ -27,7 +28,7 @@ test('draft client posts only the selected projects and preserves the retry key'
     expect(opts.redirect).toBe('error');
     expect(opts.method).toBe('POST');
     expect(new Headers(opts.headers).get('Idempotency-Key')).toBe(key);
-    expect(JSON.parse(String(opts.body))).toEqual({ service_id: 'sampledb', bindings: draft.bindings });
+    expect(JSON.parse(String(opts.body))).toEqual({ service_id: service, bindings: draft.bindings });
   }
   await expect(testRegistry({ drafts: [draft, draft] }).client.list()).rejects.toThrow('DRAFT_UNVERIFIED');
   await expect(client.create(intent, 'bad-id')).rejects.toThrow('DRAFT_INVALID');
@@ -50,7 +51,7 @@ test('Other uses a name as data only and requires a full match on create', async
 
 test('no partial scope, branch-qualified binding, redirect or alternate organization', async () => {
   for (const invalid of [[], [projects[0], projects[0]], ['web@release'], ['web/invalid']])
-    expect(() => createIntent('sampledb', undefined, invalid)).toThrow('DRAFT_INVALID');
+    expect(() => createIntent(service, undefined, invalid)).toThrow('DRAFT_INVALID');
   expect(verifyFolders(scope, folders, draft.bindings)).toEqual([]);
   expect(verifyFolders(scope, folders.slice(1), draft.bindings)).toEqual([draft.bindings[0]]);
   for (const patch of [

@@ -10,7 +10,7 @@ import { routeIssue, type FlowPlan } from '../portable/flowContract';
 import { SourceRestart } from '../connectors/sourceRestart';
 import { ProviderFailure, UnconfirmedIssue } from '../portable/providerFailure';
 import { AfterSelection, withAccessRecovery, type Checkpoint } from '../portable/recoverAccess';
-import { isPublicResource, validPublicInput } from '../portable/publicInputs';
+import { isPublicResource, validPublicInput, validReviewAddress } from '../portable/publicInputs';
 import { resolveInput } from '../portable/resolveInput';
 import { sourceRecord, requestSourceSave, type Selection } from '../portable/configuration';
 import { isDeepStrictEqual } from 'node:util';
@@ -852,12 +852,12 @@ export async function transfer(
         const declaration = api?.inputRules.find(rule => rule.field === field.field && rule.type === field.type);
         const rule = declaration ? await resolveInput(declaration, { id: discovered.id, label: discovered.label }) : undefined;
         const normalize = (candidate: string) => {
-          if (!validPublicInput('email', candidate)) return;
+          if (!validReviewAddress(candidate)) return;
           const result = rule ? rule.validate(candidate) : candidate;
-          return validPublicInput('email', result) ? result : undefined;
+          return validReviewAddress(result) ? result : undefined;
         };
         const suggestion = rule && discovered.account_id ? await contract?.candidate(field.field, discovered.account_id, deadline,
-          v => normalize(v) !== undefined, { inputKind: 'email', parent: source }) : undefined;
+          v => validPublicInput('email', normalize(v)), { inputKind: 'email', parent: source }) : undefined;
         const value = suggestion ?? await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
           field.field, rule?.pattern ?? '^[^@\\s]+@[^@\\s]+$', undefined, undefined, undefined, rule?.hint);
         if (!value) return cancel();
