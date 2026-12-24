@@ -1,3 +1,4 @@
+import { oauthRoute } from '../portable/oauthCapability';
 import { mappings } from '../portable/mappings';
 export { mappings } from '../portable/mappings';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
@@ -251,6 +252,9 @@ export async function retrievePortable(input: Input | Creation) {
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   const domains = domainFields(spec, fields, input.emailDomain);
+  if (!input.contract && spec.operations.some(op => op.verb === 'mint' &&
+      op.access.some(access => oauthRoute(spec, access) === 'oauth-pkce') &&
+      fields.some(m => op.fields.includes(m.field)))) return reject('RUNNER_UNAVAILABLE');
   const names = fields.map((f) => f.variable);
   const scope = { id, binding, hash, version, mode, fields };
   // A saved template and a new proposal use the same Add/Edit access step.

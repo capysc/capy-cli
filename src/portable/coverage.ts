@@ -1,3 +1,4 @@
+import { oauthCapability, oauthRoute } from './oauthCapability';
 import { terminalCapability, terminalRoute } from './terminalCapability';
 import { guidedRoute } from './guidedEntry';
 import type { Portable } from './exercise';
@@ -14,6 +15,8 @@ export const runnerContract = {
     mint: 'Optional. Declare one secret field absent from read. Prefer a matching sealed credential. Add may request separate approval to create a missing credential. Planned Edit cannot issue a credential. Rotation is a separate action requiring a supported replacement policy, an explicit local grant for one existing credential and separate approval. Seal the result before saving it in Keep.',
   },
   api: {
+    pkce: { scope: oauthCapability.scope, tool: oauthCapability.tool, version: oauthCapability.version,
+      description: 'Request an existing OAuth transport on discovery. Require domains:read on discovery, inspection and read, and runner:email-domain:FIELD for each server email. One optional mint requires api-keys:create:sending_access and separate approval on Add.' },
     login: 'An API using tool_login with oauth-pkce 1.0.0 declares its authorization endpoint in discover/login.challenge and register, token, revoke, JWKS, scope and signed account claim paths in args. The runner must independently pin this exact login and each GET.',
     auth: 'ambient', required: ['discover', 'inspect', 'read'], optional: ['mint'],
     request: 'Receive {phase,account_id,resource?}. Return {method:"GET",url}, or for mint {method:"POST",url,body} with string values. The trusted host checks the exact request.',
@@ -37,6 +40,8 @@ export function runnerCoverage(release: Portable) {
     const { method, id } = route;
     const ops = spec.operations.filter(op => op.access.includes(id));
     const entry = guidedRoute(release,id);
+    if (terminalRoute(spec, id) === 'unsupported' || oauthRoute(spec, id) === 'unsupported')
+      return { id, method, problems: ['UNSUPPORTED_TRANSPORT'], fields: [] };
     if (entry) return {id,method,problems:[],fields:[entry.field]};
     const byVerb = (verb: string) => ops.filter(op => op.verb === verb);
     const read = byVerb('read').flatMap(op => op.fields);
@@ -46,7 +51,6 @@ export function runnerCoverage(release: Portable) {
       spec.tools.some(t => t.name === route.tool && t.exact === '1.0.0') &&
       read.every(field => spec.fields.some(f => f.field === field && f.exposure === 'server' && (f.type === 'email' || f.type === 'text')));
     const problems = method === 'browser' ? ['GUIDANCE_ONLY'] : [
-      ...(terminalRoute(spec, id) === 'unsupported' ? ['UNSUPPORTED_PAIRING'] : []),
       ...(oauth || route.auth === runnerContract[method].auth ? [] : ['AUTH_UNSUPPORTED']),
       ...required.filter(verb => byVerb(verb).length !== 1).map(verb => 'REQUIRE_ONE_' + verb.toUpperCase()),
       ...(ops.some(op => !implementations.some(i => i.operation === op.id && i.access === id &&

@@ -1,3 +1,5 @@
+import { terminalRoute } from './terminalCapability';
+import { oauthRoute } from './oauthCapability';
 import { guidedEntry } from './guidedEntry';
 import { oauthTool } from './oauthTool';
 import { spawnSync } from 'node:child_process';
@@ -24,6 +26,8 @@ const valid = (s: unknown): s is string =>
 export async function runnerFor(release: Portable, scope: Scope) {
   const grant = localGrant(scope);
   const route = release.spec.access.find(a => a.id === grant.access);
+  if (terminalRoute(release.spec, grant.access) === 'unsupported' ||
+      oauthRoute(release.spec, grant.access) === 'unsupported') return refuse();
   if (route?.method === 'browser') return guidedEntry(release,scope,grant);
   if (route?.method !== 'api') return localTool(release, scope);
   if (route.auth === 'tool_login') return oauthTool(release, scope, grant);

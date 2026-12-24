@@ -1,3 +1,4 @@
+import { oauthProof, verifyDomainResponse } from './oauthCapability';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { oauthFor } from '../commands/connectors/portable';
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
@@ -65,6 +66,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
   const endpoint = grant.challenge.base;
   const issuer = new URL(endpoint).origin;
   const policy = row(grant.api);
+  const proof = oauthProof(spec, scope, grant, policy);
   const requests = row(policy.requests);
   const mintPolicy = secret && scope.fields.some(m => m.field === secret) ? row(policy.issuance) : undefined;
   const replaceHash = mintPolicy?.replaceHash;
@@ -99,7 +101,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
     const verifier = randomBytes(32).toString('base64url');
     const challenge = createHash('sha256').update(verifier).digest('base64url');
     await guard();
-    const answer = await code(run,spec.service,{protocol:'oauth-pkce',session:randomUUID(),challenge,clientId,endpoint,scope:permission},deadline);
+    const answer = await code(run,spec.service,{protocol:'oauth-pkce',session:randomUUID(),challenge,clientId,endpoint,scope:permission,...proof},deadline);
     if (!answer) return stop('SIGN_IN_FAILED');
     await guard();
     const token = row(await (await request(exchange,form({grant_type:'authorization_code',client_id:clientId,
@@ -134,6 +136,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
       };
       const host: ApiHost = {
         account,access:route.id,hash:release.hash,parameters:{},check:active,replaceHash:replacement,
+        ...(proof ? { verifyResponse: verifyDomainResponse } : {}),
         login:async (_run,_until,valid) => { await valid(); active(); return true; },
         expected:(op,resource) => {
           if (op === mint?.id && resource) return proposal(resource);
@@ -164,8 +167,10 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
               method:'POST', headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
               body:JSON.stringify(approved.body),
             }, 'issue');
-            const output = invoke('mint', route.id, {phase:'response',account_id:account,resource,response:await response.json()});
+            const issued: unknown = await response.json();
+            const output = invoke('mint', route.id, {phase:'response',account_id:account,resource,response:issued});
             const value = row(output)[name];
+            if (proof && value !== field(issued, 'token')) return stop();
             return typeof value === 'string' ? value : stop();
           });
         },

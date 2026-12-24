@@ -22,6 +22,7 @@ export type ApiHost = Readonly<{
   login: Local['login'];
   expected: (operation: string, resource?: Source) => Request;
   request: (approved: Request, stage: 'discover' | 'inspect' | 'read' | 'issue') => Promise<unknown>;
+  verifyResponse?: (verb: 'discover' | 'inspect' | 'read', response: unknown, output: unknown, resource?: Source) => void;
   replaceHash?: string;
   issue?: (resource: Source, field: string, approved: Request) => Promise<string>;
   savedFields?: readonly string[];
@@ -52,7 +53,9 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     if (request.method !== 'GET') return refuse();
     const response = await host.request(request, verb);
     host.check();
-    return invoke(verb, access, { ...host.parameters, ...inputs, phase: 'response', account_id: account, resource, response });
+    const output = invoke(verb, access, { ...host.parameters, ...inputs, phase: 'response', account_id: account, resource, response });
+    host.verifyResponse?.(verb, response, output, resource);
+    return output;
   };
   const discover = async () => {
     const rows = await query('discover') as readonly Source[];
