@@ -252,7 +252,27 @@ export interface RemoveOfferContext extends AdapterCallContext {
   noDeploy?: boolean;
 }
 
+export type TargetSetup = Readonly<{
+  cwd: string;
+  branchVars: string[];
+  detectedOpts: Readonly<Record<string, string>>;
+  existingOpts: Readonly<Record<string, string>>;
+  orgId?: string;
+  readOnly?: boolean;
+}>;
+
+export type TargetOptions = Readonly<{ options: Record<string, unknown>; productionBranch?: string }>;
+export type RepairResult = Readonly<{target: TargetConfig; message: string}> | 'stop' | undefined;
+
 export interface DeployAdapter {
+  /** Optional capabilities. Only the selected adapter can ask for its configuration or credentials. */
+  readonly setup?: (input: TargetSetup) => Promise<TargetOptions>;
+  readonly repair?: (cwd: string, target: TargetConfig, unattended: boolean) => Promise<RepairResult>;
+  readonly describeDelivery?: (target: TargetConfig) => string;
+  readonly confirmSensitive?: (names: readonly string[]) => Promise<boolean>;
+  readonly requiresPinsForCi?: boolean;
+  readonly resolveAccess?: (adapter: DeployAdapter, target: TargetConfig, context: AdapterCallContext) => Promise<AdapterCallContext>;
+  readonly deliveryRef?: (options: Readonly<Record<string, unknown>>) => Record<string, string> | undefined;
   /** Stable canonical id used in CLI flags and config files. */
   id: string;
   /** Human-readable name shown in pickers. */

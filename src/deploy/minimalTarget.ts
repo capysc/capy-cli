@@ -15,6 +15,7 @@
  * stored. A complete target of a platform replaces that platform's minimal
  * one, so the file never holds both.
  */
+import { targetPlugins } from '../core/discovery/targets';
 import type { TargetConfig } from './adapter';
 
 export interface MinimalTarget {
@@ -49,14 +50,12 @@ export function isMinimalTarget(value: unknown): value is MinimalTarget {
 
 /** The platform a kind belongs to: Cloudflare's Worker and Pages adapters are one platform. */
 export function platformOf(kind: string): string {
-  return kind === 'cf-worker' || kind === 'cf-pages' ? 'cloudflare' : kind;
+  return targetPlugins.find(({ adapters }) => adapters.includes(kind))?.id ?? kind;
 }
 
 /** The command that fills a minimal target of this kind. */
 export function fillCommandFor(target: MinimalTarget): string {
-  if (target.kind === 'dokploy' || target.kind === 'vercel') return `capy deploy ${target.kind} --discover`;
-  if (target.kind === 'cloudflare') return 'capy deploy --target cf-worker (or --target cf-pages)';
-  return `capy deploy --target ${target.kind}`;
+  return targetPlugins.find(({ id }) => id === target.kind)?.fillCommand ?? `capy deploy --target ${target.kind}`;
 }
 
 /**
@@ -83,16 +82,12 @@ export function minimalTargetsToAdd(
   const present = new Set(
     Object.values(existing).flatMap((t) => (isRecord(t) && typeof t.kind === 'string' ? [platformOf(t.kind)] : [])),
   );
-  const taken = new Set(Object.keys(existing));
-  const added: MinimalTarget[] = [];
-  for (const kind of kinds) {
+  return kinds.reduce<readonly MinimalTarget[]>((added, kind) => {
     const platform = platformOf(kind);
-    if (present.has(platform)) continue;
-    present.add(platform);
-    let name = kind;
-    for (let i = 2; taken.has(name); i++) name = `${kind}-${i}`;
-    taken.add(name);
-    added.push({ name, kind, ...(repo === undefined ? {} : { repo }), branch });
-  }
-  return added;
+    if (present.has(platform) || added.some((target) => platformOf(target.kind) === platform)) return added;
+    const taken = new Set([...Object.keys(existing), ...added.map(({ name }) => name)]);
+    const name = !taken.has(kind) ? kind :
+      Array.from({ length: taken.size }, (_, i) => `${kind}-${i + 2}`).find((candidate) => !taken.has(candidate))!;
+    return [...added, { name, kind, ...(repo === undefined ? {} : { repo }), branch }];
+  }, []);
 }

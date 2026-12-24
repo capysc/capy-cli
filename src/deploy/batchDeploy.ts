@@ -35,9 +35,8 @@ import { CapyError, ERROR_CODES, KeepFile } from '../types/index';
 import type { DeployAdapter, TargetConfig } from './adapter';
 import type { OrgRepoLink, SecretIndexLocation, ServiceClient } from '../service/serviceClient';
 import type { GithubApi, RepoRef } from './githubApi';
-import type { ResolveDokployApiKeyResult } from './adapters/dokploy';
-import { createDokployAdapter } from './adapters/dokploy';
-import { resolveDokployApiKeyOnce } from './dokployApiKeyOnce';
+import { batchProvider, type BatchAccess } from './adapters/batch';
+export { quietDokployAdapter } from './adapters/batch';
 import { RecordClient, RecordResult, deliveredBefore, deliveryFor, recordDeliveriesOnServer } from './deliveryRecord';
 import { buildDeployPrBody } from './deployPrBody';
 import { foldDeployKeep, hashValue } from './keepGate';
@@ -215,12 +214,12 @@ function classifyLocation(
     .filter((k) => !found.some((f) => f.config.kind === k.provider && f.config.name === k.target))
     .map((k) => skip(k.target, k.provider, SKIP_CODES.TARGET_NOT_ON_DEFAULT_BRANCH));
   const foundSkips = found.flatMap(({ config }): PlanSkipped[] => {
-    if (config.kind !== 'dokploy') return [skip(config.name, config.kind, SKIP_CODES.NOT_DOKPLOY)];
+    if (config.kind !== batchProvider.id) return [skip(config.name, config.kind, SKIP_CODES.NOT_DOKPLOY)];
     // `capy deploy` treats a target saved without a mode as direct.
     return (config.mode ?? 'direct') === 'ci' ? [] : [skip(config.name, config.kind, SKIP_CODES.NOT_CI_MODE)];
   });
   const targets = found
-    .filter(({ config }) => config.kind === 'dokploy' && (config.mode ?? 'direct') === 'ci')
+    .filter(({ config }) => config.kind === batchProvider.id && (config.mode ?? 'direct') === 'ci')
     .map(({ link, config, base }): BatchTarget => ({
       project_id: loc.project_id,
       project_name: loc.project_name,
@@ -300,13 +299,12 @@ export async function planBatchDeploy(
   const unstacked = allTargets.filter((t, i) => allTargets.findIndex((o) => targetKeyOf(o) === targetKeyOf(t)) === i);
   // CAP-955: each target's PR opens on the stack top over its base, and is judged against that same branch. Read only
   // (no restack: planning is also the dry run); one lookup per repo and base.
-  const stacked = new Map<string, Promise<string>>();
-  const stackOf = (t: BatchTarget): Promise<string> => {
-    const key = `${t.repo.owner}/${t.repo.name}\u0000${t.base}`;
-    if (!stacked.has(key)) stacked.set(key, github === undefined ? Promise.resolve(t.base) : stackedBase(github, t.repo, t.base, { restack: false }));
-    return stacked.get(key)!;
-  };
-  const targets = await Promise.all(unstacked.map(async (t) => ({ ...t, base: await stackOf(t) })));
+  const stackKey = (t: BatchTarget) => `${t.repo.owner}/${t.repo.name}\u0000${t.base}`;
+  const distinct = new Map(unstacked.map((t) => [stackKey(t), t] as const));
+  const stacked = new Map([...distinct].map(([key, t]) => [
+    key, github === undefined ? Promise.resolve(t.base) : stackedBase(github, t.repo, t.base, { restack: false }),
+  ] as const));
+  const targets = await Promise.all(unstacked.map(async (t) => ({ ...t, base: await stacked.get(stackKey(t))! })));
   const failures = used
     .flatMap((l) => {
       const read = readByKey[`${repoKey(l)}\u0000${l.path}`];
@@ -393,7 +391,7 @@ export interface BatchEnv {
   /** The Dokploy adapter: its own preflight and delivery. */
   readonly adapter: DeployAdapter;
   /** The Dokploy API key for a target, from the org system store (never prompts). `undefined`: the adapter finds it itself. */
-  readonly resolveApiKey: (target: TargetConfig) => Promise<ResolveDokployApiKeyResult | undefined>;
+  readonly resolveApiKey: (target: TargetConfig) => Promise<BatchAccess>;
   readonly devMode?: boolean;
   readonly sleep?: Sleep;
   /** The clock, epoch ms (also the pacing clock). */
@@ -491,22 +489,20 @@ function decryptVars(
 
 /** The Dokploy API keys of a run, resolved once per distinct `tokenEnv` (a target without one uses the org store's). */
 export interface ApiKeys {
-  readonly forTarget: (target: TargetConfig) => ResolveDokployApiKeyResult | undefined;
+  readonly forTarget: (target: TargetConfig) => BatchAccess;
 }
 
-const tokenEnvOf = (t: TargetConfig): string => String((t.options as { tokenEnv?: unknown }).tokenEnv ?? '');
-
 async function resolveApiKeys(env: BatchEnv, targets: readonly BatchTarget[]): Promise<ApiKeys> {
-  const groups = unique(targets.map((t) => tokenEnvOf(t.config)));
+  const groups = unique(targets.map((t) => batchProvider.credentialGroup(t.config)));
   const resolved = await Promise.all(
-    groups.map(async (group): Promise<readonly [string, ResolveDokployApiKeyResult | undefined]> => {
-      const representative = targets.find((t) => tokenEnvOf(t.config) === group) as BatchTarget;
+    groups.map(async (group): Promise<readonly [string, BatchAccess]> => {
+      const representative = targets.find((t) => batchProvider.credentialGroup(t.config) === group) as BatchTarget;
       const key = await settled(env.resolveApiKey(representative.config));
       return [group, key.ok ? key.value : undefined];
     }),
   );
   const byGroup = Object.fromEntries(resolved);
-  return { forTarget: (target) => byGroup[tokenEnvOf(target)] };
+  return { forTarget: (target) => byGroup[batchProvider.credentialGroup(target)] };
 }
 
 const NO_API_KEYS: ApiKeys = { forTarget: () => undefined };
@@ -931,12 +927,9 @@ export async function runBatchDeploy(plan: BatchPlan, env: BatchEnv, hooks: Batc
 // Real environment
 // ---------------------------------------------------------------------------
 
-/** The Dokploy adapter, with its progress lines turned off: stdout belongs to the caller. */
-export const quietDokployAdapter = (): DeployAdapter => createDokployAdapter({ log: () => undefined });
-
 /** The real `BatchEnv`: one unlock per run through the same co-decrypt path `capy edit` uses, the real `gh`, the org system store for the Dokploy key. */
 export function createBatchEnv(orgId: string, userId: string, client: ServiceClient, devMode: boolean = false): BatchEnv {
-  const adapter = quietDokployAdapter();
+  const adapter = batchProvider.create();
   return {
     client,
     orgId,
@@ -949,7 +942,7 @@ export function createBatchEnv(orgId: string, userId: string, client: ServiceCli
     github: realGithub,
     branchName: () => newPrBranchName(undefined, undefined, 'deploy'),
     adapter,
-    resolveApiKey: (target) => resolveDokployApiKeyOnce(adapter, target, orgId, devMode, false),
+    resolveApiKey: (target) => batchProvider.resolve(adapter, target, orgId, devMode),
     devMode,
   };
 }

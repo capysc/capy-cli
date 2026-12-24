@@ -7,7 +7,7 @@ import { resolveOrgContext } from '../core/orgContext';
 import { conflictFlagsOrExit } from '../sync/conflicts';
 import { gateFirst, type GateOptions } from '../sync/gate';
 import { ERROR_CODES } from '../types/index';
-import type { DiscoveryContext } from './connectors/dokployDiscovery';
+import type { DiscoveryContext } from './connectors/registry';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
@@ -39,33 +39,10 @@ function printFailure(outcome: ConnectFailure, json: boolean): void {
 }
 
 /** A refusal that only a flag (or a person) can answer exits `EXIT_NEEDS_INPUT`, so an agent branches on it; every other refusal exits 1. */
-function exitCodeForRefusalCode(code: string): number {
-  return [
-    'DOKPLOY_SETTINGS_MISSING',
-    'DOKPLOY_CONFIRMATION_REQUIRED',
-    'DOKPLOY_TARGET_AMBIGUOUS',
-    ERROR_CODES.VERCEL_CONFIRMATION_REQUIRED,
-    ERROR_CODES.VERCEL_TEAM_REQUIRED,
-    ERROR_CODES.VERCEL_PROJECT_REQUIRED,
-    ERROR_CODES.VERCEL_ENVIRONMENT_REQUIRED,
-  ].includes(code)
-    ? EXIT_NEEDS_INPUT
-    : 1;
-}
+const refusalStatusFor = (mod: ConnectorModule) => (code: string): number =>
+  mod.inputRefusals?.includes(code) ? EXIT_NEEDS_INPUT : 1;
 
-/**
- * The exit code of a discovery run from its per-folder results: `undefined` when every folder was applied; `EXIT_NEEDS_INPUT`
- * when a folder differed from Capy and nobody could answer (its rows and `conflict_id` are in the report, nothing was
- * written into it), and likewise when joining an existing project needed a branch nobody could be asked for (the project's
- * `branches` are in the report); 1 for any other per-folder failure. The OTHER folders' steps still ran.
- */
-export function discoveryExitCode(
-  applied: ReadonlyArray<{ readonly ok: boolean; readonly conflict?: unknown; readonly branches?: unknown }> | undefined,
-): number | undefined {
-  const failed = (applied ?? []).filter((f) => !f.ok);
-  if (failed.length === 0) return undefined;
-  return failed.some((f) => f.conflict !== undefined || f.branches !== undefined) ? EXIT_NEEDS_INPUT : 1;
-}
+export { discoveryExitCode } from './connectors/discoveryExit';
 
 /**
  * Discovery's own context — org + auth + serviceClient, exactly what
@@ -83,11 +60,7 @@ async function resolveDiscoveryContext(devMode: boolean): Promise<DiscoveryConte
 }
 
 export class ConnectCommand {
-  private devMode: boolean;
-
-  constructor(devMode: boolean = false) {
-    this.devMode = devMode;
-  }
+  constructor(private readonly devMode = false) {}
 
   /** `capy connect` with no provider: prints the catalogue and stops. */
   async list(): Promise<void> {
@@ -159,8 +132,7 @@ export class ConnectCommand {
 
     if (mod.precheck) mod.precheck();
 
-    // Discovery mode (CAP-657 follow-up, `dokploy` only): finds every
-    // matching Dokploy service itself rather than importing one named id.
+    // Discover matching services instead of importing one named resource.
     // Checked BEFORE `resolveContext()` below, not after: `resolveContext`
     // exits "No keep.lock found" outside an already-initialized project, but
     // discovery's whole point is running from exactly the opposite — an
@@ -169,6 +141,7 @@ export class ConnectCommand {
     // context instead: org + auth + serviceClient only, no project key, no
     // `.env` decrypt — see `resolveDiscoveryContext`'s own doc.
     if (effective.discover && mod.discover) {
+      if (!mod.reportDiscovery) throw new Error('Discovery reporter missing for ' + mod.name);
       // Discover mode (Vince, 2026-10-03): ALWAYS prints exactly what
       // `--json` prints, in a terminal or not, and never prompts — every
       // choice comes from flags (`--base-url`, `--yes`, …) or is refused
@@ -265,11 +238,10 @@ export class ConnectCommand {
     opts: ConnectOpts,
   ): Promise<{ linked: boolean }> {
     const outcome = await mod.import!(ctx, opts);
-    // "from Dokploy" / "from Vercel": omitted `displayName` is Dokploy, the
-    // only import connector that predates the field (its output is unchanged).
-    const label = mod.displayName ?? 'Dokploy';
+    const label = mod.displayName ?? mod.name;
 
     if (!outcome.ok) {
+      const exitCodeForRefusalCode = refusalStatusFor(mod);
       // A refusal that asks a question always answers in JSON: the elicitation is only there (spec 3l).
       printFailure(outcome, !!opts.json || outcome.elicitation !== undefined);
       process.exitCode = exitCodeForRefusalCode(outcome.code);
@@ -358,7 +330,7 @@ export class ConnectCommand {
     }
     if (kept.length > 0) {
       // COPY-FLAG: new user-facing string, minimal/neutral wording.
-      console.log(`  Kept the Capy value for ${kept.length} name(s) Vercel will not return: ${kept.map((k) => `${k.name} (${k.reason})`).join(', ')}`);
+      console.log(`  Kept the Capy value for ${kept.length} name(s) ${label} will not return: ${kept.map((k) => `${k.name} (${k.reason})`).join(', ')}`);
     }
     if (outcome.skipped.length > 0) {
       console.log(`  Skipped: ${outcome.skipped.map((s) => `${s.name} (${s.code})`).join(', ')}`);
@@ -371,7 +343,7 @@ export class ConnectCommand {
   }
 
   /**
-   * `capy connect dokploy --discover` (CAP-657 follow-up) — reports the plan
+   * `capy connect <provider> --discover` reports the plan
    * (names/counts only, never a value), then — for a real, confirmed,
    * non-empty run — what was actually written.
    */
@@ -384,210 +356,15 @@ export class ConnectCommand {
     const outcome = await mod.discover!(ctx, opts);
 
     if (!outcome.ok) {
+      const exitCodeForRefusalCode = refusalStatusFor(mod);
       // A refusal that asks a question always answers in JSON: the elicitation is only there (spec 3l).
       printFailure(outcome, !!opts.json || outcome.elicitation !== undefined);
       process.exitCode = exitCodeForRefusalCode(outcome.code);
       return { linked: false };
     }
 
-    // A connector whose plan has its own shape (Vercel) reports it itself.
-    if (mod.reportDiscovery) return mod.reportDiscovery(outcome, opts, provider);
-
-    const planForOutput = {
-      ...(outcome.plan.environmentFilter ? { environmentFilter: outcome.plan.environmentFilter } : {}),
-      folders: outcome.plan.folders.map((f) => ({
-        repoDir: f.repoDir,
-        folder: f.folder || '.',
-        dokployProject: f.projectName,
-        service: f.serviceName,
-        initialized: f.initialized,
-        ...(f.mergedServices
-          ? { mergedServices: f.mergedServices.map((m) => ({ dokployProject: m.projectName, service: m.serviceName, branches: m.environmentNames })) }
-          : {}),
-        environments: f.environments.map((e) => ({
-          branch: e.environmentName,
-          variableCount: e.variableCount,
-          skippedCount: e.skippedCount,
-          // Preview only (see `DiscoveryPlanEnv.branchExists`'s own doc) —
-          // undefined for an uninitialized folder, where it isn't knowable
-          // yet. The real run always re-checks for itself regardless.
-          ...(e.branchExists !== undefined ? { branchExists: e.branchExists } : {}),
-          willAutoOverwrite: e.willAutoOverwrite,
-        })),
-      })),
-      collisions: outcome.plan.collisions.map((c) => ({
-        folder: c.folder || '.',
-        branch: c.environmentName,
-        candidates: c.candidates.map((cand) => `${cand.projectName}/${cand.serviceName}`),
-      })),
-      unmatched: outcome.plan.unmatched.map((u) => ({
-        dokployProject: u.projectName,
-        service: u.serviceName,
-        reason: u.reason,
-      })),
-      // Repos git itself refused to read (e.g. "dubious ownership") — shown
-      // PROMINENTLY: a repo here means every one of its services silently
-      // would have come back `no_remote_match` before this defect fix.
-      unreadableRepos: outcome.plan.unreadableRepos.map((r) => ({ repoDir: r.repoDir, code: r.code, message: r.message })),
-    };
-    const appliedForOutput = outcome.applied?.map((f) =>
-      f.ok
-        ? {
-            repoDir: f.repoDir,
-            folder: f.folder || '.',
-            ok: true as const,
-            projectCreated: f.projectCreated,
-            activeBranch: f.activeBranch,
-            environments: f.environments.map((e) => ({
-              branch: e.environmentName,
-              branchCreated: e.branchCreated,
-              overwrote: e.overwrote,
-              imported: e.outcome.imported.map((i) => i.varName),
-              ...(e.outcome.replacedNames ? { replacedNames: e.outcome.replacedNames } : {}),
-              ...(e.outcome.cleared ? { cleared: e.outcome.cleared } : {}),
-              unchanged: e.outcome.unchanged,
-              skipped: e.outcome.skipped,
-              ...(e.outcome.placeholders ? { placeholders: placeholdersReport(e.outcome.placeholders) } : {}),
-              ...(e.outcome.kept ? { kept: keptReport(e.outcome.kept) } : {}),
-              warnings: e.outcome.warnings,
-            })),
-          }
-        : {
-            repoDir: f.repoDir,
-            folder: f.folder || '.',
-            ok: false as const,
-            code: f.code,
-            message: f.message,
-            // Joining an existing project needed a branch and nobody could be asked: the project's branches, for the caller to show the human.
-            ...(f.branches === undefined ? {} : { branches: f.branches }),
-            // A folder that differs from Capy and could not be asked: its rows and id, answered by a rerun (fingerprints only).
-            ...(f.conflict === undefined ? {} : { conflict_id: f.conflict.conflict_id, conflicts: f.conflict.conflicts }),
-            environments: f.environments.map((e) => ({
-              branch: e.environmentName,
-              branchCreated: e.branchCreated,
-              overwrote: e.overwrote,
-              imported: e.outcome.imported.map((i) => i.varName),
-              ...(e.outcome.replacedNames ? { replacedNames: e.outcome.replacedNames } : {}),
-              ...(e.outcome.cleared ? { cleared: e.outcome.cleared } : {}),
-              unchanged: e.outcome.unchanged,
-              skipped: e.outcome.skipped,
-              ...(e.outcome.placeholders ? { placeholders: placeholdersReport(e.outcome.placeholders) } : {}),
-              ...(e.outcome.kept ? { kept: keptReport(e.outcome.kept) } : {}),
-              warnings: e.outcome.warnings,
-            })),
-          },
-    );
-    const commitsForOutput = outcome.commits?.map((c) =>
-      c.ok
-        ? c.dryRun
-          ? { repoDir: c.repoDir, ok: true as const, dryRun: true as const, branch: c.branch, wouldCommitFiles: c.wouldCommitFiles }
-          : { repoDir: c.repoDir, ok: true as const, dryRun: false as const, branch: c.branch, sha: c.sha, committedFiles: c.committedFiles }
-        : { repoDir: c.repoDir, ok: false as const, code: c.code, message: c.message },
-    );
-    const linked =
-      !!outcome.applied &&
-      outcome.applied.some((f) =>
-        f.environments.some((e) => e.outcome.imported.length > 0 || (e.outcome.cleared?.length ?? 0) > 0 || (e.outcome.placeholders?.length ?? 0) > 0),
-      );
-    // A per-folder failure still lets the OTHER folders' steps run (see
-    // `runDiscoverySequences`) — but the run as a whole did not fully
-    // succeed, so CI watching the exit code still sees it.
-    const failedExit = discoveryExitCode(outcome.applied);
+    const { linked, exitCode: failedExit } = mod.reportDiscovery!(outcome, opts, provider);
     if (failedExit !== undefined) process.exitCode = failedExit;
-
-    if (opts.json) {
-      console.log(
-        JSON.stringify({
-          ok: true,
-          provider,
-          dryRun: outcome.dryRun,
-          cancelled: !!outcome.cancelled,
-          ...(outcome.saved === undefined ? {} : { saved: outcome.saved }),
-          ...(outcome.notices === undefined ? {} : { notices: outcome.notices }),
-          plan: planForOutput,
-          ...(appliedForOutput ? { applied: appliedForOutput } : {}),
-          ...(commitsForOutput ? { commits: commitsForOutput } : {}),
-        }),
-      );
-      return { linked };
-    }
-
-    console.log('');
-    const filterNote = planForOutput.environmentFilter ? ` (--environment ${planForOutput.environmentFilter.join(',')})` : '';
-    console.log(outcome.dryRun ? `  Dry run — nothing written.${filterNote}` : `  Discovery plan:${filterNote}`);
-    if (planForOutput.unreadableRepos.length > 0) {
-      // Shown BEFORE the folders — a repo git itself refused to read means
-      // every one of its services would otherwise silently look unmatched.
-      console.log('  ⚠ Repos git could not read:');
-      for (const r of planForOutput.unreadableRepos) {
-        console.log(`    ${r.repoDir} (${r.code}): ${r.message}`);
-      }
-    }
-    if (planForOutput.folders.length === 0) {
-      console.log('  No matching Dokploy services found.');
-    }
-    for (const f of planForOutput.folders) {
-      console.log(`  ${B(f.folder)}  (${f.dokployProject} / ${f.service})${f.initialized ? '' : ' — capy (init)'}`);
-      for (const m of f.mergedServices ?? []) {
-        console.log(`    + ${m.dokployProject} / ${m.service} → ${f.folder} (branch ${m.branches.join(', ')})`);
-      }
-      for (const e of f.environments) {
-        const checkoutCmd = e.branchExists === true ? `checkout ${e.branch}` : `checkout -b ${e.branch}`;
-        console.log(
-          `    ${checkoutCmd}: ${e.variableCount} var(s), ${e.skippedCount} skipped${e.willAutoOverwrite ? ' [auto-overwrite]' : ''}`,
-        );
-      }
-    }
-    if (planForOutput.collisions.length > 0) {
-      console.log('  Collisions:');
-      for (const c of planForOutput.collisions) {
-        console.log(`    ${c.folder} / ${c.branch}: ${c.candidates.join(', ')}`);
-      }
-    }
-    if (planForOutput.unmatched.length > 0) {
-      console.log('  Unmatched:');
-      for (const u of planForOutput.unmatched) {
-        console.log(`    ${u.dokployProject} / ${u.service} (${u.reason})`);
-      }
-    }
-    if (outcome.cancelled) {
-      console.log('  Cancelled — nothing written.');
-    } else if (appliedForOutput) {
-      for (const f of appliedForOutput) {
-        console.log(`  ${B(f.folder)}${f.ok && f.projectCreated ? ' (new project)' : ''}`);
-        for (const e of f.environments) {
-          const clearedCount = e.cleared?.length ?? 0;
-          console.log(
-            `    ${e.branch}${e.branchCreated ? ' (new branch)' : ''}${e.overwrote ? ' (--overwrite)' : ''}: ` +
-              `imported ${e.imported.length}, unchanged ${e.unchanged.length}, skipped ${e.skipped.length}` +
-              (clearedCount > 0 ? `, cleared ${clearedCount}` : ''),
-          );
-          for (const w of e.warnings) {
-            console.log(`      ⚠ ${w.code}: ${w.names.join(', ')}`);
-          }
-        }
-        if (!f.ok) {
-          console.log(`    ✗ ${f.code}: ${f.message}`);
-        } else if (f.activeBranch) {
-          // Names only — which branch the folder's LOCAL .env/.capy/branch
-          // ended on (Vince: "folder is on branch X").
-          console.log(`    folder is on branch ${f.activeBranch}`);
-        }
-      }
-    }
-    if (commitsForOutput && commitsForOutput.length > 0) {
-      console.log('  Commit:');
-      for (const c of commitsForOutput) {
-        if (!c.ok) {
-          console.log(`    ${c.repoDir}: ✗ ${c.code}: ${c.message}`);
-        } else if (c.dryRun) {
-          console.log(`    ${c.repoDir}: would commit ${c.wouldCommitFiles.length} file(s) onto ${c.branch}`);
-        } else {
-          console.log(`    ${c.repoDir}: committed ${c.committedFiles.length} file(s) onto ${c.branch} (${c.sha.slice(0, 8)})`);
-        }
-      }
-    }
-    console.log('');
     return { linked };
   }
 }

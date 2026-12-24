@@ -1180,6 +1180,17 @@ export function createDokployAdapter(deps: DokployAdapterDeps = {}): DeployAdapt
 
   return {
     id: 'dokploy',
+    setup: async input => ({ options: await (await import('./dokploySetup')).dokployOptions(input) }),
+    resolveAccess: async (adapter, target, ctx) => ({
+      resolvedApiKey: await (await import('../dokployApiKeyOnce')).resolveDokployApiKeyOnce(
+        adapter, target, ctx.orgId, ctx.devMode, ctx.interactive === true,
+      ),
+    }),
+    deliveryRef: (opts): Record<string, string> | undefined => {
+      if (typeof opts.composeId === 'string') return { composeId: opts.composeId };
+      if (typeof opts.applicationId === 'string') return { applicationId: opts.applicationId };
+      return undefined;
+    },
     label: 'Dokploy',
     description: 'Writes plain values into the managed env block; CI mode by default, direct mode still available',
     varKind: 'runtime',

@@ -114,6 +114,8 @@ function spawnAsync(
 
 export const cfPagesAdapter: DeployAdapter = {
   id: 'cf-pages',
+  requiresPinsForCi: true,
+  setup: async input => ({ options: await (await import('./cloudflareSetup')).pagesOptions(input) }),
   label: 'Cloudflare Pages',
   description: 'Static site build-inlined VITE_*/NEXT_PUBLIC_*, deployed via wrangler pages deploy',
   varKind: 'build-time',

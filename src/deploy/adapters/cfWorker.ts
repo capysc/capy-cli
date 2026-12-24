@@ -81,6 +81,8 @@ function spawnAsync(
 
 export const cfWorkerAdapter: DeployAdapter = {
   id: 'cf-worker',
+  requiresPinsForCi: true,
+  setup: async input => ({ options: await (await import('./cloudflareSetup')).workerOptions(input) }),
   label: 'Cloudflare Workers',
   description: 'Server-side, runtime secrets pushed via wrangler secret bulk',
   varKind: 'runtime',

@@ -12,6 +12,7 @@ import { cap, rotationPlan, type RotationPlanInput } from './connectors/plans';
 import { ProjectManager } from '../core/projectManager';
 import { CapyError, ConnectorMetadata, ERROR_CODES, KeepFile } from '../types/index';
 import { TargetConfig } from '../deploy/adapter';
+import { getAdapter } from '../deploy/registry';
 import { staleTargets } from '../deploy/targetsGate';
 import { isInteractive, refuseNonInteractive } from '../ui/interactive';
 import { refusePick } from './agentConfirm';
@@ -135,15 +136,8 @@ function devDirectModeGuard(devMode: boolean, target: TargetConfig | null): Targ
 /** One-line description of how a configured target ships, for the Deploy stop. */
 function describeDeploy(t: TargetConfig): string {
   const mode = t.mode ?? 'direct';
-  // Vercel sets env vars (scoped to the Vercel environment) as part of deploy.
-  if (t.kind === 'vercel') {
-    const venv = (t.options as { vercelEnv?: string } | undefined)?.vercelEnv;
-    const scope =
-      venv === 'preview' ? `preview · branch=${t.branch}` : venv === 'production' ? 'production' : (venv ?? '?');
-    const prBit =
-      mode === 'ci' ? ` + open deploy PR${t.gitBaseBranch ? ` against ${t.gitBaseBranch}` : ''}` : '';
-    return `push _SECRETS_BLOB + _DEPLOY_KEY to Vercel ${scope}${prBit}`;
-  }
+  const description = getAdapter(t.kind)?.describeDelivery?.(t);
+  if (description !== undefined) return description;
   if (mode === 'ci') {
     const base = t.gitBaseBranch ? ` against ${t.gitBaseBranch}` : '';
     return `open a deploy PR for ${t.name}${base} (CI ships on merge)`;
@@ -842,12 +836,12 @@ export class RotateCommand {
 }
 
 function formatChoice(name: string, c: ConnectorMetadata): string {
-  const parts = [c.provider];
-  if (c.fingerprint) parts.push(c.fingerprint);
-  if (typeof c.expires_at === 'number') {
-    const days = Math.floor((c.expires_at - Date.now() / 1000) / 86400);
-    parts.push(days < 0 ? `expired ${-days}d ago` : days === 0 ? 'expires today' : `expires in ${days}d`);
-  }
+  const days = typeof c.expires_at === 'number' ? Math.floor((c.expires_at - Date.now() / 1000) / 86400) : undefined;
+  const parts = [
+    c.provider,
+    ...(c.fingerprint ? [c.fingerprint] : []),
+    ...(days === undefined ? [] : [days < 0 ? `expired ${-days}d ago` : days === 0 ? 'expires today' : `expires in ${days}d`]),
+  ];
   return `${name}  (${parts.join(', ')})`;
 }
 

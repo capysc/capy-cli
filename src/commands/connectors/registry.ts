@@ -3,6 +3,7 @@ import type { Blocked } from '../../ui/screens/contract';
 import type { DokployImportSource } from '../../deploy/dokployApi';
 import type { VercelImportSource } from '../../deploy/vercelApi';
 import type { DiscoveryContext, DiscoveryOutcome } from './dokployDiscovery';
+export type { DiscoveryContext };
 import { ResolvedContext } from './shared';
 import type { RawConflictFlags } from '../../sync/conflicts';
 
@@ -385,12 +386,10 @@ export interface ConnectorModule {
    * the refusal is not `=== 'dokploy'` reasoning about a human-readable id.
    */
   kind?: 'link' | 'import';
-  /**
-   * The provider's display name in import/discovery output ("from Dokploy",
-   * "from Vercel"). Omitted means `Dokploy` — the only import connector that
-   * existed before this field, whose output stays byte-identical.
-   */
+  /** Import labels default to the module name. */
   displayName?: string;
+  /** Coded refusals requiring a choice or flag. Other failures return exit code 1. */
+  readonly inputRefusals?: readonly string[];
   /**
    * Whether this connector's discovery takes `--import-environment` (a chosen
    * set of environments, each on a chosen Capy branch). Omitted: it does not,
@@ -438,23 +437,10 @@ export interface ConnectorModule {
   ): Promise<RotateResult>;
   /** Present only when `kind === 'import'`. See `kind`'s doc above. */
   import?(ctx: ResolvedContext, opts: ConnectOpts): Promise<ImportOutcome>;
-  /**
-   * Discovery mode (CAP-657 follow-up, `dokploy` only): find every matching
-   * Dokploy service rather than importing one named id. `connectCommand.ts`
-   * routes here instead of `import()` when `opts.discover` is set — with its
-   * OWN, lighter context (`DiscoveryContext`, no keep.lock/project key
-   * required — see that type's own doc), resolved BEFORE the ordinary
-   * `resolveContext()` a `ResolvedContext` needs. Present only on connectors
-   * that implement it — no other provider does today.
-   */
+  /** Discovery runs outside a checkout. Its provider owns the names-only report format. */
   discover?(ctx: DiscoveryContext, opts: ConnectOpts): Promise<DiscoveryOutcome>;
-  /**
-   * A connector whose discovery plan has its own shape (Vercel: project name
-   * + id, skipped names grouped by reason) prints and emits it here instead
-   * of through `ConnectCommand`'s built-in Dokploy-shaped report. Returns
-   * whether anything was linked, exactly like `executeDiscovery` does.
-   */
-  reportDiscovery?(outcome: Extract<DiscoveryOutcome, { ok: true }>, opts: ConnectOpts, provider: string): { linked: boolean };
+  reportDiscovery?(outcome: Extract<DiscoveryOutcome, { ok: true }>, opts: ConnectOpts, provider: string):
+    Readonly<{ linked: boolean; exitCode?: number }>;
 }
 
 /** Registered providers, keyed by name (matches `connector.provider` on each keep.lock entry). */

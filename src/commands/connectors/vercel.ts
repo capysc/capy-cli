@@ -856,6 +856,12 @@ export function createVercelConnector(deps: VercelConnectorDeps = {}): Connector
     description: 'One-time import of env vars from a Vercel project',
     kind: 'import',
     displayName: 'Vercel',
+    inputRefusals: [
+      ERROR_CODES.VERCEL_CONFIRMATION_REQUIRED,
+      ERROR_CODES.VERCEL_TEAM_REQUIRED,
+      ERROR_CODES.VERCEL_PROJECT_REQUIRED,
+      ERROR_CODES.VERCEL_ENVIRONMENT_REQUIRED,
+    ],
     acceptsImportEnvironments: true,
 
     // Never reached: `connectCommand.ts` routes `kind === 'import'` to import().

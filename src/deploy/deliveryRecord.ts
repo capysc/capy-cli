@@ -12,33 +12,15 @@
  * (`batchDeploy.ts`). Never carries a value: names, hashes and codes only.
  */
 import type { DeployAdapter, TargetConfig } from './adapter';
-import { isVercelApiMode } from './vercelTargetApi';
+import { getAdapter } from './registry';
 import { TargetDeliveryDescriptor, VarDelivery, recordTargetDeliveries } from './targetsGate';
 import { uploadKeepOnly } from '../sync/commit';
 import type { RateInfo } from '../utils/pool';
 import type { KeepFile } from '../types/index';
 
-/**
- * Adapter-specific handle for what a target actually points at, when one is
- * knowable from `target.options` alone. Only Dokploy defines this today
- * (`composeId` / `applicationId`) and Vercel API mode (`projectId`); every other adapter gets `undefined` —
- * there is no spec'd `ref` shape for them yet.
- */
+// Only the target's registered adapter may interpret its saved options.
 export function targetRefFor(target: TargetConfig): Record<string, string> | undefined {
-  const opts = target.options as Record<string, unknown>;
-  if (typeof opts.composeId === 'string') return { composeId: opts.composeId };
-  if (typeof opts.applicationId === 'string') return { applicationId: opts.applicationId };
-  // Vercel API mode (CAP-696): the project, plus the custom environment's id
-  // when the target points at one.
-  if (target.kind === 'vercel' && isVercelApiMode(opts)) {
-    return {
-      projectId: String(opts.projectId),
-      ...(typeof opts.customEnvironmentId === 'string' && opts.customEnvironmentId
-        ? { envId: opts.customEnvironmentId }
-        : {}),
-    };
-  }
-  return undefined;
+  return getAdapter(target.kind)?.deliveryRef?.(target.options);
 }
 
 /**

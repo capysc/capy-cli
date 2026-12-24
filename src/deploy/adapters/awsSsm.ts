@@ -199,6 +199,7 @@ function inferNaming(leaves: string[]): SsmNaming | null {
 
 export const awsSsmAdapter: DeployAdapter = {
   id: 'aws-ssm',
+  setup: async input => ({ options: await (await import('./awsSsmSetup')).ssmOptions(input) }),
   label: 'AWS SSM Parameter Store',
   description: 'One SecureString per var; ECS/task-def reads via valueFrom',
   varKind: 'runtime',

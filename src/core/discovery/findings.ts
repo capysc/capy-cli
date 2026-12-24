@@ -10,10 +10,11 @@
  * Pure: no I/O.
  */
 import type { Discovery, DiscoveredTarget } from './scan';
+import { launchTargets } from './targets';
 
 export type DeploymentTarget = DiscoveredTarget['target'];
 /** The launch targets (spec 3k decision 4). */
-export const DEPLOYMENT_TARGETS: readonly DeploymentTarget[] = ['vercel', 'dokploy', 'cloudflare', 'aws-ssm'];
+export const DEPLOYMENT_TARGETS: readonly DeploymentTarget[] = launchTargets;
 
 export interface FoundService {
   readonly name: string;
@@ -55,7 +56,7 @@ const EVIDENCE = /^(?:[^\u0000-\u001f\u007f]+:\d+(-\d+)?|github:deployments)$/;
 /** The name the summary gives names no service claims. */
 const OTHER = 'other';
 
-export const FINDINGS_SHAPE = '{"services": [{"name": "<service>", "variables": ["<NAME>"], "evidence": ["<file>:<line>"]}], "deployments": [{"target": "vercel|dokploy|cloudflare|aws-ssm", "evidence": ["<file>:<line>"]}]}';
+export const FINDINGS_SHAPE = '{"services": [{"name": "<service>", "variables": ["<NAME>"], "evidence": ["<file>:<line>"]}], "deployments": [{"target": "' + DEPLOYMENT_TARGETS.join('|') + '", "evidence": ["<file>:<line>"]}]}';
 
 export const DISCOVERY_COPY = {
   /** What the agent does with `discover` in setup's result and in `capy summary --json`. */
@@ -72,7 +73,7 @@ export const DISCOVERY_COPY = {
     `Then run \`${command}\` with your findings as JSON on stdin, in this shape: ${FINDINGS_SHAPE}.`, // COPY-FLAG
     ...(scope.services ? [] : ['Leave `services` empty: the human chose not to look for services.']), // COPY-FLAG
     ...(scope.deployments ? [] : ['Leave `deployments` empty: the human chose not to look for deployments.']), // COPY-FLAG
-    'Each variable belongs to one service at most. When a service is one of the suggestions, use its `provider` as the name, so it gets its logo. Give every service and deployment at least one `file:line` you read in `evidence`. A deployment `target` is one of vercel, dokploy, cloudflare or aws-ssm.', // COPY-FLAG
+    'Each variable belongs to one service at most. When a service is one of the suggestions, use its `provider` as the name, so it gets its logo. Give every service and deployment at least one `file:line` you read in `evidence`. A deployment `target` is one of ' + DEPLOYMENT_TARGETS.slice(0, -1).join(', ') + ' or ' + DEPLOYMENT_TARGETS.at(-1) + '.', // COPY-FLAG
     ...(scope.services ? ['Capy records each variable\'s service in keep.lock itself, as that variable\'s connector with source `discovery`, from these findings only. Never write keep.lock yourself.'] : []), // COPY-FLAG
     ...(scope.deployments ? ['That command also adds each deployment to `.capy/deploy.json` as a minimal target (its platform, repo and branch), never changing a target already there. It is filled in later by connecting the platform (`capy deploy dokploy --discover` or `capy deploy vercel --discover`) or by configuring it with `capy deploy`.'] : []), // COPY-FLAG
     'Then write that command\'s `summary_display` in your reply exactly as given, and tell the human anything it lists under `ignored`.', // COPY-FLAG

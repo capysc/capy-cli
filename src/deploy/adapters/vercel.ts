@@ -910,6 +910,29 @@ export function createVercelAdapter(deps: VercelAdapterDeps = {}): DeployAdapter
 
   return {
     id: 'vercel',
+    setup: async ({ existingOpts, orgId, readOnly }) =>
+      (await import('../vercelSetup')).resolveVercelSetup(existingOpts, orgId, { readOnly }),
+    repair: async (cwd, target, unattended) =>
+      (await import('./vercelPrompts')).repairPreview(cwd, target, unattended),
+    confirmSensitive: async names => (await import('./vercelPrompts')).askToReplaceSensitive(names),
+    resolveAccess: async (adapter, target, ctx) => ({
+      resolvedVercelToken: await (await import('../vercelTokenOnce')).resolveVercelTokenOnce(
+        adapter, target, ctx.orgId, ctx.devMode, ctx.interactive === true,
+      ),
+    }),
+    deliveryRef: opts => isVercelApiMode(opts) ? {
+      projectId: String(opts.projectId),
+      ...(typeof opts.customEnvironmentId === 'string' && opts.customEnvironmentId ? { envId: opts.customEnvironmentId } : {}),
+    } : undefined,
+    describeDelivery: t => {
+      const mode = t.mode ?? 'direct';
+      const venv = (t.options as { vercelEnv?: string } | undefined)?.vercelEnv;
+      const scope =
+        venv === 'preview' ? `preview · branch=${t.branch}` : venv === 'production' ? 'production' : (venv ?? '?');
+      const prBit =
+        mode === 'ci' ? ` + open deploy PR${t.gitBaseBranch ? ` against ${t.gitBaseBranch}` : ''}` : '';
+      return `push _SECRETS_BLOB + _DEPLOY_KEY to Vercel ${scope}${prBit}`;
+    },
     label: 'Vercel',
     description: 'Pushes plaintext env vars; opens a pull request that Vercel CI deploys on merge',
     // Vercel's env store is consumed at both build and runtime, so we treat it

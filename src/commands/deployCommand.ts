@@ -39,7 +39,6 @@ import {
   pushBranch,
   createPr,
   listLocalBranches,
-  listAllBranches,
   fetchRemoteBranch,
   repoRelPath,
   readFileAtRef,
@@ -72,30 +71,8 @@ import { ProjectManager } from '../core/projectManager';
 import { placeholdersOnBranch } from '../core/placeholder';
 import { tmpdir } from 'os';
 import { ALL_ADAPTERS, getAdapter, listPlanned } from '../deploy/registry';
-import { detectAwsRegion, leafFor } from '../deploy/adapters/awsSsm';
-import {
-  baseUrlProblem,
-  dokploySecretsMayPrompt,
-  dokployConnectionProblem,
-  resolveDokployApiKey,
-  parseDokployServiceUrl,
-  looksLikeUrl,
-  verifyDokployService,
-  resolveDokployEnvironmentLabel,
-} from '../deploy/adapters/dokploy';
-import type { ResolveDokployApiKeyResult, DokployServiceKind, DokployServiceUrlOk } from '../deploy/adapters/dokploy';
-import {
-  DOKPLOY_CONNECTOR_SECRET_NAME,
-  DOKPLOY_TARGET_SECRET_NAME,
-  DokploySystemStoreCallOptions,
-  createDokployClient,
-} from '../deploy/dokployApi';
 import { classify, isBuildTime } from '../deploy/classify';
 import { buildDeployPrBody } from '../deploy/deployPrBody';
-import { resolveDokployApiKeyOnce } from '../deploy/dokployApiKeyOnce';
-import { resolveVercelTokenOnce } from '../deploy/vercelTokenOnce';
-import { resolveVercelSetup } from '../deploy/vercelSetup';
-import { isVercelApiMode, sortedNames } from '../deploy/vercelTargetApi';
 import type { AdapterCallContext } from '../deploy/adapter';
 import { deliveredBefore, deliveryFor, recordDeliveriesOnServer, targetRefFor } from '../deploy/deliveryRecord';
 import { deployPlan, unansweredDeployStops, type DeployStopId } from '../core/deployPlan';
@@ -256,15 +233,15 @@ export function readKeep(cwd: string): KeepInfo | null {
   const pm = new ProjectManager(cwd);
   const raw = tryReadKeepJson(pm.getWorkingKeepPath()) ?? tryReadKeepJson(pm.getKeepPath());
   if (!raw || !raw.org_id || !raw.project_id) return null;
-  const variables = sortedNames(Object.keys(raw.variables ?? {}));
-  const branches = sortedNames(Array.from(
+  const variables = Object.keys(raw.variables ?? {}).toSorted();
+  const branches = Array.from(
     new Set(
       Object.values(raw.variables ?? {})
         .flatMap((entries) => (Array.isArray(entries) ? entries : []))
         .map((e) => e?.branch)
         .filter((b): b is string => Boolean(b)),
     ),
-  ));
+  ).toSorted();
   return {
     ...(typeof raw.project_name === 'string' ? { projectName: raw.project_name } : {}),
     orgId: raw.org_id,
@@ -460,22 +437,9 @@ function placeholderDeliveryContext(
     sensitiveReplace: {
       delivered: deliveredBefore(keep, target, adapter),
       allowed: options.replaceSensitive === true,
-      ...(canAsk ? { ask: askToReplaceSensitive } : {}),
+      ...(canAsk && adapter.confirmSensitive ? { ask: adapter.confirmSensitive } : {}),
     },
   };
-}
-
-async function askToReplaceSensitive(names: readonly string[]): Promise<boolean> {
-  const ans = await inquirer.prompt([
-    {
-      type: 'confirm',
-      name: 'yes',
-      // COPY-FLAG: new user-facing string, minimal/neutral wording.
-      message: `Replace the value Vercel holds as sensitive for ${names.join(', ')}? Capy cannot read it, so it cannot tell whether it differs.`,
-      default: false,
-    },
-  ]);
-  return !!ans.yes;
 }
 
 // ── Targets recording (CAP-679) ─────────────────────────────────────────────
@@ -860,61 +824,6 @@ function deployIdsForTarget(keep: KeepFile, provider: string, target: string): r
 // ── Picker (interactive setup) ─────────────────────────────────────────────
 
 /**
- * Ask which GIT branch the Vercel Preview environment is wired to, picking
- * from the repo's real branches (local + origin) rather than free text — a
- * typo or a capy branch name here fails at `vercel env add` with "Branch not
- * found in the connected Git repository". Free input stays available behind
- * an "other" choice for branches the local clone hasn't fetched.
- */
-async function promptVercelGitBranch(
-  cwd: string,
-  preferred?: string,
-): Promise<string> {
-  const message = 'Which git branch is the Vercel Preview environment wired to?';
-  const branches = listAllBranches(cwd);
-  if (branches.length === 0) {
-    const ans = await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'gitBranch',
-        message,
-        default: preferred,
-        validate: (v: string) => (v.trim() ? true : 'required'),
-      },
-    ]);
-    return (ans.gitBranch as string).trim();
-  }
-  const fallback = ['main', 'master'].find((b) => branches.includes(b));
-  const ans = await inquirer.prompt([
-    {
-      type: 'list',
-      name: 'gitBranch',
-      message,
-      theme: LIST_THEME,
-      choices: [
-        ...branches.map((b) => ({ name: b, value: b })),
-        new inquirer.Separator() as any,
-        { name: 'Other — type a branch name', value: '__other__' },
-      ],
-      default:
-        preferred && branches.includes(preferred)
-          ? preferred
-          : fallback ?? branches[0],
-    } as any,
-  ]);
-  if (ans.gitBranch !== '__other__') return ans.gitBranch;
-  const typed = await inquirer.prompt([
-    {
-      type: 'input',
-      name: 'gitBranch',
-      message,
-      validate: (v: string) => (v.trim() ? true : 'required'),
-    },
-  ]);
-  return (typed.gitBranch as string).trim();
-}
-
-/**
  * Which adapter this run targets. An existing target's kind wins (the picker
  * is re-editing it), then a caller-preselected id, and only then does the
  * interactive "Where are you deploying?" list get asked — planned-but-unshipped
@@ -938,10 +847,7 @@ async function resolveAdapterChoice(
     short: p.label,
     disabled: 'use capy export until adapter lands',
   }));
-  const choices: any[] = [...realChoices];
-  if (plannedChoices.length > 0) {
-    choices.push(new inquirer.Separator() as any, ...plannedChoices);
-  }
+  const choices = plannedChoices.length ? [...realChoices, new inquirer.Separator(), ...plannedChoices] : realChoices;
   const ans: { kind: string } = (await inquirer.prompt([
     {
       type: 'list',
@@ -954,434 +860,21 @@ async function resolveAdapterChoice(
   return ans.kind;
 }
 
-/**
- * Resolve the Dokploy API key for the SETUP PICKER's own verification call
- * (CAP-657 URL input follow-up) — deliberately separate from
- * `resolveDokployApiKeyOnce` (which needs a saved `TargetConfig` that
- * doesn't exist yet while the picker is still building one). Same store,
- * same "target key first, connector key as a fallback" wiring
- * (`getDirectionalConnectorSecret`) — just callable with only a `tokenEnv`
- * and an org id.
- *
- * `interactive: false` ALWAYS — a validator review flagged the original
- * `true` here as a `--dry-run` prompt leak: `capy deploy --dry-run` with no
- * saved targets yet still reaches this picker (that fallthrough predates
- * CAP-657 and isn't touched here), and "a human is right there, it's a
- * terminal prompt" is true regardless of `--dry-run` — dry-run must change
- * NOTHING, and letting this verification's own key lookup interactively
- * PREREQ-PROMPT-AND-SAVE a brand-new org system-store secret is a real
- * side effect, not a preview. `interactive: false` makes this a pure READ:
- * an already-saved key is used silently; a missing one falls through to
- * "could not verify, saving as entered" (`resolveDokployServiceOptions`)
- * with no prompt and no write, exactly like every other verification
- * failure mode. The real deploy-time key resolution
- * (`resolveDokployApiKeyOnce`, used by `preflight`/`deploy`) is unaffected
- * and still prompts-and-saves when genuinely interactive.
- */
-async function resolveDokployApiKeyForPicker(
-  tokenEnv: string | undefined,
-  orgId: string | undefined,
-): Promise<ResolveDokployApiKeyResult> {
-  const { getDirectionalConnectorSecret } = await import('../system/systemStore');
-  const getConnectorSecret = (name: string, opts: DokploySystemStoreCallOptions) =>
-    getDirectionalConnectorSecret(name, DOKPLOY_CONNECTOR_SECRET_NAME, {
-      ...opts,
-      missingWithFallbackCode: ERROR_CODES.DOKPLOY_TARGET_KEY_MISSING,
-    });
-  return resolveDokployApiKey({
-    tokenEnv,
-    env: process.env,
-    interactive: false,
-    orgId,
-    storeName: DOKPLOY_TARGET_SECRET_NAME,
-    deps: { getConnectorSecret },
-  });
-}
-
-/**
- * The org system variable for the Dokploy URL, read through the shared resolver (CAP-703); `undefined` when it is
- * unset, cannot be read (not an admin) or there is no org. Never prompts.
- */
-async function storedDokployBaseUrl(orgId: string | undefined): Promise<string | undefined> {
-  if (orgId === undefined) return undefined;
-  try {
-    const { resolveDokployBaseUrl, realBaseUrlStoreOpener } = await import('../deploy/dokployBaseUrl');
-    const resolved = await resolveDokployBaseUrl({
-      dryRun: true,
-      openStore: realBaseUrlStoreOpener(orgId, false),
-      savedTargetUrl: () => undefined,
-    });
-    return resolved.ok ? resolved.baseUrl : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** `new URL(raw).host`, or `undefined` for anything that doesn't parse — never throws. */
-function hostOf(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    return new URL(raw).host;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Whether a setup-picker answer reads as a bare Dokploy id rather than a URL. */
-function isBareDokployId(answer: string): boolean {
-  return !looksLikeUrl(answer);
-}
-
-/**
- * The legacy three-question shape (kind, then base URL — the id is already
- * known, either typed just now as a bare id or carried over from an existing
- * target): still reachable when the picker's one URL question gets a bare
- * id instead of a link, or when re-editing a target whose URL can't be
- * reconstructed (see `resolveDokployServiceOptions`'s doc for why).
- */
-async function askDokployKindAndBaseUrl(
-  id: string,
-  existingOpts: Record<string, string>,
-  existingKind: DokployServiceKind,
-  /** The org system variable `_CONNECTOR_DOKPLOY_BASE_URL`, offered as the default when the target has no URL of its own (CAP-703). */
-  storedBaseUrl?: string,
-): Promise<DokployServiceUrlOk> {
-  const ans = (await inquirer.prompt([
-    {
-      type: 'list',
-      name: 'kind',
-      message: 'Dokploy service kind:',
-      theme: LIST_THEME,
-      choices: [
-        { name: 'Compose', value: 'compose' },
-        { name: 'Application', value: 'application' },
-      ],
-      default: existingKind,
-    },
-    {
-      type: 'input',
-      name: 'baseUrl',
-      message: 'Dokploy URL:',
-      default: existingOpts.baseUrl ?? storedBaseUrl,
-      validate: (v: string) => baseUrlProblem(v) ?? true,
-      filter: (v: string) => v.trim(),
-    },
-  ] as any[])) as { kind: DokployServiceKind; baseUrl: string };
-  return { ok: true, baseUrl: ans.baseUrl, kind: ans.kind, id };
-}
-
-/**
- * CAP-657 URL input: the Dokploy setup picker's ONE question, replacing the
- * old baseUrl → kind → composeId/applicationId sequence. Loops (always at a
- * TTY — this whole branch is terminal-only, see `TERMINAL_ONLY_SETUP`) until
- * a usable target is confirmed or the underlying id/URL genuinely can't be
- * resolved:
- *
- *  1. Ask for the service's Dokploy dashboard URL (or, still, a bare id).
- *  2. A bare id (no `scheme://`) falls back to asking kind + base URL, same
- *     shape as before this URL question existed — no verification, exactly
- *     like today's behavior for a hand-typed id.
- *  3. Anything that looks like a URL is parsed with `parseDokployServiceUrl`.
- *     A parse failure is a coded refusal (`DOKPLOY_URL_INVALID`), shown and
- *     re-asked — never silently downgraded to "treat it as an id" once the
- *     input clearly claimed to be a URL.
- *  4. A successful parse is VERIFIED against the live API
- *     (`compose.one`/`application.one`) before being trusted: a 404 is a
- *     coded refusal (`DOKPLOY_SERVICE_NOT_FOUND`), re-asked the same way;
- *     any other API problem (no key yet, unauthorized, unreachable, …) is
- *     never a hard block — it's logged and the parsed URL is saved as
- *     entered, same trust level as the bare-id path always had.
- *  5. A verified service is named back to the user ("Use "<name>" (<project>
- *     · <environment>) as this target?") for a yes/no confirmation before
- *     being saved — declining loops back to step 1 instead of saving.
- *
- * Re-editing an existing target prefills the URL question with the id alone
- * (never the full old URL): the saved fields are `baseUrl` +
- * `composeId`/`applicationId` only — no `projectId`/`environmentId` is ever
- * persisted (`DokployOptions` has never carried them), so a full dashboard
- * URL genuinely cannot be reconstructed from what's on disk. Prefilling the
- * id keeps a plain Enter-to-continue re-edit working exactly as it always
- * has (step 2's bare-id path, defaulted to the existing baseUrl/kind).
- */
-export async function resolveDokployServiceOptions(
-  existingOpts: Record<string, string>,
-  orgId: string | undefined,
-): Promise<DokployServiceUrlOk> {
-  const existingKind: DokployServiceKind =
-    existingOpts.applicationId && !existingOpts.composeId ? 'application' : 'compose';
-  const existingId = existingOpts.composeId ?? existingOpts.applicationId;
-
-  const askUrlOrId = async (): Promise<string> => {
-    const ans = (await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'serviceUrl',
-        // COPY-FLAG: minimal neutral wording.
-        message: 'Dokploy service URL (paste the dashboard link for this app or compose service, or its id):',
-        default: existingId,
-        validate: (v: string) => (v.trim() ? true : 'required'),
-        filter: (v: string) => v.trim(),
-      },
-    ])) as { serviceUrl: string };
-    return ans.serviceUrl;
-  };
-
-  // No mutable loop state: each iteration either returns or recurses on the
-  // next answer, so retries never need a reassigned local.
-  const resolve = async (): Promise<DokployServiceUrlOk> => {
-    const answer = await askUrlOrId();
-
-    if (isBareDokployId(answer)) {
-      return askDokployKindAndBaseUrl(answer, existingOpts, existingKind, await storedDokployBaseUrl(orgId));
-    }
-
-    const parsed = parseDokployServiceUrl(answer);
-    if (!parsed.ok) {
-      // COPY-FLAG: minimal neutral wording.
-      console.error(`${RED('✗')} ${parsed.code}: ${parsed.reason}`);
-      console.error(`  Paste the Dokploy dashboard link for this app or compose service, or just its id.`);
-      return resolve();
-    }
-
-    // Validator finding (key exposure): verifying sends the resolved Dokploy
-    // API key to `parsed.baseUrl` as an `x-api-key` header — confirm the
-    // HOST before that happens whenever it's not the host the existing
-    // target (if any) already trusted. A brand-new target (no
-    // `existingOpts.baseUrl` at all) always confirms; re-editing a target
-    // whose URL parses to the SAME host never re-asks.
-    const parsedHost = hostOf(parsed.baseUrl);
-    const existingHost = hostOf(existingOpts.baseUrl);
-    if (parsedHost && parsedHost !== existingHost) {
-      const { proceed } = (await inquirer.prompt([
-        {
-          type: 'confirm',
-          name: 'proceed',
-          // COPY-FLAG: minimal neutral wording.
-          message: `Capy will send your Dokploy API key to ${parsedHost} to check this service. Continue?`,
-          default: true,
-        },
-      ])) as { proceed: boolean };
-      if (!proceed) return resolve();
-    }
-
-    const apiKey = await resolveDokployApiKeyForPicker(existingOpts.tokenEnv, orgId);
-    if (!apiKey.ok) {
-      // COPY-FLAG: minimal neutral wording.
-      console.log(`  ${DIM('Could not verify against Dokploy yet (no API key) — saving as entered.')}`);
-      return parsed;
-    }
-
-    const client = createDokployClient(parsed.baseUrl, apiKey.value);
-    const verification = await verifyDokployService(client, parsed.kind, parsed.id);
-    if (!verification.ok) {
-      if (verification.error.code === 'not_found') {
-        // COPY-FLAG: minimal neutral wording.
-        console.error(
-          `${RED('✗')} ${ERROR_CODES.DOKPLOY_SERVICE_NOT_FOUND}: no ${parsed.kind} service with that id at ${parsed.baseUrl}.`,
-        );
-        console.error(`  Check the link and try again.`);
-        return resolve();
-      }
-      // COPY-FLAG: minimal neutral wording.
-      console.log(
-        `  ${DIM(`Could not verify against Dokploy (${verification.error.code}) — saving as entered.`)}`,
-      );
-      return parsed;
-    }
-
-    const label = verification.value.name || verification.value.appName || parsed.id;
-    const envLabel = await resolveDokployEnvironmentLabel(client, verification.value.environmentId);
-    const suffix = envLabel ? ` ${DIM(`(${envLabel})`)}` : '';
-    const { confirmed } = (await inquirer.prompt([
-      {
-        type: 'confirm',
-        name: 'confirmed',
-        // COPY-FLAG: minimal neutral wording.
-        message: `Use "${label}"${suffix} as this target?`,
-        default: true,
-      },
-    ])) as { confirmed: boolean };
-    return confirmed ? parsed : resolve();
-  };
-
-  const resolved = await resolve();
-  await offerSaveEnteredDokployUrl(orgId, resolved.baseUrl, existingOpts.baseUrl);
-  return resolved;
-}
-
-/**
- * CAP-703: the URL the person typed at the setup prompt is offered to the org (the system variable
- * `_CONNECTOR_DOKPLOY_BASE_URL`) through the shared resolver's save path: only when the variable is unset and the
- * caller is an org admin, never overwriting. A URL the target already had is not "entered", so it is left alone.
- * Never fails the setup.
- */
-async function offerSaveEnteredDokployUrl(orgId: string | undefined, baseUrl: string, existingBaseUrl: string | undefined): Promise<void> {
-  if (orgId === undefined || baseUrl === existingBaseUrl) return;
-  try {
-    const { offerSaveAskedBaseUrl, realBaseUrlStoreOpener } = await import('../deploy/dokployBaseUrl');
-    await offerSaveAskedBaseUrl({ baseUrl, openStore: realBaseUrlStoreOpener(orgId, false) });
-  } catch {
-    // Best effort: a failed offer never fails the target setup.
-  }
-}
-
-/**
- * Adapter-specific options, asked once the adapter and branch are known.
- *
- * Exported (additive) so `tests/commands/deployDokployPickerTokenEnv.test.ts`
- * can prove the Dokploy branch's `tokenEnv` behavior directly — no tokenEnv
- * question for a NEW target, but an EXISTING target's saved value survives
- * — without driving the whole multi-prompt `runPicker` flow, whose result
- * this function's return value becomes verbatim (`options` in `runPicker`)
- * and then gets written to `.capy/deploy.json` verbatim (`upsertTarget`):
- * proving this function never puts `tokenEnv` in its result for a new
- * target is the same fact as `.capy/deploy.json` never getting one written.
- */
+/** Ask the selected adapter for its target settings. No credentials are persisted here. */
 export async function resolveAdapterOptions(
   adapter: DeployAdapter,
   cwd: string,
   branchVars: string[],
   detectedOpts: Record<string, string>,
   existingOpts: Record<string, string>,
-  /**
-   * The active org id, used ONLY by the Dokploy branch's live verification
-   * call (`resolveDokployServiceOptions`) to resolve the org system store's
-   * API key. Optional and additive: every other adapter branch, and every
-   * existing caller that never had an org id to pass, is unaffected.
-   */
   orgId?: string,
-  /** `readOnly`: a dry run — the Vercel setup may read the token from the store but never asks for or saves one. */
   setup?: { readOnly?: boolean },
 ): Promise<Record<string, unknown>> {
-  if (adapter.id === 'cf-worker') {
-    return await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'workerName',
-        message: 'Worker name (from wrangler.toml):',
-        default: existingOpts.workerName ?? detectedOpts.workerName ?? '',
-        validate: (v: string) => (v.trim() ? true : 'required'),
-      },
-      {
-        type: 'input',
-        name: 'workerDir',
-        message: 'Worker directory (contains wrangler.toml):',
-        default: existingOpts.workerDir ?? detectedOpts.workerDir ?? '.',
-        validate: (v: string) => (v.trim() ? true : 'required'),
-      },
-    ]);
-  }
-  if (adapter.id === 'vercel') {
-    // API mode only: the project's dashboard link (or name), checked live
-    // against Vercel. No `vercel` program, no `.vercel/project.json`, no
-    // `vercel link`. See `deploy/vercelSetup.ts`.
-    return (await resolveVercelSetup(existingOpts, orgId, { readOnly: setup?.readOnly })).options;
-  }
-  if (adapter.id === 'cf-pages') {
-    return await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'projectName',
-        message: 'Pages project name (from wrangler pages project list):',
-        default: existingOpts.projectName ?? detectedOpts.projectName ?? '',
-        validate: (v: string) => (v.trim() ? true : 'required'),
-      },
-      {
-        type: 'input',
-        name: 'buildCwd',
-        message: 'Build directory (contains package.json):',
-        default: existingOpts.buildCwd ?? detectedOpts.buildCwd ?? '.',
-        validate: (v: string) => (v.trim() ? true : 'required'),
-      },
-      {
-        type: 'input',
-        name: 'buildCmd',
-        message: 'Build command (run inside the build directory):',
-        default: existingOpts.buildCmd ?? detectedOpts.buildCmd ?? 'bun run build',
-        validate: (v: string) => (v.trim() ? true : 'required'),
-      },
-      {
-        type: 'input',
-        name: 'distDir',
-        message: 'Dist directory (relative to build directory):',
-        default: existingOpts.distDir ?? detectedOpts.distDir ?? 'dist',
-        validate: (v: string) => (v.trim() ? true : 'required'),
-      },
-    ]);
-  }
-  if (adapter.id === 'aws-ssm') {
-    // Show the live name transformation in the naming prompt so the
-    // env-var ↔ parameter mapping is never abstract.
-    const exampleVar = classify(branchVars).runtime[0] ?? 'DATABASE_URL';
-    return await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'region',
-        message: 'AWS region:',
-        default: existingOpts.region ?? detectedOpts.region ?? detectAwsRegion() ?? 'us-east-1',
-        validate: (v: string) => (v.trim() ? true : 'required'),
-      },
-      {
-        type: 'input',
-        name: 'pathPrefix',
-        message: 'Parameter path prefix:',
-        default:
-          existingOpts.pathPrefix ??
-          detectedOpts.pathPrefix ??
-          `/capy/${basename(cwd).toLowerCase().replace(/[^a-z0-9-]/g, '-')}/`,
-        validate: (v: string) =>
-          /^\/[a-zA-Z0-9_.\-/]*\/$/.test(v.trim()) ? true : "must start and end with '/' (e.g. /capy/prod/)",
-        filter: (v: string) => v.trim(),
-      },
-      {
-        type: 'list',
-        name: 'naming',
-        message: 'Parameter naming:',
-        theme: LIST_THEME,
-        choices: [
-          {
-            name: `verbatim    ${DIM(`${exampleVar} → ${leafFor(exampleVar, 'verbatim')}`)}`,
-            value: 'verbatim',
-            short: 'verbatim',
-          },
-          {
-            name: `kebab-case  ${DIM(`${exampleVar} → ${leafFor(exampleVar, 'kebab')}`)}`,
-            value: 'kebab',
-            short: 'kebab',
-          },
-        ],
-        default: existingOpts.naming ?? detectedOpts.naming ?? 'verbatim',
-      },
-    ]);
-  }
-  if (adapter.id === 'dokploy') {
-    // The API token itself is never asked for or saved here. CAP-664: the
-    // org system store's _TARGET_DOKPLOY_API_KEY entry (CAP-679 follow-up:
-    // deploy's OWN direction — see `dokployApi.ts#DOKPLOY_TARGET_SECRET_NAME`)
-    // is the default source now — no tokenEnv question for a NEW target. An
-    // EXISTING target's own tokenEnv (saved before the system store existed,
-    // or set via `--token-env`) is carried through untouched: re-entering
-    // this picker must never silently drop it.
-    //
-    // CAP-657 URL input follow-up: what used to be three questions (baseUrl,
-    // kind, composeId/applicationId) is now ONE — the service's Dokploy
-    // dashboard URL, parsed and verified against the live API — with the old
-    // three-question shape still reachable as a fallback for a bare id. See
-    // `resolveDokployServiceOptions`'s own doc for the full decision tree.
-    const resolved = await resolveDokployServiceOptions(existingOpts, orgId);
-    const result: Record<string, unknown> =
-      resolved.kind === 'compose'
-        ? { baseUrl: resolved.baseUrl, composeId: resolved.id }
-        : { baseUrl: resolved.baseUrl, applicationId: resolved.id };
-    return existingOpts.tokenEnv ? { ...result, tokenEnv: existingOpts.tokenEnv } : result;
-  }
-  return {};
+  const result = await adapter.setup?.({cwd, branchVars, detectedOpts, existingOpts, orgId, readOnly: setup?.readOnly});
+  return result?.options ?? {};
 }
 
-/**
- * CI vs direct. CI-only adapters (Vercel) have no direct mode at all — capy
- * never runs their CLI — so the question is skipped and 'ci' is forced.
- */
+/** CI-only adapters skip the mode question. */
 async function resolveMode(
   adapter: DeployAdapter,
   existing: TargetConfig | undefined,
@@ -1536,12 +1029,10 @@ export async function runPicker(
   // 4. Adapter-specific options.
   const detectedOpts = (detected.options ?? {}) as Record<string, string>;
   const existingOpts = (existing?.options ?? {}) as Record<string, string>;
-  // Vercel's setup also learns the project's production branch, which becomes
-  // the default for the PR base branch below.
-  const vercelSetup = adapter.id === 'vercel' ? await resolveVercelSetup(existingOpts, keep.orgId, { readOnly: setup?.readOnly }) : undefined;
-  const options = vercelSetup
-    ? vercelSetup.options
-    : await resolveAdapterOptions(adapter, cwd, branchVars, detectedOpts, existingOpts, keep.orgId, setup);
+  const configured = await adapter.setup?.({
+    cwd, branchVars, detectedOpts, existingOpts, orgId: keep.orgId, readOnly: setup?.readOnly,
+  });
+  const options = configured?.options ?? {};
 
   // 5. Var picking — show every var in keep.lock and pre-select the ones
   // most likely to be relevant for this adapter (runtime for cf-worker,
@@ -1598,7 +1089,7 @@ export async function runPicker(
   // shape. Text entry defaulting to the current branch (you usually open the
   // PR against the branch you're on), then the existing target's saved value,
   // then main/master.
-  const gitBaseBranch = await resolveGitBaseBranch(cwd, mode, existing, vercelSetup?.productionBranch);
+  const gitBaseBranch = await resolveGitBaseBranch(cwd, mode, existing, configured?.productionBranch);
 
   // 7. Target name.
   const defaultName = existing?.name ?? `${adapter.id}-${branch}`;
@@ -1737,22 +1228,15 @@ export async function deployRemove(
             ]);
             return !!ans.yes;
           };
-          // Dokploy only: resolve the system store's key ONCE for this command —
-          // see `resolveDokployApiKeyOnce`'s doc. `undefined` for every other
-          // adapter's target. `orgId` is a HINT, not a requirement: when this cwd
-          // has no keep.lock (or none was found), `openSystemStore` (inside
-          // `system/systemStore.ts#getConnectorSecret`) still resolves the org
-          // itself via `resolveOrgContext` — passing `undefined` here still
-          // reaches the store, it just skips the keep.lock-org shortcut.
           const orgId = readKeep(cwd)?.orgId;
-          const resolvedApiKey = await resolveDokployApiKeyOnce(adapter!, target, orgId, opts.devMode, interactive);
+          const access = await adapter?.resolveAccess?.(adapter, target, {orgId, devMode: opts.devMode, interactive});
           return onRemove(target, {
             cwd,
             interactive,
             confirm,
             orgId,
             devMode: opts.devMode,
-            resolvedApiKey,
+            ...access,
             noDeploy: opts.noDeploy,
           });
         })()
@@ -2442,42 +1926,18 @@ async function resolveTarget(
   return resolveTargetInteractively(cwd, keep, options);
 }
 
-/**
- * Heal Vercel Preview targets saved before options.gitBranch existed. The
- * old fallback scoped the Preview env to the CAPY branch name, which fails
- * at `vercel env add` with "Branch not found in the connected Git
- * repository" whenever the names don't coincide. Ask once and persist.
- */
-async function healVercelGitBranch(
+async function repairTarget(
   cwd: string,
   target: TargetConfig,
+  adapter: DeployAdapter,
   options: DeployCliOptions,
 ): Promise<StepResult<TargetConfig>> {
-  const targetOpts = target.options as Record<string, unknown>;
-  // API-mode targets (CAP-696) do not need a git branch: without one, the
-  // vars apply to every Preview branch — so they are never healed here.
-  if (!(target.kind === 'vercel' && !isVercelApiMode(targetOpts) && targetOpts.vercelEnv === 'preview' && !targetOpts.gitBranch)) {
-    return stepOk(target);
-  }
-  if (options.yes) {
-    console.error(
-      `${RED('✗')} target "${target.name}" is missing options.gitBranch ` +
-        `(the git branch its Vercel Preview env is wired to).`,
-    );
-    console.error(`\nRun \`capy deploy --edit\` once interactively to set it.`);
-    return stepStop(1);
-  }
-  const gitBranch = await promptVercelGitBranch(cwd);
-  const healed: TargetConfig = { ...target, options: { ...target.options, gitBranch } };
-  upsertTarget(cwd, healed);
-  console.log(
-    GREEN(
-      gitBranch
-        ? `✓ Saved gitBranch=${gitBranch} to target "${healed.name}"`
-        : `✓ Saved vercelEnv=${targetOpts.vercelEnv} to target "${healed.name}"`,
-    ),
-  );
-  return stepOk(healed);
+  const repair = await adapter.repair?.(cwd, target, !!options.yes);
+  if (repair === undefined) return stepOk(target);
+  if (repair === 'stop') return stepStop(1);
+  upsertTarget(cwd, repair.target);
+  console.log(GREEN(repair.message));
+  return stepOk(repair.target);
 }
 
 /**
@@ -2607,7 +2067,7 @@ function validDeploySource(cwd: string, target: TargetConfig, tracksPins: boolea
     console.error(`Run capy checkout ${target.branch} first, or edit the target with capy deploy --edit.`);
     return false;
   }
-  if (!tracksPins && target.mode === 'ci' && (target.kind === 'cf-pages' || target.kind === 'cf-worker')) {
+  if (!tracksPins && target.mode === 'ci' && getAdapter(target.kind)?.requiresPinsForCi) {
     console.error(`Target ${target.name} requires a deploy PR. Run capy deploy --edit to configure direct delivery for this folder.`);
     return false;
   }
@@ -2666,7 +2126,7 @@ export async function deployCommand(
 
   const tracksPins = tracksKeepLock(cwd);
   if (!validDeploySource(cwd, resolved.value, tracksPins)) return 1;
-  const healed = await healVercelGitBranch(cwd, resolved.value, options);
+  const healed = await repairTarget(cwd, resolved.value, adapter, options);
   if (!healed.ok) return healed.code;
 
   // Var-set reconcile: the saved selection can go stale when the
@@ -2685,28 +2145,15 @@ export async function deployCommand(
   const mode: DeployMode = tracksPins && (adapter.ciOnly || reconciled.value.mode === 'ci') ? 'ci' : 'direct';
 
 
-  // Dokploy only: resolve the org system store's API key ONCE for this whole
-  // command and reuse it across preflight, the edit-loop's re-preflight, and
-  // deploy — so the store is asked (and an admin prompted) at most once, no
-  // matter how many of those run. `undefined` for every other adapter; they
-  // never read `ctx.resolvedApiKey`. Never prompts under `--yes` or
-  // `--dry-run` (a preview must never save a new key) — see
-  // `dokploySecretsMayPrompt`'s own doc. Never resolves at all when the
-  // target's shape is already broken — `resolveDokployApiKeyOnce` skips it,
-  // and `preflight()`'s own shape check fails first regardless of any token.
-  const secretsInteractive = dokploySecretsMayPrompt(
-    process.stdin.isTTY === true,
-    !!options.yes || !!options.dryRun,
-  );
-  const dokployApiKey = await resolveDokployApiKeyOnce(adapter, reconciled.value, keep.orgId, options.devMode, secretsInteractive);
-  // Vercel API mode only (CAP-696) — same once-per-command resolution, same prompt rules.
-  const vercelToken = await resolveVercelTokenOnce(adapter, reconciled.value, keep.orgId, options.devMode, secretsInteractive);
-  const adapterCallCtx: AdapterCallContext = {
+  // Resolve once and reuse across preflight, edits and delivery. Never prompt during a dry run.
+  const context = {
     orgId: keep.orgId,
     devMode: options.devMode,
-    interactive: secretsInteractive,
-    resolvedApiKey: dokployApiKey,
-    resolvedVercelToken: vercelToken,
+    interactive: process.stdin.isTTY === true && !options.yes && !options.dryRun,
+  };
+  const adapterCallCtx: AdapterCallContext = {
+    ...context,
+    ...await adapter.resolveAccess?.(adapter, reconciled.value, context),
   };
 
   // Preflight (fail BEFORE decryption). At a terminal, a failed preflight is
@@ -2914,7 +2361,7 @@ export async function deployCommand(
     noDeploy: settingsOnly || !!options.noDeploy,
     manualRelease: settingsOnly,
     cwd,
-    ...(adapter.id === 'vercel' ? placeholderDeliveryContext(cwd, target, adapter, options) : {}),
+    ...(adapter.confirmSensitive ? placeholderDeliveryContext(cwd, target, adapter, options) : {}),
     ...adapterCallCtx,
     // A dry run's delivery stays a plain dry run (it reads nothing): the preview of conflicts was the step before.
     ...(settled.targetCheck === undefined || options.dryRun ? {} : { targetCheck: settled.targetCheck }),
