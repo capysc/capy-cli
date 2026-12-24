@@ -11,7 +11,7 @@ export const runnerContract = {
   limits: 'All automated operations must use one access ID, one resource kind and synchronous script handlers. No network, imports, files or process in handlers.',
   transports: 'Choose a reviewed connector transport with the exact tool, version, host, resource and scopes. Use one discover marker from cli.pairing or api.pkce on a single route with script handlers. The installed connector policy must match the authenticated release digest. An exact local grant, package approval and independent Keep checks are required. Unmarked releases require explicit legacy support.',
   phases: {
-    discover: 'On response return an array of unique {id,label,account_id,account_label?}. Use only the provider’s resource name for label. Include account_label only when authenticated discovery provides a readable account or organization name. Never include opaque IDs or secrets in either label. Use authenticated identity to establish ownership. Manual text cannot establish ownership.',
+    discover: 'On response return an array of unique {id,account_id,label?,account_label?}. Use only the provider’s resource name for label. Include account_label only when authenticated discovery provides a readable account or organization name. Never include opaque IDs or secrets in either label. Use authenticated identity to establish ownership. Manual text cannot establish ownership.',
     inspect: 'On response return {ready:boolean,records:[]}. When blocked, include only outstanding non-secret records as flat string or integer properties. Ready implies empty records.',
     read: 'Return exactly the declared fields as nonempty strings. Apply the approved input rules to mapped values. Never return a management credential.',
     mint: 'Optional. Declare one secret field absent from read. Prefer a matching sealed credential. Add may request separate approval to create a missing credential. Planned Edit cannot issue a credential. Rotation is a separate action requiring a supported replacement policy, an explicit local grant for one existing credential and separate approval. Seal the result before saving it in Keep.',
@@ -20,7 +20,7 @@ export const runnerContract = {
     pkce: {
       scope: oauthScope,
       description: 'Use one api/tool_login route with the reviewed tool, version, endpoint host and resource. Discovery needs the reviewed scopes and runner:oauth-pkce. An optional oauth:PERMISSION must exactly match the granted permission. Only declare inspection when the approved profile requires it. Match the approved scopes. Use the exact input scopes required by the approved profile.',
-      requests: 'Use the reviewed GET templates for discovery, inspection and read. Discovery must return authenticated resource IDs and labels. Inspection and read must verify the selected resource.',
+      requests: 'Use the reviewed GET templates for discovery, inspection and read. Discovery must return authenticated resource IDs. Labels are optional presentation text. Inspection and read must verify the selected resource.',
       issuance: 'Optional mint of one additional server secret using only the reviewed scope, POST endpoint and resource-bound body. Requires planned Add, explicit creation consent and protected mapping approval. No rotation.',
     },
     login: 'An API using tool_login with PKCE declares its authorization endpoint in discover/login.challenge and register, token, revoke, JWKS, scope and signed account claim paths in args. The runner must independently pin this exact login and each GET.',

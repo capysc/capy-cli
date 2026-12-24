@@ -864,7 +864,8 @@ export async function transfer(
           return { ...values, [field.field]: value };
         }
         await contract?.panel('text');
-        const suggestion = rule && discovered.account_id ? await contract?.candidate(field.field, discovered.account_id, deadline,
+        const suggestion = rule && discovered.account_id && resource && isPublicResource(resource)
+          ? await contract?.candidate(field.field, discovered.account_id, deadline,
           v => validPublicInput('email', normalize(v)), { inputKind: 'email', parent: source }) : undefined;
         const value = suggestion ?? await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
           field.field, rule?.pattern ?? '^[^@\\s]+@[^@\\s]+$', undefined, undefined, undefined, rule?.hint);
