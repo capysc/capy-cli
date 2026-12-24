@@ -103,7 +103,8 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
     expect(revoked).toHaveBeenCalledTimes(1);
     return;
   }
-  for (const review of reviews) expect(review.fresh).toBe(mode === 'edit' ? true : undefined);
+  for (const review of reviews) expect(review.fresh).toBe(review.elicitation?.approve === 'Create' ? undefined : true);
+  for (const choice of turns().filter(t => t.goal === 'find')) expect(choice.fresh).toBeUndefined();
   expect(authenticate).toHaveBeenCalledTimes(cancel ? 1 : 2);
   expect(revoked).toHaveBeenCalledTimes((cancel ? 1 : 2)-(stage === 'signin' ? 1 : 0));
   expect(turns().filter(t => t.kind === 'connector-configuration')).toHaveLength(fresh ? 1 : 0);

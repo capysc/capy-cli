@@ -1,0 +1,26 @@
+[
+  {
+    "id": "find",
+    "title": "Choose the Resend connector"
+  },
+  {
+    "id": "connector",
+    "title": "Access Resend"
+  },
+  {
+    "id": "discover",
+    "title": "Verify the sending domain"
+  },
+  {
+    "id": "sender",
+    "title": "Choose the new sender address"
+  },
+  {
+    "id": "refine",
+    "title": "Review the sender change"
+  },
+  {
+    "id": "save",
+    "title": "Replace the sender address"
+  }
+]

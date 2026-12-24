@@ -36,6 +36,10 @@ const fail = (code: keyof typeof codes): never => {
 type Folder = Readonly<{ org: string; owner: string; project_id: string; branch: string }>;
 type Options = Readonly<{
   checkout?: readonly string[];
+  plan?: string;
+  action?: import('../portable/flowContract').PlanAction;
+  planEvents?: boolean;
+  planAgentFd?: string;
   directory: string;
   createConnector?: string;
   emailDomain?: readonly string[];
@@ -261,9 +265,15 @@ async function propose(context: Context, opts: Options) {
 }
 
 export async function executeVersion(
-  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'createConnector' | 'emailDomain' | 'alternative'>,
+  id: string, opts: Pick<Options, 'checkout' | 'hash' | 'definitionVersion' | 'json' | 'plan' | 'action' | 'planEvents' | 'planAgentFd' | 'createConnector' | 'emailDomain' | 'alternative'>,
   mode: 'add' | 'edit' | 'configure', map: readonly string[], inspect: (path: string) => Promise<Folder>,
 ) {
+  const { readPlan, validatePlan, validateChecklist } = await import('../portable/flowContract');
+  const { continuousId } = await import('./continuousFlow');
+  const raw = opts.plan ? readPlan(opts.plan) : undefined;
+  const checklist = Array.isArray(raw) && !!continuousId();
+  if (opts.plan && (!raw || typeof raw !== 'object' || !opts.action || mode !== (opts.action === 'rotate' ? 'edit' : opts.action) ||
+      (!checklist && ('action' in raw ? raw.action : 'add') !== opts.action))) return { ok: false, code: 'INVALID_PLAN', path: 'plan' };
   const context = await scoped(id, opts, inspect);
   const { binding, draft } = context;
   const version = Number(opts.definitionVersion);
@@ -276,12 +286,21 @@ export async function executeVersion(
     return current.download(version);
   };
   const verify = async (candidate = id) => (await recheck(candidate)).selection();
-  const base = { id, binding, verify, verifyCandidate: verify, mode, map, emailDomain: opts.emailDomain, json: opts.json };
   const saved = await context.findVersion(version);
+  const proposed = opts.createConnector ? readDir(opts.createConnector) : undefined;
+  const releaseForPlan = saved ?? proposed;
+  if (opts.plan && (!releaseForPlan || (proposed && proposed.hash !== opts.hash)))
+    return { ok: false, code: 'PIN_MISMATCH', path: 'hash' };
+  const validate = checklist ? validateChecklist : validatePlan;
+  const checked = opts.plan && opts.action && releaseForPlan
+    ? validate(raw, releaseForPlan, opts.hash, map, opts.action) : undefined;
+  if (checked && !checked.ok) return checked;
+  const base = { id, binding, verify, verifyCandidate: verify, mode, map, emailDomain: opts.emailDomain, json: opts.json,
+    ...(checked ? { contract: checked.plan, planEvents: opts.planEvents, planAgentFd: opts.planAgentFd } : {}) };
   if (saved) {
     // Reuse stays pinned. A newer package is only proposed for a separate
     // connector after the user chooses creation in the existing picker.
-    const candidate = opts.createConnector ? readDir(opts.createConnector) : saved;
+    const candidate = proposed ?? saved;
     if (candidate.hash !== saved.hash && (candidate.spec.service !== saved.spec.service ||
         candidate.spec.id !== saved.spec.id || candidate.spec.version <= version ||
         !map.every(pair => candidate.spec.fields.some(f => f.field === pair.split('=')[0]))))
@@ -312,7 +331,7 @@ export async function executeVersion(
       return { ...base, id: created.id, release: candidate, reload, verify: async () => (await reload()).selection(),
         proposal: { id: created.id, revision: created.intent_revision, bindings: created.bindings, artifact, specText, hash } };
     };
-    return retrievePortable({ ...base, release: saved, selection: saved.selection(), alternative: opts.alternative, createNew });
+    return retrievePortable({ ...base, release: saved, selection: saved.selection(), alternative: opts.alternative, ...(checked && mode === 'edit' ? {} : { createNew }) });
   }
   if (mode === 'configure' || !opts.createConnector) return fail('DEFINITION_UNAVAILABLE');
   const { release, proposal } = packageProposal(draft, { hash: opts.hash, directory: opts.createConnector });
@@ -337,8 +356,9 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
     .command('standard')
     .description('Print the v2 definition and bundle schemas')
     .option('--json')
-    .action(() => {
-      console.log(JSON.stringify({ schema, bundleSchema, runner: runnerContract }));
+    .action(async () => {
+      const { flowContract } = await import('../portable/flowContract');
+      console.log(JSON.stringify({ schema, bundleSchema, runner: runnerContract, flowContract }));
     });
   connector
     .command('package <directory>')
@@ -351,6 +371,25 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
         return { ok: true, hash, version: spec.version, service: spec.service, offline: true, runner: runnerCoverage(release) };
       }),
     );
+  connector
+    .command('validate-plan <source>')
+    .description('Check a connector flow offline against the exact package and requested outputs')
+    .option('--action <action>', 'add, edit or rotate', 'add')
+    .option('--plan <file>', 'public flow plan JSON')
+    .option('--file <file>', 'ordered {id,title} rows for one unambiguous Add/Edit route')
+    .requiredOption('--hash <sha256>', 'expected package digest')
+    .requiredOption('--map <field=VARIABLE>', 'repeat for each requested output',
+      (field: string, prior: readonly string[] = []) => [...prior, field])
+    .option('--json')
+    .action(async (source: string, opts: Readonly<{ plan?: string; file?: string; hash: string; map: readonly string[]; action: import('../portable/flowContract').PlanAction }>) => {
+      const { checkPlanFile } = await import('../portable/flowContract');
+      const plan = opts.file ?? opts.plan;
+      const result = plan && !(opts.file && opts.plan)
+        ? checkPlanFile(source, {...opts,plan,checklist:!!opts.file})
+        : { ok:false, offline:true, executionAuthorized:false, code:'INVALID_PLAN', path:'plan' };
+      console.log(JSON.stringify(result));
+      if (!result.ok) process.exit(1);
+    });
   connector
     .command('exercise <source>')
     .description('Check portable operations with synthetic cases, without provider access')

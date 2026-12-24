@@ -1,5 +1,8 @@
+import { guidedRoute } from '../portable/guidedEntry';
+import { bindPlan, type ContractSession } from '../portable/planSession';
+import { planAgent } from '../portable/planAgent';
+import { routeIssue, type FlowPlan } from '../portable/flowContract';
 import { SourceRestart } from '../connectors/sourceRestart';
-import type { ConversationState } from '../conversation/recovery';
 import { ProviderFailure, UnconfirmedIssue } from '../portable/providerFailure';
 import { AfterSelection, withAccessRecovery, type Checkpoint } from '../portable/recoverAccess';
 import { checkDomainFields, checkedEmail, emailRule } from '../portable/domainEmail';
@@ -52,6 +55,9 @@ const context = () =>
     refuse: () => reject('DESTINATION_UNAVAILABLE'),
   });
 type Input = Readonly<{
+  contract?: FlowPlan;
+  planEvents?: boolean;
+  planAgentFd?: string;
   binding: Location;
   id: string;
   release: Portable;
@@ -105,16 +111,24 @@ const pickerStep = { id: 'find', name: 'Choose a connector' } as const;
 const pickerKey = (input: Input, flow: string) =>
   createHash('sha256').update(JSON.stringify([approvalKey(input, flow), input.selection])).digest('hex');
 
+// Reuse the authorized plan for every handoff, even while waiting for a grant.
+// The separate value source picker has already run before connector selection.
+function connectorSteps(input: Input | Creation) {
+  return input.contract
+    ? input.contract.steps.filter(s => s.id !== 'value-source').map(({ id, title }) => ({ id, name: title }))
+    : transferSteps(input.release, input.mode, input.map.length);
+}
+
 export function transferPlan(input: Input, flow: string) {
   const inline = input.inlineApproval !== undefined;
   if (inline && (input.mode === 'configure' || input.inlineApproval !== approvalKey(input, flow)))
     return reject('SCOPE_CHANGED');
-  const steps = transferSteps(input.release, input.mode, input.map.length);
+  const steps = connectorSteps(input);
   const picked = input.pickerApproval !== undefined;
   if (picked && (inline || input.mode === 'configure' || !input.selection.configuration ||
       input.pickerApproval !== pickerKey(input, flow))) return reject('SCOPE_CHANGED');
   const selected = inline || picked;
-  const completed = selected ? [{ ...(inline ? inlineDefinitionStep : pickerStep), status: 'succeeded' as const }] : [];
+  const completed = selected ? [{ ...(input.contract ? steps[0] : inline ? inlineDefinitionStep : pickerStep), status: 'succeeded' as const }] : [];
   return { selected, steps, completed, upcoming: selected ? steps.slice(1) : steps };
 }
 
@@ -208,7 +222,7 @@ async function reviewTransfer(
       !input.proposal.bindings.some(b => b.project_id === input.binding.project)) return reject('SCOPE_CHANGED');
   const { organization, project, branch } = input.binding;
   const fingerprint = approvalKey(input, run.state.id);
-  const upcoming = transferSteps(input.release, input.mode, input.map.length).slice(1);
+  const upcoming = connectorSteps(input).slice(1);
   const approved = await reviewVersion(interactiveFlow(run), deadline, input.proposal, {
     use: { mode: input.mode, organization, project, branch, ...(returnToPicker ? { return_to_picker: true } : {}) },
     fingerprint, upcoming,
@@ -257,6 +271,7 @@ export async function retrievePortable(input: Input | Creation) {
     spec.fields.some(f => f.field === fields[0].field && f.type === 'secret' && f.exposure === 'server') &&
     !/^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(names[0]);
   if (!singleAdd && deferred && !routesFor(scope, release).length) return reject('RUNNER_UNAVAILABLE');
+  const agent = input.contract ? planAgent(input.contract, input.planEvents, input.planAgentFd) : undefined;
   const tool = deferred ? undefined : await runnerFor(release, scope).catch(() => reject('RUNNER_UNAVAILABLE'));
   try {
     const deps = await realConversationDeps({
@@ -274,6 +289,7 @@ export async function retrievePortable(input: Input | Creation) {
         .some((s) => s.folder === deps.folder && s.orgId === identity.orgId)
     )
       return reject('APPROVAL_UNAVAILABLE');
+
     const about = {
       title: 'Configure ' + label,
       description: 'Select and save the source for this connector.',
@@ -286,6 +302,7 @@ export async function retrievePortable(input: Input | Creation) {
         deps.engine.store.list(identity.userId).some(s => s.folder === deps.folder &&
           s.orgId === identity.orgId && s.id !== previous.state.id)
       )) return reject('SCOPE_CHANGED');
+      const channel = await agent?.prepare();
       const state = await openConversation(deps.engine, {
         ...identity,
         projectId: binding.project,
@@ -313,35 +330,48 @@ export async function retrievePortable(input: Input | Creation) {
         deps.engine.store.erase(state.userId, state.id);
         throw error;
       }
-      return state;
+      return { state, channel };
     };
-    const execute = async (state: ConversationState): Promise<Awaited<ReturnType<
+    const execute = async ({ state, channel }: Awaited<ReturnType<typeof begin>>): Promise<Awaited<ReturnType<
       typeof directAdd | typeof transfer | typeof failRetrieval
     >>> => {
       const protectedEngine = {...deps.engine, ...(singleAdd ? { reuseVariable: names[0] } : {}), validateDashboardValue:(turn:string,name:string,value:string) =>
-        singleAdd && /^manual-[0-9]+$/.test(turn) && name === names[0]
+        name === names[0] && ((singleAdd && /^manual-[0-9]+$/.test(turn)) ||
+          (guidedVariable(release) && /^guided-[0-9]+$/.test(turn)))
           ? value.length > 0 && value.length <= 65536 && !value.includes('\0')
           : /^guided-[0-9]+$/.test(turn) && fields.length===1 && fields[0].variable===name &&
         value.length>0 && value.length<=512 && !/[\r\n\0]/.test(value)};
-      const session = { ...leasedFlow(protectedEngine, state), reportIdentity: deps.engine.api.reportIdentity };
-      const run = session.flow;
+      const lease = leasedFlow(protectedEngine, state);
+      const contract = input.contract && channel ? bindPlan(lease.flow, input.contract, channel.emit, channel.suggest) : undefined;
+      const run = contract?.flow ?? lease.flow;
+      const session = { ...lease, flow: run, contract, reportIdentity: deps.engine.api.reportIdentity };
       try {
         const deadline = Math.min(tool?.expires ?? Infinity, Date.parse(state.endsAt));
         const opened = await run.next(Math.min(deadline, Date.parse(state.openBy)));
         if (opened.kind !== 'hello') return reject('CONVERSATION_NOT_OPENED');
+        await contract?.start();
         if (deferred) {
           const candidates = singleAdd && 'selection' in input && input.verifyCandidate
             ? await matchingConnectors(input.selection, [...new Set(input.alternative ?? [])], input.verifyCandidate, 'add') : [];
           if (singleAdd) {
-            const count = 'selection' in input && input.selection.configuration ? candidates.length + 1 : 0;
+            const count = 'selection' in input && (input.selection.configuration || guidedVariable(release)) ? candidates.length + 1 : 0;
             const source = await chooseAddSource(run, deadline, names[0], count);
             if (source !== 'connector') return await directAdd(session, scope, spec.service, source, deadline, context);
           }
+          await contract?.panel('connector.select');
           const approved = await resolveTransferChoice(singleAdd && 'selection' in input
             ? { ...input, alternative: candidates.map(candidate => candidate.id) } : input, run, deadline, scope, singleAdd);
           const selectedScope = { ...scope, id: approved.id, hash: approved.release.hash, version: approved.release.spec.version };
           if (!routesFor(selectedScope, approved.release).length) return reject('RUNNER_UNAVAILABLE');
+          if (contract && (approved.release.hash !== hash || approved.release.spec.version !== version))
+            return reject('SCOPE_CHANGED');
+          if (contract && (approved.inlineApproval || approved.pickerApproval)) await contract.access();
           await waitForAccess(approved, selectedScope, run, deadline);
+          if (input.contract) {
+            const grant = localGrant(selectedScope);
+            const route = approved.release.spec.access.find(a => a.id === grant.access);
+            if (!route || routeIssue(input.contract, approved.release, route)) return reject('RUNNER_UNAVAILABLE');
+          }
           const authorized = await runnerFor(approved.release, selectedScope).catch(() => reject('RUNNER_UNAVAILABLE'));
           try {
             return await transfer(approved, session, authorized, Math.min(deadline, authorized.expires), input.id);
@@ -366,6 +396,7 @@ export async function retrievePortable(input: Input | Creation) {
           error instanceof Error &&
           [
             'RUNNER_UNAVAILABLE',
+            'INVALID_FLOW_PROGRESS',
             'CONVERSATION_NOT_OPENED',
             'SIGN_IN_FAILED',
             'ACCOUNT_UNVERIFIED',
@@ -380,6 +411,7 @@ export async function retrievePortable(input: Input | Creation) {
     };
     return await execute(await begin());
   } finally {
+    agent?.close();
     tool?.cleanup();
   }
 }
@@ -447,7 +479,7 @@ export async function chooseTransfer(
     return { value: id, label: release.spec.label,
       ...(index === 0 ? { description: mode === 'edit' ? 'Current connector' : 'Suggested connector' } : {}) };
   });
-  const steps = transferSteps(release, mode, input.map.length);
+  const steps = connectorSteps(input);
   const goal = { ...pickerStep, status: 'started' } as const;
   const goals = [goal, ...steps.slice(1).map(step => ({ ...step, status: 'pending' as const }))];
   const flow = interactiveFlow(run);
@@ -468,6 +500,8 @@ export async function chooseTransfer(
   return { ...picked, pickerApproval: pickerKey(picked, run.state.id) };
 }
 
+const guidedVariable = (release: Portable) => release.spec.access?.some(a => a.method === 'browser' && guidedRoute(release, a.id));
+
 function resourceLabel({ spec }: Portable) {
   const discover = spec.operations.find(op => op.verb === 'discover');
   const resource = spec.resources.find(row => row.id === discover?.resource);
@@ -477,6 +511,15 @@ function resourceLabel({ spec }: Portable) {
 
 function transferSteps(release: Portable, mode: Input['mode'], count: number) {
   const { label } = release.spec;
+  if (guidedVariable(release)) {
+    if (mode === 'configure') return reject('RUNNER_UNAVAILABLE');
+    return [
+      pickerStep,
+      { id: 'connector', name: 'Get the ' + label + ' key' },
+      { id: 'refine', name: 'Review the variable' },
+      { id: 'save', name: (mode === 'add' ? 'Add' : 'Replace') + ' one variable' },
+    ] as const;
+  }
   const source = resourceLabel(release);
   if (mode === 'configure') return [
     { id: 'find', name: 'Review ' + label },
@@ -489,7 +532,7 @@ function transferSteps(release: Portable, mode: Input['mode'], count: number) {
 
 export async function transfer(
   input: Input,
-  session: ReturnType<typeof leasedFlow> & Pick<ConversationApi, 'reportIdentity'>,
+  session: ReturnType<typeof leasedFlow> & Pick<ConversationApi, 'reportIdentity'> & Readonly<{ contract?: ContractSession }>,
   tool: Awaited<ReturnType<typeof runnerFor | typeof apiTool>>,
   deadline: number,
   pinnedId = input.id,
@@ -501,7 +544,7 @@ export async function transfer(
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
   checkDomainFields(spec, fields, input.emailDomain);
   const names = fields.map((f) => f.variable);
-  const { flow: run, leased } = session;
+  const { flow: run, leased, contract } = session;
   const flow = interactiveFlow(run);
   const valid = async () =>
     isDeepStrictEqual(binding, (await location(origin, true)).binding) && Date.now() < deadline;
@@ -510,9 +553,10 @@ export async function transfer(
     tool.check();
   };
   const verb = mode === 'add' ? 'Add' : 'Replace';
-  const sourceLabel = resourceLabel(release);
+  const variableOnly = 'collectGuided' in tool;
+  const sourceLabel = variableOnly ? label : resourceLabel(release);
   const { selected: alreadySelected, steps: planSteps, upcoming, completed } = transferPlan(input, run.state.id);
-  const steps = 'guide' in tool ? planSteps.map(step => {
+  const steps = contract ? planSteps : 'guide' in tool ? planSteps.map(step => {
     if (step.id === 'discover' && input.selection.configuration) return { ...step, name: 'Use the saved ' + sourceLabel };
     if (step.id === 'refine') return { ...step, name: (tool.inspectsKey ? 'Enter and verify the ' : 'Enter the ') + label + ' key' };
     return step;
@@ -536,15 +580,24 @@ export async function transfer(
   const projectName = initial?.keep.project_name ?? 'Current project';
   const target = projectName + ' / ' + binding.branch;
   const progress = async (index: number, status: 'started' | 'succeeded' = 'started') => {
+    if (contract) {
+      if (index === 0) return contract.panel('connector.review');
+      if (index === 1) return contract.panel(variableOnly ? 'access.guided'
+        : 'authenticate' in tool ? 'access.oauth-pkce' : 'access.supabase');
+      if (index === 2) return contract.panel('select');
+      if (index === 4) return status === 'succeeded' ? contract.finish() : contract.save();
+      return;
+    }
+    const position = variableOnly && index >= 3 ? index - 1 : index;
     const goals = steps.map((step, i) => ({
       ...step,
-      status: i < index ? 'succeeded' : i === index ? status : 'pending',
+      status: i < position ? 'succeeded' : i === position ? status : 'pending',
     }));
     await flow.send('turn', {
       v: 1,
       turn: {
         kind: 'goal',
-        goal: goals[index],
+        goal: goals[position],
         goals: [...completed, ...(synced ? [{ ...syncGoal, status: 'succeeded' }] : []), ...goals.slice(alreadySelected ? 1 : 0)],
       },
     });
@@ -573,6 +626,13 @@ export async function transfer(
     reject('SCOPE_CHANGED');
   const { configuration } = input.selection;
   if (priorSource && configuration && priorSource !== configuration.resource_id) reject('SCOPE_CHANGED');
+  const originalHash = initial?.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash;
+  if (variableOnly && (configuration || input.selection.revision !== 0 || mode === 'configure' ||
+      (mode === 'edit' && (previous?.account_id !== undefined || previous?.provider !== service ||
+        previous.source !== fields[0].field || previous.definition_id !== id || id !== pinnedId || !originalHash))))
+    return reject('SCOPE_CHANGED');
+  if (!variableOnly && contract && mode === 'edit' && (!originalHash || !priorSource || !configuration ||
+      previous?.definition_id !== id || id !== pinnedId)) return reject('SCOPE_CHANGED');
   const expected = configuration?.resource_id ?? priorSource;
   const requireCurrent = async (selection: Selection) => {
     if (!isDeepStrictEqual(await verify(), selection)) reject('SCOPE_CHANGED');
@@ -602,6 +662,108 @@ export async function transfer(
     await requireCurrent(current);
   };
   const accessStep = () => progress(1);
+  const writeValues = async (
+    base: ResolvedContext, current: ResolvedContext, seen: Awaited<ReturnType<typeof checkedSnapshot>>,
+    active: Selection, values: readonly Readonly<{ field: string; variable: string; value: string }>[],
+    method: string, source?: string,
+  ) => {
+    if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
+    const entries = values.flatMap(({ field, variable, value }) => {
+      const action = classifyPipedWrite(current, variable, value);
+      if (mode === 'add' && action !== 'created') reject('VARIABLE_EXISTS');
+      if (action === 'unchanged') return [];
+      return [
+        {
+          varName: variable,
+          value,
+          entry: {
+            provider: service,
+            label,
+            source: field,
+            ...(source ? { account_id: source } : {}),
+            mode: method,
+            definition_id: id,
+            definition_version: version,
+            definition_hash: hash,
+            created_at: Math.floor(Date.now() / 1000),
+            fingerprint: 'hidden',
+          },
+        },
+      ];
+    });
+    await check();
+    await requireCurrent(active);
+    await checkedSnapshot(base, await snapshot(), names);
+    if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
+    return entries.map((e) => e.varName);
+  };
+  const refresh = async () => {
+    if (!initial) return reject('SCOPE_CHANGED');
+    if (contract && (mode === 'edit' || run.state.goals.some(g => g.id === 'save' && g.status === 'started')))
+      return reject('SCOPE_CHANGED');
+    await sync();
+    const fresh = await snapshot();
+    if (
+      fresh.keep.project_name !== projectName ||
+      names.some(
+        (n) =>
+          !isDeepStrictEqual(
+            initial.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
+            fresh.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
+          ),
+      )
+    )
+      reject('SCOPE_CHANGED');
+    await progress(3);
+    return fresh;
+  };
+  const finishTransfer = async (saved: readonly string[], method: string) => {
+    const finish = async () => {
+      await progress(4, 'succeeded');
+      const display = [target, ...names.map((n) => n + (saved.includes(n) ? ' — saved' : ' — unchanged'))].join(
+        '\n',
+      );
+      await flow.send('turn', { v: 1, turn: { kind: 'display', id: 'saved-' + flow.nextNumber, display } });
+      return run.end('succeeded', {
+        saved,
+        provider: service,
+        mode,
+        method,
+        project: { name: projectName },
+        branch: { name: binding.branch },
+      });
+    };
+    const ended = await finish().catch(() => false);
+    return { ok: true, code: saved.length ? 'SAVED' : 'UNCHANGED', id, version, hash, saved, ended, mode,
+      ...(input.contract?.action === 'rotate' ? { action: 'rotate', revoked: false } : {}) };
+  };
+
+  // The definition has already been approved and read back. This answer is
+  // exclusively the mapped variable value. Never use it to configure a source.
+  if ('collectGuided' in tool) {
+    if (!initial || fields.length !== 1) return reject('SCOPE_CHANGED');
+    await accessStep();
+    const value = await tool.collectGuided(flow, deadline, () => validate(input.selection));
+    const save = async (base: ResolvedContext) => {
+      await validate(input.selection);
+      if (mode === 'edit' && base.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash !== originalHash)
+        return reject('SCOPE_CHANGED');
+      await progress(3);
+      await contract?.panel('mapping.confirm');
+      if (!await confirm(flow, deadline, contract ? 'save' : { goal: 'refine', action: 'write' },
+        verb + ' ' + names[0] + ' in Capy?', [target, names[0]].join('\n'), verb,
+        [binding, hash, definition, fields, originalHash])) return cancel();
+      await validate(input.selection);
+      const current = await snapshot();
+      const seen = await checkedSnapshot(base, current, names);
+      await progress(4);
+      return leased(async writer => {
+        if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
+        return writeValues(base, current, seen, input.selection, [{ ...fields[0], value }], 'dashboard');
+      });
+    };
+    return finishTransfer(await withFreshSnapshot(initial, save, refresh), 'dashboard');
+  }
   const attempt = async ({ selection, sourceLabel: pinnedLabel, inputs: previousInputs }: Checkpoint) => {
     await validate(selection);
     await accessStep();
@@ -644,9 +806,19 @@ export async function transfer(
       const choices = projects.map((p) => ({ value: p.id, label: p.label }));
       const choose = () => ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel,
         'source', '^[A-Za-z0-9._-]{1,128}$', choices);
-      const selected = guided?.explicitSelection && !configuration && choices.length === 1
-        ? (await choose()) === choices[0].value ? choices[0] : cancel()
-        : await selectSource(choices, choose);
+      const resource = spec.operations.find(op => op.verb === 'discover')?.resource;
+      const account = projects[0].account_id;
+      const candidate = contract && !expected && !guided && account && resource &&
+        projects.every(p => p.account_id === account) && ['domain', 'project', 'price', 'product', 'subscription'].includes(resource)
+        ? await contract.candidate(resource, account, deadline, value =>
+          projects.filter(p => p.id === value).length === 1, undefined, choices.length) : undefined;
+      if (candidate) await validate(selection);
+      const userChoice = !expected && !guided && contract && !candidate ? await choose() ?? cancel() : undefined;
+      const selected = candidate || userChoice
+        ? choices.find(c => c.value === (candidate ?? userChoice)) ?? cancel()
+        : guided?.explicitSelection && !configuration && choices.length === 1
+          ? (await choose()) === choices[0].value ? choices[0] : cancel()
+          : await selectSource(choices, choose);
       if (pinnedLabel !== undefined && pinnedLabel !== selected.label) return reject('SCOPE_CHANGED');
       const source = selected.value;
       const discovered = projects.find((p) => p.id === source);
@@ -709,9 +881,12 @@ export async function transfer(
         fields.some(m => m.field === f.field)) : [];
       const inputs = previousInputs ?? await emailFields.reduce(async (previous, field) => {
         const values = await previous;
-        const domain = input.emailDomain?.includes(field.field) ? selected.label : undefined;
+        await contract?.panel('text');
+        const domain = input.emailDomain?.includes(field.field) || (contract && resource === 'domain') ? selected.label : undefined;
         const rule = emailRule(domain);
-        const value = await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
+        const suggestion = domain && discovered.account_id ? await contract?.candidate(field.field, discovered.account_id, deadline,
+          v => new RegExp(rule.pattern, 'u').test(v), source) : undefined;
+        const value = suggestion ?? await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
           field.field, rule.pattern, undefined, undefined, undefined, rule.hint);
         if (!value) return cancel();
         return { ...values, [field.field]: checkedEmail(value, domain) };
@@ -721,12 +896,17 @@ export async function transfer(
           await check();
           const priorHash = mode === 'edit' && priorSource && previous?.definition_id === pinnedId
             ? base.keep.variables[names[0]]?.find(v => v.branch === binding.branch)?.value_hash : undefined;
+          if (contract && mode === 'edit' && priorHash !== originalHash) return reject('SCOPE_CHANGED');
           const plan = await api?.prepare(discovered, mode, inputs, priorHash);
           const guidedValues = await guided?.guide(flow, deadline, discovered, () => validate(active));
           const approval = plan?.approval;
+          if (contract && mode === 'edit' && !!approval !== (input.contract?.action === 'rotate'))
+            return reject('SCOPE_CHANGED');
+          if (approval) await contract?.panel('issue.confirm');
           if (approval && !(await confirm(flow, deadline, { goal: 'refine', action: 'issue' }, 'Create a scoped credential?',
             [selected.label, ...approval.scopes].join('\n'), 'Create',
             [binding, hash, chosen, approval]))) return cancel();
+          await contract?.panel('mapping.confirm');
           const display = [
             sourceLabel + ' ' + selected.label,
             target,
@@ -769,72 +949,12 @@ export async function transfer(
               if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
             }
             const values = guidedValues ?? (plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED'));
-            if (!isDeepStrictEqual(values.map(({ field, variable }) => ({ field, variable })), fields)) return reject('READ_FAILED');
-            const entries = values.flatMap(({ field, variable, value }) => {
-              const action = classifyPipedWrite(current, variable, value);
-              if (mode === 'add' && action !== 'created') reject('VARIABLE_EXISTS');
-              if (action === 'unchanged') return [];
-              return [
-                {
-                  varName: variable,
-                  value,
-                  entry: {
-                    provider: service,
-                    label,
-                    source: field,
-                    account_id: source,
-                    mode: method,
-                    definition_id: id,
-                    definition_version: version,
-                    definition_hash: hash,
-                    created_at: Math.floor(Date.now() / 1000),
-                    fingerprint: 'hidden',
-                  },
-                },
-              ];
-            });
-            await check();
-            await requireCurrent(active);
-            await checkedSnapshot(base, await snapshot(), names);
-            if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
-            return entries.map((e) => e.varName);
+            return writeValues(base, current, seen, active, values, method, source);
           });
         };
-        const saved = await withFreshSnapshot(initial, save, async () => {
-          await sync();
-          const fresh = await snapshot();
-          if (
-            fresh.keep.project_name !== projectName ||
-            names.some(
-              (n) =>
-                !isDeepStrictEqual(
-                  initial.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
-                  fresh.keep.variables[n]?.find((v) => v.branch === binding.branch)?.connector,
-                ),
-            )
-          )
-            reject('SCOPE_CHANGED');
-          await progress(3);
-          return fresh;
-        });
+        const saved = await withFreshSnapshot(initial, save, refresh);
         await remember(true);
-        const finish = async () => {
-          await progress(4, 'succeeded');
-          const display = [target, ...names.map((n) => n + (saved.includes(n) ? ' — saved' : ' — unchanged'))].join(
-            '\n',
-          );
-          await flow.send('turn', { v: 1, turn: { kind: 'display', id: 'saved-' + flow.nextNumber, display } });
-          return run.end('succeeded', {
-            saved,
-            provider: service,
-            mode,
-            method,
-            project: { name: projectName },
-            branch: { name: binding.branch },
-          });
-        };
-        const ended = await finish().catch(() => false);
-        return { ok: true, code: saved.length ? 'SAVED' : 'UNCHANGED', id, version, hash, saved, ended, mode };
+        return finishTransfer(saved, method);
       } catch (error) {
         if (error instanceof ProviderFailure || error instanceof UnconfirmedIssue)
           throw new AfterSelection({ selection: active, sourceLabel: selected.label, inputs }, error);
@@ -847,5 +967,6 @@ export async function transfer(
   const recovery = 'resetSession' in tool
     ? { resetSession: tool.resetSession, resource: spec.operations.find(op => op.verb === 'discover')?.resource }
     : {};
-  return withAccessRecovery({ flow, deadline, label, check: validate, accessStep, ...recovery }, { selection: input.selection }, attempt);
+  return withAccessRecovery({ flow, deadline, label, check: validate, accessStep, ...recovery,
+    ...(contract ? { canRetry: () => run.state.goals.some(g => g.id === 'connector' && g.status === 'started') } : {}) }, { selection: input.selection }, attempt);
 }

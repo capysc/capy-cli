@@ -1,0 +1,67 @@
+{
+  "connector": "resend@1",
+  "bind": {
+    "domain_id": "RESEND_DOMAIN_ID",
+    "sender": "EMAIL_FROM_ADDRESS",
+    "sending": "RESEND_API_KEY"
+  },
+  "steps": [
+    {
+      "id": "find",
+      "title": "Choose a connector",
+      "panels": [
+        "connector.select",
+        "connector.review"
+      ]
+    },
+    {
+      "id": "connector",
+      "title": "Access Resend",
+      "panels": [
+        "access.oauth-pkce"
+      ]
+    },
+    {
+      "id": "discover",
+      "title": "Choose a sending domain",
+      "panels": [
+        "select",
+        "requirements.confirm",
+        "configuration.confirm"
+      ],
+      "inputs": [
+        "domain"
+      ]
+    },
+    {
+      "id": "sender",
+      "title": "Enter the sender address",
+      "panels": [
+        "text"
+      ],
+      "inputs": [
+        "sender"
+      ]
+    },
+    {
+      "id": "issue",
+      "title": "Approve key creation",
+      "panels": [
+        "issue.confirm"
+      ]
+    },
+    {
+      "id": "refine",
+      "title": "Review variable mappings",
+      "panels": [
+        "mapping.confirm"
+      ]
+    },
+    {
+      "id": "save",
+      "title": "Add three variables",
+      "panels": []
+    }
+  ],
+  "version": 1
+}

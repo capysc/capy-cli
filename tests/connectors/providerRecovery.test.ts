@@ -36,7 +36,7 @@ test('never retries scope/identity failures, pending answers, expired deadlines 
   }
 });
 
-test('Add recovers provider access and Edit requires fresh approval only for the overwrite', () => {
+test('Add and Edit separate provider consent from fresh approval of each variable write', () => {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'capy-retry-'));
   try {
     writeFileSync(join(home,'marker'),'isolated');

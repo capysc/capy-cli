@@ -1,3 +1,4 @@
+import { guidedRoute } from './guidedEntry';
 import { deviceRoute } from './deviceBrowser';
 import type { Portable } from './exercise';
 
@@ -25,7 +26,7 @@ export const runnerContract = {
     login: 'Discover requires a positive login exercise with input {phase:"login"}. Return {tool,args,challenge:"https://example.test/authorize",reply:"sealed_verification_code"}. Replace the example with the exact HTTPS URL string on an allowed host. No query, fragment or localhost callback. Match the pinned grant.',
     request: 'Return {tool,args} with string arguments. Discovery receives response. Read receives resource:{id} and response. Never use an implicit linked project.',
   },
-  browser: 'Manual guidance can accompany a template. This executor cannot use browser answers as an authenticated source.',
+  browser: 'A single client_sealed browser read guides protected variable entry after connector approval. No provider API or account configuration is used.',
 } as const;
 
 export function runnerCoverage(release: Portable) {
@@ -33,6 +34,8 @@ export function runnerCoverage(release: Portable) {
   const routes = spec.access.map(route => {
     const { method, id } = route;
     const ops = spec.operations.filter(op => op.access.includes(id));
+    const entry = guidedRoute(release,id);
+    if (entry) return {id,method,problems:[],fields:[entry.field]};
     const device = deviceRoute(release,id);
     if (device && implementations.every(i=>i.handler.kind==='script'))
       return {id,method,problems:[],fields:[device.field.field]};

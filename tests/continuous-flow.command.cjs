@@ -1,0 +1,66 @@
+const {test}=require('node:test');
+const {randomUUID}=require('node:crypto');
+const {mkdtempSync,readFileSync,readdirSync}=require('node:fs');
+const {join}=require('node:path');
+const {spawnSync,fork}=require('node:child_process');
+const {once}=require('node:events');
+const {tmpdir}=require('node:os');
+const assert=require('node:assert/strict');
+const {operationArgs}=require('../dist/commands/continuousFlow');
+const command=(home,...args)=>spawnSync(process.execPath,['bin/capy-staging','flow',...args],{
+  env:{PATH:process.env.PATH, HOME:home},encoding:'utf8',timeout:6000
+});
+const argv=['add','FIRST','SECOND','--from',randomUUID(),'--definition-version','2','--hash','a'.repeat(64),
+  '--map','a=FIRST','--map','b=SECOND'];
+if (process.argv[2]==='channel') {
+  const {planAgent}=require('../dist/portable/planAgent');
+  const plan={connector:'test@1',bind:{publishable:'FIRST'},steps:[{id:'discover',title:'Choose a project',inputs:['project']}]};
+  const agent=planAgent(plan);
+  agent.prepare().then(async channel=>{
+    channel.emit({status:'started',step:'discover',turn:2});
+    const result=channel.suggest('discover',3,'project','public-account',Date.now()+12000,v=>v==='public-selection');
+    process.send('ready');
+    assert.equal(await result,'public-selection');
+    channel.emit({status:'waiting',step:'review',panel:'mapping.confirm'});
+    process.send('waiting');
+    await once(process,'message');
+    agent.close();
+    process.disconnect();
+  });
+} else {
+test('Flow commands preserve exact operation and disallow conflicting flags',()=>{
+  assert.deepEqual(operationArgs(argv,'p.json').slice(0,argv.length),argv);
+  for (const flag of ['--plan','--plan-agent-fd','--force','--yes','--non-tty','--org']) {
+    assert.throws(()=>operationArgs([...argv,flag,'other'],'p.json'));
+  }
+});
+test('Node detached owner and separate public replies, scope, replay and consent',async()=>{
+  const home=mkdtempSync(join(process.platform==='darwin'?'/private/tmp':tmpdir(),'cf-'));
+  const flow=randomUUID();
+  const child=fork(__filename,['channel'],{env:{HOME:home,PATH:process.env.PATH,CAPY_GLOBAL_DIR_NAME:'.capy-staging',CAPY_CONTINUOUS_ID:flow},detached:true,stdio:['ignore','ignore','inherit','ipc']});
+  const ready=await once(child,'message');
+  try{
+    assert.equal(ready[0],'ready');
+    const invoke=(...args)=>JSON.parse(command(home,...args).stdout);
+    const q=invoke('status',flow,'--json');
+    assert.equal(q.status,'input');
+    assert.equal(q.steps[0].title,'Choose a project');
+    const send=(revision,request,value)=>invoke('step',flow,'--step','discover','--request',request,'--if-revision',String(revision),'--value',value,'--json');
+    assert.equal(send(1,q.request,'public-selection').code,'STALE_REVISION');
+    assert.equal(send(q.revision,randomUUID(),'public-selection').code,'NOT_A_PUBLIC_REQUEST');
+    assert.equal(send(q.revision,q.request,'sk_forbidden').code,'INVALID_PUBLIC_INPUT');
+    const waiting=once(child,'message');
+    assert.equal(send(q.revision,q.request,'public-selection').status,'submitted');
+    assert.equal((await waiting)[0],'waiting');
+    const review=invoke('wait',flow,'--after',String(q.revision),'--seconds','1','--json');
+    assert.equal(review.status,'waiting');
+    assert.equal(send(q.revision,q.request,'public-selection').code,'STALE_REVISION');
+    assert.equal(invoke('step',flow,'--step','review','--if-revision',String(review.revision),'--request',q.request,'--value','true').code,'NOT_A_PUBLIC_REQUEST');
+    const dir=join(home,'.capy-staging','active-plans',flow);
+    assert.deepEqual(readdirSync(dir),['public.json']);
+    assert.equal(readFileSync(join(dir,'public.json'),'utf8').includes('public-selection'),false);
+  } finally {if(child.connected)child.send('stop')}
+  await once(child,'exit');
+  assert.equal(JSON.parse(command(home,'status',flow).stdout).status,'unconfirmed');
+});
+}

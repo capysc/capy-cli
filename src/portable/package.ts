@@ -30,6 +30,10 @@ export function packDirectory(dir: string) {
   return parsePortable(JSON.stringify({ bundle, scripts }), specText);
 }
 
+export function readPlanText(file: string) {
+  return read(file, 65536);
+}
+
 export function readFixtures(file: string): unknown {
   return JSON.parse(read(file, 256 * 1024));
 }

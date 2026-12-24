@@ -1,0 +1,48 @@
+{
+  "connector": "supabase@2",
+  "bind": {
+    "url": "PUBLIC_SUPABASE_URL",
+    "publishable": "PUBLIC_SUPABASE_PUBLISHABLE_KEY"
+  },
+  "steps": [
+    {
+      "id": "find",
+      "title": "Choose a connector",
+      "panels": [
+        "connector.select",
+        "connector.review"
+      ]
+    },
+    {
+      "id": "connector",
+      "title": "Access Supabase",
+      "panels": [
+        "access.supabase"
+      ]
+    },
+    {
+      "id": "discover",
+      "title": "Choose a project",
+      "panels": [
+        "select",
+        "configuration.confirm"
+      ],
+      "inputs": [
+        "project"
+      ]
+    },
+    {
+      "id": "refine",
+      "title": "Review variable mappings",
+      "panels": [
+        "mapping.confirm"
+      ]
+    },
+    {
+      "id": "save",
+      "title": "Add two variables",
+      "panels": []
+    }
+  ],
+  "version": 1
+}

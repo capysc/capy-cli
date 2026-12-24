@@ -1,0 +1,105 @@
+{
+  "connector": 2,
+  "id": "resend",
+  "service": "resend",
+  "label": "Resend",
+  "version": 1,
+  "hosts": [
+    "api.example.test"
+  ],
+  "tools": [
+    {
+      "name": "oauth-pkce",
+      "exact": "1.0.0"
+    }
+  ],
+  "access": [
+    {
+      "id": "oauth",
+      "method": "api",
+      "auth": "tool_login",
+      "tool": "oauth-pkce"
+    }
+  ],
+  "resources": [
+    {
+      "id": "domain",
+      "label": "Sending domain"
+    }
+  ],
+  "fields": [
+    {
+      "field": "domain_id",
+      "label": "Verified sending domain ID",
+      "exposure": "server",
+      "type": "text"
+    },
+    {
+      "field": "sender",
+      "label": "Sender address",
+      "exposure": "server",
+      "type": "email"
+    },
+    {
+      "field": "sending",
+      "label": "Sending key",
+      "exposure": "server",
+      "type": "secret"
+    }
+  ],
+  "operations": [
+    {
+      "id": "discover",
+      "verb": "discover",
+      "resource": "domain",
+      "access": [
+        "oauth"
+      ],
+      "fields": [],
+      "scopes": [
+        "read"
+      ]
+    },
+    {
+      "id": "inspect",
+      "verb": "inspect",
+      "resource": "domain",
+      "access": [
+        "oauth"
+      ],
+      "fields": [],
+      "scopes": [
+        "read"
+      ]
+    },
+    {
+      "id": "read",
+      "verb": "read",
+      "resource": "domain",
+      "access": [
+        "oauth"
+      ],
+      "fields": [
+        "domain_id",
+        "sender"
+      ],
+      "scopes": [
+        "read"
+      ]
+    },
+    {
+      "id": "issue",
+      "verb": "mint",
+      "resource": "domain",
+      "access": [
+        "oauth"
+      ],
+      "fields": [
+        "sending"
+      ],
+      "scopes": [
+        "read"
+      ]
+    }
+  ]
+}

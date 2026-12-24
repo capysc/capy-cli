@@ -13,7 +13,7 @@ import { variableExists } from './pipedWrite';
 import { checkedSnapshot, withFreshSnapshot } from './retrieveCommand';
 import { createLocationDecryptor } from './secretsValueDecryptor';
 
-type Session = ReturnType<typeof leasedFlow>;
+type Session = ReturnType<typeof leasedFlow> & Readonly<{ contract?: import('../portable/planSession').ContractSession }>;
 const start = { id: 'value-source', name: 'Choose a source' } as const;
 const completed = [{ ...start, status: 'succeeded' }] as const;
 const refuse = (code = 'SCOPE_CHANGED'): never => { throw new Error(code); };
@@ -62,6 +62,11 @@ export async function directAdd(session: Session, scope: Scope, service: string,
     { id: 'save', name: 'Review and save' }] as const;
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, valid, true, undefined, steps, completed);
   const progress = async (index: 0 | 1, synced = false, done = false) => {
+    if (session.contract) {
+      if (done) return session.contract.finish();
+      return index === 0 ? session.contract.panel(method === 'manual' ? 'secret.manual' : 'secret.existing', method)
+        : session.contract.panel('mapping.confirm');
+    }
     const goals = steps.map((step, i) => ({ ...step, status: i < index || done ? 'succeeded' : i === index ? 'started' : 'pending' }));
     await flow.send('turn', { v: 1, turn: { kind: 'goal', goal: goals[index],
       goals: [...completed, ...(synced ? [{ ...syncGoal, status: 'succeeded' }] : []), ...goals] } });
@@ -98,6 +103,7 @@ export async function directAdd(session: Session, scope: Scope, service: string,
     const display = [project + ' / ' + binding.branch, name, pick ? 'Use Existing Value' : 'Manually Enter'].join('\n');
     if (!await confirm(flow, deadline, 'save', 'Add ' + name + ' to the ' + binding.branch + ' branch of ' + project + '?',
       display, 'Add variable', [binding, name, method, pick, id])) return decline();
+    await session.contract?.save();
     await leased(async writer => {
       if (writer.state.pending) return refuse();
       const current = await snapshot();

@@ -26,6 +26,7 @@ type Recovery = Readonly<{
   accessStep: () => Promise<void>;
   resource?: string;
   resetSession?: () => void;
+  canRetry?: () => boolean;
 }>;
 
 export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
@@ -36,6 +37,7 @@ export async function withAccessRecovery<T>(ctx: Recovery, point: Checkpoint,
     const next = caught instanceof AfterSelection ? caught.point : point;
     const error = caught instanceof AfterSelection ? caught.failure : caught;
     if (!(error instanceof ProviderFailure || error instanceof UnconfirmedIssue)) throw caught;
+    if (ctx.canRetry && !ctx.canRetry()) throw error;
     // Guided entry handles its own correction without restarting sign-in.
     if (ctx.resetSession && error instanceof ProviderFailure && error.stage === 'inspect') throw error;
     const validate = async () => {

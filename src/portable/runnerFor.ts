@@ -1,3 +1,4 @@
+import { guidedEntry } from './guidedEntry';
 import { deviceBrowser, deviceRoute } from './deviceBrowser';
 import { oauthTool } from './oauthTool';
 import { spawnSync } from 'node:child_process';
@@ -24,6 +25,7 @@ const valid = (s: unknown): s is string =>
 export async function runnerFor(release: Portable, scope: Scope) {
   const grant = localGrant(scope);
   const route = release.spec.access.find(a => a.id === grant.access);
+  if (route?.method === 'browser') return guidedEntry(release,scope,grant);
   if (deviceRoute(release,grant.access)) return deviceBrowser(release,scope,grant);
   if (route?.method !== 'api') return localTool(release, scope);
   if (route.auth === 'tool_login') return oauthTool(release, scope, grant);

@@ -106,7 +106,7 @@ export async function operationRunner(portable: Portable) {
       if (!validResponse(verb, required, result.output)) return reject();
       return result.output;
     }
-    return request(portable.spec, route, String(phase), result.output, verb);
+    return request(portable.spec, route, String(phase), result.output, verb, true);
   };
 }
 
@@ -187,6 +187,7 @@ function request(
   phase: string,
   value: unknown,
   verb: string,
+  executing = false,
 ) {
   if (!record(value)) return reject();
   const allowed = (text: unknown) => {
@@ -227,8 +228,8 @@ function request(
   }
   if (!allowed(value.url)) return reject();
   if (route.method === 'browser') {
-    guidance(value);
-    return route.auth === 'client_sealed' && value.prefix ? value : guidance(value);
+    const fields = guidance(value);
+    return executing && route.auth === 'client_sealed' ? value : fields;
   }
   if (value.method !== 'GET' || Object.keys(value).length !== 2) return reject();
   return value;

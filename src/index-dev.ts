@@ -360,6 +360,9 @@ program
   .description('Edit secrets interactively or replace one value from a connector or stdin')
   .option('--from <id>', 'connector or draft ID')
   .option('--create-connector <directory>', 'review an unpublished connector in this same Keep flow')
+  .option('--plan <file>', 'execute a public connector flow plan')
+  .option('--plan-events', 'emit public flow progress as JSON lines on stderr')
+  .option('--plan-agent-fd <fd>', 'inherited duplex socket for public flow events and scoped suggestions')
   .option('--definition-version <number>', 'exact version from fetch or package')
   .option('--hash <sha256>', 'exact digest from fetch or package')
   .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
@@ -383,7 +386,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (name, options, command) => {
-    if (['from', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
+    if (['from', 'plan', 'planEvents', 'planAgentFd', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
       const { fromConnector } = await import('./commands/fromConnector');
       return fromConnector('edit', name ? [name] : [], command.optsWithGlobals());
     }
@@ -619,6 +622,9 @@ program
       apiUrl: process.env.CAPY_API_URL,
     });
   });
+
+import { registerFlowCommands } from './commands/continuousFlow';
+registerFlowCommands(program);
 
 import { registerFactory } from './commands/connectorFactoryCommand';
 registerFactory(program.command('connector').description('Run capy connector guide --json to choose or create a connector for Add or Edit'));
@@ -1262,6 +1268,9 @@ program
   .description('Add project variables from a connector or local input (encrypts + syncs)')
   .option('--from <id>', 'connector or draft ID')
   .option('--create-connector <directory>', 'review an unpublished connector in this same Keep flow')
+  .option('--plan <file>', 'execute a public connector flow plan')
+  .option('--plan-events', 'emit public flow progress as JSON lines on stderr')
+  .option('--plan-agent-fd <fd>', 'inherited duplex socket for public flow events and scoped suggestions')
   .option('--definition-version <number>', 'exact version from fetch or package')
   .option('--hash <sha256>', 'exact digest from fetch or package')
   .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
@@ -1286,7 +1295,7 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (varNames, options, command) => {
-    if (['from', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
+    if (['from', 'plan', 'planEvents', 'planAgentFd', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
       const { fromConnector } = await import('./commands/fromConnector');
       return fromConnector('add', varNames, command.optsWithGlobals());
     }
@@ -1398,6 +1407,15 @@ program
 
 program
   .command('rotate [var]')
+  .option('--plan <file>', 'execute a public connector flow plan')
+  .option('--plan-events', 'emit public flow progress as JSON lines on stderr')
+  .option('--plan-agent-fd <fd>', 'inherited duplex socket for public flow events and scoped suggestions')
+  .option('--from <id>', 'connector or draft ID')
+  .option('--definition-version <number>', 'exact version from fetch or package')
+  .option('--hash <sha256>', 'exact digest from fetch or package')
+  .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
+  .option('--checkout <directory>', 'paired checkout, repeat for all selected projects', (v: string, prev: readonly string[] = []) => [...prev, v])
+  .option('--json', 'emit machine-readable connector results')
   .description('Rotate a managed credential previously set up via `capy connect`')
   .option('--all', 'rotate every managed credential in this project')
   .option('--no-push', 'update .env only; do not push to Capy')
@@ -1408,6 +1426,10 @@ program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (varName, options, command) => {
+    if (['from', 'plan', 'planEvents', 'planAgentFd', 'createConnector', 'definitionVersion', 'hash', 'map', 'emailDomain', 'alternative', 'checkout'].some(key => options[key] !== undefined)) {
+      const { fromConnector } = await import('./commands/fromConnector');
+      return fromConnector('rotate', varName ? [varName] : [], command.optsWithGlobals());
+    }
     const { RotateCommand } = await import('./commands/rotateCommand');
     const cmd = new RotateCommand(true); // devMode: skips live entries
     await cmd.execute(varName, {

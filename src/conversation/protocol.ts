@@ -62,7 +62,7 @@ export type QuestionElicitation = Omit<ElicitationForm, 'answer'> | Omit<Elicita
 
 export type Turn =
   | { readonly kind: 'question'; readonly id: string; readonly goal: string; readonly secret: false; readonly elicitation: QuestionElicitation }
-  | { readonly kind: 'goal'; readonly goal: Goal; readonly goals: readonly Goal[] }
+  | { readonly kind: 'goal'; readonly flowContract?: 1; readonly flowPlan?: import('../portable/flowContract').FlowPlan; readonly goal: Goal; readonly goals: readonly Goal[] }
   | { readonly kind: 'note'; readonly id: string; readonly text: string }
   | { readonly kind: 'display'; readonly id: string; readonly display: string };
 
