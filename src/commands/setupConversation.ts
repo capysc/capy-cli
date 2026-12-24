@@ -185,7 +185,7 @@ const KEEP_STOP_COPY: Readonly<Record<string, string>> = {
 };
 export function keepStopText(r: Pick<Refusal, 'code'>): string {
   const said = Object.hasOwn(KEEP_STOP_COPY, r.code) ? KEEP_STOP_COPY[r.code]! : 'Setup stopped before this step finished.'; // COPY-FLAG
-  return `${said} Your answers are kept: your agent tells you what to do next, and this conversation carries on from here.`; // COPY-FLAG
+  return `${said} Your answers are kept. Your agent tells you what to do next, and this flow continues from here.`; // COPY-FLAG
 }
 /** CAP-981: a stop is "already shown" by its `code` and step, never by its message. */
 const stopKey = (r: Pick<Refusal, 'code'>, step: string): string => `${r.code}:${step}`;

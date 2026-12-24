@@ -638,7 +638,7 @@ describe('CAP-957: every refusal reaches Keep, and conversations resume', () => 
     const shown = page.read();
     const displays = shown.filter((r) => r.body.turn?.kind === 'note');
     // CAP-981: Keep shows fixed copy for the code, never the CLI's message, and says the answers are kept.
-    expect(displays.map((r) => r.body.turn.text)).toEqual(['Capy\'s service could not finish this step. Your answers are kept: your agent tells you what to do next, and this conversation carries on from here.']);
+    expect(displays.map((r) => r.body.turn.text)).toEqual(['Capy\'s service could not finish this step. Your answers are kept. Your agent tells you what to do next, and this flow continues from here.']);
     expect(displays[0]!.body.turn.text).not.toContain('503');
     expect(shown.find((r) => r.body.turn?.kind === 'goal')!.body.turn.goal).toMatchObject({ status: 'failed' });
     // The same stop again is not repeated in Keep.
