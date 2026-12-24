@@ -1,3 +1,4 @@
+import { installation, standardOrigins } from './installation';
 /**
  * CLI profiles — persistent named configurations stored at ~/.capy/config.json.
  *
@@ -8,7 +9,8 @@
  *
  * Resolution precedence at every CLI invocation:
  *   1. explicit apiUrl arg to ServiceClient        (call-site override)
- *   2. CAPY_API_URL env var                        (dev/staging builds only)
+ *   2. verified installation target (isolated from user profiles)
+ *      CAPY_API_URL env var                        (dev/staging builds only)
  *   3. CAPY_PROFILE env var                        (dev/staging builds only)
  *   4. config.default profile                      (what `capy use` writes)
  *   5. built-in default (https://api.capy.sc)      (no config = cloud user)
@@ -68,7 +70,7 @@ export interface ProfileConfig {
 export const IMPLICIT_CLOUD_PROFILE = 'cloud';
 
 /** Built-in cloud URL — matches the historical ServiceClient default. */
-export const DEFAULT_CLOUD_URL = 'https://api.capy.sc';
+export const DEFAULT_CLOUD_URL = standardOrigins.api;
 
 function ensureDir(dirPath: string): void {
   if (!existsSync(dirPath)) {
@@ -130,6 +132,7 @@ export function writeProfileConfig(config: ProfileConfig): void {
  * loudly than silently fall through to cloud and confuse the operator.
  */
 export function getActiveProfile(): { name: string; profile: Profile } | null {
+  if (installation) return null;
   const config = readProfileConfig();
   const envName = process.env.CAPY_PROFILE;
 
@@ -191,6 +194,7 @@ export function getLocalLockTimeoutMs(): number {
  * when constructed without an explicit apiUrl.
  */
 export function resolveActiveUrl(devMode: boolean = false): string {
+  if (installation) return installation.api;
   // CAPY_API_URL is the highest-precedence override — CI/scripts must keep
   // working regardless of saved profiles.
   if (process.env.CAPY_API_URL) {
@@ -246,8 +250,7 @@ export function setActiveProfile(name: string): void {
   if (!config.profiles[name]) {
     throw new Error(`Profile "${name}" does not exist. Run \`capy profile list\` to see configured profiles.`);
   }
-  config.default = name;
-  writeProfileConfig(config);
+  writeProfileConfig({ ...config, default: name });
 }
 
 export function removeProfile(name: string): void {
@@ -260,8 +263,8 @@ export function removeProfile(name: string): void {
       `Cannot remove the active profile "${name}". Switch first with \`capy use <other>\`.`,
     );
   }
-  delete config.profiles[name];
-  writeProfileConfig(config);
+  const { [name]: removed, ...profiles } = config.profiles;
+  writeProfileConfig({ ...config, profiles });
 }
 
 export function listProfiles(): Array<{ name: string; profile: Profile; active: boolean }> {
@@ -281,16 +284,10 @@ export function listProfiles(): Array<{ name: string; profile: Profile; active: 
  * `internal`. The byoc command lets the operator override at the prompt.
  */
 export function deriveProfileName(url: string): string {
-  let host: string;
   try {
-    host = new URL(url).hostname;
+    const labels = new URL(url).hostname.split('.');
+    return (labels[0] === 'capy' && labels.length > 1 ? labels[1] : labels[0]) || 'byoc';
   } catch {
     return 'byoc';
   }
-  // capy.<something> → <something>; otherwise the leftmost label.
-  const labels = host.split('.');
-  if (labels[0] === 'capy' && labels.length > 1) {
-    labels.shift();
-  }
-  return labels[0] || 'byoc';
 }

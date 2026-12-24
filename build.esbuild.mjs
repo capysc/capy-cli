@@ -18,6 +18,8 @@ export const bundleOptions = {
   bundle: true,
   platform: 'node',
   target: 'node22',
+  // pkg provides CommonJS require but no dynamic ESM loader, including for builtins.
+  supported: { 'dynamic-import': false },
   format: 'cjs',
   sourcemap: false,
   minify: false,
@@ -41,9 +43,8 @@ async function printSize(file) {
 // The standalone binary runs this bundle as a CommonJS script inside pkg,
 // where a real `import()` has no loader and throws
 // ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING ("A dynamic import callback was not
-// specified"). esbuild rewrites `await import('./x')` and npm packages into
-// require(), but leaves `await import('fs')`-style imports of Node built-ins
-// as real import() calls, so those crash only in the binary. Refuse to emit a
+// specified"). Check that all imports were lowered to require(), including Node built-ins.
+// Refuse to emit a
 // bundle that still contains one; import built-ins statically instead.
 // (esbuild writes code with double quotes; single-quoted import('…') in the
 // output is JSDoc type syntax in bundled dependencies, not a call.)
