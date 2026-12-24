@@ -49,3 +49,41 @@ test('only mapped email fields on domain resources may be constrained', () => {
   for (const bad of ['example.*', 'mail.example.test|evil', '', 'a@b.com', '-mail.test'])
     expect(() => emailRule(bad)).toThrow();
 });
+
+import { domainFields } from '../../src/portable/domainEmail';
+import { fixtureRelease } from './fixtures/flowPlans';
+import mail from './fixtures/plan-resend-spec.json';
+
+const scoped = {
+  ...mail,
+  operations: mail.operations.map(op => op.verb === 'read'
+    ? { ...op, scopes: [...op.scopes, 'runner:email-domain:sender'] } : op),
+};
+
+test('a package constrains a mapped address before review without a flag or a fixed destination', () => {
+  const { spec } = fixtureRelease(scoped);
+  for (const action of ['add', 'edit'] as const) {
+    const fields = mappings(action, ['sender=APP_ADDRESS']);
+    const names = domainFields(spec, fields);
+    expect(names).toEqual(['sender']);
+    expect(domainFields(spec, fields, ['sender'])).toEqual(names);
+    const domain = selectedEmailDomain('sender', names, 'Mail.example.test');
+    expect(checkedEmail('Local+part@MAIL.EXAMPLE.TEST', domain)).toBe('Local+part@Mail.example.test');
+    expect(() => checkedEmail('local@other.test', domain)).toThrow();
+    expect(emailRule(domain).hint).toContain('@Mail.example.test');
+  }
+  expect(domainFields(spec, [{ field: 'sending' }])).toEqual([]);
+  expect(domainFields(fixtureRelease(mail).spec, [{ field: 'sender' }])).toEqual([]);
+});
+
+test('reject misplaced or ineligible package constraints at definition validation', () => {
+  for (const [verb, field] of [['discover', 'sender'], ['read', 'domain_id'], ['read', 'other'], ['read', '']]) {
+    const operations = mail.operations.map(op => op.verb === verb
+      ? { ...op, scopes: [...op.scopes, 'runner:email-domain:' + field] } : op);
+    expect(() => fixtureRelease({ ...mail, operations })).toThrow();
+  }
+  expect(() => fixtureRelease({ ...scoped, resources: [{id: 'project', label: 'Project'}],
+    operations: scoped.operations.map(op => ({ ...op, resource: 'project' })) })).toThrow();
+  expect(() => fixtureRelease({ ...scoped, fields: scoped.fields.map(f => f.type === 'email'
+    ? { ...f, exposure: 'public' } : f) })).toThrow();
+});

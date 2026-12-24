@@ -10,7 +10,7 @@ import { SourceRestart } from '../connectors/sourceRestart';
 import { ProviderFailure, UnconfirmedIssue } from '../portable/providerFailure';
 import { AfterSelection, withAccessRecovery, type Checkpoint } from '../portable/recoverAccess';
 import { isPublicResource } from '../portable/publicInputs';
-import { checkDomainFields, checkedEmail, emailRule, selectedEmailDomain } from '../portable/domainEmail';
+import { domainFields, checkedEmail, emailRule, selectedEmailDomain } from '../portable/domainEmail';
 import { sourceRecord, requestSourceSave, type Selection } from '../portable/configuration';
 import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
@@ -250,13 +250,13 @@ export async function retrievePortable(input: Input | Creation) {
   const { hash, spec } = release;
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
-  checkDomainFields(spec, fields, input.emailDomain);
+  const domains = domainFields(spec, fields, input.emailDomain);
   const names = fields.map((f) => f.variable);
   const scope = { id, binding, hash, version, mode, fields };
   // A saved template and a new proposal use the same Add/Edit access step.
   // Standalone configuration still requires an already authorized runner.
   const deferred = mode !== 'configure' || 'proposal' in input;
-  const singleAdd = mode === 'add' && fields.length === 1 && !input.emailDomain?.length &&
+  const singleAdd = mode === 'add' && fields.length === 1 && !domains.length &&
     spec.fields.some(f => f.field === fields[0].field && f.type === 'secret' && f.exposure === 'server') &&
     !/^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(names[0]);
   if (!singleAdd && deferred && !routesFor(scope, release).length) return reject('RUNNER_UNAVAILABLE');
@@ -529,7 +529,7 @@ export async function transfer(
   const { service, label, version } = spec;
 
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
-  checkDomainFields(spec, fields, input.emailDomain);
+  const domains = domainFields(spec, fields, input.emailDomain);
   const names = fields.map((f) => f.variable);
   const { flow: run, leased, contract } = session;
   const flow = interactiveFlow(run);
@@ -772,7 +772,7 @@ export async function transfer(
         (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
       );
       if (!projects.length) throw new ProviderFailure('source', 'discover');
-      if (input.emailDomain?.length && !api) return reject('INVALID_VARIABLES');
+      if (domains.length && !api) return reject('INVALID_VARIABLES');
       const choices = projects.map((p) => ({ value: p.id, label: p.label }));
       const choose = () => ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel,
         'source', '^[A-Za-z0-9._-]{1,128}$', choices);
@@ -849,7 +849,7 @@ export async function transfer(
       const inputs = previousInputs ?? await emailFields.reduce(async (previous, field) => {
         const values = await previous;
         await contract?.panel('text');
-        const domain = selectedEmailDomain(field.field, input.emailDomain, selected.label);
+        const domain = selectedEmailDomain(field.field, domains, selected.label);
         const rule = emailRule(domain);
         const suggestion = domain && discovered.account_id ? await contract?.candidate(field.field, discovered.account_id, deadline,
           v => new RegExp(rule.pattern, 'u').test(v), { inputKind: 'email', parent: source }) : undefined;
