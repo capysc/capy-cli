@@ -1,3 +1,4 @@
+import { testData } from '../connectorTestData';
 import { expect, test } from 'bun:test';
 import { oauthProfile, oauthProof } from '../../src/portable/oauthCapability';
 import { terminalProfile } from '../../src/portable/terminalCapability';
@@ -55,12 +56,12 @@ test('only the exact rotation request can reach the grant check', () => {
 
 test('a supported plan cannot change the grant endpoint, resource binding, field or scope', () => {
   const {spec,hash} = fixtureRelease(replacement);
-  const body = { title: 'Scoped', action: 'send', zone: '{resource}' };
-  const policy = { field: 'permit', operation: 'authorize', scopes: ['print:grant'], body, url: oldOAuth.cli.issuance.url,
-    replaceHash: 'a'.repeat(16) };
-  const grant = { tool: oldOAuth.tool, version: oldOAuth.exact, login: oldOAuth.cli.login, access: 'oauth',
-    challenge: { base: oldOAuth.endpoint } };
-  const requests = Object.fromEntries(Object.entries(oldOAuth.cli.requests).map(([id,url]) => [id, { method: 'GET', url }]));
+  const { policy, grant, requests } = testData<Readonly<{
+    policy: Readonly<{ url: string; body: Readonly<Record<string, string>> }>;
+    grant: Parameters<typeof oauthProof>[2];
+    requests: Readonly<Record<string, unknown>>;
+  }>>('rotation.json');
+  const { body } = policy;
   const check = (fields: readonly string[], issuance: unknown) => oauthProof(spec, {
     mode: 'edit', id: 'instance', hash, version: spec.version, fields: fields.map(field => ({ field, variable: field.toUpperCase() })),
     binding: { owner: 'user', organization: 'org', project: 'app', branch: 'demo' },

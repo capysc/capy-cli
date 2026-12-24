@@ -43,16 +43,8 @@ for (const command of commands) test(command + ' pins deployment, installed data
   const standard = () => JSON.parse(run('connector', 'standard', '--json')).flowContract;
   assert.ok(standard().panels.includes('access.tool-login'));
   assert.ok(!standard().panels.includes('access.demo'));
-  const release = { version: 1, profiles: [{
-    id: 'demo', protocol: 'terminal-pairing', provider: 'example', tool: 'democtl', exact: '4.0.0',
-    endpoint: 'https://example.test/sign-in', sessionParam: 's', publicKeyParam: 'k', params: {},
-    resource: 'project', discover: ['list'], read: ['get'], types: ['url'], exposure: 'public',
-    legacy: { service: 'demo', panel: 'access.demo' },
-    cli: { login: ['pair'], discover: ['list'], read: ['lookup', '{resource}'],
-      source: { ids: ['id'], idPattern: '^[0-9]+$', label: 'title', account: 'owner' },
-      outputs: { url: { template: 'https://example.test/{resource}' } } },
-  }] };
-  const services = [{ id: 'bamboo', label: 'Bamboo', env: ['^BAMBOO_'], packages: { npm: ['@bamboo/'] } }];
+  const data = process.env.CAPY_TEST_DATA ?? resolve(__dirname, '../../capy-connectors/testdata');
+  const { release, services } = JSON.parse(require('node:fs').readFileSync(join(data, 'cli/installed.json'), 'utf8'));
   const bytes = JSON.stringify({ services: [], policy: release, discovery: services, releases: [] }) + '\n';
   const hash = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
   const certificate = hash(bytes) + '\n';

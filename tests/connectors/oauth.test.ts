@@ -15,16 +15,20 @@ const token = (claims: Readonly<Record<string, unknown>>) => {
     key: privateKey, dsaEncoding:'ieee-p1363',
   }).toString('base64url');
 };
-const account = (jwt: string) => authenticatedAccount(jwt, keys, issuer, 'client', ['org_id', 'org.code'], oauth.cli.labels);
+import { testData } from '../connectorTestData';
+const { primary, named, alternate, conflict, changed } =
+  testData<Readonly<Record<string, Readonly<Record<string, unknown>>>>>('claims.json');
+const claims = oauth.cli.login.slice(5);
+const account = (jwt: string) => authenticatedAccount(jwt, keys, issuer, 'client', claims, oauth.cli.labels);
 test('OAuth binds the session to a signed account and rejects conflicting or missing identities', () => {
-  expect(account(token({ org:{ code:'right' } }))).toEqual({account:'right',expires:exp*1000});
-  expect(account(token({ org:{ code:'right',title:'Example team' } }))).toMatchObject({accountLabel:'Example team'});
-  expect(authenticatedAccount(token({org:{code:'right',title:'Example team'}}), keys, issuer, 'client',
-    ['org.code'], {})).not.toHaveProperty('accountLabel');
-  expect(account(token({org_id:'right',name:'Other user'}))).not.toHaveProperty('accountLabel');
-  for (const extra of [{org:{code:'wrong'}},{client_id:'wrong'},{iss:'https://other.example'},{exp:1}])
-    expect(() => account(token({org_id:'right', ...extra}))).toThrow('ACCOUNT_UNVERIFIED');
+  expect(account(token(primary))).toEqual({account:'right',expires:exp*1000});
+  expect(account(token(named))).toMatchObject({accountLabel:'Example team'});
+  expect(authenticatedAccount(token(named), keys, issuer, 'client',
+    claims.slice(0, 1), {})).not.toHaveProperty('accountLabel');
+  expect(account(token({...alternate,name:'Other user'}))).not.toHaveProperty('accountLabel');
+  for (const extra of [conflict,{client_id:'wrong'},{iss:'https://other.example'},{exp:1}])
+    expect(() => account(token({...alternate, ...extra}))).toThrow('ACCOUNT_UNVERIFIED');
   expect(() => account(token({email:'name@example.com'}))).toThrow('ACCOUNT_UNVERIFIED');
-  const [head, , signature] = token({org_id:'right'}).split('.');
-  expect(() => account([head,encode({org_id:'other',iss:issuer,exp}),signature].join('.'))).toThrow('ACCOUNT_UNVERIFIED');
+  const [head, , signature] = token(alternate).split('.');
+  expect(() => account([head,encode({...changed,iss:issuer,exp}),signature].join('.'))).toThrow('ACCOUNT_UNVERIFIED');
 });

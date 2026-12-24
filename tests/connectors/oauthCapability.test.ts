@@ -6,29 +6,25 @@ import { mappings } from '../../src/portable/mappings';
 import { examples, fixtureRelease } from './fixtures/flowPlans';
 import { printShop as mail } from './fixtures/transportExamples';
 
-const scopeFor = (verb: string) => {
-  if (verb === 'mint') return ['zone:permit'];
-  if (verb === 'read') return ['zone:get', 'runner:email-domain:contact'];
-  if (verb === 'discover') return ['zone:list', 'runner:oauth-pkce'];
-  return ['zone:status'];
-};
-const spec = {
-  ...mail, service: 'outbox', id: 'outbox',
-  operations: mail.operations.map(op => ({ ...op, scopes: scopeFor(op.verb) })),
-};
+import { testData } from '../connectorTestData';
+import type { Spec } from '../../src/portable/definition';
+
+type Row = Readonly<Record<string, unknown>>;
+type Sample = Readonly<{
+  spec: Spec;
+  grant: Parameters<typeof oauthProof>[2];
+  api: Readonly<{
+    requests: Readonly<Record<string, Row>>;
+    issuance: Readonly<{ body: Row }>;
+  }>;
+  source: Readonly<{ id: string; label: string }>;
+  domain: Row;
+  list: Row;
+}>;
+const { spec, grant, api, source, domain, list } = testData<Sample>('oauth.json');
+const { requests, issuance } = api;
+const detail = requests.read;
 const release = fixtureRelease(spec);
-const grant = {
-  access: 'oauth', tool: 'oauth-pkce', version: '1.0.0', challenge: { base: base + '/consent' },
-  login: [base + '/clients', base + '/exchange', base + '/end', base + '/keys', 'dispatch', 'org.code', 'org_id'],
-};
-const detail = { method: 'GET', url: base + '/names/{resource}' };
-const requests = { discover: { method: 'GET', url: base + '/names' },
-  inspect: { method: 'GET', url: base + '/check/{resource}' }, read: detail };
-const issuance = {
-  field: 'permit', operation: 'authorize', scopes: scopeFor('mint'), url: base + '/permit',
-  body: { title: 'Outbox', action: 'send', zone: '{resource}' },
-};
-const api = { requests, issuance };
 const map = ['contact=MAIL_FROM', 'permit=APP_KEY'];
 const scope = {
   mode: 'add', fields: mappings('add', map), hash: release.hash, version: spec.version, id: 'instance',
@@ -72,9 +68,6 @@ test('new packages cannot change the approved login, requests, effect scope or r
 });
 
 test('package response cannot substitute an unrelated or unverified domain', () => {
-  const source = { id: 'zone-123', label: 'example.test' };
-  const domain = { zone: source.id, host: source.label, features: { send: true }, kind: 'entry', verified: true };
-  const list = { complete: true, items: [domain] };
   const verify = verifySource.bind(null, oauth.cli.source);
   verify('discover', list, [source]);
   verify('read', domain, {}, source);
@@ -89,7 +82,7 @@ test('an explicit OAuth permission must match the existing login permission exac
     ...spec, operations: spec.operations.map(op => op.verb === 'discover'
       ? { ...op, scopes: [...op.scopes, 'oauth:' + permission] } : op),
   });
-  const accepted = declared('dispatch');
+  const accepted = declared(oauth.scope);
   expect(validateChecklist(rows, accepted, accepted.hash, map, 'add', profiles).ok).toBeTrue();
   expect(oauthProof(accepted.spec, { ...scope, hash: accepted.hash }, grant, api, profiles).wire).toEqual({ hash: accepted.hash });
   const other = declared('unapproved');

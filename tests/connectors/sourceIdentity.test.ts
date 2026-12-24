@@ -8,7 +8,8 @@ import { conversationApi } from '../../src/conversation/api';
 const source = { id:'doc-123', account_id:'org123', label:'doc-123' };
 const config = { configuration:1, organization_id:'org', connector_id:'connector', resource:'project',
   definition:{ id:'project', version:1, hash:'hash' }, revision:2, account_id:'org123', resource_id:source.id } as const;
-const project = { desk:source.id, owner:source.account_id, title:'Kitchen sketches', company:'Example' };
+import { testData } from '../connectorTestData';
+const { project } = testData<Readonly<{ project: Readonly<Record<string,string>> }>>('terminal.json');
 test('provider identity uses the matching account and resource only', () => {
   const row = projectDisplay(source,[project]);
   expect(sourceIdentity(config,row,false)).toEqual({configuration:config,used:false,account:'Example',resource:project.title});
