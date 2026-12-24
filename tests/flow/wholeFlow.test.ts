@@ -1,0 +1,204 @@
+import { afterAll, beforeAll, expect, mock, test } from 'bun:test';
+import { constants, createHash, createPublicKey, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import { dirname, join, resolve } from 'node:path';
+import { getGlobalCapyDir, getLocalRootPath } from '../../src/config/globalConfig';
+import { conduct, type Saved } from '../../src/flow/conduct';
+import { parseConnector } from '../../src/flow/connector';
+import { heldValue } from '../../src/flow/heldValue';
+import { readPlan } from '../../src/flow/plan';
+import { FlowStatus, type FlowRecord } from '../../src/flow/record';
+
+// The real CLI engine and the real Keep page, joined by an in-memory relay. The provider is made up.
+// KEEP_APP=/path/to/keep-app bun test tests/flow
+const keep = process.env.KEEP_APP;
+const base = 'https://api.example.com';
+const project = '34dbfba0-685c-4bd3-9c31-96e40f1a77f5';
+const instance = '6808e562-c962-4753-90d5-68983d09def9';
+const text = JSON.stringify({
+  connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, addresses: [base],
+  signIn: [
+    { do: 'open', url: base + '/authorize', query: { redirect_uri: '{redirect}', state: '{oauth.state}', code_challenge: '{oauth.challenge}' },
+      expect: { state: '{oauth.state}' }, hold: { code: 'code' } },
+    { do: 'send', method: 'POST', url: base + '/token', form: { code: '{code}', code_verifier: '{oauth.verifier}' }, hold: { access: 'access_token' } },
+  ],
+  signOut: [{ do: 'send', method: 'POST', url: base + '/revoke', form: { token: '{access}' } }],
+  headers: { Authorization: 'Bearer {access}' }, show: [{ method: 'GET', url: base + '/domains' }],
+});
+const hash = createHash('sha256').update(text).digest('hex');
+const plan = readPlan({ version: 2, action: 'add', connector: 'examplemail@1', save: ['MAIL_KEY', 'MAIL_FROM'],
+  steps: [{ id: 'connect', title: 'Connect to Example Mail' }, { id: 'sender', title: 'Choose the sender' },
+    { id: 'key', title: 'Create a key' }, { id: 'finish', title: 'Save to Quill' }] });
+const signInToken = 'signin-' + randomBytes(12).toString('hex');
+const newKey = 'newkey-' + randomBytes(12).toString('hex');
+const fresh = () => ({ at: Date.now(), protection: 'passkey' });
+const until = async (check: () => boolean | Promise<boolean>, left = 400): Promise<void> => {
+  if (await check()) return;
+  if (!left) throw Error('Nothing happened in time');
+  await Bun.sleep(10);
+  return until(check, left - 1);
+};
+
+const realFetch = globalThis.fetch;
+const owner = 'user-' + randomUUID();
+const organization = 'org-' + randomUUID();
+const localKey = getLocalRootPath(organization, owner);
+const folder = mkdtempSync('/private/tmp/flow-');
+beforeAll(() => {
+  mkdirSync(dirname(localKey), { recursive: true, mode: 0o700 });
+  writeFileSync(localKey, randomBytes(32).toString('base64'), { mode: 0o600 });
+});
+afterAll(() => {
+  globalThis.fetch = realFetch;
+  [localKey, folder].forEach(path => rmSync(path, { recursive: true, force: true }));
+});
+
+async function open(branch: string, approved: boolean) {
+  const { connect, keepConversationView } = await import(resolve(import.meta.dir, '../connectors/fixtures/pairedConversation.mjs'));
+  const { approvedSignIn } = await import(resolve(keep ?? '', 'src/lib/keepApp/approvedReview.ts'));
+  const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
+  const { conversation, page, organization: org } = await connect(project);
+  const requested = mock((_: string) => {});
+  const save = mock(async (_: readonly Saved[]) => {});
+  const record = mock((_: Partial<FlowRecord>) => {});
+  const last = () => record.mock.lastCall?.[0];
+  const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  globalThis.fetch = (async (input: RequestInfo | URL, options?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.endsWith('/definition')) return answer({ id: instance, hash, version: 1 });
+    if (url.endsWith('/review')) return answer(await approvedSignIn({ organization: org, project, id: instance, version: 1 },
+      { org_id: org, id: instance, service_id: 'examplemail', bindings: [{ project_id: project }] },
+      { org_id: org, id: instance, version: 1, hash, artifact: text, specText: '' }));
+    requested((options?.method ?? 'GET') + ' ' + new URL(url).pathname);
+    if (url === base + '/token' || url === base + '/revoke') return answer({ access_token: signInToken });
+    expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer ' + signInToken);
+    if (url === base + '/domains') return answer({ data: [{ id: 'd1', name: 'quill.example' }] });
+    return url === base + '/keys' ? answer({ id: 'k1', token: newKey }, 201) : answer({ error: signInToken }, 422);
+  }) as typeof fetch;
+  const socket = join(folder, randomUUID().slice(0, 8));
+  const release = { text, hash, connector: parseConnector(text), ...(approved ? { instance } : {}) };
+  const proposal = { id: instance, revision: 1, bindings: [{ project_id: project }], hash, artifact: text, specText: '' as const };
+  const done = conduct({ id: randomUUID(), plan, release, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
+    openBy: Date.now() + 60_000, deadline: Date.now() + 60_000, socket,
+    held: plan.save.map(name => ({ name, ...heldValue({ owner, organization, project, branch }, 'examplemail', name) })),
+    propose: async () => proposal, isApproved: async () => true,
+    save, record });
+  const question = async (goal: string) => {
+    await until(async () => { await page.poll(0); return page.openQuestion()?.goal === goal; });
+    return page.openQuestion();
+  };
+  const signIn = async (denied = false) => {
+    const { id, signIn: { session, modulus } } = await question('sign-in');
+    const key = createPublicKey({ format: 'jwk', key: { kty: 'RSA', e: 'AQAB', n: modulus } });
+    await page.answer(id, { sealed: publicEncrypt({ key, oaepHash: 'sha256', padding: constants.RSA_PKCS1_OAEP_PADDING,
+      oaepLabel: Buffer.from(session + '/' + id + '/sealed') }, Buffer.from(denied ? '!denied' : 'code1')).toString('base64url') });
+  };
+  const ready = () => until(() => last()?.status === FlowStatus.Ready);
+  const send = (command: unknown) => new Promise<any>((yes, no) => {
+    const client = createConnection(socket, () => client.write(JSON.stringify(command) + '\n'));
+    client.toArray().then(parts => yes(JSON.parse(Buffer.concat(parts).toString()))).catch(no);
+  });
+  const view = async () => {
+    await page.poll(0);
+    const { turns, answered, ended } = page.state;
+    return keepConversationView({ title: 'Add', turns, answered, draft: {}, sending: false, purpose: 'add',
+      connectorBinding: { project, name: 'Quill' }, outcome: ended?.outcome, summary: ended?.summary });
+  };
+  return { page, done, last,
+    requests: () => requested.mock.calls.map(([r]) => r), saved: () => save.mock.calls.map(([v]) => v), records: () => record.mock.calls.map(([r]) => r),
+    question, signIn, ready, send, view };
+}
+const create = { do: 'fetch', step: 'key', url: base + '/keys', method: 'POST', body: '{"name":"quill"}', save: { token: 'MAIL_KEY' }, made: 'quill' };
+const finish = { do: 'save', step: 'finish', values: { MAIL_FROM: 'hello@quill.example' }, code: 'capy flow fetch ' + newKey };
+const heldFiles = () => readdirSync(join(getGlobalCapyDir(), 'held-values')).length;
+
+test.skipIf(!keep)('a person approves the connector, signs in and saves once, and no secret reaches the agent', async () => {
+  const f = await open('whole', false);
+  const before = heldFiles();
+  const review = await f.question('definition');
+  await f.page.answer(review.id, true, fresh());
+  await f.signIn();
+  await f.ready();
+  const replies = [
+    await f.send({ do: 'fetch', step: 'sender', url: base + '/domains', method: 'GET', save: {} }),
+    await f.send({ do: 'fetch', step: 'sender', url: 'https://elsewhere.example/domains', method: 'GET', save: {} }),
+    await f.send({ do: 'fetch', step: 'connect', url: base + '/domains', method: 'GET', save: {} }),
+  ];
+  expect(replies[0]).toEqual({ ok: true, status: 200, body: { data: [{ id: 'd1', name: 'quill.example' }] } });
+  expect(replies[1].code).toBe('ADDRESS_NOT_ALLOWED');
+  expect(replies[2].code).toBe('STEP_ALREADY_PASSED');
+  const asking = f.send({ do: 'ask', step: 'sender', question: 'Which domain?', options: [{ value: 'd1', label: 'quill.example' }] });
+  await f.page.answer((await f.question('choose')).id, { choice: 'd1' });
+  expect(await asking).toEqual({ ok: true, answer: 'd1' });
+  const refused = await f.send({ ...create, url: base + '/nothing' });
+  expect(refused).toEqual({ ok: false, status: 422, code: 'PROVIDER_REFUSED', hidden: true });
+  const made = await f.send(create);
+  expect(made).toEqual({ ok: true, status: 201, held: ['MAIL_KEY'], hidden: true });
+  expect(await f.send({ ...finish, values: {} })).toEqual({ ok: false, code: 'VALUES_INCOMPLETE' });
+  const saving = f.send(finish);
+  const approval = await f.question('save');
+  expect(f.saved()).toEqual([]);
+  await expect(f.page.answer(approval.id, true)).rejects.toThrow();
+  await f.page.answer(approval.id, true, fresh());
+  const result = await saving;
+  await f.done;
+  expect(result).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  expect(f.saved()[0].map(v => [v.name, v.value])).toEqual([['MAIL_KEY', newKey], ['MAIL_FROM', 'hello@quill.example']]);
+  expect(f.requests().filter(r => r === 'POST /keys')).toHaveLength(1);
+  expect(f.requests().at(-1)).toBe('POST /revoke');
+  expect((await f.view()).goals.map((g: { state: string }) => g.state)).toEqual(['ok', 'ok', 'ok', 'ok']);
+  expect(f.last()).toMatchObject({ status: FlowStatus.Saved, terminal: true, held: [] });
+  expect(heldFiles()).toBe(before);
+  const seen = JSON.stringify([replies, refused, made, result, f.records(), f.page.state.turns, f.page.state.output]);
+  expect(seen).not.toContain(newKey);
+  expect(seen).not.toContain(signInToken);
+  expect(JSON.stringify(f.page.state.output)).toContain('capy flow fetch');
+}, 20_000);
+
+test.skipIf(!keep)('stopping after the key is made and starting again never makes a second one, and no saves nothing', async () => {
+  const first = await open('again', true);
+  await first.signIn();
+  await first.ready();
+  expect((await first.send(create)).status).toBe(201);
+  await first.page.cancel();
+  // The first process has not noticed yet. Asking it to save tells it the page is closed.
+  expect((await first.send(finish)).ok).toBe(false);
+  await first.done;
+  expect(first.saved()).toEqual([]);
+  expect(first.last()?.held).toEqual(['MAIL_KEY']);
+
+  const second = await open('again', true);
+  await second.signIn();
+  await second.ready();
+  expect(await second.send(create)).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
+  expect(second.requests()).not.toContain('POST /keys');
+  const saving = second.send(finish);
+  await second.page.answer((await second.question('save')).id, false);
+  expect(await saving).toEqual({ ok: false, code: 'DECLINED', saved: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await second.done;
+  expect(second.saved()).toEqual([]);
+  expect(second.last()).toMatchObject({ status: FlowStatus.Declined, held: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  expect((await second.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', field: 'quill', status: 'Not saved' },
+    { name: 'MAIL_FROM', field: 'MAIL_FROM', publicInput: 'hello@quill.example', status: 'Not saved' }]);
+}, 20_000);
+
+test.skipIf(!keep)('refusing the sign-in ends the flow without contacting the provider', async () => {
+  const f = await open('denied', true);
+  await f.signIn(true);
+  await f.done;
+  expect(f.requests()).toEqual([]);
+  expect(f.last()).toMatchObject({ terminal: true, code: 'SIGN_IN_NOT_COMPLETED' });
+}, 20_000);
+
+test('a request that may have worked is never repeated by itself', () => {
+  const held = heldValue({ owner, organization, project, branch: 'crash' }, 'examplemail', 'MAIL_KEY');
+  expect(held.read()).toBeNull();
+  held.request();
+  expect(() => held.read()).toThrow('CREDENTIAL_UNCONFIRMED');
+  expect(() => held.request()).toThrow();
+  held.hold({ value: newKey, made: 'quill', source: 'token' });
+  expect(held.read()).toEqual({ value: newKey, made: 'quill', source: 'token' });
+  held.forget();
+  expect(held.read()).toBeNull();
+});

@@ -1,0 +1,89 @@
+/** Finds the connector a plan names: one this project already approved, the agent's own file, or Capy's catalog. */
+import { createHash } from 'node:crypto';
+import type { AuthService } from '../auth/authService';
+import { activeConnectorDeployment } from '../config/connectorDeployment';
+import type { Draft } from '../connectors/connectorBundle';
+import { createIntent, registry } from '../connectors/draftRegistry';
+import { parseConnector, type Connector } from './connector';
+import type { Destination } from './heldValue';
+
+export enum ConnectorIssue {
+  NotFound = 'CONNECTOR_NOT_FOUND',
+  /** The plan names a different connector or version from the one found. */
+  Mismatch = 'CONNECTOR_MISMATCH',
+  Unavailable = 'CONNECTORS_UNAVAILABLE',
+}
+export class ConnectorMissing extends Error {
+  constructor(readonly code: ConnectorIssue) { super(code); this.name = 'ConnectorMissing'; }
+}
+const refuse = (code: ConnectorIssue): never => { throw new ConnectorMissing(code); };
+
+export type Found = Readonly<{ text: string; hash: string; connector: Connector }>;
+export type Proposal = Readonly<{ id: string; revision: number; bindings: Draft['bindings']; hash: string; artifact: string; specText: '' }>;
+
+const found = (text: string): Found =>
+  ({ text, hash: createHash('sha256').update(text).digest('hex'), connector: parseConnector(text) });
+const nameOf = ({ id, version }: Connector) => id + '@' + version;
+
+async function get(auth: AuthService, path: string): Promise<Response> {
+  const token = await auth.getValidToken();
+  if (!token) return refuse(ConnectorIssue.Unavailable);
+  return fetch(activeConnectorDeployment().api + path, { headers: { Authorization: 'Bearer ' + token.access_token },
+    redirect: 'error', signal: AbortSignal.timeout(15_000) }).catch(() => refuse(ConnectorIssue.Unavailable));
+}
+/** The newest connector Capy ships for this provider, or null. */
+export async function fromCatalog(auth: AuthService, id: string): Promise<Found | null> {
+  if (!/^[a-z][a-z0-9_-]{0,62}$/.test(id)) return refuse(ConnectorIssue.NotFound);
+  const response = await get(auth, '/connector-releases/' + id);
+  if (response.status === 404) return null;
+  return response.ok ? found(await response.text()) : refuse(ConnectorIssue.Unavailable);
+}
+
+export async function connectors(auth: AuthService, { owner, organization, project }: Destination) {
+  const token = await auth.getValidToken();
+  if (!token) return refuse(ConnectorIssue.Unavailable);
+  const drafts = registry(activeConnectorDeployment(), { org: organization, owner }, token.access_token);
+  const definitions = '/orgs/' + encodeURIComponent(organization) + '/connector-definitions';
+  type Listed = Readonly<{ id: string; version: number; hash: string }>;
+  const mine = async () => {
+    const [all, response] = await Promise.all([drafts.list(), get(auth, definitions)]);
+    if (!response.ok) return refuse(ConnectorIssue.Unavailable);
+    const { specs } = await response.json() as Readonly<{ specs: readonly Listed[] }>;
+    const here = all.filter(draft => draft.bindings.some(b => b.project_id === project));
+    return { here, versions: specs.filter(spec => here.some(draft => draft.id === spec.id)) };
+  };
+  /** The exact approved text, checked against the hash that was approved. */
+  const approvedText = async ({ id, version, hash }: Listed): Promise<Found | null> => {
+    const response = await get(auth, definitions + '/' + encodeURIComponent(id) + '/' + version);
+    if (!response.ok) return null;
+    const { artifact, specText } = await response.json() as Readonly<{ artifact: string; specText: string }>;
+    // Only this format is stored without a separate spec.
+    if (specText !== '') return null;
+    const release = found(artifact);
+    return release.hash === hash ? release : refuse(ConnectorIssue.Mismatch);
+  };
+  const find = async (name: string, file?: string): Promise<Found & Readonly<{ instance?: string }>> => {
+    const [id, version] = name.split('@');
+    const { versions } = await mine();
+    const own = file === undefined ? undefined : found(file);
+    const candidates = versions.toReversed().filter(v => own ? v.hash === own.hash : v.version === Number(version));
+    const texts = await Promise.all(candidates.map(async row => ({ row, release: await approvedText(row) })));
+    const approved = texts.flatMap(({ row, release }) => release && nameOf(release.connector) === name ? [{ ...release, instance: row.id }] : [])[0];
+    if (approved) return approved;
+    const release = own ?? await fromCatalog(auth, id) ?? refuse(ConnectorIssue.NotFound);
+    return nameOf(release.connector) === name ? release : refuse(ConnectorIssue.Mismatch);
+  };
+  /** What Keep shows for review. An unfinished or older entry for the same provider is reused, so declining leaves no pile. */
+  const propose = async ({ text, hash, connector }: Found, request: string): Promise<Proposal> => {
+    const { here, versions } = await mine();
+    const fits = (draft: Draft) => {
+      const last = Math.max(0, ...versions.filter(v => v.id === draft.id).map(v => v.version));
+      return draft.service_id === connector.service && draft.bindings.length === 1 && (last === 0 || last + 1 === connector.version);
+    };
+    const draft = here.find(fits) ?? await drafts.create(createIntent(connector.service, undefined, [project]), request);
+    return { id: draft.id, revision: draft.intent_revision, bindings: draft.bindings, hash, artifact: text, specText: '' };
+  };
+  const isApproved = async (id: string, { hash, connector }: Found) =>
+    (await approvedText({ id, version: connector.version, hash }))?.hash === hash;
+  return { find, propose, isApproved };
+}

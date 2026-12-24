@@ -840,7 +840,7 @@ program
     });
   });
 
-import { registerFlowCommands } from './commands/continuousFlow';
+import { registerFlowCommands } from './commands/flowCommand';
 registerFlowCommands(program);
 
 import { registerFactory } from './commands/connectorFactoryCommand';

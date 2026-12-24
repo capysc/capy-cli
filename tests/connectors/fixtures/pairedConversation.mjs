@@ -12,7 +12,7 @@ export const { keepConversationView } = await keep('src/lib/conversation/c1/view
 const { SCHEME } = await keep('src/lib/conversation/wire.ts');
 
 // Only the relay is in memory. Use the CLI engine and Keep page for both sides.
-export async function pair() {
+export async function connect(projectId = 'project') {
   const id = randomUUID();
   const relay = fakeService();
   const store = memoryRecoveryStore();
@@ -37,16 +37,19 @@ export async function pair() {
   };
   const deps = { api, store, localRoot: () => local, sleep: () => Bun.sleep(5) };
   const state = await openConversation(deps, {
-    userId: USER, orgId: ORG, projectId: 'project', transportId: TRANSPORT, purpose: 'add', folder: '.',
+    userId: USER, orgId: ORG, projectId, transportId: TRANSPORT, purpose: 'add', folder: '.',
   });
   const page = await PageSession.open({ api: relay.api }, {
-    info: { id, side: 'page', scheme: SCHEME, organization: { id: ORG }, project: { id: 'project' },
+    info: { id, side: 'page', scheme: SCHEME, organization: { id: ORG }, project: { id: projectId },
       purpose: state.purpose, state: 'active', cliPub: state.cliPub, transportId: TRANSPORT,
       pagePub: null, pageKey: null, last: relay.last },
     k: Buffer.from(state.k, 'base64url'), userId: USER, orgId: ORG,
     kLocal: await hkdfKey(local), unlock: 'fresh', protection: 'passkey',
   });
-  const { flow } = leasedFlow(deps, state);
+  return { conversation: leasedFlow(deps, state), page, posted: posted.promise, relay, organization: ORG, user: USER };
+}
+export async function pair() {
+  const { conversation: { flow }, page, posted } = await connect();
   assert.equal((await flow.next(Date.now() + 3000)).kind, 'hello');
-  return { flow, page, posted: posted.promise };
+  return { flow, page, posted };
 }

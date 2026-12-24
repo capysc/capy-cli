@@ -6,7 +6,7 @@ import type { Access } from './request';
 type Held = Readonly<Record<string, string>>;
 type Send = (url: string, options: RequestInit) => Promise<Response>;
 /** Shows the sign-in page to the person and returns what the provider sent back. */
-export type Person = (url: string) => Promise<Held>;
+export type Person = (url: string, state: string) => Promise<Held>;
 
 export enum SignInRefusal {
   /** The provider refused a request, or its reply lacked what the list needs. */
@@ -46,7 +46,7 @@ const post = async (step: SendStep, held: Held, send: Send): Promise<Held> => {
   return step.hold ? take(await response.json().catch(() => refuse(SignInRefusal.Provider)), step.hold, SignInRefusal.Provider) : {};
 };
 const open = async (step: OpenStep, held: Held, person: Person): Promise<Held> => {
-  const answer = await person(step.url + '?' + new URLSearchParams(fillAll(step.query, held)));
+  const answer = await person(step.url + '?' + new URLSearchParams(fillAll(step.query, held)), held['oauth.state']);
   return Object.entries(step.expect).every(([key, value]) => answer[key] === fill(value, held))
     ? take(answer, step.hold, SignInRefusal.Return) : refuse(SignInRefusal.Return);
 };

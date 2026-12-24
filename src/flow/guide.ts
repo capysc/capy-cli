@@ -1,0 +1,32 @@
+/** What an agent needs to know to run a flow with only this CLI installed. */
+export const flowGuide = [
+  'A flow gets or changes the credentials of one provider. Use one only for that part of your work. Reading a saved value in code needs no flow: run the app with capy run.',
+  'Read the app first. Work out which variables it needs, which provider makes them, and which of the provider’s API requests get them. Prefer the narrowest permission the app needs.',
+  'connector says how a person signs in to this provider and which addresses Capy may contact. If connector is null, write one from the provider’s official docs in the shape of connectorExample, save it as a JSON file and pass it with --connector. A person approves it in Keep. Never put a secret in it.',
+  'Write a plan file: {"version":2,"action":"add","connector":"ID@VERSION","save":["VARIABLE"],"steps":[{"id":"short-id","title":"What the person sees"}]}. Use action edit to replace values that already exist. The steps are yours, in the order you will do them. They cannot change after the flow starts. Make the first one signing in and the last one saving.',
+  'capy flow start --plan PLAN.json --json returns the flow id and prints a Keep link on stderr. Give the person that whole link at once. They approve and sign in there. You never see the sign-in.',
+  'capy flow wait FLOW --json returns when something changes. Continue when status is ready.',
+  'capy flow fetch FLOW URL --step ID --json sends a request with the person’s sign-in added. Use --method and --body for JSON, as the provider’s API docs describe. You see a reply only for the lookups listed in connector.show. Everything else comes back hidden.',
+  'To make a credential, add --save FIELD=VARIABLE, where FIELD is where the reply holds it, and --made NAME, the name it will have at the provider. Capy keeps it encrypted and never prints it. If the reply says reused, an earlier run already made it, so do not make another.',
+  'CREDENTIAL_UNCONFIRMED means one may already exist at the provider. Ask the person to check there and delete it. Only then repeat the request with --again.',
+  'capy flow ask FLOW --step ID --question TEXT --option VALUE=LABEL --json asks the person to choose. Ask only what you cannot work out. Never ask for a secret.',
+  'capy flow save FLOW --step ID --code FILE --json asks the person once to save everything in the plan. Add --value VARIABLE=VALUE for each value that is not secret, such as a sender address. FILE holds the commands or code you used in this flow, with variable names in place of any value. It is kept encrypted with the flow.',
+  'ask and save wait for the person. If the reply says waiting, run the same command again.',
+  'If the person says no, nothing is saved. leftover names each credential that still exists at the provider. Tell the person so they can delete it.',
+  'If a run stops partway, start again with the same variables. Capy still holds a credential that was already made.',
+] as const;
+
+export const connectorExample = {
+  connector: 3, id: 'example', service: 'example', label: 'Example', version: 1, addresses: ['https://api.example.com'],
+  signIn: [
+    { do: 'open', url: 'https://api.example.com/oauth/authorize',
+      query: { client_id: 'PUBLIC_CLIENT_ID', response_type: 'code', redirect_uri: '{redirect}', state: '{oauth.state}',
+        code_challenge: '{oauth.challenge}', code_challenge_method: 'S256' },
+      expect: { state: '{oauth.state}' }, hold: { code: 'code' } },
+    { do: 'send', method: 'POST', url: 'https://api.example.com/oauth/token',
+      form: { grant_type: 'authorization_code', client_id: 'PUBLIC_CLIENT_ID', redirect_uri: '{redirect}', code: '{code}', code_verifier: '{oauth.verifier}' },
+      hold: { access_token: 'access_token' } },
+  ],
+  signOut: [], headers: { Authorization: 'Bearer {access_token}' },
+  show: [{ method: 'GET', url: 'https://api.example.com/projects' }],
+} as const;

@@ -1,0 +1,136 @@
+import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Command } from 'commander';
+import { activeConnectorDeployment, supportsDetachedFlow } from '../config/connectorDeployment';
+import { codeOf } from '../flow/codeOf';
+import { parsePlanText, readPlan } from '../flow/plan';
+import { allRecords, FlowStatus, readRecord, socketPath, type FlowRecord } from '../flow/record';
+
+type Row = Readonly<Record<string, unknown>>;
+const fail = (code: string): never => { throw Error(code); };
+/** Tells the flow's own process which flow it is. */
+const flowProcess = 'CAPY_CONTINUOUS_ID';
+const shown = ({ owner, folder, conversation, ...record }: FlowRecord): Row =>
+  ({ ok: record.status !== FlowStatus.Failed && record.status !== FlowStatus.Declined, ...record });
+const readFile = (path: string) => { try { return readFileSync(path, 'utf8'); } catch { return fail('FILE_UNAVAILABLE'); } };
+const seconds = (text: string, max: number) => /^\d{1,3}$/.test(text) && Number(text) <= max ? Number(text) : fail('INVALID_WAIT');
+
+function start(planFile: string, connector?: string): Promise<Row> {
+  if (process.versions.bun || process.platform === 'win32' || !supportsDetachedFlow() || process.env[flowProcess]) return fail('CONFIGURED_NODE_REQUIRED');
+  readPlan(parsePlanText(readFile(planFile)));
+  const flow = randomUUID();
+  const child = fork(resolve(process.argv[1]), ['flow', 'run', resolve(planFile), ...(connector ? ['--connector', resolve(connector)] : [])],
+    { env: { ...process.env, [flowProcess]: flow }, execArgv: [], detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  return new Promise((done, reject) => {
+    child.once('error', () => reject(Error('FLOW_START_FAILED')));
+    child.once('exit', () => reject(Error('FLOW_START_FAILED')));
+    child.once('message', message => {
+      const { code } = message as Readonly<{ code: string }>;
+      if (code !== 'CONVERSATION_OPEN') return reject(Error(code));
+      // The link opens once, so it is relayed here and never kept where status could show it.
+      console.error(JSON.stringify(message));
+      child.disconnect();
+      child.unref();
+      done(shown(readRecord(flow)));
+    });
+  });
+}
+async function wait(flow: string, after: number, until: number): Promise<Row> {
+  const record = readRecord(flow);
+  if (record.terminal || record.revision > after || Date.now() >= until) return shown(record);
+  await delay(200);
+  return wait(flow, after, until);
+}
+/** Hands a command to the flow's process. Only this user, on this computer, can reach it. */
+function send(flow: string, command: Row, patience: number): Promise<Row> {
+  if (readRecord(flow).terminal) return Promise.resolve(shown(readRecord(flow)));
+  return new Promise((done, reject) => {
+    const client = createConnection(socketPath(flow), () => client.write(JSON.stringify(command) + '\n'));
+    client.once('error', () => reject(Error('FLOW_NOT_READY')));
+    client.setTimeout(patience * 1000, () => { client.destroy(); done({ ok: true, flow, status: 'waiting' }); });
+    client.toArray().then(parts => done(JSON.parse(Buffer.concat(parts as readonly Buffer[]).toString('utf8')) as Row))
+      .catch(() => reject(Error('FLOW_NOT_REACHABLE')));
+  });
+}
+async function guide(service?: string): Promise<Row> {
+  const { flowGuide, connectorExample } = await import('../flow/guide');
+  if (!service) return { ok: true, guide: flowGuide, connectorExample };
+  const { AuthService } = await import('../auth/authService');
+  const { fromCatalog } = await import('../flow/findConnector');
+  const auth = new AuthService(activeConnectorDeployment().api, true);
+  if (!(await auth.authenticateSilent()).success) return fail('NOT_SIGNED_IN');
+  const release = await fromCatalog(auth, service);
+  return { ok: true, guide: flowGuide, connector: release?.connector ?? null, ...(release ? {} : { connectorExample }) };
+}
+async function runProcess(planFile: string, connector?: string) {
+  try {
+    const { runFlow } = await import('../flow/run');
+    await runFlow(process.env[flowProcess] ?? fail('CONFIGURED_NODE_REQUIRED'), readPlan(parsePlanText(readFile(planFile))), connector && readFile(connector));
+  } catch (error) {
+    if (process.connected) process.send?.({ code: codeOf(error) });
+  }
+}
+
+async function output(work: () => Promise<Row> | Row) {
+  try {
+    const result = await work();
+    console.log(JSON.stringify(result));
+    if (result.ok === false) process.exit(1);
+  } catch (error) {
+    console.log(JSON.stringify({ ok: false, code: codeOf(error) }));
+    process.exit(1);
+  }
+}
+const pairs = (rows: readonly string[]): Readonly<Record<string, string>> => {
+  const entries = rows.map(text => {
+    const at = text.indexOf('=');
+    return at > 0 ? [text.slice(0, at), text.slice(at + 1)] as const : fail('INVALID_FLOW_COMMAND');
+  });
+  return new Set(entries.map(([k]) => k)).size === entries.length ? Object.fromEntries(entries) : fail('INVALID_FLOW_COMMAND');
+};
+const collect = (value: string, before: readonly string[]) => [...before, value];
+const patience = '100';
+
+export function registerFlowCommands(program: Command) {
+  const group = program.command('flow').description('Get or change a provider’s credentials, with a person signing in and approving in Keep');
+  group.command('guide [service]').option('--json').description('How to run a flow, and the connector for a provider. Read this first.')
+    .action((service?: string) => output(() => guide(service)));
+  group.command('start').requiredOption('--plan <file>', 'Your steps and the variables to save, as JSON')
+    .option('--connector <file>', 'A connector you wrote, when Capy has none for this provider').option('--json')
+    .description('Start a flow and print its Keep link')
+    .action((opts: Readonly<{ plan: string; connector?: string }>) => output(() => start(opts.plan, opts.connector)));
+  group.command('run <plan>', { hidden: true }).option('--connector <file>')
+    .action((plan: string, opts: Readonly<{ connector?: string }>) => runProcess(plan, opts.connector));
+  group.command('status [flow]').option('--json').description('Show a flow’s steps and state, or every flow started in this folder')
+    .action((flow?: string) => output(() => flow ? shown(readRecord(flow))
+      : { ok: true, flows: allRecords().filter(r => r.folder === process.cwd()).map(shown) }));
+  group.command('wait <flow>').option('--after <revision>', 'Return when the revision is higher. Default: when the person has answered')
+    .option('--seconds <n>', 'At most 60', '50').option('--json').description('Wait for the person or for the next change')
+    .action((flow: string, opts: Readonly<{ after?: string; seconds: string }>) => output(() => {
+      const record = readRecord(flow);
+      const waiting = record.status === FlowStatus.Person ? record.revision : 0;
+      return wait(flow, opts.after === undefined ? waiting : seconds(opts.after, 999), Date.now() + seconds(opts.seconds, 60) * 1000);
+    }));
+  group.command('fetch <flow> <url>').requiredOption('--step <id>').option('--method <method>', 'GET, POST, PUT, PATCH or DELETE', 'GET')
+    .option('--body <json>').option('--save <field=VARIABLE>', 'Keep a reply field as this variable without showing it', collect, [])
+    .option('--made <name>', 'What the new credential is called at the provider')
+    .option('--again', 'Ask again, after the person removed the earlier credential').option('--json')
+    .description('Send a request with the person’s sign-in added')
+    .action((flow: string, url: string, { step, method, body, save, made, again }: Readonly<{ step: string; method: string; body?: string; save: readonly string[]; made?: string; again?: boolean }>) =>
+      output(() => send(flow, { do: 'fetch', step, url, method, body, save: pairs(save), made, again }, Number(patience))));
+  group.command('ask <flow>').requiredOption('--step <id>').requiredOption('--question <text>')
+    .requiredOption('--option <value=label>', 'Repeat for each choice', collect, []).option('--seconds <n>', 'At most 600', patience).option('--json')
+    .description('Ask the person to choose in Keep. Never for a secret.')
+    .action((flow: string, opts: Readonly<{ step: string; question: string; option: readonly string[]; seconds: string }>) =>
+      output(() => send(flow, { do: 'ask', step: opts.step, question: opts.question,
+        options: Object.entries(pairs(opts.option)).map(([value, label]) => ({ value, label })) }, seconds(opts.seconds, 600))));
+  group.command('save <flow>').requiredOption('--step <id>').requiredOption('--code <file>', 'The commands or code you used, without values')
+    .option('--value <VARIABLE=value>', 'A value that is not secret', collect, []).option('--seconds <n>', 'At most 600', patience).option('--json')
+    .description('Ask the person once to save everything in the plan')
+    .action((flow: string, opts: Readonly<{ step: string; code: string; value: readonly string[]; seconds: string }>) =>
+      output(() => send(flow, { do: 'save', step: opts.step, values: pairs(opts.value), code: readFile(opts.code) }, seconds(opts.seconds, 600))));
+}
