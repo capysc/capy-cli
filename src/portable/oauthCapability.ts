@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { matchesReadScopes } from './inputRules';
 import type { Spec } from './definition';
 import type { Scope, localGrant } from './localTool';
 import { candidate, hasMarker, identity, installed, marked, matches, refuse, sameScopes, validId, valueAt,
@@ -11,24 +12,22 @@ const object = (value: unknown): Row => value && typeof value === 'object' && !A
 export const oauthScope = 'runner:oauth-pkce';
 
 export function oauthProfile(spec: Spec, access: string, profiles: Profiles = installed) {
-  const optIn = marked(spec, 'oauth-pkce');
   const ops = spec.operations.filter(op => op.access.includes(access));
   const profile = candidate(spec, access, profiles);
   const inspect = ops.find(op => op.verb === 'inspect');
   const read = ops.find(op => op.verb === 'read');
   const mint = ops.find(op => op.verb === 'mint');
-  if (profile?.protocol !== 'oauth-pkce' || ops.length !== (mint ? 4 : 3) ||
-      inspect?.fields.length !== 0 || !read?.fields.length) return;
+  if (profile?.protocol !== 'oauth-pkce' || !read?.fields.length) return;
+  const verbs = ['discover', 'read', ...(profile.inspect ? ['inspect'] : []), ...(mint ? ['mint'] : [])];
+  if (!sameScopes(ops.map(op => op.verb), verbs) || (profile.inspect &&
+      (!inspect || inspect.fields.length !== 0 || !sameScopes(inspect.scopes, profile.inspect)))) return;
   const fields = spec.fields.filter(f => read.fields.includes(f.field));
-  const emails = fields.filter(f => f.type === 'email').map(f => 'runner:email-domain:' + f.field);
-  const narrowed = profile.resource === 'domain' && sameScopes(read.scopes, [...profile.read, ...emails]);
-  const ordinary = (!optIn || !profile.emailDomain) && sameScopes(read.scopes, profile.read);
-  if (fields.length !== read.fields.length || fields.some(f => !['email','text'].includes(f.type)) ||
+  if (fields.length !== read.fields.length ||
       (mint && (mint.fields.length !== 1 || read.fields.includes(mint.fields[0]) || !spec.fields.some(f =>
         f.field === mint.fields[0] && f.type === 'secret' && f.exposure === 'server')))) return;
-  if (!ops.every(op => op.resource === profile.resource) || !sameScopes(inspect.scopes, profile.inspect) ||
+  if (!ops.every(op => op.resource === profile.resource) ||
       !fields.every(f => f.exposure === profile.exposure && profile.types.includes(f.type)) ||
-      (!narrowed && !ordinary) ||
+      !matchesReadScopes(spec, read, profile) ||
       (mint && (!profile.issuance || !sameScopes(mint.scopes, profile.issuance.scopes)))) return;
   return profile;
 }
@@ -51,6 +50,9 @@ export function oauthProof(spec: Spec, scope: Scope, grant: Pick<Grant,
   const profile = oauthProfile(spec, grant.access, profiles);
   if (!profile) return refuse();
   const ops = spec.operations.filter(op => op.access.includes(grant.access));
+  const outputs = ops.filter(op => op.verb === 'read' || op.verb === 'mint').flatMap(op => op.fields);
+  if (!scope.fields.length || scope.fields.some(m => !outputs.includes(m.field) ||
+      /^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(m.variable))) return refuse();
   const requests = Object.fromEntries(ops.filter(op => op.verb !== 'mint').map(op => [op.id,
     { method: 'GET', url: profile.cli.requests[op.verb] }]));
   if (grant.tool !== profile.tool || grant.version !== profile.exact ||

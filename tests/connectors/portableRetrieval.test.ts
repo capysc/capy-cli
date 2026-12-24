@@ -1,4 +1,4 @@
-import { validPairingReply } from '../../src/conversation/terminalPairing';
+import { validPairingReply, type PairingRules } from '../../src/conversation/terminalPairing';
 import { test, expect } from 'bun:test';
 import { mappings, selectSource, matchingConnectors } from '../../src/commands/portableRetrieval';
 import { approvedArgs } from '../../src/portable/localTool';
@@ -11,6 +11,9 @@ const sample = testData<Readonly<{
   tool: string;
   resource: string;
   route: Challenge;
+  pairing: PairingRules;
+  validReply: string;
+  invalidReplies: readonly string[];
   session: string;
   publicKey: string;
   url: string;
@@ -32,18 +35,23 @@ test('mapping cannot duplicate a destination, append flags or edit multiple name
   expect(() => mappings('add', ['url=APP_URL', 'key=APP_URL'])).toThrow();
   expect(() => mappings('add', ['url=APP_URL=OTHER'])).toThrow();
 });
-test('sealed terminal replies retain the protocol bounds', () => {
-  expect(validPairingReply('T3-A')).toBeTrue();
-  for (const bad of ['abc', 'a'.repeat(33), 'code with spaces', '1234\rmore', 'this.is.oauth'])
-    expect(validPairingReply(bad)).toBeFalse();
+test('sealed terminal replies apply the reviewed constraints within independent protocol bounds', () => {
+  const { validReply, invalidReplies, pairing } = sample;
+  expect(validPairingReply(validReply, pairing)).toBeTrue();
+  for (const bad of invalidReplies) expect(validPairingReply(bad, pairing)).toBeFalse();
+  const permissive = { ...pairing, replyPattern: '^.*$' };
+  for (const unsafe of ['', 'token secret', 'next\rkey', 'a'.repeat(181)])
+    expect(validPairingReply(unsafe, permissive)).toBeFalse();
 });
 
 test('only a complete challenge on the pinned origin produces a Keep handoff', () => {
-  const { route, session, publicKey, url } = sample;
-  expect(challengeIn(url, route)).toEqual({ session, publicKey });
-  expect(challengeIn(url.slice(0, -1), route)).toBeUndefined();
-  expect(challengeIn(url.replace(new URL(route.base).hostname, 'other.test'), route)).toBeUndefined();
-  expect(challengeIn(url + '&' + route.session + '=' + session, route)).toBeUndefined();
+  const { route, session, publicKey, url, pairing } = sample;
+  const parse = (value: string) => challengeIn(value, route, pairing, {});
+  expect(parse(url)).toEqual({ session, publicKey });
+  expect(parse(url.slice(0, -1))).toBeUndefined();
+  expect(parse(url.replace(new URL(route.base).hostname, 'other.test'))).toBeUndefined();
+  expect(parse(url + '&' + route.session + '=' + session)).toBeUndefined();
+  expect(parse(url + '&extra=true')).toBeUndefined();
 });
 
 import { waitForAnswer } from '../../src/portable/leasedFlow';

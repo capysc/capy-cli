@@ -11,7 +11,7 @@ import { SourceRestart } from '../connectors/sourceRestart';
 import { ProviderFailure, UnconfirmedIssue } from '../portable/providerFailure';
 import { AfterSelection, withAccessRecovery, type Checkpoint } from '../portable/recoverAccess';
 import { isPublicResource } from '../portable/publicInputs';
-import { domainFields, checkedEmail, emailRule, selectedEmailDomain } from '../portable/domainEmail';
+import { resolveInput } from '../portable/resolveInput';
 import { sourceRecord, requestSourceSave, type Selection } from '../portable/configuration';
 import { isDeepStrictEqual } from 'node:util';
 import { leasedFlow } from '../portable/leasedFlow';
@@ -68,7 +68,6 @@ type Input = Readonly<{
   release: Portable;
   mode: Mode | 'configure';
   map: readonly string[];
-  emailDomain?: readonly string[];
   json?: boolean;
   selection: Selection;
   inlineApproval?: string;
@@ -87,10 +86,10 @@ type Creation = Omit<Input, 'selection' | 'createNew' | 'alternative' | 'inlineA
 // Bind this decision to the current conversation and exact proposed transfer.
 // A saved version alone never counts as approval for a different Add or Edit.
 function approvalKey(input: Input | Creation, flow: string) {
-  const { id, binding, release, map, emailDomain, mode } = input;
+  const { id, binding, release, map, mode } = input;
   return createHash('sha256').update(JSON.stringify([
     flow, id, binding.owner, binding.organization, binding.project, binding.branch,
-    mode, release.hash, release.spec.version, map, emailDomain,
+    mode, release.hash, release.spec.version, map,
   ])).digest('hex');
 }
 
@@ -251,7 +250,6 @@ export async function retrievePortable(input: Input | Creation) {
   const { hash, spec } = release;
   const { label, version } = spec;
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
-  const domains = domainFields(spec, fields, input.emailDomain);
   if (!input.contract && spec.operations.some(op => op.verb === 'mint' &&
       op.access.some(access => oauthRoute(spec, access) === 'oauth-pkce') &&
       fields.some(m => op.fields.includes(m.field)))) return reject('RUNNER_UNAVAILABLE');
@@ -260,7 +258,7 @@ export async function retrievePortable(input: Input | Creation) {
   // A saved template and a new proposal use the same Add/Edit access step.
   // Standalone configuration still requires an already authorized runner.
   const deferred = mode !== 'configure' || 'proposal' in input;
-  const singleAdd = mode === 'add' && fields.length === 1 && !domains.length &&
+  const singleAdd = mode === 'add' && fields.length === 1 &&
     spec.fields.some(f => f.field === fields[0].field && f.type === 'secret' && f.exposure === 'server') &&
     !/^(?:NEXT_PUBLIC_|PUBLIC_|VITE_|EXPO_PUBLIC_|NUXT_PUBLIC_)/.test(names[0]);
   if (!singleAdd && deferred && !routesFor(scope, release).length) return reject('RUNNER_UNAVAILABLE');
@@ -533,7 +531,6 @@ export async function transfer(
   const { service, label, version } = spec;
 
   const fields = mode === 'configure' ? [] : mappings(mode, input.map);
-  const domains = domainFields(spec, fields, input.emailDomain);
   const names = fields.map((f) => f.variable);
   const { flow: run, leased, contract } = session;
   const flow = interactiveFlow(run);
@@ -776,7 +773,6 @@ export async function transfer(
         (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
       );
       if (!projects.length) throw new ProviderFailure('source', 'discover');
-      if (domains.length && !api) return reject('INVALID_VARIABLES');
       const choices = projects.map((p) => ({ value: p.id, label: p.label }));
       const choose = () => ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel,
         'source', '^[A-Za-z0-9._-]{1,128}$', choices);
@@ -796,7 +792,7 @@ export async function transfer(
       const discovered = projects.find((p) => p.id === source);
       if (!discovered?.account_id) return reject('ACCOUNT_UNVERIFIED');
       const ready = async (): Promise<void> => {
-        if (!api) return;
+        if (!api?.inspect) return;
         await check();
         await requireCurrent(selection);
         const inspection = await api.inspect(discovered);
@@ -853,14 +849,13 @@ export async function transfer(
       const inputs = previousInputs ?? await emailFields.reduce(async (previous, field) => {
         const values = await previous;
         await contract?.panel('text');
-        const domain = selectedEmailDomain(field.field, domains, selected.label);
-        const rule = emailRule(domain);
-        const suggestion = domain && discovered.account_id ? await contract?.candidate(field.field, discovered.account_id, deadline,
-          v => new RegExp(rule.pattern, 'u').test(v), { inputKind: 'email', parent: source }) : undefined;
+        const rule = await resolveInput(spec, field, selected, api?.access);
+        const suggestion = rule.constrained && discovered.account_id ? await contract?.candidate(field.field, discovered.account_id, deadline,
+          v => rule.validate(v) !== undefined, { inputKind: 'email', parent: source }) : undefined;
         const value = suggestion ?? await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
           field.field, rule.pattern, undefined, undefined, undefined, rule.hint);
         if (!value) return cancel();
-        return { ...values, [field.field]: checkedEmail(value, domain) };
+        return { ...values, [field.field]: rule.validate(value) ?? reject('INVALID_VARIABLES') };
       }, Promise.resolve<Readonly<Record<string, string>>>({}));
       try {
         const save = async (base: ResolvedContext) => {
@@ -898,7 +893,8 @@ export async function transfer(
                   method,
                   issue: !!approval,
                   ...(plan?.sealed ? {sealed:true} : {}),
-                  fields,
+                  fields: fields.map(mapping => Object.hasOwn(inputs, mapping.field)
+                    ? { ...mapping, publicInput: inputs[mapping.field] } : mapping),
                   ...(api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
                 },
               },

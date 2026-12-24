@@ -138,7 +138,7 @@ const wait=async(flow:string,after:number,deadline:number):Promise<Row>=>{
   return wait(flow,after,deadline);
 };
 export function operationArgs(args:readonly string[],plan:string){
-  const allowed=['--from','--definition-version','--hash','--map','--email-domain','--alternative','--create-connector','--checkout'];
+  const allowed=['--from','--definition-version','--hash','--map','--alternative','--create-connector','--checkout'];
   const values=args.slice(1);
   const offset=values.findIndex(s=>s.startsWith('-'));
   const flags=values.slice(offset);

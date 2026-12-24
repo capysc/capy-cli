@@ -1,3 +1,5 @@
+import { challengeIn } from '../portable/toolLogin';
+import { installed } from '../portable/transportPolicy';
 import { validPairingReply } from '../conversation/terminalPairing';
 import { createHash } from 'node:crypto';
 import { EventEmitter, on } from 'node:events';
@@ -66,6 +68,11 @@ export async function loadLogin(pin:Pin,tool:Pick<Tool,'name'|'version'>) {
     !Number.isInteger(auth.maxAttempts) || auth.maxAttempts<1 || auth.maxAttempts>3 ||
     !Array.isArray(auth.run) || auth.run[0]!==tool.name || auth.run.length>20 ||
     auth.run.some(arg=>typeof arg!=='string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(arg))) return refuse();
+  const profiles=installed.filter(p=>p.protocol==='terminal-pairing' && p.legacy?.service===spec.service &&
+    p.tool===tool.name && p.exact===tool.version && p.endpoint===auth.challenge &&
+    p.cli.login.length===auth.run.length-1 && p.cli.login.every((arg,i)=>arg===auth.run[i+1]));
+  const [profile]=profiles;
+  if (profiles.length!==1 || profile.protocol!=='terminal-pairing') return refuse();
   const page=new URL(auth.challenge);
   if (page.protocol!=='https:' || page.username || page.password || page.port || !spec.hosts.includes(page.hostname)) return refuse();
   const path=spec.operations.login.script;
@@ -75,13 +82,14 @@ export async function loadLogin(pin:Pin,tool:Pick<Tool,'name'|'version'>) {
   // Only the digest above establishes trust. The VM limits execution time,
   // not authority. The operation sees data, never the process or reply.
   const transition=new Script('JSON.stringify(('+module.slice('export default '.length)+')(JSON.parse(frame)))');
-  return {auth,transition};
+  return {auth,transition,profile};
 }
 
 type Frame=Readonly<{kind:'wait'|'stop'|'repeat'|'ask';url?:string}>;
 type Prompt=(url:string,attempt:number)=>Promise<string|null>;
 export async function runLogin(pin:Pin,tool:Tool,prompt:Prompt,deadline:number) {
-  const {auth,transition}=await loadLogin(pin,tool);
+  const {auth,transition,profile}=await loadLogin(pin,tool);
+  const challenge={base:profile.endpoint,session:profile.sessionParam,publicKey:profile.publicKeyParam};
   if (Date.now()>=deadline || installedRelease(pin.id)?.sha256!==pin.sha256) return false;
   const terminal=await import('@lydell/node-pty');
   const child=terminal.spawn(tool.file,auth.run.slice(1),{cwd:tool.cwd,env:{...tool.env},cols:160,rows:40,name:'xterm-256color'});
@@ -102,8 +110,9 @@ export async function runLogin(pin:Pin,tool:Tool,prompt:Prompt,deadline:number) 
     if (action.kind==='wait') return step(text,attempt,url);
     const target=action.kind==='ask' && !attempt ? action.url : action.kind==='repeat' ? url : undefined;
     if (!target || !target.startsWith(auth.challenge+'?') || attempt>=auth.maxAttempts) return false;
+    if (/\s/.test(target) || !challengeIn(target,challenge,profile.pairing,profile.params)) return false;
     const reply=await prompt(target,attempt+1);
-    if (!reply || !validPairingReply(reply) || Date.now()>=deadline ||
+    if (!reply || !validPairingReply(reply,profile.pairing) || Date.now()>=deadline ||
         installedRelease(pin.id)?.sha256!==pin.sha256) return false;
     child.write(reply+'\r');
     return step('',attempt+1,target);

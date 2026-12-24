@@ -33,7 +33,7 @@ export const flowContract = {
   source: 'Single server-secret Add starts with value-source. Set bySource on connector with connector equal to the approved access panel, manual equal to secret.manual and existing equal to secret.existing. The user chooses.',
   publicResources,
   dynamicRoles: { text: 'requested email field ID', 'issue.confirm': 'requested mint operation ID' },
-  inputs: 'Declare only the discover resource on select or the requested email field on text. Place text and issue.confirm after discovery and before mapping review. A read scope runner:email-domain:FIELD binds a mapped server email to the selected domain. For older packages, use --email-domain FIELD on Add or Edit. Finish with save. Keep all IDs and titles stable.',
+  inputs: 'Declare only the discover resource on select or the requested email field on text. Place text and issue.confirm after discovery and before mapping review. The approved connector validates proposed inputs against the selected resource before review. Finish with save. Keep all IDs and titles stable.',
   agent: {
     transport: 'Node capy --plan-agent-fd N. Pass an inherited duplex socket numbered 3 or above. Use newline-delimited JSON. --plan-events mirrors public events on stderr. Never use stdin for suggestions.',
     prefill: 'Prepare eligible references using your authorized context before launch. Answer prefill once within 3 seconds. Never choose a source, account, environment, conflict or consent.',

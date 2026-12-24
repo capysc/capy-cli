@@ -16,7 +16,6 @@ type Options = Readonly<{
   hash?: string;
   definitionVersion?: string;
   map?: readonly string[];
-  emailDomain?: readonly string[];
   checkout?: readonly string[];
   force?: boolean;
   push?: boolean;
@@ -33,7 +32,7 @@ export function checkedRequest(mode: 'add' | 'edit' | 'rotate', names: readonly 
   if ((opts.plan !== undefined && !opts.plan.trim()) ||
       ((opts.planEvents || opts.planAgentFd !== undefined || mode === 'rotate') && !opts.plan) ||
       (mode === 'rotate' && (opts.all || opts.yes || opts.skipPrompts || opts.provider !== undefined ||
-        opts.createConnector || opts.alternative || opts.emailDomain)) ||
+        opts.createConnector || opts.alternative)) ||
       (opts.plan && mode === 'edit' && (opts.createConnector || opts.alternative)) ||
       (opts.createConnector !== undefined && !opts.createConnector.trim()) || !from || !hash || !definitionVersion || !map || !/^[1-9][0-9]*$/.test(definitionVersion) ||
       !Number.isSafeInteger(Number(definitionVersion)) || !/^[a-f0-9]{64}$/.test(hash) ||
@@ -43,7 +42,7 @@ export function checkedRequest(mode: 'add' | 'edit' | 'rotate', names: readonly 
       opts.conflict || opts.resolve?.length || opts.pr !== undefined || opts.prBase ||
       mappings(mode === 'rotate' ? 'edit' : mode, map).some((field, index) => field.variable !== names[index]))
     throw Error('INVALID_VARIABLES');
-  return { id: from, ...(opts.plan ? { plan: opts.plan, planEvents: opts.planEvents, planAgentFd: opts.planAgentFd, action: mode } : {}), ...(opts.alternative ? { alternative: opts.alternative } : {}), createConnector: opts.createConnector, hash, definitionVersion, map, ...(opts.emailDomain ? { emailDomain: opts.emailDomain } : {}), checkout: opts.checkout, json: opts.json };
+  return { id: from, ...(opts.plan ? { plan: opts.plan, planEvents: opts.planEvents, planAgentFd: opts.planAgentFd, action: mode } : {}), ...(opts.alternative ? { alternative: opts.alternative } : {}), createConnector: opts.createConnector, hash, definitionVersion, map, checkout: opts.checkout, json: opts.json };
 }
 
 export async function fromConnector(mode: 'add' | 'edit' | 'rotate', names: readonly string[], opts: Options) {

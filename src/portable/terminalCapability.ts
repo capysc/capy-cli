@@ -17,6 +17,12 @@ export function terminalProfile(spec: Spec, access: string, profiles: Profiles =
       !read?.fields.length || read.resource !== profile.resource || !sameScopes(read.scopes, profile.read) ||
       !sameScopes(read.fields, spec.fields.map(f => f.field)) ||
       !spec.fields.every(f => f.exposure === profile.exposure && profile.types.includes(f.type))) return;
+  // A type-only rule is unambiguous only when the package returns one field of that type.
+  for (const type of profile.types) {
+    const group = profile.cli.outputs[type];
+    const fields = spec.fields.filter(field => field.type === type).map(field => field.field);
+    if ('fields' in group ? !sameScopes(fields, Object.keys(group.fields)) : fields.length > 1) return;
+  }
   return profile;
 }
 
@@ -26,23 +32,32 @@ export function terminalRoute(spec: Spec, access: string, profiles: Profiles = i
 }
 
 export function terminalProof(spec: Spec, grant: Pick<Grant, 'access' | 'challenge' | 'login' |
-    'discover' | 'read' | 'tool' | 'version'>, hash: string, profiles: Profiles = installed) {
+    'discover' | 'read' | 'tool' | 'version' | 'env'> & Readonly<{scope: Pick<Grant['scope'], 'mode'>}>,
+    hash: string, profiles: Profiles = installed) {
   const profile = terminalProfile(spec, grant.access, profiles);
   if (!profile) return refuse();
   const { endpoint, sessionParam, publicKeyParam, tool, exact, cli } = profile;
   const challenge = { base: endpoint, session: sessionParam, publicKey: publicKeyParam };
-  if (grant.tool !== tool || grant.version !== exact ||
+  if (grant.tool !== tool || grant.version !== exact || !isDeepStrictEqual(grant.env, cli.env) ||
       !isDeepStrictEqual(grant.challenge, challenge) || !isDeepStrictEqual(grant.login, cli.login) ||
-      !isDeepStrictEqual(grant.discover, cli.discover) || !isDeepStrictEqual(grant.read, cli.read)) return refuse();
+      !isDeepStrictEqual(grant.discover, cli.discover) ||
+      !(isDeepStrictEqual(grant.read, cli.read) ||
+        (grant.scope.mode === 'configure' && isDeepStrictEqual(grant.read, [])))) return refuse();
   const wire = marked(spec, 'terminal-pairing') ?
     { protocol: 'terminal-pairing', tool, hash, endpoint, sessionParam, publicKeyParam } as const : undefined;
   return { profile, wire };
 }
 
+// The connector chooses the list in each tool response independently.
+function collection(response: unknown, path: string | null): readonly unknown[] {
+  const rows = path === null ? response : valueAt(response, path);
+  return Array.isArray(rows) ? rows : refuse();
+}
+
 // Display only the approved labels from a unique authenticated source.
 export function terminalSource(policy: Terminal['cli']['source'], source: Source, response: unknown): Source {
-  if (!Array.isArray(response) || !source.account_id || !validId(source.id, policy)) return refuse();
-  const rows = response.filter(row => identity(row, policy) === source.id);
+  if (!source.account_id || !validId(source.id, policy)) return refuse();
+  const rows = collection(response, policy.list).filter(row => identity(row, policy) === source.id);
   if (rows.length !== 1 || valueAt(rows[0], policy.account) !== source.account_id) return refuse();
   const ids = [source.id, source.account_id];
   const label = displayName(valueAt(rows[0], policy.label), ids);
@@ -54,18 +69,23 @@ export function terminalSource(policy: Terminal['cli']['source'], source: Source
 // Only the projected public rows reach a handler. Check its result against
 // the same independent projection before returning a field to the writer.
 export function publicRead(policy: Terminal['cli'], id: string, response: unknown) {
-  if (!validId(id, policy.source) || !Array.isArray(response)) return refuse();
-  const outputs = Object.entries(policy.outputs).map(([type, rule]) => {
-    if ('template' in rule) return { type, value: rule.template.replaceAll('{resource}', id) };
-    const rows = response.filter(row => matches(row, rule.match));
+  if (!validId(id, policy.source)) return refuse();
+  const candidates = collection(response, policy.outputList);
+  const projections = Object.entries(policy.outputs).map(([type, group]) => 'fields' in group
+    ? Object.entries(group.fields).map(([field, rule]) => ({ type, field, rule }))
+    : [{ type, field: undefined, rule: group }]).flat();
+  const outputs = projections.map(({ type, field, rule }) => {
+    if ('template' in rule) return { type, field, value: rule.template.replaceAll('{resource}', id) };
+    const rows = candidates.filter(row => matches(row, rule.match));
     const value = valueAt(rows[0], rule.key);
     if (rows.length !== 1 || typeof value !== 'string' || !new RegExp(rule.pattern).test(value)) return refuse();
-    return { type, value, row: { ...rule.match, [rule.key]: value } };
+    return { type, field, value, row: { ...rule.match, [rule.key]: value } };
   });
   return {
     response: outputs.flatMap(output => output.row ? [output.row] : []),
-    check: (type: string | undefined, value: string) => {
-      if (!value || outputs.find(item => item.type === type)?.value !== value) refuse();
+    check: (type: string | undefined, value: string, field?: string) => {
+      const projection = outputs.find(item => item.type === type && (item.field === undefined || item.field === field));
+      if (!value || projection?.value !== value) refuse();
     },
   };
 }

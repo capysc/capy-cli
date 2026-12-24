@@ -1,5 +1,4 @@
 // Schemas pinned from capysc/capy-connectors 032171b. Validate bytes, never load a module.
-import { declaredDomainFields } from './domainEmail';
 import { savedFields } from './savedFields';
 import Ajv from 'ajv';
 import { createHash } from 'node:crypto';
@@ -107,7 +106,6 @@ function parseArtifact(artifact: string) {
       return refuse();
     if (a.method !== 'cli' && !spec.hosts.length) return refuse();
   }
-  declaredDomainFields(spec);
   for (const op of spec.operations) {
     savedFields(spec, op);
     const order = op.access.map((key) =>

@@ -1,6 +1,8 @@
+import { validInputs, type InputRule } from './inputRules';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { connectorRelease } from '../config/connectorRelease';
+import type { PairingRules } from '../conversation/terminalPairing';
 import type { Spec } from './definition';
 
 type Strings = readonly string[];
@@ -8,24 +10,33 @@ type MapOf<T> = Readonly<Record<string, T>>;
 type Tests = MapOf<string | number | boolean>;
 type Identity = Readonly<{ ids: Strings; idPattern: string; label: string }>;
 type Common = Readonly<{
-  id: string; provider: string; tool: string; exact: string; endpoint: string;
+  id: string; provider: string; services: Strings; tool: string; exact: string; endpoint: string;
   resource: string; discover: Strings; read: Strings; types: Strings;
   legacy?: Readonly<{ service: string; panel?: string }>;
 }>;
 type Output = Readonly<{ template: string }> | Readonly<{ match: Tests; key: string; pattern: string }>;
 export type Terminal = Common & Readonly<{
   protocol: 'terminal-pairing'; exposure: 'public';
+  pairing: PairingRules;
   sessionParam: string; publicKeyParam: string; params: MapOf<string>;
   cli: Readonly<{
     login: Strings; discover: Strings; read: Strings;
-    source: Identity & Readonly<{ account: string; accountLabel?: string }>;
-    outputs: MapOf<Output>;
+    env: MapOf<string>;
+    outputList: string | null;
+    source: Identity & Readonly<{ account: string; accountLabel?: string; list: string | null }>;
+    outputs: MapOf<Output | Readonly<{ fields: MapOf<Output> }>>;
   }>;
 }>;
 export type OAuth = Common & Readonly<{
-  protocol: 'oauth-pkce'; emailDomain?: true; exposure: 'server'; scope: string; inspect: Strings;
+  inputs: readonly InputRule[];
+  clientIdPattern: string;
+  protocol: 'oauth-pkce'; exposure: 'server'; scope: string; inspect: Strings | null;
   issuance?: Readonly<{ scopes: Strings }>;
   cli: Readonly<{
+    authentication: Readonly<{
+      issuer: string; refresh: 'required' | 'none'; scope: 'required' | 'optional'; clientClaim: 'required' | 'optional';
+    }>;
+    errors?: Readonly<{ paths: Strings; codes: MapOf<'scope' | 'denied' | 'permission' | 'expired'> }>;
     login: Strings; labels: MapOf<string>; requests: MapOf<string>;
     source: Identity & Readonly<{ list: string; envelope: Tests; detail: Tests; required: Tests; ready: Tests }>;
     issuance?: Readonly<{
@@ -58,43 +69,85 @@ const pattern = (value: string) => text(value) && value.startsWith('^') && value
 const tests = (value: unknown) => record(value) && Object.values(value).every(v =>
   typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean');
 
+function validOutput(rule: Output) {
+  if ('template' in rule) {
+    const url = new URL(rule.template);
+    return rule.template.includes('{resource}') && url.protocol === 'https:' && !url.username && !url.password;
+  }
+  return tests(rule.match) && Object.keys(rule.match).length > 0 && text(rule.key) && pattern(rule.pattern);
+}
+
+// This order is the independent local grant contract. A connector may not
+// reinterpret the registration destination as the token or revocation endpoint.
+export function oauthGrant(login: Strings) {
+  const [registration, exchange, revocation, keyset, permission, ...paths] = login;
+  if (![registration, exchange, revocation, keyset, permission].every(text) ||
+      !/^[a-zA-Z0-9._:-]{1,80}$/.test(permission) || !paths.length || !unique(paths) ||
+      !paths.every(path => /^[a-zA-Z_][a-zA-Z0-9_.]{0,63}$/.test(path))) return refuse();
+  return { registration, exchange, revocation, keyset, permission, paths } as const;
+}
+
 function validProfile(p: Profiles[number]) {
   const { source, login } = p.cli;
   const url = new URL(p.endpoint);
   if (url.protocol !== 'https:' || url.origin + url.pathname !== p.endpoint ||
       ![p.id, p.provider, p.tool, p.exact, p.resource, source.label].every(text) ||
-      ![p.discover, p.read, p.types, login, source.ids].every(strings) ||
-      ![p.discover, p.read, p.types, source.ids].every(unique) || !pattern(source.idPattern) ||
+      ![p.services, p.discover, p.read, p.types, login, source.ids].every(strings) ||
+      ![p.services, p.discover, p.read, p.types, source.ids].every(unique) || !pattern(source.idPattern) ||
       (p.legacy && (!text(p.legacy.service) || (p.legacy.panel !== undefined &&
         (!/^access\.[a-z][a-z0-9_-]*$/.test(p.legacy.panel) ||
          ['access.guided','access.tool-login','access.oauth-pkce','access.device'].includes(p.legacy.panel)))))) return false;
   if (p.protocol === 'terminal-pairing') {
-    const { outputs } = p.cli;
+    const { outputs, env, outputList } = p.cli;
+    const { sessionPattern, publicKeyPattern, replyPattern } = p.pairing;
+    const listPath = (path: string | null) => path === null ||
+      (text(path) && /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(path));
+    if (![sessionPattern, publicKeyPattern, replyPattern].every(rule =>
+      pattern(rule) && rule.length <= 256 && /^\^[\x20-\x7e]+\$$/.test(rule) &&
+      !/\\[1-9]|\(\?(?!:)/.test(rule) && !new RegExp(rule, 'u').test('')) ||
+      !listPath(outputList) || !listPath(p.cli.source.list) ||
+      !record(env) || !Object.entries(env).every(([name, value]) =>
+        /^[A-Z][A-Z0-9_]{0,127}$/.test(name) && !/^(?:LD_|DYLD_|NODE_|BASH_|PYTHON|GIT_|SSH_|HOME$|PATH$|ENV$|TMPDIR$|XDG_|TERM$)/.test(name) &&
+        typeof value === 'string' && /^(?:[01]|\{home\}(?:\/[A-Za-z0-9_.-]+)*)$/.test(value) &&
+        !value.split('/').includes('..'))) return false;
     return p.exposure === 'public' && p.types.every(type => ['url','publishable'].includes(type)) &&
-      !('issuance' in p) && [p.sessionParam,p.publicKeyParam,p.cli.source.account].every(text) &&
+      !('issuance' in p) && !('inspect' in p) && !('inputs' in p) && [p.sessionParam,p.publicKeyParam,p.cli.source.account].every(text) &&
       p.sessionParam !== p.publicKeyParam && record(p.params) && Object.values(p.params).every(text) &&
+      [p.sessionParam, p.publicKeyParam, ...Object.keys(p.params)].every(key => /^[A-Za-z][A-Za-z0-9_-]{0,62}$/.test(key)) &&
       ![p.sessionParam,p.publicKeyParam].some(k => Object.hasOwn(p.params,k)) &&
       [p.cli.discover,p.cli.read].every(strings) && p.cli.read.some(arg => arg.includes('{resource}')) &&
       record(outputs) && sameScopes(Object.keys(outputs),p.types) &&
-      Object.values(outputs).every(rule => 'template' in rule
-        ? rule.template.includes('{resource}') && new URL(rule.template).protocol === 'https:'
-        : tests(rule.match) && Object.keys(rule.match).length && text(rule.key) && pattern(rule.pattern));
+      Object.values(outputs).every(group => 'fields' in group
+        ? record(group.fields) && Object.keys(group.fields).length > 0 &&
+          Object.entries(group.fields).every(([field, rule]) => text(field) && validOutput(rule))
+        : validOutput(group));
   }
   if (p.protocol !== 'oauth-pkce' || p.exposure !== 'server' || p.legacy?.panel ||
-      (p.emailDomain !== undefined && (p.emailDomain !== true || p.resource !== 'domain')) ||
-      !p.types.every(type => ['email','text'].includes(type)) || !strings(p.inspect) ||
-      !text(p.scope) || login[4] !== p.scope || login.length < 6 ||
-      !record(p.cli.labels) || !Object.values(p.cli.labels).every(text) ||
-      !Object.keys(p.cli.labels).every(path => login.slice(5).includes(path))) return false;
-  const { requests, issuance, source: rows } = p.cli;
+      !p.types.every(type => ['email','text'].includes(type)) || (p.inspect !== null && (!strings(p.inspect) || !unique(p.inspect))) ||
+      !validInputs(p.inputs, p.types) || url.port || !/^\/[a-zA-Z0-9._~/-]*$/.test(url.pathname) ||
+      !pattern(p.clientIdPattern) || p.clientIdPattern.length > 512 || !/^\^[\x20-\x7e]+\$$/.test(p.clientIdPattern) ||
+      /\\[1-9]|\(\?(?!:)/.test(p.clientIdPattern) || new RegExp(p.clientIdPattern, 'u').test('') ||
+      !record(p.cli.labels) || !Object.values(p.cli.labels).every(text)) return false;
+  const { registration, exchange, revocation, keyset, permission, paths } = oauthGrant(login);
+  if (permission !== p.scope || !Object.keys(p.cli.labels).every(path => paths.includes(path))) return false;
+  const { authentication, errors, requests, issuance, source: rows } = p.cli;
+  if (authentication.issuer !== url.origin || !['required','none'].includes(authentication.refresh) ||
+      !['required','optional'].includes(authentication.scope) || !['required','optional'].includes(authentication.clientClaim))
+    return false;
+  if (errors !== undefined && (!strings(errors.paths) || !unique(errors.paths) || !record(errors.codes) ||
+      !Object.values(errors.codes).every(reason => ['scope','denied','permission','expired'].includes(reason)))) return false;
   const local = (path: string) => path.startsWith(url.origin + '/') && !path.includes('#') &&
     new URL(path.replaceAll('{resource}', 'item')).href === path.replaceAll('{resource}', 'item');
-  if (!login.slice(0,4).every(local) || !['discover','inspect','read'].every(verb =>
+  const verbs = p.inspect === null ? ['discover','read'] : ['discover','inspect','read'];
+  if (![registration,exchange,revocation,keyset].every(local) || !sameScopes(Object.keys(requests), verbs) || !verbs.every(verb =>
       local(requests[verb]) && requests[verb].includes('{resource}') === (verb !== 'discover')) ||
       !text(rows.list) || ![rows.envelope,rows.required,rows.detail,rows.ready].every(tests) ||
       !Object.keys(rows.ready).length) return false;
-  if (!issuance) return p.issuance === undefined;
-  return strings(p.issuance?.scopes) && local(issuance.url) && text(issuance.result) &&
+  if (issuance === undefined) return p.issuance === undefined;
+  const { replacement } = issuance;
+  if (replacement !== undefined && (!record(replacement) || !text(replacement.operation) || !text(replacement.field))) return false;
+  return !!p.issuance && strings(p.issuance.scopes) && unique(p.issuance.scopes) &&
+    local(issuance.url) && text(issuance.result) &&
     record(issuance.body) && Object.values(issuance.body).every(text) && Object.values(issuance.body).includes('{resource}');
 }
 
@@ -128,7 +181,7 @@ export function candidate(spec: Spec, access: string, profiles: Profiles) {
     const explicit = p.protocol === 'oauth-pkce' ? 'oauth:' + p.scope : undefined;
     const scopes = [...p.discover, ...(optIn ? ['runner:' + p.protocol] : []),
       ...(explicit && discover.scopes.includes(explicit) ? [explicit] : [])];
-    return (optIn || p.legacy?.service === spec.service) && route.tool === p.tool &&
+    return (optIn ? p.services.includes(spec.service) : p.legacy?.service === spec.service) && route.tool === p.tool &&
       spec.tools.some(tool => tool.name === p.tool && tool.exact === p.exact) &&
       spec.hosts.includes(new URL(p.endpoint).hostname) && p.resource === discover.resource &&
       sameScopes(discover.scopes, scopes) && route.method === (p.protocol === 'terminal-pairing' ? 'cli' : 'api');

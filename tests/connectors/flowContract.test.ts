@@ -12,7 +12,7 @@ import { bindPlan } from '../../src/portable/planSession';
 import { examples, fixtureRelease } from './fixtures/flowPlans';
 import { studio } from './fixtures/transportExamples';
 
-const [guided, printExample, preview] = examples;
+const [guided, scoped, preview] = examples;
 const check = (x: ReturnType<typeof validateAddPlan>) => {
   if (!x.ok) throw Error(x.code);
   return x.plan;
@@ -48,7 +48,7 @@ for (const { plan, release, map, validate } of examples) {
   test(plan.connector + ' refuses dropped or duplicated interactions and ineligible answers on every step', () => {
     for (const [i, step] of steps.entries()) {
       const patch = (change: object) => validate({ ...plan, steps: steps.map((s, j) => j === i ? { ...s, ...change } : s) });
-      for (const name of ['account','source','environment','secret_key','permit','approve','consent','conflict','access_token']) {
+      for (const name of ['account','source','environment','secret_key','approve','consent','conflict','access_token']) {
         expect(patch({ inputs: [name] }).ok).toBeFalse();
       }
       for (const p of step.panels ?? []) {
@@ -71,7 +71,7 @@ for (const { plan, release, map, validate } of examples) {
       expect(JSON.stringify(result)).not.toContain('SYNTHETIC');
     }
     expect(validateAddPlan(plan, release, '0'.repeat(64), map).ok).toBeFalse();
-    for (const request of [[], [...map, map[0]], ['malformed'], ['wrong=VARIABLE'], ['contact=bad-name']])
+    for (const request of [[], [...map, map[0]], ['malformed'], ['wrong=VARIABLE'], ['invalid=bad-name']])
       expect(validateAddPlan(plan, release, release.hash, request).ok).toBeFalse();
   });
 }
@@ -134,18 +134,11 @@ test.skipIf(!keep)('Keep decodes each CLI progress record without reconstructing
   const { decodeBoundTurn } = await import(resolve(root, 'boundReview.ts'));
   const { keepConversationView } = await import(resolve(root, 'view.ts'));
   const { planFiles } = await import(resolve(root, 'planYaml.ts'));
-  const print = (action: 'add' | 'edit') => {
-    const { release, plan } = printExample;
-    const map = ['contact=PROOF_REVIEWER', ...(action === 'add' ? ['permit=PRINT_PERMIT'] : [])];
-    const checklist = plan.steps.filter(step => action === 'add' || step.id !== 'authorize')
-      .map(({ id, title }) => ({ id, title: id === 'save' ? 'Save review preferences' : title }));
-    return check(validateChecklist(checklist, release, release.hash, map, action, profiles));
-  };
   const { plan: original, release, map } = preview;
   const rows = original.steps.map(({ id, title }) => ({ id, title }));
   const paired = (action: 'add' | 'edit') => check(validateChecklist(rows, release, release.hash,
     action === 'add' ? map : ['embed=PUBLIC_SKETCH_EMBED'], action, profiles));
-  const plans = [...examples.map(({ plan, validate }) => check(validate(plan))), print('add'), print('edit'),
+  const plans = [...examples.map(({ plan, validate }) => check(validate(plan))),
     paired('add'), paired('edit')];
   for (const plan of plans) {
     const ctx = { orgId: 'organization', projectId: 'project', purpose: plan.action ?? 'add' };
@@ -166,7 +159,7 @@ test.skipIf(!keep)('Keep decodes each CLI progress record without reconstructing
       expect(view.goals.map((g: Readonly<{id: string; label: string}>) => [g.id, g.label]))
         .toEqual(plan.steps.map(s => [s.id, s.title]));
       if (cursor.turn.goal.status === 'started')
-        await replay(cursor.advance(cursor.turn.goal.id === 'authorize' ? 'skipped' : 'succeeded'), history);
+        await replay(cursor.advance(cursor.accepts('issue.confirm') ? 'skipped' : 'succeeded'), history);
     };
     await replay(first, []);
   }
@@ -194,15 +187,15 @@ test('no secret on public output or undeclared price in the key-only release', (
       .toMatchObject({ ok: false, code: 'UNSUPPORTED_OUTPUT' });
   }
 });
-test('allow a smaller request, different titles, grouping and public prefill opt-out', () => {
-  const { plan, release } = printExample;
-  const steps = plan.steps.filter(s => !['authorize', 'contact'].includes(s.id))
-    .map(({inputs, ...s}) => ({ ...s, title: 'Print queue · ' + s.title, panels: s.panels.toReversed() }));
-  const partial = { ...plan, steps, bind: { zone: 'PRESS_REGION' } };
-  expect(validateAddPlan(partial, release, release.hash, ['zone=PRESS_REGION'], profiles).ok).toBeTrue();
-  const grouped = plan.steps.filter(s => s.id !== 'contact').map(s => s.id === 'authorize' ?
-    { ...s, panels: ['text', 'issue.confirm'], inputs: ['contact'] } : s);
-  expect(printExample.validate({ ...plan, steps: grouped }).ok).toBeTrue();
+test('a read-only subset omits issuance and retains the independent review', () => {
+  const { plan, release } = scoped;
+  const fields = release.spec.operations.find(op => op.verb === 'read')!.fields;
+  const map = scoped.map.filter(binding => fields.includes(binding.split('=')[0]));
+  const bind = Object.fromEntries(map.map(binding => binding.split('=')));
+  const steps = plan.steps.filter(step => !('panels' in step && step.panels.includes('issue.confirm')))
+    .map(({ inputs, ...step }) => ({ ...step, title: 'Review ' + step.title }));
+  expect(validateAddPlan({ ...plan, steps, bind }, release, release.hash, map, profiles).ok).toBeTrue();
+  expect(validateAddPlan({ ...plan, steps }, release, release.hash, scoped.map, profiles).ok).toBeFalse();
 });
 test('one executable access route must cover every binding', () => {
   const release = fixtureRelease({ ...studio, operations: studio.operations.flatMap(op =>

@@ -208,7 +208,7 @@ export async function localTool(release: Portable, scope: Scope) {
     return scope.fields.map(({ field, variable }) => {
       const value = output[field];
       if (!Object.hasOwn(output, field) || !value || /[\r\n\0]/.test(value)) return refuse();
-      checkOutput(spec.fields.find(f => f.field === field)?.type, value);
+      checkOutput(spec.fields.find(f => f.field === field)?.type, value, field);
       return { field, variable, value };
     });
   };
@@ -222,6 +222,6 @@ export async function localTool(release: Portable, scope: Scope) {
       terminalLogin(launch, args, grant.challenge, spec.service, run, deadline, async () => {
         await valid();
         check();
-      }, wire, profile.params),
+      }, wire, profile.params, profile.pairing),
   };
 }

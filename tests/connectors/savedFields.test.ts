@@ -19,8 +19,7 @@ type Sample = Readonly<{
   account: string;
   savedFields: readonly string[];
   issuance: Readonly<{
-    key: Mapping;
-    domain: Mapping;
+    mappings: readonly [Mapping, Mapping];
     mintRequest: Request;
     pkg: Portable;
     operation: string;
@@ -68,17 +67,18 @@ test('saved fields must be distinct, declared server secrets on an ambient API r
 
 test('Add and explicitly granted Edit require issuance approval and recover a completed issuance', async () => {
   const { mock } = await import('bun:test');
-  const { key, domain, mintRequest, pkg, operation, response } = sample.issuance;
+  const { mappings, mintRequest, pkg, operation, response } = sample.issuance;
+  const [reference, key] = mappings;
   const issue = mock(async () => 'synthetic');
   const grant: ApiHost = {
     ...host, issue, expected: id => id === operation ? mintRequest : request,
     saved: async () => null, request: async () => response,
   };
-  const add = await (await apiTool(pkg,grant,[domain,key])).prepare(source,'add',{});
+  const add = await (await apiTool(pkg,grant,mappings)).prepare(source,'add',{});
   expect(add.approval?.request).toEqual(mintRequest);
   await expect(add.collect()).rejects.toThrow();
   expect(issue).not.toHaveBeenCalled();
-  expect(await add.collect(add.approval)).toEqual([{...domain,value:source.id},{...key,value:'synthetic'}]);
+  expect(await add.collect(add.approval)).toEqual([{...reference,value:source.id},{...key,value:'synthetic'}]);
   const original = '1'.repeat(16);
   const edit = (runner: ApiHost, hash=original) => apiTool(pkg,runner,[key]).then(api=>api.prepare(source,'edit',{},hash));
   await expect(edit(grant)).rejects.toThrow();

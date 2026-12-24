@@ -13,13 +13,13 @@ export const runnerContract = {
   phases: {
     discover: 'On response return an array of unique {id,label,account_id,account_label?}. Use only the provider’s resource name for label. Include account_label only when authenticated discovery provides a readable account or organization name. Never include opaque IDs or secrets in either label. Use authenticated identity to establish ownership. Manual text cannot establish ownership.',
     inspect: 'On response return {ready:boolean,records:[]}. When blocked, include only outstanding non-secret records as flat string or integer properties. Ready implies empty records.',
-    read: 'Return exactly the declared fields as nonempty strings. Read email inputs by field ID on the response phase and validate against the verified resource. Never return a management credential.',
+    read: 'Return exactly the declared fields as nonempty strings. Apply the approved input rules to mapped values. Never return a management credential.',
     mint: 'Optional. Declare one secret field absent from read. Prefer a matching sealed credential. Add may request separate approval to create a missing credential. Planned Edit cannot issue a credential. Rotation is a separate action requiring a supported replacement policy, an explicit local grant for one existing credential and separate approval. Seal the result before saving it in Keep.',
   },
   api: {
     pkce: {
       scope: oauthScope,
-      description: 'Use one api/tool_login route with the reviewed tool, version, endpoint host and resource. Discovery needs the reviewed scopes and runner:oauth-pkce. An optional oauth:PERMISSION must exactly match the granted permission. Match the inspect and read scopes. A domain profile may require runner:email-domain:FIELD for each server email in read. Other read outputs must be server text.',
+      description: 'Use one api/tool_login route with the reviewed tool, version, endpoint host and resource. Discovery needs the reviewed scopes and runner:oauth-pkce. An optional oauth:PERMISSION must exactly match the granted permission. Only declare inspection when the approved profile requires it. Match the approved scopes. Use the exact input scopes required by the approved profile.',
       requests: 'Use the reviewed GET templates for discovery, inspection and read. Discovery must return authenticated resource IDs and labels. Inspection and read must verify the selected resource.',
       issuance: 'Optional mint of one additional server secret using only the reviewed scope, POST endpoint and resource-bound body. Requires planned Add, explicit creation consent and protected mapping approval. No rotation.',
     },
@@ -54,9 +54,10 @@ export function runnerCoverage(release: Portable, profiles: Profiles = installed
     const byVerb = (verb: string) => ops.filter(op => op.verb === verb);
     const read = byVerb('read').flatMap(op => op.fields);
     const minted = byVerb('mint').flatMap(op => op.fields);
-    const required = method === 'api' ? runnerContract.api.required : runnerContract.cli.required;
-    const oauth = method === 'api' && route.auth === 'tool_login' && oauthProfile(spec, id, profiles) &&
-      read.every(field => spec.fields.some(f => f.field === field && f.exposure === 'server' && (f.type === 'email' || f.type === 'text')));
+    const oauth = method === 'api' && route.auth === 'tool_login' ? oauthProfile(spec, id, profiles) : undefined;
+    const required = method === 'api'
+      ? runnerContract.api.required.filter(verb => verb !== 'inspect' || oauth?.inspect !== null)
+      : runnerContract.cli.required;
     const problems = method === 'browser' ? ['GUIDANCE_ONLY'] : [
       ...(oauth || (method === 'cli' ? terminalProfile(spec, id, profiles) : route.auth === runnerContract.api.auth) ? [] : ['AUTH_UNSUPPORTED']),
       ...required.filter(verb => byVerb(verb).length !== 1).map(verb => 'REQUIRE_ONE_' + verb.toUpperCase()),

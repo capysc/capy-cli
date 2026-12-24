@@ -28,7 +28,6 @@ test('the Flows list gets the same titles and descriptions as the sealed connect
     ['setup', approvalFlow('development', names[1]), 'Approve the connector', names.slice(1)],
     ['add', retrievalFlowDetails('add', 'Gallery', 'development', names), 'Add Gallery variables', names],
     ['edit', retrievalFlowDetails('edit', 'Gallery', 'development', names.slice(1)), 'Replace Gallery variable', names.slice(1)],
-    ['edit', retrievalFlowDetails('edit', 'Press', 'development', ['PROOF_REVIEWER']), 'Replace Press variable', ['PROOF_REVIEWER']],
   ] as const) {
     const request = await create({ purpose, ...details });
     expect(details.about.title).toBe(title);

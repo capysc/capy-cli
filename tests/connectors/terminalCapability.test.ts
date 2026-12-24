@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test';
 import { validateChecklist, validatePlan } from '../../src/portable/flowContract';
 import { runnerCoverage } from '../../src/portable/coverage';
 import { terminalSource, publicRead, terminalProof, terminalRoute } from '../../src/portable/terminalCapability';
+import { validPairingChallenge, validPairingReply } from '../../src/conversation/terminalPairing';
+import { challengeIn } from '../../src/portable/toolLogin';
 import { readProfiles } from '../../src/portable/transportPolicy';
 import { examples, fixtureRelease } from './fixtures/flowPlans';
 import { profiles, terminal } from './fixtures/transportProfiles';
@@ -13,6 +15,7 @@ import type { Spec } from '../../src/portable/definition';
 
 type Sample = Readonly<{
   spec: Spec;
+  challengeSample: Readonly<{ session: string; publicKey: string; reply: string }>;
   grant: Parameters<typeof terminalProof>[1];
   id: string;
   source: Readonly<{ id: string; account_id: string; label: string }>;
@@ -21,7 +24,7 @@ type Sample = Readonly<{
   other: Readonly<Record<string, string>>;
   url: string;
 }>;
-const { spec, grant, id, source, row, key, other, url } = testData<Sample>('terminal.json');
+const { spec, grant, id, source, row, key, other, url, challengeSample } = testData<Sample>('terminal.json');
 const release = fixtureRelease(spec);
 
 test('a new service can request reviewed pairing without inheriting a historic alias', () => {
@@ -65,7 +68,7 @@ test('reject incomplete pairing, new scopes, dangerous fields, altered version o
   }
   for (const patch of [
     { tool: 'other' }, { version: '4.0.0' }, { login: ['other'] }, { discover: ['other'] },
-    { read: [...terminal.cli.read, '--linked'] },
+    { read: [...terminal.cli.read, '--linked'] }, { env: { UNAPPROVED: '1' } },
     ...[{ base: 'https://other.test/login' }, { session: 'other' }, { publicKey: 'other' }]
       .map(change => ({ challenge: { ...grant.challenge, ...change } })),
   ]) expect(() => terminalProof(release.spec, { ...grant, ...patch }, release.hash, profiles)).toThrow();
@@ -85,4 +88,70 @@ test('authorize only actual account membership and the selected public outputs',
   expect(() => output.check('url', url + '/other')).toThrow();
   expect(() => read([other])).toThrow();
   expect(() => read([key, key])).toThrow();
+});
+
+test('the reviewed transport supplies the challenge format, exact parameters and reply format', () => {
+  const { session, publicKey, reply } = challengeSample;
+  const params = new URLSearchParams({ ...terminal.params, [terminal.sessionParam]: session,
+    [terminal.publicKeyParam]: publicKey });
+  const href = terminal.endpoint + '?' + params;
+  const parse = (value: string) => challengeIn(value, grant.challenge, terminal.pairing, terminal.params);
+  expect(parse(href)).toEqual({ session, publicKey });
+  expect(parse('Sign in\n  ' + href)).toEqual({ session, publicKey });
+  const relaxed = { ...terminal.pairing, sessionPattern: '^[a-z]+$' };
+  expect(validPairingChallenge('a'.repeat(55), publicKey, relaxed)).toBeTrue();
+  expect(validPairingChallenge('a'.repeat(56), publicKey, relaxed)).toBeFalse();
+  expect(parse(href.replace(session, session + '1'))).toBeUndefined();
+  expect(parse(href.replace(publicKey, publicKey.slice(1)))).toBeUndefined();
+  expect(parse(href + '&extra=1')).toBeUndefined();
+  expect(parse(href + ' ' + href)).toBeUndefined();
+  expect(parse('https://other.test/?next=' + href)).toBeUndefined();
+  expect(validPairingReply(reply, terminal.pairing)).toBeTrue();
+  expect(validPairingReply(reply.slice(1), terminal.pairing)).toBeFalse();
+  for (const change of [
+    { pairing: undefined }, { pairing: { ...terminal.pairing, sessionPattern: '.*' } },
+    { pairing: { ...terminal.pairing, sessionPattern: '^.*$' } },
+    { sessionParam: 'bad&parameter' },
+    { cli: { ...terminal.cli, env: { PATH: '{home}' } } },
+    { cli: { ...terminal.cli, env: { CUSTOM: '{home}/../another' } } },
+    { cli: { ...terminal.cli, outputList: undefined } },
+  ]) expect(readProfiles({ version: 1, profiles: [{ ...terminal, ...change }] })).toEqual([]);
+});
+
+test('changing the signed list projections changes both reads without accepting an undeclared layout', () => {
+  const projection = { ...terminal.cli, source: { ...terminal.cli.source, list: 'inventory.items' },
+    outputList: 'payload.rows' };
+  const display = terminalSource.bind(null, projection.source, source);
+  expect(display({ inventory: { items: [row] } })).toEqual({ ...source, label: row.title });
+  expect(() => display([row])).toThrow();
+  const read = publicRead.bind(null, projection, id);
+  expect(read({ payload: { rows: [key, other] } }).response).toEqual([key]);
+  expect(() => read([key, other])).toThrow();
+});
+
+test('only configuration accepts a grant that omits retrieval commands', () => {
+  const limited = { ...grant, read: [] };
+  expect(() => terminalProof(spec, limited, release.hash, profiles)).toThrow();
+  expect(terminalProof(spec, { ...limited, scope: { mode: 'configure' } }, release.hash, profiles).profile).toEqual(terminal);
+});
+
+test('multiple fields of one type require explicit, independent projections', () => {
+  const [first, second] = spec.fields;
+  const fields = [first, { ...second, type: first.type }];
+  const changed = { ...spec, fields };
+  expect(terminalRoute(changed, grant.access, profiles)).toBe('unsupported');
+  const alternate = 'https://example.test/alternate/{resource}';
+  const rules = { [first.field]: terminal.cli.outputs[first.type], [second.field]: { template: alternate } };
+  const transport = { ...terminal, types: [first.type], cli: { ...terminal.cli, outputs: {
+    [first.type]: { fields: rules },
+  } } };
+  const authorities = readProfiles({ version: 1, profiles: [transport] });
+  expect(terminalRoute(changed, grant.access, authorities)).toBe('terminal-pairing');
+  const [approved] = authorities;
+  if (approved.protocol !== 'terminal-pairing') throw Error('Expected pairing');
+  const projection = publicRead(approved.cli, id, []);
+  projection.check(first.type, url, first.field);
+  projection.check(first.type, alternate.replace('{resource}', id), second.field);
+  expect(() => projection.check(first.type, url, second.field)).toThrow();
+  expect(() => projection.check(first.type, url)).toThrow();
 });
