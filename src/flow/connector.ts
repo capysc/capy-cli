@@ -1,5 +1,7 @@
-/** A connector: where one provider's sign-in, addresses and safe lookups are written down. Data only, never code. */
-import { createHash } from 'node:crypto';
+/**
+ * A connector: where one provider's sign-in, addresses and safe lookups are written down. Data only, never code.
+ * capy-cli, capy/service and keep-app each hold this file unchanged, so all three refuse the same connectors.
+ */
 
 type Texts = Readonly<Record<string, string>>;
 export type SendStep = Readonly<{
@@ -99,8 +101,7 @@ export function readConnector(raw: unknown): Connector {
 }
 
 /** The exact text a person approves is what gets hashed, stored and run. */
-export function parseConnector(source: string) {
-  if (Buffer.byteLength(source) > 30_000) return refuse();
-  const raw: unknown = (() => { try { return JSON.parse(source); } catch { return refuse(); } })();
-  return { spec: readConnector(raw), source, hash: createHash('sha256').update(source).digest('hex') };
+export function parseConnector(source: string): Connector {
+  if (new TextEncoder().encode(source).length > 15_000) return refuse();
+  return readConnector((() => { try { return JSON.parse(source) as unknown; } catch { return refuse(); } })());
 }

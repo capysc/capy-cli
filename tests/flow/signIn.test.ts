@@ -76,6 +76,5 @@ test('a connector that could send a sign-in elsewhere is refused', () => {
   expect(readConnector(mail).id).toBe('examplemail');
   bad.forEach(value => expect(() => readConnector(value)).toThrow('INVALID_CONNECTOR'));
   expect(() => parseConnector('{')).toThrow('INVALID_CONNECTOR');
-  const text = JSON.stringify(mail);
-  expect(parseConnector(text).hash).not.toBe(parseConnector(text + ' ').hash);
+  expect(parseConnector(JSON.stringify(mail))).toEqual(readConnector(mail));
 });
