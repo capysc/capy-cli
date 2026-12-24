@@ -3,7 +3,7 @@
  * a folder shows signs of, from NAMES and files only. It replaces pre-discovery (3g).
  *
  * - Services: a variable name in `.env`, a name the code reads (`process.env.X` and the like), or a package
- *   dependency, matched against the catalog in `catalog.json`.
+ *   dependency, matched against the installed service catalog.
  * - Unmapped: names that match no provider (for example `DATABASE_URL`), with where the code reads them.
  * - Infrastructure: Dokploy, Vercel, AWS SSM and Cloudflare only (Vincent, 2026-11-26), from local files.
  *
@@ -12,8 +12,9 @@
  *
  * Pure: every input is a parameter. `walk.ts` supplies the real files.
  */
-import catalogData from './catalog.json';
-import { installed, type Profiles } from '../../portable/transportPolicy';
+import defaults from '../../config/discovery.json';
+import servicesData from '../../config/serviceCatalog.json';
+import { installedData } from '../../config/installedData';
 import { basename, isCode } from './targets/common';
 import { targetPlugins, targetRegistry } from './targets';
 
@@ -49,17 +50,34 @@ export interface Catalog {
   };
 }
 
-// Optional connector hints only match names. They do not enable a command,
-// replace a built-in rule or establish access to a service.
-export function withConnectorHints(catalog: Catalog, profiles: Profiles): Catalog {
-  const hints = profiles.flatMap(({ provider, label, discovery }) => {
-    if (!label || !discovery || catalog.services.some(service => service.id === provider)) return [];
-    return [{ id: provider, label, logo: provider, env: discovery.env, packages: discovery.packages }];
-  });
-  return { ...catalog, services: [...catalog.services, ...hints] };
+// Only reviewed installation data can contribute service names or commands.
+// Invalid catalogs fail closed, independently of deployment target detection.
+const textList = (values: unknown): values is readonly string[] => Array.isArray(values) &&
+  values.length > 0 && values.every(value => typeof value === 'string' && value.trim().length > 0);
+
+function validService(value: unknown): value is CatalogService {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { id, label, logo, env, packages, connector } = value as CatalogService;
+  return typeof id === 'string' && /^[a-z][a-z0-9_-]{0,62}$/.test(id) &&
+    typeof label === 'string' && !!label.trim() && !/\p{C}/u.test(label) &&
+    (logo === undefined || (typeof logo === 'string' && /^[a-z0-9]+$/.test(logo))) &&
+    (connector === undefined || typeof connector === 'boolean') &&
+    textList(env) && env.every(pattern => pattern.startsWith('^') && !!new RegExp(pattern, 'i')) &&
+    (packages === undefined || (!!packages && typeof packages === 'object' && !Array.isArray(packages) &&
+      Object.entries(packages).every(([key, names]) => ['npm','pypi','go','gem'].includes(key) && textList(names))));
 }
 
-export const CATALOG = withConnectorHints(catalogData, installed);
+export function readServices(input: unknown): readonly CatalogService[] {
+  try {
+    if (!Array.isArray(input) || !input.every(validService) ||
+        new Set(input.map(service => service.id)).size !== input.length) return [];
+    return input;
+  } catch { return []; }
+}
+
+export const CATALOG: Catalog = {
+  ...defaults, services: readServices(installedData('serviceCatalog.json', servicesData)),
+};
 
 /** The files a scan saw. Paths are relative to the folder, with `/` separators. */
 export interface ScanFile {

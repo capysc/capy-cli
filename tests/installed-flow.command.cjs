@@ -2,16 +2,17 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
+const { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 
-test('plain capy pins deployment, child state and the complete planned command surface', t => {
+const commands = existsSync(resolve(__dirname, '../build/index.cjs')) ? ['bin/capy', 'build/index.cjs'] : ['bin/capy'];
+for (const command of commands) test(command + ' pins deployment, installed data and planned commands', t => {
   const root = mkdtempSync(join(tmpdir(), 'capy-installed-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home');
   mkdirSync(home);
-  for (const path of ['bin/capy', 'dist', 'package.json'])
+  for (const path of [command, 'dist', 'package.json'])
     cpSync(resolve(__dirname, '..', path), join(root, path), { recursive: true });
   symlinkSync(resolve(__dirname, '../node_modules'), join(root, 'node_modules'), 'junction');
   const pair = { api: 'https://staging-api.capy.sc', keep: 'https://staging-keep.capy.sc' };
@@ -19,17 +20,17 @@ test('plain capy pins deployment, child state and the complete planned command s
     cwd: root, timeout: 10000, encoding: 'utf8', env: { HOME: home, PATH: process.env.PATH, ...overrides },
   });
   const run = (...args) => {
-    const result = exec(['bin/capy', ...args]);
+    const result = exec([command, ...args]);
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
-  const disabled = exec(['bin/capy', 'connector', 'list', '--json'], {
+  const disabled = exec([command, 'connector', 'list', '--json'], {
     CAPY_API_URL: pair.api, CAPY_KEEP_ORIGIN: pair.keep, CAPY_GLOBAL_DIR_NAME: '.capy-staging',
   });
   assert.equal(JSON.parse(disabled.stdout).code, 'DEPLOYMENT_REQUIRED');
   const select = target => writeFileSync(join(root, 'dist/config/installation.json'), JSON.stringify({ target }));
   select({ ...pair, keep: pair.keep + '/', state: '.capy-staging' });
-  assert.notEqual(exec(['bin/capy', 'flow', '--help']).status, 0);
+  assert.notEqual(exec([command, 'flow', '--help']).status, 0);
   select({ ...pair, state: '.capy-staging' });
   for (const cmd of ['add', 'edit', 'rotate']) {
     const help = run(cmd, '--help');
@@ -50,6 +51,16 @@ test('plain capy pins deployment, child state and the complete planned command s
   }] };
   writeFileSync(join(root, 'dist/config/transportPolicy.json'), JSON.stringify(release));
   assert.ok(standard().panels.includes('access.demo'));
+  const services = [{ id: 'bamboo', label: 'Bamboo', env: ['^BAMBOO_'], packages: { npm: ['@bamboo/'] } }];
+  writeFileSync(join(root, 'serviceCatalog.json'), JSON.stringify(services));
+  const readServices = () => {
+    const result = exec(['-e', "console.log(JSON.stringify(require('./dist/core/discovery/scan').CATALOG.services))"]);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.deepEqual(readServices(), []);
+  writeFileSync(join(root, 'dist/config/serviceCatalog.json'), JSON.stringify(services));
+  assert.deepEqual(readServices(), services);
   const policy = require(join(root, 'dist/portable/transportPolicy'));
   const digest = require('node:crypto').createHash('sha256').update(JSON.stringify(release)).digest('hex');
   for (const scopes of [[], ['runner:terminal-pairing']]) {

@@ -197,9 +197,9 @@ test('no secret on public output or undeclared price in the key-only release', (
 test('allow a smaller request, different titles, grouping and public prefill opt-out', () => {
   const { plan, release } = printExample;
   const steps = plan.steps.filter(s => !['authorize', 'contact'].includes(s.id))
-    .map(({inputs, ...s}) => ({ ...s, title: 'Quill ' + s.title, panels: s.panels.toReversed() }));
-  const partial = { ...plan, steps, bind: { zone: 'DOMAIN_ID' } };
-  expect(validateAddPlan(partial, release, release.hash, ['zone=DOMAIN_ID'], profiles).ok).toBeTrue();
+    .map(({inputs, ...s}) => ({ ...s, title: 'Print queue · ' + s.title, panels: s.panels.toReversed() }));
+  const partial = { ...plan, steps, bind: { zone: 'PRESS_REGION' } };
+  expect(validateAddPlan(partial, release, release.hash, ['zone=PRESS_REGION'], profiles).ok).toBeTrue();
   const grouped = plan.steps.filter(s => s.id !== 'contact').map(s => s.id === 'authorize' ?
     { ...s, panels: ['text', 'issue.confirm'], inputs: ['contact'] } : s);
   expect(printExample.validate({ ...plan, steps: grouped }).ok).toBeTrue();

@@ -1,0 +1,17 @@
+{
+  "version": 4,
+  "about": "Name normalization, ignored names and deployment targets for setup. The installation supplies service hints separately from the reviewed connector release.",
+  "publicPrefixes": ["NEXT_PUBLIC_", "VITE_", "REACT_APP_", "EXPO_PUBLIC_", "NUXT_PUBLIC_", "PUBLIC_", "GATSBY_"],
+  "ignore": [
+    "NODE_ENV", "PORT", "HOST", "HOSTNAME", "CI", "HOME", "PATH", "PWD", "TZ", "LANG", "SHELL", "USER", "TERM", "TMPDIR",
+    "DEBUG", "LOG_LEVEL", "NODE_OPTIONS", "ENV", "ENVIRONMENT", "APP_ENV", "RAILS_ENV", "RACK_ENV", "PYTHONPATH",
+    "NEXT_RUNTIME", "NEXT_PHASE", "MODE", "DEV", "PROD", "SSR", "BASE_URL", "GO_ENV", "RUST_LOG", "PYTHONUNBUFFERED", "FLASK_ENV", "DJANGO_SETTINGS_MODULE"
+  ],
+  "infrastructureNames": ["DOKPLOY", "^VERCEL_TOKEN$", "^VERCEL_ORG_ID$", "^VERCEL_PROJECT_ID$", "^VERCEL_ENV$", "^VERCEL_URL$", "^VERCEL_REGION$", "^VERCEL_GIT_", "^VERCEL_BRANCH_URL$", "^VERCEL_PROJECT_PRODUCTION_URL$"],
+  "infrastructure": {
+    "vercel": { "label": "Vercel", "logo": "vercel", "files": ["vercel.json", ".vercel/project.json"], "systemNames": ["^VERCEL_ENV$", "^VERCEL_URL$", "^VERCEL_REGION$", "^VERCEL_GIT_", "^VERCEL_BRANCH_URL$", "^VERCEL_PROJECT_PRODUCTION_URL$"] },
+    "dokploy": { "label": "Dokploy", "logo": "dokploy", "composeMarker": "dokploy" },
+    "cloudflare": { "label": "Cloudflare", "logo": "cloudflare", "files": ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] },
+    "aws-ssm": { "label": "AWS SSM Parameter Store", "logo": "amazonwebservices", "textMarkers": ["aws_ssm_parameter", "${ssm:", "ssm:GetParameter", "aws ssm get-parameter", "aws ssm put-parameter", "@aws-sdk/client-ssm", "client('ssm')", "client(\"ssm\")"] }
+  }
+}

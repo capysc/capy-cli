@@ -1,3 +1,4 @@
+import './fixtureServices';
 import { describe, expect, mock, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -139,15 +140,15 @@ describe('.capy/discovery.json', () => {
 });
 
 describe('capy summary --findings (CAP-971)', () => {
-  const base = (extra: Partial<SummaryDeps> = {}): { deps: SummaryDeps; kept: Findings[] } => {
-    const kept: Findings[] = [];
+  const base = (extra: Partial<SummaryDeps> = {}): { deps: SummaryDeps; kept: readonly (readonly [Findings])[] } => {
+    const writeFindings = mock((_findings: Findings) => '/x/.capy/discovery.json');
     return {
-      kept,
+      kept: writeFindings.mock.calls,
       deps: {
         linked: async () => ({ projectId: 'p1', projectName: 'web', activeBranch: 'dev' }),
         envNames: () => NAMES,
         discovery: () => SCAN,
-        writeFindings: (f) => { kept.push(f); return '/x/.capy/discovery.json'; },
+        writeFindings,
         readFindings: () => undefined,
         target: (t): DiscoveredTarget => targetFor(t, env()),
         ...extra,

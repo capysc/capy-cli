@@ -1,3 +1,4 @@
+import { installedData } from './installedData';
 import { homedir } from 'node:os';
 import selection from './installation.json';
 import policy from './originPolicy.json';
@@ -29,4 +30,4 @@ export function resolveInstallation(input: unknown, home = homedir()) {
   return invalid();
 }
 
-export const installation = resolveInstallation(selection);
+export const installation = resolveInstallation(installedData('installation.json', selection));

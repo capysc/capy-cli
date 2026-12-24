@@ -17,6 +17,7 @@ export const bundleOptions = {
   entryPoints: [path.join(here, 'src/index.ts')],
   bundle: true,
   platform: 'node',
+  define: { __CAPY_BUNDLED__: 'true' },
   target: 'node22',
   // pkg provides CommonJS require but no dynamic ESM loader, including for builtins.
   supported: { 'dynamic-import': false },

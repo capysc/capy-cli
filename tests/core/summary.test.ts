@@ -1,3 +1,4 @@
+import { fixtureServiceCount } from './fixtureServices';
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -33,7 +34,7 @@ describe('setup summary (CAP-952)', () => {
 
   test('every logo slug is a plain simple-icons slug', () => {
     const slugs = [...CATALOG.services.map((s) => s.logo), ...Object.values(CATALOG.infrastructure).map((t) => t.logo)].filter((s) => s !== undefined);
-    expect(slugs.length).toBeGreaterThan(30);
+    expect(slugs.length).toBe(fixtureServiceCount + Object.keys(CATALOG.infrastructure).length);
     for (const slug of slugs) expect(slug).toMatch(/^[a-z0-9]+$/);
   });
 

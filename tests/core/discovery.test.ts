@@ -1,3 +1,4 @@
+import './fixtureServices';
 /**
  * Discovery for `capy setup` (spec 3k section 7, CAP-927): names and files only, never a value.
  */
@@ -5,9 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { terminal } from '../connectors/fixtures/transportProfiles';
-import { readProfiles } from '../../src/portable/transportPolicy';
-import { CATALOG, withConnectorHints, dependencies, discover, namesReadByCode, wranglerEnvironments, type DiscoveryInput, type ScanFile } from '../../src/core/discovery/scan';
+import { CATALOG, readServices, dependencies, discover, namesReadByCode, wranglerEnvironments, type DiscoveryInput, type ScanFile } from '../../src/core/discovery/scan';
 import { walkFolder } from '../../src/core/discovery/walk';
 
 const file = (path: string, text: string): ScanFile => ({ path, text: () => text });
@@ -48,8 +47,8 @@ describe('discover: services', () => {
   });
 
   test('a connector release contributes name and dependency hints without enabling access', () => {
-    const profile = { ...terminal, label: 'Paper', discovery: { env: ['^PAPER_'], packages: { npm: ['@paper/'] } } };
-    const catalog = withConnectorHints(CATALOG, readProfiles({ version: 1, profiles: [profile] }));
+    const service = { id: 'paper', label: 'Paper', env: ['^PAPER_'], packages: { npm: ['@paper/'] } };
+    const catalog = { ...CATALOG, services: readServices([service]) };
     const scan = input({ envNames: ['VITE_PAPER_EMBED'], files: [
       file('package.json', JSON.stringify({ dependencies: { '@paper/client': '2' } })),
     ] });
@@ -58,7 +57,10 @@ describe('discover: services', () => {
       packages: ['package.json: @paper/client'], status: 'discovered',
     }]);
     expect(discover(scan).services).toEqual([]);
-    expect(readProfiles({ version: 1, profiles: [{ ...profile, discovery: { env: ['.*'], packages: {} } }] })).toEqual([]);
+    for (const bad of [{ env: ['.*'] }, { env: ['^('] }, { id: 'paper && run' }, { connector: 'true' },
+      { packages: { npm: [null] } }, { label: 'unsafe\nname' }]) expect(readServices([{ ...service, ...bad }])).toEqual([]);
+    expect(readServices([service, service])).toEqual([]);
+    expect(discover(scan, { ...catalog, services: [] }).services).toEqual([]);
   });
 
   test('only known DD_ names are Datadog', () => {

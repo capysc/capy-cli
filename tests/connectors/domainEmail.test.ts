@@ -10,7 +10,7 @@ const spec = {
 const options = { from: 'approved', hash: 'a'.repeat(64), definitionVersion: '1', emailDomain: ['outbound'] };
 
 test('agent can bind a selected domain to the sending input with any app variable name on Add or Edit', () => {
-  for (const variable of ['SENDER_EMAIL', 'EMAIL_FROM_ADDRESS', 'QUILL_FOO']) {
+  for (const variable of ['SENDER_EMAIL', 'PROOF_REVIEWER', 'PRINT_CONTACT']) {
     for (const mode of ['add', 'edit'] as const) {
       const req = checkedRequest(mode, [variable], { ...options, map: ['outbound=' + variable] });
       expect(req.emailDomain).toEqual(['outbound']);
