@@ -90,8 +90,12 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     const approval: Approval | undefined = secret && !existing
       ? { request: describe('mint', resource), scopes: operation('mint').scopes }
       : undefined;
-    const collect = async (authorized?: Approval, beforeIssue?: () => Promise<void>): Promise<readonly Value[]> => {
+    const collect = async (
+      authorized?: Approval, beforeIssue?: () => Promise<void>, beforeRead?: () => Promise<void>,
+    ): Promise<readonly Value[]> => {
       if (!isDeepStrictEqual(authorized, approval) || (inspect && !(await inspect(resource)).ready)) return refuse();
+      // Inspection can outlive the user's permission to perform the next read.
+      if (inspect && beforeRead) await beforeRead();
       const values = await query('read', resource, inputs) as Readonly<Record<string, string>>;
       if (emails.some(({field}) => inputs[field] !== values[field])) return refuse();
       const credentials = new Map(await Promise.all(sealed.map(async ({ field }) => {

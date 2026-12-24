@@ -557,6 +557,7 @@ export async function transfer(
   const sync = () => resolveFlowConflicts(flow, deadline, binding.branch, async () => {
     if (!await valid()) return false;
     await session.writeCheck(deadline);
+    tool.check();
     return true;
   }, true, undefined, upcoming, completed);
   const synced = mode === 'configure' ? false : await sync();
@@ -655,8 +656,8 @@ export async function transfer(
   }
   await requireCurrent(input.selection);
   const validate = async (current: Selection) => {
-    await check();
     await requireCurrent(current);
+    await check();
   };
   const accessStep = () => progress(1);
   const writeValues = async (
@@ -694,6 +695,7 @@ export async function transfer(
     if (flow.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
     if (entries.length) {
       await session.writeCheck(deadline);
+      tool.check();
       try {
         await writeImportedAndSync(current, entries, { push: true, seen });
       } catch (error) {
@@ -788,7 +790,7 @@ export async function transfer(
     const login = async () => {
       try {
         return 'authenticate' in tool
-          ? await tool.authenticate(flow, deadline, check).then(authorized => ({ authorized, revoke: authorized.revoke }))
+          ? await tool.authenticate(flow, deadline, () => validate(selection)).then(authorized => ({ authorized, revoke: authorized.revoke }))
           : { authorized: tool, revoke: undefined };
       } catch (error) {
         if (error instanceof Error && error.message === 'SIGN_IN_FAILED') throw new ProviderFailure('signin', 'signin');
@@ -799,7 +801,7 @@ export async function transfer(
     const api = 'method' in authorized ? authorized : undefined;
     const method = api ? 'api' : 'cli';
     try {
-      if (!(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
+      if (!(await authorized.login(flow, deadline, () => validate(selection)))) throw new ProviderFailure('signin', 'signin');
       await progress(2);
       await validate(selection);
       const rows = await authorized.discover();
@@ -834,8 +836,7 @@ export async function transfer(
       if (!discovered?.account_id) return reject('ACCOUNT_UNVERIFIED');
       const ready = async (): Promise<void> => {
         if (!api?.inspect) return;
-        await check();
-        await requireCurrent(selection);
+        await validate(selection);
         const inspection = await api.inspect(discovered);
         if (inspection.ready) return;
         const details = inspection.records.map(record => JSON.stringify(record)).join('\n');
@@ -849,8 +850,7 @@ export async function transfer(
         sourceRecord({ id, organization: binding.organization, release }, revision + 1, discovered);
       const active = { configuration: chosen, revision: chosen.revision };
       if (!configuration) {
-        await check();
-        await requireCurrent(selection);
+        await validate(selection);
         if (!request.configure) return reject('SCOPE_CHANGED');
         if (!(await requestSourceSave(flow, deadline, chosen, selected.label, !!candidate))) return cancel();
         await requireCurrent(active);
@@ -964,6 +964,7 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
+            await validate(active);
             const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
             if (!accessible.length) throw new ProviderFailure('source', 'discover');
             if (accessible.length !== 1) return reject('SCOPE_CHANGED');
@@ -979,7 +980,7 @@ export async function transfer(
               await validate(active);
               await session.writeCheck(deadline);
             } : undefined;
-            const values = plan ? await plan.collect(approval, beforeIssue) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
+            const values = plan ? await plan.collect(approval, beforeIssue, () => validate(active)) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
             // A successful collection with an issuance approval has sealed a
             // newly minted credential. Never retry it if the writer is blocked.
             try {

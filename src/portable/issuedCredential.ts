@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSyn
 import { join } from 'node:path';
 import { getGlobalCapyDir, readLocalRoot } from '../config/globalConfig';
 import { Encryptor } from '../crypto/encryptor';
+import { CredentialStorageFailure } from './discoveryFailure';
 import { rejectedIssue, UnconfirmedIssue } from './providerFailure';
 import type { Scope } from './localTool';
 import type { Source } from './configuration';
@@ -46,19 +47,25 @@ export function issuedCredential(scope: Scope, source: Source, field: string, re
   const create = async (send: () => Promise<string>) => {
     if (read() !== null) return refuse();
     writeFileSync(intent, 'requested', { flag: 'wx', mode: 0o600, flush: true });
-    try {
+    const receive = async () => {
       const value = await send();
       if (!value || /[\r\n\0]/.test(value)) return refuse();
-      writeFileSync(file, Encryptor.encrypt(value, key), { flag: 'wx', mode: 0o600, flush: true });
-      return read() === value ? value : refuse();
-    } catch (error) {
+      return value;
+    };
+    const value = await receive().catch((error: unknown): never => {
       if (rejectedIssue(error) && !existsSync(file)) {
         unlinkSync(intent);
         throw error;
       }
-      // A timeout, malformed success, or interrupted write could mean the key
-      // already exists. Keep the exclusive intent and allow local rechecks only.
+      // A timeout or malformed success leaves the provider outcome uncertain.
       throw new UnconfirmedIssue(() => existsSync(file) && read() !== null);
+    });
+    try {
+      writeFileSync(file, Encryptor.encrypt(value, key), { flag: 'wx', mode: 0o600, flush: true });
+      return read() === value ? value : refuse();
+    } catch {
+      // The provider already confirmed issuance. Keep the exclusive intent.
+      throw new CredentialStorageFailure('CREDENTIAL_ISSUED_NOT_STORED');
     }
   };
   return { read, create };

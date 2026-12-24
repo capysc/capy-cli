@@ -4,10 +4,10 @@ import { ProviderFailure, UnconfirmedIssue } from '../../../src/portable/provide
 import { bindPlan } from '../../../src/portable/planSession';
 import { writeRequest } from '../../../src/portable/writeRequest';
 import { issuedCredential } from '../../../src/portable/issuedCredential';
-import { saveLocalRoot } from '../../../src/config/globalConfig';
+import { getGlobalCapyDir, saveLocalRoot } from '../../../src/config/globalConfig';
 import { FlowDeclined } from '../../../src/connectors/resolveFlowConflicts';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { recovery } from './recovery';
 
 const binding = { project: 'project', organization: 'org', owner: 'user', branch: 'development' };
@@ -47,7 +47,7 @@ const { transfer, approveForTransfer } = await import('../../../src/commands/por
 type Turn = Readonly<{ kind: string; id: string; goal: string; goals?: readonly unknown[] }>;
 type Pending = Readonly<{ pending: Readonly<{ id: string; fingerprint: string; effect?: string }> }>;
 async function scenario(stage: 'signin' | 'cancel' | 'discover' | 'inspect' | 'issue' | 'team' | 'read' | 'uncertain' |
-    'replace' | 'edit' | 'unbound' | 'denied' | 'before' | 'reused' | 'interrupted' | 'fresh') {
+    'replace' | 'edit' | 'unbound' | 'denied' | 'withdrawn' | 'before' | 'reused' | 'interrupted' | 'fresh') {
   const fresh = stage === 'fresh';
   const mode = ['edit', 'read', 'replace', 'unbound'].includes(stage) ? 'edit' : 'add';
   const mapping = stage === 'replace' ? { ...mint, variable: 'EXISTING_KEY' } :
@@ -114,7 +114,9 @@ async function scenario(stage: 'signin' | 'cancel' | 'discover' | 'inspect' | 'i
         } }),
     };
   });
+  const finalChecks = mock(() => undefined);
   const writeCheck = mock(async () => {
+    if (collect.mock.calls.length) finalChecks();
     if (collect.mock.calls.length && (stage === 'denied' || stage === 'reused')) throw Error('PERMISSION_DENIED');
   });
   const session = { flow: contract.flow, contract, writeCheck,
@@ -123,11 +125,14 @@ async function scenario(stage: 'signin' | 'cancel' | 'discover' | 'inspect' | 'i
   const prepared = fresh ? await approveForTransfer({ ...input, proposal,
     reload: async () => ({ ...release, artifact:proposal.artifact, selection:()=>input.selection }) } as never,
     contract.flow, Date.now()+60000) : input;
-  const result = transfer(prepared as never, session as never, { authenticate, check: () => undefined } as never, Date.now()+60000);
+  const check = () => {
+    if (stage === 'withdrawn' && finalChecks.mock.calls.length >= 2) throw Error('RUNNER_UNAVAILABLE');
+  };
+  const result = transfer(prepared as never, session as never, { authenticate, check } as never, Date.now()+60000);
   const success = ['signin', 'edit', 'fresh'].includes(stage);
   if (success) expect((await result).code).toBe('SAVED');
   else if (stage === 'cancel') await expect(result).rejects.toBeInstanceOf(FlowDeclined);
-  else if (stage === 'denied') await expect(result).rejects.toThrow('CREDENTIAL_ISSUED_NOT_STORED');
+  else if (stage === 'denied' || stage === 'withdrawn') await expect(result).rejects.toThrow('CREDENTIAL_ISSUED_NOT_STORED');
   else if (stage === 'interrupted') await expect(result).rejects.toThrow('CREDENTIAL_ISSUED_STORAGE_UNCONFIRMED');
   else if (stage === 'reused' || stage === 'before') await expect(result).rejects.toThrow('PERMISSION_DENIED');
   else if (stage === 'uncertain') await expect(result).rejects.toBeInstanceOf(UnconfirmedIssue);
@@ -138,7 +143,7 @@ async function scenario(stage: 'signin' | 'cancel' | 'discover' | 'inspect' | 'i
   expect(JSON.stringify(turns())).not.toContain('test-only');
   expect(authenticate).toHaveBeenCalledTimes(stage === 'signin' ? 2 : stage === 'unbound' ? 0 : 1);
   expect(revoked).toHaveBeenCalledTimes(stage === 'cancel' || stage === 'unbound' ? 0 : 1);
-  expect(collect).toHaveBeenCalledTimes(success || ['denied', 'interrupted', 'reused'].includes(stage) ? 1 : 0);
+  expect(collect).toHaveBeenCalledTimes(success || ['denied', 'withdrawn', 'interrupted', 'reused'].includes(stage) ? 1 : 0);
   expect(turns().filter(t => t.id?.startsWith('access-retry-'))).toHaveLength(['signin','cancel'].includes(stage) ? 1 : 0);
   const effects = send.mock.calls.flatMap(([,body]) => body.effect ? [body.effect] : []);
   if (fresh) expect(effects).toEqual(['definition', 'configuration', 'issue', 'mapping']);
@@ -146,7 +151,7 @@ async function scenario(stage: 'signin' | 'cancel' | 'discover' | 'inspect' | 'i
   if (stage === 'denied') expect(effects).toEqual(['use','issue','mapping']);
 }
 for (const stage of ['replace', 'unbound', 'edit', 'read', 'uncertain', 'discover', 'signin', 'team',
-  'inspect', 'issue', 'cancel', 'before', 'denied', 'reused', 'interrupted', 'fresh'] as const) await scenario(stage);
+  'inspect', 'issue', 'cancel', 'before', 'denied', 'withdrawn', 'reused', 'interrupted', 'fresh'] as const) await scenario(stage);
 
 // Use only a disposable HOME created by the parent test.
 if (!process.env.TEST_HOME || process.env.HOME !== process.env.TEST_HOME ||
@@ -154,6 +159,18 @@ if (!process.env.TEST_HOME || process.env.HOME !== process.env.TEST_HOME ||
 saveLocalRoot('org',randomBytes(32),'user');
 const record = (variable: string) => issuedCredential({ id, binding, version: spec.version, hash, mode: 'add',
   fields: [{ ...mint, variable }] }, source, mint.field);
+// Block creation of the local sealed file after a confirmed provider reply.
+const disk = record('DISK_FAILURE');
+const issued = mock(async () => {
+  const dir = getGlobalCapyDir() + '/issued-credentials';
+  const intent = readdirSync(dir).find(file => file.endsWith('.requested'));
+  if (!intent) throw Error('missing intent');
+  mkdirSync(dir + '/' + intent.slice(0, -'.requested'.length));
+  return 'fixture';
+});
+await expect(disk.create(issued)).rejects.toThrow('CREDENTIAL_ISSUED_NOT_STORED');
+await expect(disk.create(issued)).rejects.toThrow('ISSUANCE_RECONCILIATION_REQUIRED');
+expect(issued).toHaveBeenCalledTimes(1);
 const denied = record('DENIED');
 await expect(denied.create(async () => { throw new ProviderFailure('permission','issue',403); })).rejects.toBeInstanceOf(ProviderFailure);
 expect(denied.read()).toBeNull();

@@ -110,6 +110,12 @@ test('permission and the active flow must survive provider reads before a creden
     saved: async () => null, request: read,
   };
   const denied = await (await apiTool(pkg, provider, mappings)).prepare(source, 'add', {});
+  const afterInspection = mock(async () => { throw Error('STOPPED'); });
+  await expect(denied.collect(denied.approval, preflight, afterInspection)).rejects.toThrow('STOPPED');
+  expect(afterInspection).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(preflight).not.toHaveBeenCalled();
+  expect(issue).not.toHaveBeenCalled();
   await expect(denied.collect(denied.approval, preflight)).rejects.toThrow('DENIED');
   expect(preflight).toHaveBeenCalledTimes(1);
   expect(issue).not.toHaveBeenCalled();
