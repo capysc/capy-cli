@@ -1,3 +1,4 @@
+import type { InputRule } from './inputRules';
 import { savedFields } from './savedFields';
 import { isDeepStrictEqual } from 'node:util';
 import { operationRunner, type Portable } from './exercise';
@@ -22,6 +23,7 @@ export type ApiHost = Readonly<{
   login: Local['login'];
   expected: (operation: string, resource?: Source) => Request;
   request: (approved: Request, stage: 'discover' | 'inspect' | 'read' | 'issue') => Promise<unknown>;
+  inputRules?: readonly InputRule[];
   inspection?: 'absent';
   verifyResponse?: (verb: 'discover' | 'inspect' | 'read', response: unknown, output: unknown, resource?: Source) => void;
   replaceHash?: string;
@@ -119,5 +121,5 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     };
     return { approval, collect, sealed: !!existing };
   };
-  return { method: 'api' as const, access: host.access, check: host.check, login: host.login, discover, inspect, prepare };
+  return { method: 'api' as const, access: host.access, inputRules: host.inputRules ?? [], check: host.check, login: host.login, discover, inspect, prepare };
 }

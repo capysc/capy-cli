@@ -175,7 +175,7 @@ export function routeIssue(plan: FlowPlan, release: Portable, access: Portable['
   for (const [i, s] of plan.steps.entries()) {
     if ((has(s, 'access.guided') || has(s, 'access.oauth-pkce')) && picker !== ('bySource' in s)) return invalid('SOURCE_ROUTES_REQUIRED', 'steps[' + i + ']');
     for (const name of s.inputs ?? []) {
-      const publicResource = name === resource && isPublicResource(name);
+      const publicResource = name === resource && isPublicResource(name, profiles);
       if (!(publicResource && has(s, 'select')) && !(has(s, 'text') && email.some(f => f.field === name)))
         return invalid('INELIGIBLE_INPUT', 'steps[' + i + '].inputs');
     }
@@ -234,7 +234,7 @@ export function validateChecklist(raw: unknown, release: Portable, hash: string,
     const access = panels.find(p => p === 'access.guided' || p === 'access.oauth-pkce');
     if (picker && access) return {id, title, bySource: {connector:access, manual:'secret.manual', existing:'secret.existing'}};
     const inputs = panels.includes('text') ? email.map(f => f.field) :
-      panels.includes('select') && resource && isPublicResource(resource) ? [resource] : [];
+      panels.includes('select') && resource && isPublicResource(resource, profiles) ? [resource] : [];
     return {id, title, panels, ...(inputs.length ? {inputs} : {})};
   });
   return validatePlan({version:1, action, connector:spec.id+'@'+spec.version, bind, steps}, release, hash, map, action, profiles);

@@ -6,5 +6,6 @@ type Cases = Readonly<{
   studio: Spec;
   previewPlan: FlowPlan;
   profiles: readonly unknown[];
+  publicResources: readonly string[];
 }>;
-export const { studio, previewPlan, profiles: rawProfiles } = testData<Cases>('transport.json');
+export const { studio, previewPlan, profiles: rawProfiles, publicResources } = testData<Cases>('transport.json');

@@ -15,6 +15,9 @@ import type { Spec } from '../../src/portable/definition';
 
 type Sample = Readonly<{
   spec: Spec;
+  alternateTemplate: string;
+  foreignLogin: string;
+  invalidParameter: string;
   challengeSample: Readonly<{ session: string; publicKey: string; reply: string }>;
   grant: Parameters<typeof terminalProof>[1];
   id: string;
@@ -24,7 +27,7 @@ type Sample = Readonly<{
   other: Readonly<Record<string, string>>;
   url: string;
 }>;
-const { spec, grant, id, source, row, key, other, url, challengeSample } = testData<Sample>('terminal.json');
+const { spec, alternateTemplate, foreignLogin, invalidParameter, grant, id, source, row, key, other, url, challengeSample } = testData<Sample>('terminal.json');
 const release = fixtureRelease(spec);
 
 test('a new service can request reviewed pairing without inheriting a historic alias', () => {
@@ -69,7 +72,7 @@ test('reject incomplete pairing, new scopes, dangerous fields, altered version o
   for (const patch of [
     { tool: 'other' }, { version: '4.0.0' }, { login: ['other'] }, { discover: ['other'] },
     { read: [...terminal.cli.read, '--linked'] }, { env: { UNAPPROVED: '1' } },
-    ...[{ base: 'https://other.test/login' }, { session: 'other' }, { publicKey: 'other' }]
+    ...[{ base: foreignLogin }, { session: 'other' }, { publicKey: 'other' }]
       .map(change => ({ challenge: { ...grant.challenge, ...change } })),
   ]) expect(() => terminalProof(release.spec, { ...grant, ...patch }, release.hash, profiles)).toThrow();
 });
@@ -111,7 +114,7 @@ test('the reviewed transport supplies the challenge format, exact parameters and
   for (const change of [
     { pairing: undefined }, { pairing: { ...terminal.pairing, sessionPattern: '.*' } },
     { pairing: { ...terminal.pairing, sessionPattern: '^.*$' } },
-    { sessionParam: 'bad&parameter' },
+    { sessionParam: invalidParameter },
     { cli: { ...terminal.cli, env: { PATH: '{home}' } } },
     { cli: { ...terminal.cli, env: { CUSTOM: '{home}/../another' } } },
     { cli: { ...terminal.cli, outputList: undefined } },
@@ -140,7 +143,7 @@ test('multiple fields of one type require explicit, independent projections', ()
   const fields = [first, { ...second, type: first.type }];
   const changed = { ...spec, fields };
   expect(terminalRoute(changed, grant.access, profiles)).toBe('unsupported');
-  const alternate = 'https://example.test/alternate/{resource}';
+  const alternate = alternateTemplate;
   const rules = { [first.field]: terminal.cli.outputs[first.type], [second.field]: { template: alternate } };
   const transport = { ...terminal, types: [first.type], cli: { ...terminal.cli, outputs: {
     [first.type]: { fields: rules },

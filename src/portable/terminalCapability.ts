@@ -13,7 +13,7 @@ export function terminalProfile(spec: Spec, access: string, profiles: Profiles =
   const ops = spec.operations.filter(op => op.access.includes(access));
   const profile = candidate(spec, access, profiles);
   const read = ops.find(op => op.verb === 'read');
-  if (profile?.protocol !== 'terminal-pairing' || ops.length !== 2 ||
+  if (profile?.protocol !== 'terminal-pairing' || !sameScopes(ops.map(op => op.verb), ['discover','read']) ||
       !read?.fields.length || read.resource !== profile.resource || !sameScopes(read.scopes, profile.read) ||
       !sameScopes(read.fields, spec.fields.map(f => f.field)) ||
       !spec.fields.every(f => f.exposure === profile.exposure && profile.types.includes(f.type))) return;

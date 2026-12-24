@@ -11,6 +11,7 @@ type Tests = MapOf<string | number | boolean>;
 type Identity = Readonly<{ ids: Strings; idPattern: string; label: string }>;
 type Common = Readonly<{
   id: string; provider: string; services: Strings; tool: string; exact: string; endpoint: string;
+  publicResources: Strings;
   resource: string; discover: Strings; read: Strings; types: Strings;
   legacy?: Readonly<{ service: string; panel?: string }>;
 }>;
@@ -87,6 +88,11 @@ export function oauthGrant(login: Strings) {
   return { registration, exchange, revocation, keyset, permission, paths } as const;
 }
 
+// Public projection is limited independently of the connector. A server
+// destination may receive any non-secret scalar. Secrets require separate authority.
+const supportedOutput = (type: string, exposure: unknown) =>
+  type === 'url' || type === 'publishable' || (exposure === 'server' && (type === 'text' || type === 'email'));
+
 function validProfile(p: Profiles[number]) {
   const { source, login } = p.cli;
   const url = new URL(p.endpoint);
@@ -97,6 +103,7 @@ function validProfile(p: Profiles[number]) {
       (p.legacy && (!text(p.legacy.service) || (p.legacy.panel !== undefined &&
         (!/^access\.[a-z][a-z0-9_-]*$/.test(p.legacy.panel) ||
          ['access.guided','access.tool-login','access.oauth-pkce','access.device'].includes(p.legacy.panel)))))) return false;
+  if (!p.types.every(type => supportedOutput(type, p.exposure))) return false;
   if (p.protocol === 'terminal-pairing') {
     const { outputs, env, outputList } = p.cli;
     const { sessionPattern, publicKeyPattern, replyPattern } = p.pairing;
@@ -110,7 +117,7 @@ function validProfile(p: Profiles[number]) {
         /^[A-Z][A-Z0-9_]{0,127}$/.test(name) && !/^(?:LD_|DYLD_|NODE_|BASH_|PYTHON|GIT_|SSH_|HOME$|PATH$|ENV$|TMPDIR$|XDG_|TERM$)/.test(name) &&
         typeof value === 'string' && /^(?:[01]|\{home\}(?:\/[A-Za-z0-9_.-]+)*)$/.test(value) &&
         !value.split('/').includes('..'))) return false;
-    return p.exposure === 'public' && p.types.every(type => ['url','publishable'].includes(type)) &&
+    return p.exposure === 'public' &&
       !('issuance' in p) && !('inspect' in p) && !('inputs' in p) && [p.sessionParam,p.publicKeyParam,p.cli.source.account].every(text) &&
       p.sessionParam !== p.publicKeyParam && record(p.params) && Object.values(p.params).every(text) &&
       [p.sessionParam, p.publicKeyParam, ...Object.keys(p.params)].every(key => /^[A-Za-z][A-Za-z0-9_-]{0,62}$/.test(key)) &&
@@ -123,7 +130,7 @@ function validProfile(p: Profiles[number]) {
         : validOutput(group));
   }
   if (p.protocol !== 'oauth-pkce' || p.exposure !== 'server' || p.legacy?.panel ||
-      !p.types.every(type => ['email','text'].includes(type)) || (p.inspect !== null && (!strings(p.inspect) || !unique(p.inspect))) ||
+      (p.inspect !== null && (!strings(p.inspect) || !unique(p.inspect))) ||
       !validInputs(p.inputs, p.types) || url.port || !/^\/[a-zA-Z0-9._~/-]*$/.test(url.pathname) ||
       !pattern(p.clientIdPattern) || p.clientIdPattern.length > 512 || !/^\^[\x20-\x7e]+\$$/.test(p.clientIdPattern) ||
       /\\[1-9]|\(\?(?!:)/.test(p.clientIdPattern) || new RegExp(p.clientIdPattern, 'u').test('') ||
@@ -160,7 +167,9 @@ export function readProfiles(data: unknown): Profiles {
     if (!profiles.every(validProfile) || !unique(profiles.map(p => p.id)) ||
         !unique(profiles.flatMap(p => p.legacy ? [p.legacy.service] : [])) ||
         !unique(profiles.flatMap(p => p.legacy?.panel ? [p.legacy.panel] : []))) return [];
-    return profiles;
+    const classes = data.publicResources ?? [];
+    if (!Array.isArray(classes) || classes.some(value => !text(value)) || !unique(classes)) return [];
+    return profiles.map(profile => ({ ...profile, publicResources: classes }));
   } catch { return []; }
 }
 const release = connectorRelease?.policy;

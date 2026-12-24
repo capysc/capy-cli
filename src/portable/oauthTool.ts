@@ -146,6 +146,7 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
       };
       const host: ApiHost = {
         account,access:route.id,hash:release.hash,parameters:{},check:active,replaceHash:replacement,
+        inputRules: profile.inputs,
         ...(profile.inspect === null ? { inspection: 'absent' as const } : {}),
         verifyResponse: (...args) => verifySource(profile.cli.source, ...args),
         login:async (_run,_until,valid) => { await valid(); active(); return true; },

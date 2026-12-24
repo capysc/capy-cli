@@ -8,6 +8,7 @@ const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256
 const header = { alg: 'ES256', kid: 'test' };
 const keys = { keys: [{ ...publicKey.export({format:'jwk'}), ...header }] };
 const issuer = base;
+const { foreignIssuer } = testData<Readonly<{ foreignIssuer: string }>>('oauth.json');
 const auth = oauth.cli.authentication;
 const exp = Math.floor(Date.now()/1000) + 600;
 const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
@@ -28,7 +29,7 @@ test('OAuth binds the session to a signed account and rejects conflicting or mis
   expect(authenticatedAccount(token(named), keys, auth, 'client',
     claims.slice(0, 1), {})).not.toHaveProperty('accountLabel');
   expect(account(token({...alternate,name:'Other user'}))).not.toHaveProperty('accountLabel');
-  for (const extra of [conflict,{client_id:undefined},{client_id:'wrong'},{iss:'https://other.example'},{exp:1}])
+  for (const extra of [conflict,{client_id:undefined},{client_id:'wrong'},{iss:foreignIssuer},{exp:1}])
     expect(() => account(token({...alternate, ...extra}))).toThrow('ACCOUNT_UNVERIFIED');
   expect(() => account(token({unrelated:'untrusted'}))).toThrow('ACCOUNT_UNVERIFIED');
   const [head, , signature] = token(alternate).split('.');
@@ -46,7 +47,7 @@ test('registration follows the pinned client identifier constraint and always ch
   }
   for (const patch of [{clientIdPattern:'unbounded'}, {clientIdPattern:'^[$'}, {clientIdPattern:undefined},
     {clientIdPattern:'^.*$'}, {clientIdPattern:'^(?=a).+$'},
-    {cli:{...oauth.cli,authentication:{...auth,issuer:'https://other.example'}}},
+    {cli:{...oauth.cli,authentication:{...auth,issuer:foreignIssuer}}},
     {cli:{...oauth.cli,authentication:{...auth,clientClaim:'never'}}},
     {cli:{...oauth.cli,authentication:undefined}},
     {cli:{...oauth.cli,issuance:{...oauth.cli.issuance,replacement:{field:'input'}}}},

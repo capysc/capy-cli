@@ -1,9 +1,10 @@
-import allowed from '../config/publicResources.json';
+import { installed, type Profiles } from './transportPolicy';
 
 // A package cannot turn an arbitrary resource ID into a public value. This is
 // the existing set of public reference classes shared by planning and execution.
-export const publicResources = Object.freeze([...allowed]);
-export const isPublicResource = (id: string) => publicResources.some(resource => resource === id);
+export const publicResources = Object.freeze([...(installed[0]?.publicResources ?? [])]);
+export const isPublicResource = (id: string, profiles: Profiles = installed) =>
+  profiles.some(profile => profile.publicResources.includes(id));
 
 export type PublicRequest =
   | Readonly<{ inputKind: 'reference'; count: number }>
