@@ -676,6 +676,7 @@ export async function transfer(
     await check();
     await requireCurrent(active);
     await checkedSnapshot(base, await snapshot(), names);
+    if (flow.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
     if (entries.length) await writeImportedAndSync(current, entries, { push: true, seen });
     return entries.map((e) => e.varName);
   };
@@ -909,14 +910,19 @@ export async function transfer(
             cancel();
           await check();
           await requireCurrent(active);
-          const current = await snapshot();
-          const seen = await checkedSnapshot(base, current, names);
+          await checkedSnapshot(base, await snapshot(), names);
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
             const accessible = (await authorized.discover(chosen)).filter((r) => r.id === source && r.account_id === chosen.account_id);
             if (!accessible.length) throw new ProviderFailure('source', 'discover');
             if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
+            // Discovery may outlast the conversation or the facts the person reviewed.
+            if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
+            const current = await snapshot();
+            const seen = await checkedSnapshot(base, current, names);
+            await validate(active);
+            if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
             const values = plan ? await plan.collect(approval) : 'read' in authorized ? authorized.read(source) : reject('READ_FAILED');
             return writeValues(base, current, seen, active, values, method, source);
           });
