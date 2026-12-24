@@ -492,6 +492,134 @@ JSON support: yes (`--json`)
 
 Dry run: yes (`--dry-run`)
 
+## `capy flow`
+
+Get or change a provider’s credentials, with a person signing in and approving in Keep
+
+```
+capy flow
+```
+
+_No options._
+
+JSON support: no
+
+### `capy flow guide`
+
+How to run a flow, and the connector for a provider. Read this first.
+
+```
+capy flow guide [service] [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow start`
+
+Start a flow and print its Keep link
+
+```
+capy flow start [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--plan <file>` | Your steps and the variables to save, as JSON |  |
+| `--connector <file>` | A connector you wrote, when Capy has none for this provider |  |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow status`
+
+Show a flow’s steps and state, or every flow started in this folder
+
+```
+capy flow status [flow] [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow wait`
+
+Wait for the person or for the next change
+
+```
+capy flow wait <flow> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--after <revision>` | Return when the revision is higher. Default: when the person has answered |  |
+| `--seconds <n>` | At most 60 | `"50"` |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow fetch`
+
+Send a request with the person’s sign-in added
+
+```
+capy flow fetch <flow> <url> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--method <method>` | GET, POST, PUT, PATCH or DELETE | `"GET"` |
+| `--body <json>` |  |  |
+| `--save <field=VARIABLE>` | Keep a reply field as this variable without showing it | `[]` |
+| `--made <name>` | What the new credential is called at the provider |  |
+| `--again` | Ask again, after the person removed the earlier credential |  |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow ask`
+
+Ask the person to choose in Keep. Never for a secret.
+
+```
+capy flow ask <flow> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--question <text>` |  |  |
+| `--option <value=label>` | Repeat for each choice | `[]` |
+| `--seconds <n>` | At most 600 | `"100"` |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow save`
+
+Ask the person once to save everything in the plan
+
+```
+capy flow save <flow> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--code <file>` | The commands or code you used, without values |  |
+| `--value <VARIABLE=value>` | A value that is not secret | `[]` |
+| `--seconds <n>` | At most 600 | `"100"` |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
 ## `capy kb`
 
 Read service or deployment guides from Brain

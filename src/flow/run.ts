@@ -3,12 +3,10 @@ import { rmSync } from 'node:fs';
 import { location } from '../commands/connectorLocation';
 import { resolveContext, writeImportedAndSync } from '../commands/connectors/shared';
 import { variableExists } from '../commands/pipedWrite';
-import { waitForPage } from '../commands/retrieveCommand';
 import { realConversationDeps } from '../commands/setupConversation';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
-import { presentFlow } from '../connectors/presentFlow';
 import { conversationUrl, openConversation } from '../conversation/engine';
-import { leasedFlow } from '../portable/leasedFlow';
+import { leasedFlow, waitForPage } from './leasedFlow';
 import { syncFolder } from '../sync/gate';
 import { conduct, type Saved } from './conduct';
 import { connectors } from './findConnector';
@@ -63,7 +61,8 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     connector: plan.connector, action: plan.action, folder: deps.folder, conversation: id, ...facts });
   record({ revision: 0, status: FlowStatus.Person, steps: [], held: [], terminal: false });
   try {
-    await presentFlow(conversationUrl(deps.keepOrigin, conversation, deps.engine.localRoot), { json: true, openBy, endsAt });
+    process.send?.({ code: 'CONVERSATION_OPEN', elicitation: { kind: 'link', open_by: openBy, ends_at: endsAt,
+      url: conversationUrl(deps.keepOrigin, conversation, deps.engine.localRoot) } });
     // Waiting here keeps the lease free until the page is really there. conduct() reports a page that never opened.
     await waitForPage(deps.engine, id, Date.parse(openBy));
     await conduct({ id: flow, plan, release, branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',

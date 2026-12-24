@@ -6,7 +6,7 @@ import { EventEmitter, on } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { ConversationStop } from '../conversation/engine';
 import type { Goal } from '../conversation/protocol';
-import type { leasedFlow } from '../portable/leasedFlow';
+import type { leasedFlow } from './leasedFlow';
 import { scrub } from '../utils/scrub';
 import { MAX_COMMAND_BYTES, readCommand, type Ask, type Fetch, type FlowCommand, type Save } from './commands';
 import { codeOf } from './codeOf';

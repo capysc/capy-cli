@@ -1,5 +1,14 @@
 import { protectedPair, type Deployment } from '../config/connectorDeployment';
-import { parseDraft, parseProjectBinding, type Draft, type ProjectBinding } from './connectorBundle';
+
+export type ProjectBinding = Readonly<{ project_id: string }>;
+export type Draft = Readonly<{
+  id: string;
+  org_id: string;
+  service_id: string | null;
+  service_name: string;
+  intent_revision: number;
+  bindings: readonly ProjectBinding[];
+}>;
 
 export const draftErrors = {
   DRAFT_INVALID: 'Use a valid service, draft ID, project IDs and a stable request UUID.',
@@ -20,24 +29,26 @@ export const reject = (code: DraftCode): never => {
   throw new Error(code);
 };
 type Scope = Readonly<{ org: string; owner: string }>;
-type Checkout = ProjectBinding & Scope;
 type Create = Readonly<{ service_id: string | null; service_name?: string; bindings: readonly ProjectBinding[] }>;
 export const validId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(value);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const same = (x: ProjectBinding, y: ProjectBinding) => x.project_id === y.project_id;
-export const sameTargets = (a: readonly ProjectBinding[], b: readonly ProjectBinding[]) =>
-  a.length === b.length && a.every((x) => b.some((y) => same(x, y)));
+const sameTargets = (a: readonly ProjectBinding[], b: readonly ProjectBinding[]) =>
+  a.length === b.length && a.every((x) => b.some((y) => x.project_id === y.project_id));
 
-export function verifyFolders(scope: Scope, folders: readonly Checkout[], selected: readonly ProjectBinding[]) {
-  if (
-    !folders.length ||
-    folders.some((f) => f.org !== scope.org || f.owner !== scope.owner || !selected.some((p) => same(p, f)))
-  )
-    return reject('DRAFT_MISMATCH');
-  const missing = selected.filter((p) => !folders.some((f) => same(p, f)));
-  if (new Set(folders.map((f) => f.project_id)).size !== folders.length) return reject('DRAFT_MISMATCH');
-  return missing;
+const parseBinding = (data: unknown): ProjectBinding => {
+  const id = (data as ProjectBinding | null)?.project_id;
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? { project_id: id } : reject('DRAFT_INVALID');
+};
+export function parseDraft(data: unknown): Draft {
+  const { id, org_id, service_id, service_name, intent_revision, bindings } = (data ?? {}) as Draft;
+  if (!validId(id) || !validId(org_id) || (service_id !== null && !validId(service_id)) ||
+      typeof service_name !== 'string' || !service_name.trim() || service_name.length > 100 || /[\p{C}]/u.test(service_name) ||
+      !Number.isSafeInteger(intent_revision) || intent_revision < 1 ||
+      !Array.isArray(bindings) || bindings.length < 1 || bindings.length > 64) return reject('DRAFT_UNVERIFIED');
+  const projects = bindings.map(parseBinding);
+  if (new Set(projects.map(p => p.project_id)).size !== projects.length) return reject('DRAFT_UNVERIFIED');
+  return { id, org_id, service_id, service_name, intent_revision, bindings: projects };
 }
 export function createIntent(service: string, other: string | undefined, pairs: readonly string[]): Create {
   if (
@@ -50,13 +61,7 @@ export function createIntent(service: string, other: string | undefined, pairs: 
     pairs.length > 64
   )
     return reject('DRAFT_INVALID');
-  const bindings = pairs.map((input) => {
-    try {
-      return parseProjectBinding({ project_id: input }, '/bindings');
-    } catch {
-      return reject('DRAFT_INVALID');
-    }
-  });
+  const bindings = pairs.map((project_id) => parseBinding({ project_id }));
   if (new Set(bindings.map((p) => p.project_id)).size !== bindings.length) return reject('DRAFT_INVALID');
   return service === 'other'
     ? { service_id: null, service_name: other!.trim(), bindings }

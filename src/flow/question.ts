@@ -1,6 +1,6 @@
 /** Asks one question in Keep and waits for the person's answer. */
 import { generateKeyPairSync, privateDecrypt, randomUUID } from 'node:crypto';
-import type { leasedFlow } from '../portable/leasedFlow';
+import type { leasedFlow } from './leasedFlow';
 import { SignInRefusal, SignInRefused, type Person } from './signIn';
 
 export type Flow = ReturnType<typeof leasedFlow>['flow'];

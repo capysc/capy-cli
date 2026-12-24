@@ -2,8 +2,7 @@
 import { createHash } from 'node:crypto';
 import type { AuthService } from '../auth/authService';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
-import type { Draft } from '../connectors/connectorBundle';
-import { createIntent, registry } from '../connectors/draftRegistry';
+import { createIntent, registry, type Draft } from './draftRegistry';
 import { parseConnector, type Connector } from './connector';
 import type { Destination } from './heldValue';
 

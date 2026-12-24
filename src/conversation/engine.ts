@@ -11,7 +11,6 @@
  *   - MUST 9: the deadlines (1 hour to open within the 1-hour lifetime, 15 minutes after a secret turn) are enforced here.
  *   - MUST 10: the recovery file, which holds the private key, is erased at the end.
  */
-import { createHash } from 'node:crypto';
 import { clean } from '@noble/hashes/utils.js';
 import { scrub } from '../utils/scrub';
 import {
@@ -70,11 +69,7 @@ export interface OpenInput {
   readonly about?: ConversationAbout;
   /** Opt in explicitly. Never copy sealed setup notes or answers to the public listing. */
   readonly listing?: FlowListing;
-  readonly writeRequest?: ConversationState['writeRequest'];
 }
-
-export const writeDigest = (request: ConversationState['writeRequest']) => request
-  ? createHash('sha256').update(JSON.stringify(request)).digest('hex') : undefined;
 
 /** Roll out encrypted, fragment-free navigation only on the paired staging deployment. */
 export function conversationUrl(keepOrigin: string, state: LinkState, localRoot: EngineDeps['localRoot']): string {
@@ -95,9 +90,6 @@ export function conversationFingerprint(k: string): string {
 /** Creates the conversation at the service and saves its recovery file before anything else can use it. */
 export async function openConversation(deps: EngineDeps, input: OpenInput): Promise<ConversationState> {
   if (input.purpose !== 'setup' && (!input.projectId || !['add','edit'].includes(input.purpose))) throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
-  const { writeRequest } = input;
-  if (writeRequest && (writeRequest.action !== input.purpose || writeRequest.project !== input.projectId ||
-      writeRequest.organization !== input.orgId)) throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
   const kLocal = deps.localRoot(input.orgId, input.userId);
   if (!kLocal) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
   const pair = newKeyPair();
@@ -105,7 +97,6 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
   const created = await deps.api.create({
     cliPub: b64u(pair.publicKey), purpose: input.purpose, projectId: input.projectId, transportId: input.transportId,
     ...(input.listing ? { listing: input.listing } : {}),
-    ...(writeRequest ? { writeDigest: writeDigest(writeRequest) } : {}),
   });
   // The deadlines are the CLI's own (MUST 9): the service's can only shorten them, and one that is not a date is refused.
   const serviceOpenBy = Date.parse(created.openBy);
@@ -145,7 +136,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
     return (await deps.api.handoff(created.id, tag).catch(() => ({ opensInKeep: false }))).opensInKeep;
   })();
   const state: ConversationState = {
-    v: 1, ...link, ...(writeRequest ? { writeRequest } : {}), cliPrivate: b64u(pair.privateKey),
+    v: 1, ...link, cliPrivate: b64u(pair.privateKey),
     cliPub: b64u(pair.publicKey), pagePub: null, unlock: null, protection: null, openBy, endsAt,
     folder: input.folder, sent: 0, received: 0, peerAck: 0, outbox: [], goals: [], pending: null, answers: input.answers ?? {},
     secretSince: null, ...(input.about ? { about: input.about } : {}), ...(opensInKeep ? { opensInKeep: true } : {}),
@@ -162,7 +153,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
 export type Event =
   | { readonly kind: 'hello' }
   | { readonly kind: 'answer'; readonly question: PendingQuestion; readonly answer: AnswerBody; readonly secret?: true }
-  | { readonly kind: 'ended'; readonly outcome: Outcome | 'expired'; readonly code?: string; readonly declined?: true }
+  | { readonly kind: 'ended'; readonly outcome: Outcome | 'expired'; readonly code?: string; }
   | { readonly kind: 'timeout' };
 
 /** Where a run's captured output comes from (CAP-930): scrubbed, record-sized pieces, whole lines until `final`. */
@@ -473,12 +464,9 @@ export class ConversationRun {
     if (record.kind === 'end') {
       const end = checked(() => decodeEnd(plaintext));
       if (!end) return this.refuse();
-      // A relay close alone cannot decline an effect. The authenticated page
-      // must have seen the pending turn and stopped before its receipt.
-      const declined = s.writeRequest && s.pending?.effect && record.ack >= s.pending.n && end.outcome === 'cancelled';
       this.save(accepted);
       this.deps.store.erase(s.userId, s.id);
-      return { kind: 'ended', outcome: end.outcome, ...(declined ? { declined: true } : {}), ...(end.code ? { code: end.code } : {}) };
+      return { kind: 'ended', outcome: end.outcome, ...(end.code ? { code: end.code } : {}) };
     }
     if (record.kind !== 'answer') { this.save(accepted); return null; }
     const answer = checked(() => decodeAnswer(plaintext));
@@ -503,7 +491,7 @@ export class ConversationRun {
         const page = unb64u(pagePub);
         const key = helloKey(this.pair(), 'cli', ctx, cliPub, page);
         const plaintext = openRecord(key, { id: s.id, direction: 'p2c', n: 1, ack: 0, kind: 'hello', name: '' }, record.record);
-        const hello = decodeHello(plaintext, writeDigest(s.writeRequest));
+        const hello = decodeHello(plaintext);
         return tagsEqual(helloTag(kAuth, ctx, page, hello.unlock, hello.protection), unb64u(hello.tag))
           ? { page, hello } : null;
       } catch {
@@ -515,8 +503,7 @@ export class ConversationRun {
     // The page's point and the cli-hello are saved together: a crash between them would leave a conversation whose
     // first c2p record is not a cli-hello, which the page must refuse.
     const pinned: ConversationState = { ...s, pagePub, unlock: hello.unlock, protection: hello.protection, received: 1, peerAck: 0 };
-    const body = { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)), ...(s.about ? { about: s.about } : {}),
-      ...(s.writeRequest ? { writeRequest: s.writeRequest } : {}) };
+    const body = { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)), ...(s.about ? { about: s.about } : {}) };
     const keys = sessionKeys(this.pair(), 'cli', kAuth, ctx, cliPub, page);
     this.save(this.sealInto(pinned, 'cli-hello', body, 1, keys.c2p));
     await this.flush();

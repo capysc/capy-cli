@@ -55,7 +55,7 @@ afterAll(() => {
 });
 
 async function open(branch: string, approved: boolean) {
-  const { connect, keepConversationView } = await import(resolve(import.meta.dir, '../connectors/fixtures/pairedConversation.mjs'));
+  const { connect, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
   const { approvedSignIn } = await import(resolve(keep ?? '', 'src/lib/keepApp/approvedReview.ts'));
   const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
   const { conversation, page, organization: org } = await connect(project);

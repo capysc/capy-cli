@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { openConversation } from '../../../src/conversation/engine';
 import { memoryRecoveryStore } from '../../../src/conversation/recovery';
-import { leasedFlow } from '../../../src/portable/leasedFlow';
+import { leasedFlow } from '../../../src/flow/leasedFlow';
 assert.ok(process.env.KEEP_APP, 'Set KEEP_APP to the Keep checkout');
 const keep = path => import(resolve(process.env.KEEP_APP, path));
 const { fakeService, hkdfKey, USER, ORG, TRANSPORT } = await keep('tests/fixtures/conversationC1Harness.ts');
@@ -47,9 +47,4 @@ export async function connect(projectId = 'project') {
     kLocal: await hkdfKey(local), unlock: 'fresh', protection: 'passkey',
   });
   return { conversation: leasedFlow(deps, state), page, posted: posted.promise, relay, organization: ORG, user: USER };
-}
-export async function pair() {
-  const { conversation: { flow }, page, posted } = await connect();
-  assert.equal((await flow.next(Date.now() + 3000)).kind, 'hello');
-  return { flow, page, posted };
 }
