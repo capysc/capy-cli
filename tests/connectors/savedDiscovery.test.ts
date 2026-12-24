@@ -16,33 +16,29 @@ type Sample = Readonly<{
   row: Readonly<Record<string, string>>;
 }>;
 const { source, row } = testData<Sample>('terminal.json');
-const saved = { resource_id: source.id, account_id: source.account_id };
 const other = { ...source, id: 'doc-987' };
 const second = { ...row, desk: other.id };
 const discover = terminalSources.bind(null, terminal.cli.source);
 
-test('a saved choice requires safe presentation only for the authenticated selection', () => {
-  for (const title of ['Preview / 2', 'Other: demo', 'Lab 🚀', 'qa_test', 'a@b.example', 'a'.repeat(32)]) {
-    const response = [{ ...second, title }, row];
-    expect(discover([other, source], response, saved)).toEqual([{ ...source, label: row.title }]);
-    expect(() => discover([other, source], response)).toThrow('SOURCE_DISPLAY_UNSAFE');
-    expect(() => discover([source], [{ ...row, title }], saved)).toThrow('SOURCE_DISPLAY_UNSAFE');
+test('identity survives absent, invalid and changed display names', () => {
+  for (const title of [undefined, null, false, {}, '', '  ', 'A / B', 'lab: demo', 'Lab 🚀', 'qa_test', 'a@b.example', 'a'.repeat(201)]) {
+    const response = [{ ...second, title }, { ...row, title }];
+    expect(discover([other, source], response)).toEqual([{ ...other, label: '' }, { ...source, label: '' }]);
   }
+  expect(discover([source], [{ ...row, title: 'Renamed' }])).toEqual([{ ...source, label: 'Renamed' }]);
 });
 
-test('scope never substitutes a missing source or suppresses an identity mismatch', () => {
-  expect(discover([other], [second], saved)).toEqual([]);
-  expect(discover([source], [row], { ...saved, account_id: 'other' })).toEqual([]);
-  expect(() => discover([source, other], [row, { ...second, owner: 'other' }], saved)).toThrow('SOURCE_IDENTITY_INVALID');
-  expect(() => discover([source], [row, row], saved)).toThrow('SOURCE_IDENTITY_INVALID');
-  expect(() => discover([source, source], [row], saved)).toThrow('SOURCE_IDENTITY_INVALID');
+test('missing, duplicate or mismatched identities still fail', () => {
+  expect(() => discover([source], [second])).toThrow('SOURCE_IDENTITY_INVALID');
+  expect(() => discover([source, other], [row, { ...second, owner: 'other' }])).toThrow('SOURCE_IDENTITY_INVALID');
+  expect(() => discover([source], [row, row])).toThrow('SOURCE_IDENTITY_INVALID');
+  expect(() => discover([source, source], [row])).toThrow('SOURCE_IDENTITY_INVALID');
 });
 
 test('only known host failures reach the conversation, never arbitrary message text', async () => {
   for (const [error, expected] of [
     [new DiscoveryFailure('DISCOVERY_RESPONSE_INVALID'), 'DISCOVERY_RESPONSE_INVALID'],
     [new ProviderFailure('source', 'discover'), 'SOURCE_UNAVAILABLE'],
-    [new Error('SOURCE_DISPLAY_UNSAFE'), 'RETRIEVAL_FAILED'],
     [new Error('arbitrary input'), 'RETRIEVAL_FAILED'],
   ] as const) {
     const run = { end: async (...args: Parameters<Parameters<typeof failRetrieval>[0]['end']>) => {

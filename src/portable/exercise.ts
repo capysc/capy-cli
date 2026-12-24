@@ -74,12 +74,9 @@ function validResponse(verb: string, fields: readonly string[], output: unknown)
         (r: unknown) =>
           record(r) &&
           validText(r.id) &&
-          validText(r.label) &&
-          (Object.keys(r).length === 2 ||
-            ((Object.keys(r).length === 3 ||
-                (Object.keys(r).length === 4 && validText(r.account_label))) &&
-              typeof r.account_id === 'string' &&
-              /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(r.account_id))),
+          Object.keys(r).every(key => ['id', 'account_id', 'label', 'account_label'].includes(key)) &&
+          (!Object.hasOwn(r, 'account_id') ||
+            (typeof r.account_id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(r.account_id))),
       ) &&
       new Set(output.map((r: Row) => r.id)).size === output.length
     );

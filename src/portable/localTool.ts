@@ -1,5 +1,5 @@
 import { DiscoveryFailure } from './discoveryFailure';
-import { terminalProof, terminalSources, publicRead, type SavedSource } from './terminalCapability';
+import { terminalProof, terminalSources, publicRead } from './terminalCapability';
 import { validId } from './transportPolicy';
 import { createHash } from 'node:crypto';
 import { readdirSync, lstatSync, readFileSync, realpathSync, mkdtempSync, rmSync } from 'node:fs';
@@ -183,7 +183,7 @@ export async function localTool(release: Portable, scope: Scope) {
     if (result.status !== 0) return refuse();
     return JSON.parse(result.stdout) as unknown;
   };
-  const discover = (saved?: SavedSource) => {
+  const discover = () => {
     const response = (() => {
       try {
         return execute(discoverArgs);
@@ -193,8 +193,8 @@ export async function localTool(release: Portable, scope: Scope) {
     })();
     try {
       const rows = invoke('discover', grant.access, { phase: 'response', response }) as readonly Resource[];
-      if (rows.length > 50 || rows.some(r => r.label.length > 200)) return refuse();
-      return terminalSources(profile.cli.source, rows, response, saved);
+      if (rows.length > 50) return refuse();
+      return terminalSources(profile.cli.source, rows, response);
     } catch (error) {
       if (error instanceof DiscoveryFailure) throw error;
       throw new DiscoveryFailure('DISCOVERY_RESPONSE_INVALID');

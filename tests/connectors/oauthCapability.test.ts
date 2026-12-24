@@ -1,12 +1,13 @@
 import { base, oauth, profiles } from './fixtures/transportProfiles';
 import { expect, test } from 'bun:test';
+import { apiTool, type ApiHost } from '../../src/portable/apiTool';
 import { oauthProof, oauthRoute, verifySource } from '../../src/portable/oauthCapability';
 import { validateChecklist, validatePlan, type FlowPlan } from '../../src/portable/flowContract';
 import { mappings } from '../../src/portable/mappings';
 import { fixtureRelease } from './fixtures/flowPlans';
 
 import { testData } from '../connectorTestData';
-import type { Spec } from '../../src/portable/definition';
+import { parsePortable, type Spec } from '../../src/portable/definition';
 
 type Row = Readonly<Record<string, unknown>>;
 type Sample = Readonly<{
@@ -74,13 +75,54 @@ test('new packages cannot change the approved login, requests, effect scope or r
   }
 });
 
+test('OAuth discovery projects only the authenticated row and permits changed or missing display names', () => {
+  const policy = oauth.cli.source;
+  const selected = { ...source, account_id: 'account' };
+  for (const label of [undefined, null, 123, {}, 'different', 'bad\nname', 'x'.repeat(2048)]) {
+    const output = [{ ...selected, label, account_label: 'untrusted' }];
+    expect(verifySource(policy, 'discover', list, output)).toEqual([selected]);
+  }
+  const absent = { ...policy, label: 'absent' };
+  expect(verifySource(absent, 'discover', list, [selected])).toEqual([{ ...selected, label: '' }]);
+  verifySource(absent, 'inspect', response, { ready: true }, selected);
+  verifySource(absent, 'read', response, {}, selected);
+  verifySource(policy, 'read', other, {}, selected);
+});
+
+test('API discovery uses the host projection and requires the signed account even without labels', async () => {
+  const request = requests[spec.operations.find(op => op.verb === 'discover')!.id] as ReturnType<ApiHost['expected']>;
+  const account = 'account';
+  const discover = async (result: Row) => {
+    const script = 'export default ({phase}) => phase === "request" ? ' + JSON.stringify(request) +
+      ' : ' + JSON.stringify([result]);
+    const scripts = Object.fromEntries(Object.keys(release.scripts).map(path => [path, script]));
+    const fixture = parsePortable(JSON.stringify({ ...JSON.parse(release.artifact), scripts }), release.specText);
+    const host: ApiHost = {
+      account, access: grant.access, hash: fixture.hash, parameters: {},
+      check: () => undefined, login: async () => true, expected: () => request, request: async () => list,
+      verifyResponse: (...args) => verifySource(oauth.cli.source, ...args),
+      saved: async () => null, seal: async () => { throw Error('Unexpected issuance'); },
+    };
+    return (await apiTool(fixture, host, scope.fields)).discover();
+  };
+  const selected = { id: source.id, account_id: account };
+  const expected = [{ ...selected, label: source.label }];
+  expect(await discover(selected)).toEqual(expected);
+  expect(await discover({ ...selected, label: 'bad\ntext', account_label: 'forged' })).toEqual(expected);
+  await expect(discover({ ...selected, account_id: 'wrong' })).rejects.toThrow('SCOPE_CHANGED');
+});
+
 test('package response cannot substitute an unrelated or unverified resource', () => {
   const verify = verifySource.bind(null, oauth.cli.source);
-  verify('discover', list, [source]);
+  const selected = { ...source, account_id: 'account' };
+  const different = { ...selected, id: source.id + '0' };
   verify('read', response, {}, source);
-  expect(() => verify('discover', list, [{ ...source, label: 'other' }])).toThrow();
+  expect(() => verify('discover', list, [different])).toThrow();
+  expect(() => verify('discover', list, [selected, selected])).toThrow();
+  expect(() => verify('discover', list, [source])).toThrow();
   expect(() => verify('inspect', unready, { ready: true }, source)).toThrow();
-  expect(() => verify('read', other, {}, source)).toThrow();
+  expect(() => verify('read', response, {}, different)).toThrow();
+  expect(() => verify('read', unready, {}, source)).toThrow();
   expect(() => verify('read', missing, {}, source)).toThrow();
 });
 

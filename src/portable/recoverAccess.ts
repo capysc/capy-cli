@@ -6,7 +6,6 @@ import { ambiguousIssueCopy, recoveryCopy } from './recoveryCopy';
 
 export type Checkpoint = Readonly<{
   selection: Selection;
-  sourceLabel?: string;
   inputs?: Readonly<Record<string, string>>;
 }>;
 
