@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 // contains only empty defaults. Resolve the same installation files beside
 // build/ or bin/ without consulting the current project or environment.
 declare const __CAPY_BUNDLED__: boolean;
-type File = 'serviceCatalog.json' | 'transportPolicy.json' | 'installation.json';
+type File = 'installation.json';
 
 export function installedData(name: File, local: unknown): unknown {
   if (typeof __CAPY_BUNDLED__ === 'undefined') return local;

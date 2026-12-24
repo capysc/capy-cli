@@ -3,7 +3,7 @@
  * a folder shows signs of, from NAMES and files only. It replaces pre-discovery (3g).
  *
  * - Services: a variable name in `.env`, a name the code reads (`process.env.X` and the like), or a package
- *   dependency, matched against the installed service catalog.
+ *   dependency, matched against the reviewed service catalog.
  * - Unmapped: names that match no provider (for example `DATABASE_URL`), with where the code reads them.
  * - Infrastructure: Dokploy, Vercel, AWS SSM and Cloudflare only (Vincent, 2026-11-26), from local files.
  *
@@ -13,8 +13,7 @@
  * Pure: every input is a parameter. `walk.ts` supplies the real files.
  */
 import defaults from '../../config/discovery.json';
-import servicesData from '../../config/serviceCatalog.json';
-import { installedData } from '../../config/installedData';
+import { connectorRelease } from '../../config/connectorRelease';
 import { basename, isCode } from './targets/common';
 import { targetPlugins, targetRegistry } from './targets';
 
@@ -50,7 +49,7 @@ export interface Catalog {
   };
 }
 
-// Only reviewed installation data can contribute service names or commands.
+// Only reviewed external data can contribute service names or commands.
 // Invalid catalogs fail closed, independently of deployment target detection.
 const textList = (values: unknown): values is readonly string[] => Array.isArray(values) &&
   values.length > 0 && values.every(value => typeof value === 'string' && value.trim().length > 0);
@@ -76,7 +75,7 @@ export function readServices(input: unknown): readonly CatalogService[] {
 }
 
 export const CATALOG: Catalog = {
-  ...defaults, services: readServices(installedData('serviceCatalog.json', servicesData)),
+  ...defaults, services: readServices(connectorRelease?.discovery),
 };
 
 /** The files a scan saw. Paths are relative to the folder, with `/` separators. */
@@ -163,7 +162,7 @@ const MAX_UNMAPPED = 100;
 
 /**
  * The usual environment-name shape only: upper case, digits and `_`. A lowercase or mixed-case capture is most likely
- * a value pasted where the name belongs (`getenv("sk_live_...")`) or a method (`process.env.toString`), and is never
+ * a value pasted where the name belongs (`getenv("opaqueValue")`) or a method (`process.env.toString`), and is never
  * reported.
  */
 const NAME = '([A-Z_][A-Z0-9_]*)(?![A-Za-z0-9_])';
@@ -243,7 +242,7 @@ export function namesReadByCode(files: readonly ScanFile[]): NamesRead {
   return { places, capped: names.length > MAX_NAMES_PER_FILE };
 }
 
-/** The name with a framework's public prefix removed, so `NEXT_PUBLIC_STRIPE_KEY` matches `^STRIPE_`. */
+/** The name with a framework's public prefix removed. */
 function withoutPublicPrefix(name: string, catalog: Catalog): string {
   const upper = name.toUpperCase();
   const prefix = catalog.publicPrefixes.find((p) => upper.startsWith(p) && upper.length > p.length);

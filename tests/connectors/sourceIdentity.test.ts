@@ -1,3 +1,4 @@
+import { validPublicInput } from '../../src/portable/publicInputs';
 import { expect, test } from 'bun:test';
 import { terminalSource } from '../../src/portable/terminalCapability';
 import { terminal } from './fixtures/transportProfiles';
@@ -18,9 +19,16 @@ test('provider identity uses the matching account and resource only', () => {
   expect(sourceIdentity(config,source,true)).toEqual({configuration:config,used:true});
 });
 test('no label falls back to a raw id, URL or credential', () => {
-  for (const label of [source.account_id,source.id,crypto.randomUUID(),'re_secret','https://host','bad\nfield']) {
+  for (const label of [source.account_id,source.id,crypto.randomUUID(),'xy_secret', 'Customer ZZ_access','https://host','bad\nfield']) {
     expect(sourceIdentity(config,{...source,label},false,label)).toEqual({configuration:config,used:false});
   }
+});
+test('new short token prefixes stay off both suggestion channels', () => {
+  for (const prefix of ['xy_', 'ZZ_', 'eyJ']) {
+    expect(validPublicInput('email', prefix + 'demo@my.test')).toBeFalse();
+    expect(validPublicInput('reference', prefix + 'opaque')).toBeFalse();
+  }
+  expect(validPublicInput('reference', 'doc_745')).toBeTrue();
 });
 test('only scoped presentation metadata leaves discovery', async () => {
   const request = conversationApi(async (method,path,body) => {

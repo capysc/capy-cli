@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
+const { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, linkSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 
@@ -16,7 +16,10 @@ for (const command of commands) test(command + ' pins deployment, installed data
     cpSync(resolve(__dirname, '..', path), join(root, path), { recursive: true });
   symlinkSync(resolve(__dirname, '../node_modules'), join(root, 'node_modules'), 'junction');
   const pair = { api: 'https://staging-api.capy.sc', keep: 'https://staging-keep.capy.sc' };
-  const exec = (args, overrides = {}) => spawnSync(process.execPath, args, {
+  const host = join(root, 'connectorHost.cjs');
+  cpSync(join(__dirname, 'fixtures/connectorHost.cjs'), host);
+  mkdirSync(join(root, 'external'));
+  const exec = (args, overrides = {}) => spawnSync(process.execPath, ['--require', host, ...args], {
     cwd: root, timeout: 10000, encoding: 'utf8', env: { HOME: home, PATH: process.env.PATH, ...overrides },
   });
   const run = (...args) => {
@@ -49,25 +52,63 @@ for (const command of commands) test(command + ' pins deployment, installed data
       source: { ids: ['id'], idPattern: '^[0-9]+$', label: 'title', account: 'owner' },
       outputs: { url: { template: 'https://example.test/{resource}' } } },
   }] };
-  writeFileSync(join(root, 'dist/config/transportPolicy.json'), JSON.stringify(release));
-  assert.ok(standard().panels.includes('access.demo'));
   const services = [{ id: 'bamboo', label: 'Bamboo', env: ['^BAMBOO_'], packages: { npm: ['@bamboo/'] } }];
-  writeFileSync(join(root, 'serviceCatalog.json'), JSON.stringify(services));
+  const bytes = JSON.stringify({ services: [], policy: release, discovery: services, releases: [] }) + '\n';
+  const hash = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+  const certificate = hash(bytes) + '\n';
+  const path = join(root, 'external/release.json');
+  const pin = join(root, 'external/release.sha256');
+  for (const dir of [root, join(root, 'dist/config')]) {
+    writeFileSync(join(dir, 'release.json'), bytes);
+    writeFileSync(join(dir, 'release.sha256'), certificate);
+  }
   const readServices = () => {
     const result = exec(['-e', "console.log(JSON.stringify(require('./dist/core/discovery/scan').CATALOG.services))"]);
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
   assert.deepEqual(readServices(), []);
-  writeFileSync(join(root, 'dist/config/serviceCatalog.json'), JSON.stringify(services));
+  const denied = () => {
+    assert.deepEqual(readServices(), []);
+    assert.ok(!standard().panels.includes('access.demo'));
+  };
+  denied();
+  writeFileSync(path, bytes);
+  denied();
+  writeFileSync(pin, hash(bytes.trim()));
+  denied();
+  writeFileSync(pin, certificate);
+  const fault = join(root, 'external/fault');
+  for (const kind of ['symlink', 'writable', 'owner', 'group', 'inode']) {
+    writeFileSync(fault, kind);
+    denied();
+  }
+  rmSync(fault);
+  const hardlink = join(root, 'another-copy');
+  linkSync(path, hardlink);
+  denied();
+  rmSync(hardlink);
+  rmSync(path);
+  symlinkSync(join(root, 'release.json'), path);
+  denied();
+  rmSync(path);
+  writeFileSync(path, bytes);
+  assert.ok(standard().panels.includes('access.demo'));
   assert.deepEqual(readServices(), services);
-  const policy = require(join(root, 'dist/portable/transportPolicy'));
+  const authorized = (spec, digest) => {
+    const result = exec(['-e', `
+      const policy = require('./dist/portable/transportPolicy');
+      console.log(policy.approvedPolicy(${JSON.stringify(spec)}, ${JSON.stringify(digest)}));
+    `]);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
   const digest = require('node:crypto').createHash('sha256').update(JSON.stringify(release)).digest('hex');
   for (const scopes of [[], ['runner:terminal-pairing']]) {
     const spec = { access: [{ auth: 'tool_login' }], operations: [{ scopes }] };
-    assert.equal(policy.approvedPolicy(spec, digest), true);
-    assert.equal(policy.approvedPolicy(spec, 'a'.repeat(64)), false);
-    assert.equal(policy.approvedPolicy(spec, undefined), false);
+    assert.equal(authorized(spec, digest), true);
+    assert.equal(authorized(spec, 'a'.repeat(64)), false);
+    assert.equal(authorized(spec, undefined), false);
   }
   const child = exec(['-e', `
     const config = require('./dist/config/connectorDeployment');

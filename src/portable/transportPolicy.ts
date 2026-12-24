@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import local from '../config/transportPolicy.json';
-import { installedData } from '../config/installedData';
+import { connectorRelease } from '../config/connectorRelease';
 import type { Spec } from './definition';
 
 type Strings = readonly string[];
@@ -98,7 +97,7 @@ function validProfile(p: Profiles[number]) {
     record(issuance.body) && Object.values(issuance.body).every(text) && Object.values(issuance.body).includes('{resource}');
 }
 
-// The installer supplies the separately reviewed connector release. There is
+// The host supplies the separately reviewed connector release. There is
 // no lookup in the checkout, package, user profile, or environment.
 export function readProfiles(data: unknown): Profiles {
   try {
@@ -110,9 +109,9 @@ export function readProfiles(data: unknown): Profiles {
     return profiles;
   } catch { return []; }
 }
-const release = installedData('transportPolicy.json', local);
+const release = connectorRelease?.policy;
 export const installed = readProfiles(release);
-const digest = createHash('sha256').update(JSON.stringify(release)).digest('hex');
+const digest = release && createHash('sha256').update(JSON.stringify(release)).digest('hex');
 export const approvedPolicy = (spec: Spec, pin: unknown) =>
   (!hasMarker(spec) && !spec.access.some(route => route.auth === 'tool_login')) || (installed.length > 0 && pin === digest);
 

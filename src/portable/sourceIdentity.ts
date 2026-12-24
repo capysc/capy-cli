@@ -1,3 +1,4 @@
+import { resemblesToken } from './publicInputs';
 import type { Source, sourceRecord } from './configuration';
 
 type Configuration = ReturnType<typeof sourceRecord>;
@@ -12,7 +13,8 @@ export type SourceIdentity = Readonly<{
 export function displayName(value: unknown, ids: readonly string[]): string | undefined {
   const text = typeof value === 'string' ? value.trim() : '';
   return text.length > 0 && text.length <= 160 && /^[\p{L}\p{M}\p{N} .,'’&+_()-]+$/u.test(text) &&
-    !/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|[a-z\d_-]{32,}|\b(?:re_|sk_|sb_secret_|eyJ)/i.test(text) &&
+    !/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|[a-z\d_-]{32,}/i.test(text) &&
+    !text.split(/\b/).some(resemblesToken) &&
     !ids.some(id => text === id || (id.length >= 12 && text.includes(id))) ? text : undefined;
 }
 

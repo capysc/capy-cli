@@ -1,3 +1,5 @@
+// Initialize the module before replacing its snapshot for this isolated suite.
+import '../../src/config/connectorRelease';
 import { mock } from 'bun:test';
 
 // Only the small set of names exercised in the setup regression fixtures.
@@ -5,16 +7,11 @@ import { mock } from 'bun:test';
 const services = [
   { id: 'stripe', label: 'Stripe', logo: 'stripe', connector: true, env: ['^STRIPE_'], packages: { go: ['github.com/stripe/stripe-go'] } },
   { id: 'workos', label: 'WorkOS', logo: 'workos', connector: true, env: ['^WORKOS_'] },
-  { id: 'openai', label: 'OpenAI', logo: 'openai', env: ['^OPENAI_'] },
-  { id: 'anthropic', label: 'Anthropic', logo: 'anthropic', env: ['^ANTHROPIC_'], packages: { pypi: ['anthropic'] } },
-  { id: 'postmark', label: 'Postmark', logo: 'postmark', env: ['^POSTMARK_'] },
-  { id: 'twilio', label: 'Twilio', logo: 'twilio', env: ['^TWILIO_'], packages: { gem: ['twilio-ruby'] } },
-  { id: 'clerk', label: 'Clerk', logo: 'clerk', env: ['^CLERK_'], packages: { npm: ['@clerk/'] } },
-  { id: 'sentry', label: 'Sentry', logo: 'sentry', env: ['^SENTRY_'], packages: { npm: ['@sentry/'] } },
-  { id: 'posthog', label: 'PostHog', logo: 'posthog', env: ['^POSTHOG_'] },
-  { id: 'datadog', label: 'Datadog', logo: 'datadog', env: ['^DD_SERVICE$'] },
-  { id: 'mongodb-atlas', label: 'MongoDB', logo: 'mongodb', env: ['^MONGODB_ATLAS_'] },
-  { id: 'aws', label: 'AWS', logo: 'amazonwebservices', env: ['^AWS_REGION$'], packages: { pypi: ['boto3'] } }
+  { id: 'garden', label: 'Garden', logo: 'garden', env: ['^BED_(HEIGHT|WIDTH)$'], packages: { pypi: ['plot-layout'] } },
+  { id: 'fielddesk', label: 'Field desk', logo: 'field', env: ['^SURVEY_'], packages: { npm: ['@trail/'] } },
+  { id: 'weather', label: 'Weather', logo: 'rain', env: ['^RAIN_LIMIT$'], packages: { gem: ['cloud-gauge'] } },
+  { id: 'chimes', label: 'Chimes', logo: 'chimes', env: ['^BELL_'], packages: { npm: ['wire-clock'] } },
+  { id: 'trail-map', label: 'Trail map', logo: 'trail', env: ['^PARK_MAP_'], packages: { pypi: ['trail-index'] } },
 ] as const;
-mock.module('../../src/config/serviceCatalog.json', () => ({ default: services }));
+mock.module('../../src/config/connectorRelease', () => ({ connectorRelease: { discovery: services } }));
 export const fixtureServiceCount = services.length;

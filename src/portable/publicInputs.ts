@@ -9,8 +9,11 @@ export type PublicRequest =
   | Readonly<{ inputKind: 'reference'; count: number }>
   | Readonly<{ inputKind: 'email'; parent: string }>;
 export type PublicInputKind = PublicRequest['inputKind'];
+// Treat short namespace prefixes and encoded token headers conservatively.
+// A new issuer need not be registered to keep these off the public channel.
+export const resemblesToken = (value: string) => /^(?:[a-z]{2}_|eyJ)/i.test(value);
 export function validPublicInput(kind: PublicInputKind | undefined, value: unknown): value is string {
-  if (typeof value !== 'string' || value.length > 254 || /^(?:sk_|rk_|re_|eyJ|sb_secret_)/i.test(value))
+  if (typeof value !== 'string' || value.length > 254 || resemblesToken(value))
     return false;
   return kind === 'email'
     ? /^[a-zA-Z0-9_+.%-]+@[a-zA-Z0-9.-]+$/.test(value)

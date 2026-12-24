@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { CATALOG, readServices, dependencies, discover, namesReadByCode, wranglerEnvironments, type DiscoveryInput, type ScanFile } from '../../src/core/discovery/scan';
+import { foundServicesByVariable } from '../../src/core/discovery/foundServices';
 import { walkFolder } from '../../src/core/discovery/walk';
 
 const file = (path: string, text: string): ScanFile => ({ path, text: () => text });
@@ -27,8 +28,8 @@ describe('discover: services', () => {
   });
 
   test('.env names map to providers; ambiguous and runtime names do not', () => {
-    const found = discover(input({ envNames: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'SENTRY_DSN', 'DATABASE_URL', 'NODE_ENV'] }));
-    expect(found.services.map((s) => s.provider)).toEqual(['stripe', 'sentry']);
+    const found = discover(input({ envNames: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'BELL_INTERVAL', 'DATABASE_URL', 'NODE_ENV'] }));
+    expect(found.services.map((s) => s.provider)).toEqual(['stripe', 'chimes']);
     expect(found.services[0]).toEqual({
       provider: 'stripe',
       label: 'Stripe',
@@ -63,28 +64,36 @@ describe('discover: services', () => {
     expect(discover(scan, { ...catalog, services: [] }).services).toEqual([]);
   });
 
-  test('only known DD_ names are Datadog', () => {
-    const found = discover(input({ envNames: ['DD_SERVICE', 'DD_CUSTOM_THING'] }));
-    expect(found.services.map((s) => [s.provider, s.variables.map((v) => v.name)])).toEqual([['datadog', ['DD_SERVICE']]]);
-    expect(found.unmapped.map((v) => v.name)).toEqual(['DD_CUSTOM_THING']);
+  test('the first finding retains its claim and the order of names', () => {
+    const found = foundServicesByVariable({ services: [
+      { name: 'Garden', variables: ['A', 'B'], evidence: ['seed.ts'] },
+      { name: 'Weather', variables: ['B', 'C', 'D'], evidence: ['rain.ts'] },
+    ] }, ['C', 'B', 'A']);
+    expect([...found].map(([key, row]) => [key, row.id])).toEqual([['A', 'garden'], ['B', 'garden'], ['C', 'weather']]);
+  });
+
+  test('a constrained expression matches exact suffixes', () => {
+    const found = discover(input({ envNames: ['BED_WIDTH', 'BED_WEIGHT'] }));
+    expect(found.services.map((s) => [s.provider, s.variables.map((v) => v.name)])).toEqual([['garden', ['BED_WIDTH']]]);
+    expect(found.unmapped.map((v) => v.name)).toEqual(['BED_WEIGHT']);
   });
 
   test('a framework public prefix is removed before matching', () => {
-    const found = discover(input({ envNames: ['NEXT_PUBLIC_CLERK_KEY', 'VITE_POSTHOG_KEY'] }));
-    expect(found.services.map((s) => s.provider)).toEqual(['clerk', 'posthog']);
+    const found = discover(input({ envNames: ['NEXT_PUBLIC_SURVEY_ZONE', 'VITE_BELL_VOLUME'] }));
+    expect(found.services.map((s) => s.provider)).toEqual(['fielddesk', 'chimes']);
   });
 
   test('names the code reads count, with where they are read, even when .env lacks them', () => {
     const files = [
       file('src/pay.ts', "const s = new Stripe(process.env.STRIPE_SECRET_KEY!);\nconst db = process.env['DATABASE_URL'];\n"),
-      file('app/main.py', 'import os\nkey = os.environ.get("OPENAI_API_KEY")\nurl = os.getenv("REDIS_URL")\n'),
-      file('cmd/main.go', 'token := os.Getenv("TWILIO_AUTH_TOKEN")\n'),
-      file('lib/mail.rb', "ENV.fetch('POSTMARK_API_TOKEN')\n"),
+      file('app/main.py', 'import os\nkey = os.environ.get("BED_HEIGHT")\nurl = os.getenv("REDIS_URL")\n'),
+      file('cmd/main.go', 'token := os.Getenv("RAIN_LIMIT")\n'),
+      file('lib/mail.rb', "ENV.fetch('SURVEY_COUNT')\n"),
     ];
     const found = discover(input({ files, envNames: ['STRIPE_SECRET_KEY'] }));
-    expect(found.services.map((s) => s.provider)).toEqual(['stripe', 'openai', 'postmark', 'twilio']);
+    expect(found.services.map((s) => s.provider)).toEqual(['stripe', 'garden', 'fielddesk', 'weather']);
     expect(found.services[0].variables).toEqual([{ name: 'STRIPE_SECRET_KEY', in_env: true, read_in: ['src/pay.ts:1'] }]);
-    expect(found.services[1].variables).toEqual([{ name: 'OPENAI_API_KEY', in_env: false, read_in: ['app/main.py:2'] }]);
+    expect(found.services[1].variables).toEqual([{ name: 'BED_HEIGHT', in_env: false, read_in: ['app/main.py:2'] }]);
     expect(found.unmapped).toEqual([
       { name: 'DATABASE_URL', in_env: false, read_in: ['src/pay.ts:2'] },
       { name: 'REDIS_URL', in_env: false, read_in: ['app/main.py:3'] },
@@ -92,8 +101,8 @@ describe('discover: services', () => {
   });
 
   test('the code scan keeps at most five places per name', () => {
-    const text = Array.from({ length: 8 }, () => 'process.env.SENTRY_DSN').join('\n');
-    expect(namesReadByCode([file('a.ts', text)]).places.get('SENTRY_DSN')).toEqual(['a.ts:1', 'a.ts:2', 'a.ts:3', 'a.ts:4', 'a.ts:5']);
+    const text = Array.from({ length: 8 }, () => 'process.env.BELL_INTERVAL').join('\n');
+    expect(namesReadByCode([file('a.ts', text)]).places.get('BELL_INTERVAL')).toEqual(['a.ts:1', 'a.ts:2', 'a.ts:3', 'a.ts:4', 'a.ts:5']);
   });
 
   test('a file that is not code, and any .env file, is never scanned for names', () => {
@@ -142,32 +151,32 @@ describe('discover: services', () => {
 
   test('package dependencies point at providers even with no variable', () => {
     const files = [
-      file('package.json', JSON.stringify({ dependencies: { '@clerk/nextjs': '^5', next: '15' }, devDependencies: { '@sentry/node': '8' } })),
-      file('api/requirements.txt', 'anthropic>=0.30\nboto3==1.34\n# comment\n'),
+      file('package.json', JSON.stringify({ dependencies: { '@trail/markers': '^5', next: '15' }, devDependencies: { 'wire-clock': '8' } })),
+      file('api/requirements.txt', 'plot-layout>=0.30\ntrail-index==1.34\n# comment\n'),
       file('go.mod', 'module x\n\nrequire (\n\tgithub.com/stripe/stripe-go/v79 v79.1.0\n)\n'),
-      file('Gemfile', "source 'https://rubygems.org'\ngem 'twilio-ruby'\n"),
+      file('Gemfile', "source 'https://rubygems.org'\ngem 'cloud-gauge'\n"),
     ];
     const found = discover(input({ files }));
     expect(found.services.map((s) => [s.provider, s.packages])).toEqual([
       ['stripe', ['go.mod: github.com/stripe/stripe-go/v79']],
-      ['anthropic', ['api/requirements.txt: anthropic']],
-      ['twilio', ['Gemfile: twilio-ruby']],
-      ['clerk', ['package.json: @clerk/nextjs']],
-      ['sentry', ['package.json: @sentry/node']],
-      ['aws', ['api/requirements.txt: boto3']],
+      ['garden', ['api/requirements.txt: plot-layout']],
+      ['fielddesk', ['package.json: @trail/markers']],
+      ['weather', ['Gemfile: cloud-gauge']],
+      ['chimes', ['package.json: wire-clock']],
+      ['trail-map', ['api/requirements.txt: trail-index']],
     ]);
   });
 
   test('names that could be several providers stay unmapped, and deployment names are not services', () => {
-    const found = discover(input({ envNames: ['MONGO_URL', 'S3_BUCKET', 'DOKPLOY_URL', 'VERCEL_TOKEN', 'MONGODB_ATLAS_PUBLIC_KEY'] }));
-    expect(found.services.map((s) => s.provider)).toEqual(['mongodb-atlas']);
-    expect(found.unmapped.map((v) => v.name)).toEqual(['MONGO_URL', 'S3_BUCKET']);
+    const found = discover(input({ envNames: ['MAP_URL', 'DATA_BUCKET', 'DOKPLOY_URL', 'VERCEL_TOKEN', 'PARK_MAP_ORIGIN'] }));
+    expect(found.services.map((s) => s.provider)).toEqual(['trail-map']);
+    expect(found.unmapped.map((v) => v.name)).toEqual(['DATA_BUCKET', 'MAP_URL']);
     expect(found.infrastructure.map((t) => t.target)).toEqual(['dokploy', 'vercel']);
   });
 
   test('pyproject dependencies are read by name', () => {
-    const deps = dependencies([file('pyproject.toml', '[project]\ndependencies = [\n  "openai>=1.0",\n  "httpx",\n]\n')]);
-    expect(deps.map((d) => d.name)).toEqual(['openai', 'httpx']);
+    const deps = dependencies([file('pyproject.toml', '[project]\ndependencies = [\n  "garden>=1.0",\n  "httpx",\n]\n')]);
+    expect(deps.map((d) => d.name)).toEqual(['garden', 'httpx']);
   });
 
   test('an unreadable package.json is a hint lost, not a failure', () => {

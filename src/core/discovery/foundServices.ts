@@ -7,7 +7,7 @@ import { CATALOG, type Catalog } from './scan';
 import type { Findings } from './findings';
 
 export interface FoundService {
-  /** The catalog id, or (CAP-976) the name as lowercase words joined by dashes, e.g. "Azure OpenAI" -> azure-openai. */
+  /** The catalog id, or (CAP-976) the name as lowercase words joined by dashes, e.g. "Visitor Map" -> visitor-map. */
   readonly id: string;
   readonly label: string;
   /** simple-icons slug, when the catalog has one. */
@@ -29,10 +29,12 @@ export function foundService(name: string, catalog: Catalog = CATALOG): FoundSer
  */
 export function foundServicesByVariable(findings: Pick<Findings, 'services'>, names: readonly string[], catalog: Catalog = CATALOG): ReadonlyMap<string, FoundService> {
   const have = new Set(names);
-  const out = new Map<string, FoundService>();
-  for (const found of findings.services) {
+  const claimed = findings.services.flatMap(found => {
     const service = foundService(found.name, catalog);
-    for (const name of found.variables) if (have.has(name) && !out.has(name)) out.set(name, service);
-  }
-  return out;
+    return found.variables.filter(name => have.has(name)).map(name => [name, service] as const);
+  });
+  // Last value wins in Map construction. Reverse to select the first claim,
+  // then project back in discovery order.
+  const first = new Map(claimed.toReversed());
+  return new Map(claimed.map(([name]) => [name, first.get(name)!] as const));
 }
