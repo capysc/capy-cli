@@ -1,22 +1,22 @@
 import { expect, test } from 'bun:test';
 import { digest, parsePinnedRelease, parsePortable } from '../../src/portable/definition';
 import { exercise } from '../../src/portable/exercise';
+import type { Spec } from '../../src/portable/definition';
+import { testData } from '../connectorTestData';
 
-const spec = {
-  connector: 2,
-  id: 'fixture',
-  service: 'fixture',
-  label: 'Fixture',
-  version: 1,
-  hosts: ['api.example.test'],
-  tools: [],
-  access: [{ id: 'api', method: 'api', auth: 'ambient' }],
-  resources: [{ id: 'project', label: 'Project' }],
-  fields: [{ field: 'url', label: 'URL', exposure: 'public', type: 'url' }],
-  operations: [
-    { id: 'read', verb: 'read', resource: 'project', access: ['api'], fields: ['url'], scopes: ['read'] },
-  ],
-};
+type Discovery = Readonly<{
+  definition: Spec;
+  request: unknown;
+  response: readonly unknown[];
+  login: Readonly<{ challenge: string }>;
+}>;
+const { spec, code, expected, mint, discovery } = testData<Readonly<{
+  spec: Spec;
+  code: string;
+  expected: Readonly<Record<string, string>>;
+  mint: Readonly<Record<string, unknown>>;
+  discovery: Discovery;
+}>>('exercise.json');
 const text = JSON.stringify(spec);
 const bundle = {
   spec,
@@ -25,15 +25,8 @@ const bundle = {
 };
 const release = (source: string) =>
   parsePortable(JSON.stringify({ bundle, scripts: { 'ops/read.mjs': source } }), text);
-const code = `export default ({phase, response}) => {
-  if (typeof process !== 'undefined' || typeof fetch !== 'undefined' || typeof require !== 'undefined') throw Error()
-  if (phase === 'request') return {method:'GET',url:'https://api.example.test'}
-  if (!response?.url) throw Error('hidden-error')
-  return response
-}`;
 const good = release(code);
 const pair = { operation: 'read', access: 'api' };
-const expected = { url: 'https://api.example.test' };
 const cases = [
   { ...pair, input: { phase: 'request' }, expected: { method: 'GET', ...expected } },
   { ...pair, input: { phase: 'response', response: expected }, expected },
@@ -63,7 +56,7 @@ test('host imports, endless loops, runtime errors and undeclared fields fail clo
 });
 
 test('a synthetic expectation cannot authorize a different host', async () => {
-  const wrong = release(code.replace('api.example.test', 'elsewhere.invalid'));
+  const wrong = release(code.replace(spec.hosts[0], 'elsewhere.invalid'));
   const swapped = [
     { ...cases[0], expected: { method: 'GET', url: 'https://elsewhere.invalid' } },
     ...cases.slice(1),
@@ -81,7 +74,7 @@ test('mint describes an inert API request and refuses arbitrary request options 
   }), content);
   const run = await operationRunner(parsed);
   const request = (proposal: unknown) => run('mint', 'api', { phase: 'request', proposal });
-  const ok = { method: 'POST', url: 'https://api.example.test/keys', body: { scope: 'selected' } };
+  const ok = mint;
   expect(request(ok)).toEqual(ok);
   for (const change of [
     { method: 'GET' }, { url: 'https://untrusted.invalid' }, { headers: {} }, { body: {} },
@@ -90,12 +83,7 @@ test('mint describes an inert API request and refuses arbitrary request options 
 });
 
 test('remote tool discovery must demonstrate its login exchange alongside discovery', async () => {
-  const definition = {
-    ...spec,
-    tools: [{ name: 'demo', exact: '1.2.3' }],
-    access: [{ id: 'cli', method: 'cli', auth: 'tool_login', tool: 'demo' }],
-    operations: [{ ...spec.operations[0], id: 'discover', verb: 'discover', fields: [], access: ['cli'] }],
-  };
+  const { definition, request, response, login } = discovery;
   const sourceText = JSON.stringify(definition);
   const route = { operation: 'discover', access: 'cli' };
   const parsed = parsePortable(JSON.stringify({
@@ -105,13 +93,12 @@ test('remote tool discovery must demonstrate its login exchange alongside discov
   }), sourceText);
   const fixture = (phase: string, result: unknown) => ({ ...route, input: { phase, result }, expected: result });
   const examples = [
-    fixture('request', { tool: 'demo', args: ['list'] }),
-    fixture('response', [{ id: 'one', label: 'One', account_id: 'org' }]),
+    fixture('request', request),
+    fixture('response', response),
     { ...route, input: { phase: 'response' }, reject: true },
   ];
   await expect(exercise(parsed, parsed.hash, examples)).rejects.toThrow('LOGIN_CASE_REQUIRED');
-  const login = { tool: 'demo', args: ['login'], challenge: 'https://api.example.test/login', reply: 'sealed_verification_code' };
-  for (const challenge of [{ host: 'api.example.test' }, login.challenge + '?x=1', 'https://wrong.invalid/login']) {
+  for (const challenge of [{ host: definition.hosts[0] }, login.challenge + '?x=1', 'https://wrong.invalid/login']) {
     await expect(exercise(parsed, parsed.hash, [...examples, fixture('login', { ...login, challenge })])).rejects.toThrow();
   }
   expect((await exercise(parsed, parsed.hash, [...examples, fixture('login', login)])).cases).toBe(4);

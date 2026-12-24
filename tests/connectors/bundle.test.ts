@@ -12,7 +12,7 @@ import {
 } from '../../src/connectors/connectorBundle';
 import { readFileSync } from 'node:fs';
 import { exerciseBundle, verifyFixture } from '../../src/connectors/exerciseBundle';
-import { examplesRoot } from '../connectorTestData';
+import { examplesRoot, testData } from '../connectorTestData';
 
 const readJson = (file: string, service = 'sampledb') =>
   JSON.parse(readFileSync(join(examplesRoot, service, file), 'utf8'));
@@ -59,6 +59,12 @@ test('an untrusted bundle cannot supply a command, substitute a discovery key, o
 });
 
 test('authorization is rechecked after discovery and read, with no extra requested output', async () => {
+  const sample = testData<Readonly<{
+    discovery: Readonly<Record<string, string>>;
+    response: Readonly<Record<string, string>>;
+    extra: Readonly<Record<string, string>>;
+    rules: Parameters<Host['read']>[0];
+  }>>('bundle-case.json');
   const scope = {
     org_id: bindings.org_id,
     owner: 'alice',
@@ -75,14 +81,14 @@ test('authorization is rechecked after discovery and read, with no extra request
   const seal = mock(async () => {});
   const read = mock(async (_rules: unknown, _selected: unknown) => ({
     input: {},
-    response: { publishable_key: 'fixture-public' },
+    response: sample.response,
   }));
   const host: Host = {
     current: async () => scope,
     grant: async () => approval,
     seal,
     read,
-    discover: async () => [{ id: scope.source, name: 'Example', url: 'https://sample.example.invalid' }],
+    discover: async () => [sample.discovery],
   };
   const discover = mock(host.discover);
   for (const wrong of [
@@ -101,7 +107,7 @@ test('authorization is rechecked after discovery and read, with no extra request
     .mockResolvedValueOnce(approval);
   await expect(runBinding(bundle, draft, bindings, { ...host, grant })).rejects.toThrow('SCOPE_CHANGED');
   expect(read.mock.calls[0][1]).toEqual({ account: scope.account, source: scope.source });
-  expect(read.mock.calls[0][0]).toEqual([{ field: 'publishable', from: 'response', key: 'publishable_key' }]);
+  expect(read.mock.calls[0][0]).toEqual(sample.rules);
   expect(seal).not.toHaveBeenCalled();
   await expect(
     runBinding(bundle, draft, bindings, {
@@ -120,7 +126,7 @@ test('authorization is rechecked after discovery and read, with no extra request
   expect(read).toHaveBeenCalledTimes(2);
   expect(seal).not.toHaveBeenCalled();
   const extra = async () => ({
-    response: { publishable_key: 'fixture-public', secret_key: 'forbidden' },
+    response: sample.extra,
     input: {},
   });
   await expect(runBinding(bundle, draft, bindings, { ...host, read: extra })).rejects.toThrow(

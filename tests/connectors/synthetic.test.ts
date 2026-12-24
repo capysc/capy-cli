@@ -5,16 +5,19 @@ import { withHarness } from '../helpers/pipedHarness';
 import { privateDraft } from '../../src/connectors/privateDraft';
 import { execute, type PrivateRuntime } from '../../src/connectors/privatePlan';
 import { fixtureBinding, matchesSink } from './fixtureBinding';
+import { testData } from '../connectorTestData';
 
-const examples = [
-  { service:'press', field:'permit', variable:'PRINT_PERMIT', encode:(token:string) => token },
-  { service:'archive', field:'ticket', variable:'ARCHIVE_DOWNLOAD',
-    encode:(token:string) => 'https://library.example.invalid/books/preview?ticket=' + token },
-] as const;
+type Sample = Readonly<{ service: string; field: string; variable: string; prefix: string }>;
+const examples = testData<readonly Sample[]>('synthetic.json');
+test('transfer fixtures cover raw and embedded values', () => {
+  expect(examples.some(row => row.prefix === '')).toBeTrue();
+  expect(examples.some(row => row.prefix.startsWith('https://'))).toBeTrue();
+});
 for (const example of examples) {
   test(example.service+' transfers a synthetic setting into a disposable Capy project',async()=>{
     await withHarness(async h => {
-      const { encode, ...request } = example;
+      const { prefix, ...request } = example;
+      const encode = (token: string) => prefix + token;
       const binding = {...fixtureBinding,...request,source:'synthetic'};
       const intent = {...binding,id:'fixture',version:1,templateRevision:'test-v1',
         constraints:{testOnly:true},preferences:{preferCli:false}} as const;

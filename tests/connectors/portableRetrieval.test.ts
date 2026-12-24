@@ -2,18 +2,29 @@ import { validPairingReply } from '../../src/conversation/terminalPairing';
 import { test, expect } from 'bun:test';
 import { mappings, selectSource, matchingConnectors } from '../../src/commands/portableRetrieval';
 import { approvedArgs } from '../../src/portable/localTool';
-import { challengeIn } from '../../src/portable/toolLogin';
+import { testData } from '../connectorTestData';
+import { challengeIn, type Challenge } from '../../src/portable/toolLogin';
+
+const sample = testData<Readonly<{
+  template: readonly string[];
+  request: Readonly<{ tool: string; args: readonly string[] }>;
+  tool: string;
+  resource: string;
+  route: Challenge;
+  session: string;
+  publicKey: string;
+  url: string;
+}>>('retrieval.json');
 
 test('a read is restricted to the granted tool and exact selected resource arguments', () => {
-  const template = ['read', '--id={resource}'];
-  const request = { tool: 'demo', args: ['read', '--id=alpha'] };
-  expect(approvedArgs(template, request, 'demo', 'alpha')).toEqual(request.args);
-  expect(() => approvedArgs(template, request, 'other', 'alpha')).toThrow();
-  expect(() => approvedArgs(template, request, 'demo', 'beta')).toThrow();
+  const { template, request, tool, resource } = sample;
+  expect(approvedArgs(template, request, tool, resource)).toEqual(request.args);
+  expect(() => approvedArgs(template, request, 'other', resource)).toThrow();
+  expect(() => approvedArgs(template, request, tool, 'beta')).toThrow();
   expect(() =>
-    approvedArgs(template, { ...request, args: [...request.args, '--write'] }, 'demo', 'alpha'),
+    approvedArgs(template, { ...request, args: [...request.args, '--write'] }, tool, resource),
   ).toThrow();
-  expect(() => approvedArgs(template, request, 'demo', '--help')).toThrow();
+  expect(() => approvedArgs(template, request, tool, '--help')).toThrow();
 });
 test('mapping cannot duplicate a destination, append flags or edit multiple names', () => {
   expect(mappings('add', ['url=APP_URL', 'key=APP_KEY'])).toHaveLength(2);
@@ -28,14 +39,11 @@ test('sealed terminal replies retain the protocol bounds', () => {
 });
 
 test('only a complete challenge on the pinned origin produces a Keep handoff', () => {
-  const route = { base: 'https://example.test/login', session: 's', publicKey: 'k' };
-  const session = '11111111-1111-1111-1111-111111111111';
-  const publicKey = '04' + 'a'.repeat(128);
-  const url = route.base + '?s=' + session + '&k=' + publicKey;
+  const { route, session, publicKey, url } = sample;
   expect(challengeIn(url, route)).toEqual({ session, publicKey });
   expect(challengeIn(url.slice(0, -1), route)).toBeUndefined();
-  expect(challengeIn(url.replace('example.test', 'other.test'), route)).toBeUndefined();
-  expect(challengeIn(url + '&s=' + session, route)).toBeUndefined();
+  expect(challengeIn(url.replace(new URL(route.base).hostname, 'other.test'), route)).toBeUndefined();
+  expect(challengeIn(url + '&' + route.session + '=' + session, route)).toBeUndefined();
 });
 
 import { waitForAnswer } from '../../src/portable/leasedFlow';

@@ -6,23 +6,22 @@ import { saveLocalRoot } from '../../../src/config/globalConfig';
 import { FlowDeclined } from '../../../src/connectors/resolveFlowConflicts';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { recovery } from './recovery';
 
 const binding = { project: 'project', organization: 'org', owner: 'user', branch: 'development' };
 const hash = 'a'.repeat(64);
 const id = 'connector';
-const release = { hash, spec: { service: 'press', label: 'Print studio', version: 1, id: 'press',
-  fields: [{ field: 'permit', type: 'secret', label: 'Print permit' },{ field:'queue', type:'text', label:'Queue' }],
-  resources: [{ id: 'project', label: 'Queue' }], operations: [{ verb: 'discover', resource: 'project', scopes: ['queue:list'] }] } };
-const source = { id: 'project', label: 'Print queue', account_id: 'team' };
+const { spec, source, read, mint, approval } = recovery;
+const release = { hash, spec };
 const selection = { revision: 1, configuration: { configuration: 1, connector_id: id, organization_id: 'org',
-  account_id: source.account_id, resource_id: source.id, resource: 'project', revision: 1,
-  definition: { id: 'press', version: 1, hash } } };
+  account_id: source.account_id, resource_id: source.id, resource: spec.operations[0].resource, revision: 1,
+  definition: { id: spec.id, version: spec.version, hash } } };
 const write = mock(async () => undefined);
 const destination = { orgId: 'org', projectId: 'project', userId: 'user', branch: 'development',
   keep: { variables: {
-    PRINT_QUEUE: [{ branch:'development' }],
+    [read.variable]: [{ branch:'development' }],
     EXISTING_KEY: [{ branch: binding.branch, value_hash: 'a'.repeat(16), connector: {
-      provider: 'press', source: 'permit', account_id: source.id, definition_id: id, definition_hash: hash, definition_version: 1,
+      provider: spec.service, source: mint.field, account_id: source.id, definition_id: id, definition_hash: hash, definition_version: spec.version,
     } }],
   }, project_name: 'Workshop' }, localPlaintext: {} };
 const original0 = await import('../../../src/commands/connectorLocation');
@@ -42,8 +41,7 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
   decline: boolean | 'Create' | 'Replace' = false, fresh = false) {
   const cancel = decline !== false;
   const mode = stage === 'read' || stage === 'replace' ? 'edit' : 'add';
-  const mapping = stage === 'read' ? { field: 'queue', variable: 'PRINT_QUEUE' }
-    : { field: 'permit', variable: stage === 'replace' ? 'EXISTING_KEY' : 'PRINT_PERMIT' };
+  const mapping = stage === 'read' ? read : stage === 'replace' ? { ...mint, variable: 'EXISTING_KEY' } : mint;
   const state = { id: 'one-flow', userId:binding.owner, orgId:binding.organization, projectId:binding.project, purpose: mode, pending: null };
   const send = mock(async (_kind: string, _body: Readonly<{ turn: Turn }>, _update?: (s: typeof state) => Pending) => undefined);
   const turns = () => send.mock.calls.map(c => c[1].turn);
@@ -76,7 +74,7 @@ async function scenario(stage: 'signin' | 'discover' | 'inspect' | 'issue' | 'te
         if (first && stage === 'inspect') throw new ProviderFailure('expired', 'inspect', 401);
         return { ready: true };
       },
-      prepare: async () => ({ approval: stage === 'read' ? undefined : { scopes: ['print:grant'] }, collect: async () => {
+      prepare: async () => ({ approval: stage === 'read' ? undefined : approval, collect: async () => {
         if (first && stage === 'issue') throw new ProviderFailure('permission', 'issue', 403);
         if (first && stage === 'read') throw new ProviderFailure('permission','read',403);
         if (stage === 'uncertain') throw new UnconfirmedIssue(() => false);
@@ -133,8 +131,8 @@ await scenario('discover', true);
 if (!process.env.TEST_HOME || process.env.HOME !== process.env.TEST_HOME ||
     readFileSync(process.env.HOME+'/marker','utf8') !== 'isolated') throw Error('test directory required');
 saveLocalRoot('org',randomBytes(32),'user');
-const record = (variable: string) => issuedCredential({ id, binding, version: 1, hash, mode: 'add',
-  fields: [{ field: 'permit', variable }] }, source, 'permit');
+const record = (variable: string) => issuedCredential({ id, binding, version: spec.version, hash, mode: 'add',
+  fields: [{ ...mint, variable }] }, source, mint.field);
 const denied = record('DENIED');
 await expect(denied.create(async () => { throw new ProviderFailure('permission','issue',403); })).rejects.toBeInstanceOf(ProviderFailure);
 expect(denied.read()).toBeNull();
@@ -150,9 +148,9 @@ for (const status of [500,408,400,undefined]) {
 // Replacements have a separate idempotency record for the saved version.
 // The initial key must neither be silently reused nor overwritten.
 const replacement = (replaceHash: string | undefined) => issuedCredential({
-  id, binding, version: 1, hash, mode: 'edit', fields: [{ field:'permit', variable:'PRINT_PERMIT' }],
-}, source, 'permit', replaceHash);
-const first = record('PRINT_PERMIT');
+  id, binding, version: spec.version, hash, mode: 'edit', fields: [mint],
+}, source, mint.field, replaceHash);
+const first = record(mint.variable);
 await first.create(async () => 'original');
 expect(() => replacement(undefined)).toThrow('ISSUANCE_RECONCILIATION_REQUIRED');
 const nextKey = mock(async () => 'replacement');
