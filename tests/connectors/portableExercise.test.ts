@@ -104,7 +104,7 @@ test('remote tool discovery must demonstrate its login exchange alongside discov
   expect((await exercise(parsed, parsed.hash, [...examples, fixture('login', login)])).cases).toBe(4);
 });
 
-import { approveForTransfer, waitForAccess, waitForGrant } from '../../src/commands/portableRetrieval';
+import { approveForTransfer, transferPlan } from '../../src/commands/portableRetrieval';
 import { FlowDeclined } from '../../src/connectors/resolveFlowConflicts';
 import { checkedRequest } from '../../src/commands/fromConnector';
 import type { ConversationState } from '../../src/conversation/recovery';
@@ -150,52 +150,22 @@ test.each(['add','edit'] as const)('%s can compose a version review without clos
   const result = await approveForTransfer(input,flow(true),deadline);
   expect(result.release).toBe(saved);
   expect(result.inlineApproval).toBe(key);
-  const scope = {id,binding,hash,version:1,mode,fields:[{field:'url',variable:'APP_URL'}]};
-  const unavailable = {
-    ...flow(true),
-    send:async (_kind:unknown,body:unknown) => {
-      const value = body as {readonly turn:{readonly kind:string}};
-      if (value.turn.kind==='goal') expect(body).toMatchObject({turn:{goal:{id:'connector'}}});
-      else expect(body).toMatchObject({turn:{goal:'connector',elicitation:{approve:'Wait for access',decline:'Cancel'}}});
-      return 3;
-    },
-    next:async ():Promise<never>=>{throw Error('waiting for access decision')},
-  };
-  await expect(waitForAccess(result,scope,unavailable,deadline)).rejects.toThrow('waiting for access decision');
+  const approved = transferPlan(result, 'flow');
+  expect(approved.selected).toBeTrue();
+  expect(approved.upcoming[0]?.id).toBe('connector');
   for (const changed of [{binding:{...binding,branch:'other'}},{id:'other'},{map:['url=OTHER']},
     {mode:mode==='edit'?'add' as const:'edit' as const}]) {
-    await expect(waitForAccess({...result,...changed},scope,unavailable,deadline)).rejects.toThrow('SCOPE_CHANGED');
+    expect(() => transferPlan({...result,...changed}, 'flow')).toThrow('SCOPE_CHANGED');
   }
   await expect(approveForTransfer({...input,proposal:{...proposal,bindings:[{project_id:'elsewhere'}]}},
     flow(true),deadline)).rejects.toThrow('SCOPE_CHANGED');
   const reused = { id, binding, release:saved, mode, map:opts.map, selection, verify:input.verify };
-  const existingFlow = {
-    ...unavailable,
-    send:async (_kind:unknown,body:unknown) => {
-      const { turn } = body as {readonly turn:{readonly kind:string}};
-      if (turn.kind==='goal') {
-        expect(body).toMatchObject({turn:{goal:{id:'find'}}});
-        expect(JSON.stringify(body)).not.toContain('Create a connector');
-      } else expect(body).toMatchObject({turn:{goal:'find',elicitation:{approve:'Wait for access',decline:'Cancel'}}});
-      return 3;
-    },
-  };
-  await expect(waitForAccess(reused,scope,existingFlow,deadline)).rejects.toThrow('waiting for access decision');
+  const existing = transferPlan(reused, 'flow');
+  expect(existing.selected).toBeFalse();
+  expect(existing.upcoming[0]?.id).toBe('find');
   const never = async ():Promise<never>=>{throw Error('unexpected download')};
   await expect(approveForTransfer({...input,reload:never},flow(false),deadline)).rejects.toBeInstanceOf(FlowDeclined);
   await expect(approveForTransfer({...input,reload:never},flow(true,'wrong'),deadline)).rejects.toThrow('APPROVAL_UNAVAILABLE');
   await expect(approveForTransfer({...input,reload:async()=>({...saved,artifact:'wrong'})},flow(true),deadline)).rejects.toThrow('SCOPE_CHANGED');
   await expect(approveForTransfer({...input,binding:{...binding,project:'other'}},flow(true),deadline)).rejects.toThrow('SCOPE_CHANGED');
-});
-
-test('waiting for runner access accepts only a real grant and stops on cancellation or expiry', async () => {
-  const deadline = Date.now()+30000;
-  const blocked = () => false;
-  const unexpected = async ():Promise<never> => {throw Error('unexpected wait')};
-  await waitForGrant({next:unexpected},deadline,()=>true);
-  await expect(waitForGrant({next:unexpected},0,blocked)).rejects.toMatchObject({code:'CONVERSATION_EXPIRED'});
-  const ended = async () => ({kind:'ended', outcome:'cancelled'} as const);
-  await expect(waitForGrant({next:ended},deadline,blocked)).rejects.toMatchObject({code:'CONVERSATION_ENDED'});
-  const changed = async () => ({kind:'hello'} as const);
-  await expect(waitForGrant({next:changed},deadline,blocked)).rejects.toThrow('SCOPE_CHANGED');
 });

@@ -1,17 +1,17 @@
-import { oauthProof, verifySource } from './oauthCapability';
+import { issueRequest, oauthProof, verifyLogin, verifySource } from './oauthCapability';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
-import { oauthGrant, valueAt, type OAuth } from './transportPolicy';
+import { oauthLogin, validId, valueAt, type OAuth } from './transportPolicy';
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { apiTool, type ApiHost } from './apiTool';
 import { operationRunner, type Portable } from './exercise';
-import { localGrant, type Scope } from './localTool';
+import type { Scope } from './localTool';
+import type { Execution } from './runnerFor';
 import { issuedCredential } from './issuedCredential';
 import { ProviderFailure, providerResponse, type ProviderStage } from './providerFailure';
 import { code } from './toolLogin';
 
 type Row = Readonly<Record<string, unknown>>;
-type Grant = ReturnType<typeof localGrant>;
 const stop = (reason = 'RUNNER_UNAVAILABLE'): never => { throw Error(reason); };
 const row = (x: unknown): Row => x && typeof x === 'object' && !Array.isArray(x) ? x as Row : stop();
 type Authentication = OAuth['cli']['authentication'];
@@ -19,7 +19,7 @@ const identifier = (x: unknown): x is string => typeof x === 'string' && /^[a-zA
 const field = (input: unknown, key: string): unknown => input && typeof input === 'object' && Object.hasOwn(input,key)
   ? (input as Row)[key] : undefined;
 
-// Only use signed account claims explicitly named by both the connector and the local grant.
+// Only use signed account claims named by the independently reviewed transport.
 export function authenticatedAccount(token: string, jwks: unknown, auth: Authentication, client: string,
   paths: readonly string[], labels: OAuth['cli']['labels']) {
   const [header, body, signature, ...extra] = token.split('.');
@@ -71,34 +71,23 @@ const requestFor = (profile: OAuth) => async (url: string, options: RequestInit 
 
 // Implement the same discover/login contract as terminal tools. Connector code
 // describes every endpoint. It never receives the verifier, code or tokens.
-export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
+export async function oauthTool(release: Portable, scope: Scope, execution: Execution) {
   const {spec} = release;
-  const route = spec.access.find(a => a.id === grant.access);
-  const mint = spec.operations.find(op => op.verb === 'mint' && op.access.includes(grant.access));
-  const secret = mint?.fields.length === 1 ? mint.fields[0] : undefined;
-  if (release.hash !== scope.hash || scope.version !== spec.version || scope.mode === 'configure' ||
-      route?.method !== 'api' || route.auth !== 'tool_login' || !route.tool ||
-      grant.tool !== route.tool || grant.file !== process.execPath ||
-      !spec.tools.some(t => t.name === route.tool && t.exact === grant.version) || !('api' in grant)) return stop();
+  const { access: routeId, check, expires } = execution;
+  check();
+  if (release.hash !== scope.hash) return stop();
+  const { profile, wire, requests, issuance } = oauthProof(spec, scope, routeId);
   const redirect = activeConnectorDeployment().keep + '/flow/oauth/callback';
-  const endpoint = grant.challenge.base;
+  const endpoint = profile.endpoint;
   const issuer = new URL(endpoint).origin;
-  const policy = row(grant.api);
-  const { profile, wire } = oauthProof(spec, scope, grant, policy);
   const request = requestFor(profile);
   const auth = profile.cli.authentication;
-  const requests = row(policy.requests);
-  const mintPolicy = secret && scope.fields.some(m => m.field === secret) ? row(policy.issuance) : undefined;
-  const replaceHash = mintPolicy?.replaceHash;
-  const replacement = typeof replaceHash === 'string' ? replaceHash : undefined;
   const invoke = await operationRunner(release);
-  const login = invoke('discover',route.id,{phase:'login'});
-  if (!isDeepStrictEqual(login,{tool:grant.tool,args:grant.login,challenge:endpoint,reply:'sealed_verification_code'}))
-    return stop();
-  const { registration, exchange, revocation, keyset, permission, paths } = oauthGrant(grant.login);
+  const login = invoke('discover',routeId,{phase:'login'});
+  verifyLogin(profile, login);
+  const { registration, exchange, revocation, keyset, permission, paths } = oauthLogin(profile.cli.login);
   if (auth.issuer !== issuer || permission !== profile.scope ||
       ![registration,exchange,revocation,keyset].every(u => u.startsWith(issuer+'/') && new URL(u).href===u)) return stop();
-  const check = () => { if (!isDeepStrictEqual(localGrant(scope),grant)) stop(); };
   const authenticate = async (...[run, deadline, validate]: Parameters<ApiHost['login']>) => {
     const guard = async () => {
       await validate();
@@ -133,25 +122,20 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
         check();
         if (Date.now() >= Math.min(deadline,expires)) throw new ProviderFailure('expired', 'signin');
       };
-      const proposal = (resource: Parameters<ApiHost['saved']>[0]) => {
-        if (!mintPolicy || !secret || resource.account_id !== account || !identifier(resource.id) ||
-            resource.id === '.' || resource.id === '..' || typeof mintPolicy.url !== 'string' ||
-            !mintPolicy.url.startsWith(issuer + '/') || new URL(mintPolicy.url).href !== mintPolicy.url)
+      const proposal = (resource: Parameters<ApiHost['saved']>[0], proposed: unknown) => {
+        if (!issuance || resource.account_id !== account || !validId(resource.id, profile.cli.source) ||
+            !issuance.url.startsWith(issuer + '/') || new URL(issuance.url).href !== issuance.url)
           return stop();
-        const fields = Object.entries(row(mintPolicy.body));
-        if (!fields.some(([,v]) => v === '{resource}')) return stop();
-        const body = Object.fromEntries(fields.map(([k,v]) =>
-          [k, v === '{resource}' ? resource.id : typeof v === 'string' ? v : stop()]));
-        return { method: 'POST', url: mintPolicy.url, body } as const;
+        return issueRequest(issuance, resource.id, proposed);
       };
       const host: ApiHost = {
-        account,access:route.id,hash:release.hash,parameters:{},check:active,replaceHash:replacement,
+        account,access:routeId,hash:release.hash,parameters:{},check:active,
         inputRules: profile.inputs,
         ...(profile.inspect === null ? { inspection: 'absent' as const } : {}),
         verifyResponse: (...args) => verifySource(profile.cli.source, ...args),
         login:async (_run,_until,valid) => { await valid(); active(); return true; },
-        expected:(op,resource) => {
-          if (op === mint?.id && resource) return proposal(resource);
+        expected:(op,resource,proposed) => {
+          if (op === issuance?.operation && resource) return proposal(resource, proposed);
           const template = row(field(requests,op));
           if (template.method !== 'GET' || typeof template.url !== 'string' || !template.url.startsWith(issuer+'/')) return stop();
           const url = template.url.includes('{resource}') ? template.url.replaceAll('{resource}',
@@ -167,20 +151,21 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
         },
         saved:async (resource, name) => {
           active();
-          if (!mintPolicy || name !== secret || resource.account_id !== account) return stop();
-          return issuedCredential(scope, resource, name, replacement).read();
+          if (!issuance || name !== issuance.field || resource.account_id !== account) return stop();
+          return issuedCredential(scope, resource, name).read();
         },
         issue:async (resource, name, approved) => {
           active();
-          if (!mintPolicy || name !== secret || !isDeepStrictEqual(approved, proposal(resource))) return stop();
-          return issuedCredential(scope, resource, name, replacement).create(async () => {
+          if (!issuance || name !== issuance.field) return stop();
+          const expected = proposal(resource, approved);
+          return issuedCredential(scope, resource, name).create(async () => {
             active();
-            const response = await request(approved.url, {
+            const response = await request(expected.url, {
               method:'POST', headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
-              body:JSON.stringify(approved.body),
+              body:JSON.stringify(expected.body),
             }, 'issue');
             const issued: unknown = await response.json();
-            const output = invoke('mint', route.id, {phase:'response',account_id:account,resource,response:issued});
+            const output = invoke('mint', routeId, {phase:'response',account_id:account,resource,response:issued});
             const value = row(output)[name];
             if (!profile.cli.issuance || value !== valueAt(issued, profile.cli.issuance.result)) return stop();
             return typeof value === 'string' ? value : stop();
@@ -194,5 +179,5 @@ export async function oauthTool(release: Portable, scope: Scope, grant: Grant) {
       throw error;
     }
   };
-  return {authenticate,check,expires:grant.expires,cleanup:()=>undefined};
+  return {authenticate,check,expires,cleanup:()=>undefined};
 }

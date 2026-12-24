@@ -22,6 +22,7 @@ export type Terminal = Common & Readonly<{
   sessionParam: string; publicKeyParam: string; params: MapOf<string>;
   cli: Readonly<{
     login: Strings; discover: Strings; read: Strings;
+    executables: MapOf<string>;
     env: MapOf<string>;
     outputList: string | null;
     source: Identity & Readonly<{ account: string; accountLabel?: string; list: string | null }>;
@@ -78,9 +79,9 @@ function validOutput(rule: Output) {
   return tests(rule.match) && Object.keys(rule.match).length > 0 && text(rule.key) && pattern(rule.pattern);
 }
 
-// This order is the independent local grant contract. A connector may not
+// The reviewed profile fixes the endpoint order. A connector may not
 // reinterpret the registration destination as the token or revocation endpoint.
-export function oauthGrant(login: Strings) {
+export function oauthLogin(login: Strings) {
   const [registration, exchange, revocation, keyset, permission, ...paths] = login;
   if (![registration, exchange, revocation, keyset, permission].every(text) ||
       !/^[a-zA-Z0-9._:-]{1,80}$/.test(permission) || !paths.length || !unique(paths) ||
@@ -105,7 +106,10 @@ function validProfile(p: Profiles[number]) {
          ['access.guided','access.tool-login','access.oauth-pkce','access.device'].includes(p.legacy.panel)))))) return false;
   if (!p.types.every(type => supportedOutput(type, p.exposure))) return false;
   if (p.protocol === 'terminal-pairing') {
-    const { outputs, env, outputList } = p.cli;
+    const { outputs, env, outputList, executables } = p.cli;
+    if (!record(executables) || !Object.keys(executables).length ||
+        Object.entries(executables).some(([platform, hash]) =>
+          !/^[a-z0-9]+-[a-z0-9]+$/.test(platform) || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) return false;
     const { sessionPattern, publicKeyPattern, replyPattern } = p.pairing;
     const listPath = (path: string | null) => path === null ||
       (text(path) && /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(path));
@@ -135,7 +139,7 @@ function validProfile(p: Profiles[number]) {
       !pattern(p.clientIdPattern) || p.clientIdPattern.length > 512 || !/^\^[\x20-\x7e]+\$$/.test(p.clientIdPattern) ||
       /\\[1-9]|\(\?(?!:)/.test(p.clientIdPattern) || new RegExp(p.clientIdPattern, 'u').test('') ||
       !record(p.cli.labels) || !Object.values(p.cli.labels).every(text)) return false;
-  const { registration, exchange, revocation, keyset, permission, paths } = oauthGrant(login);
+  const { registration, exchange, revocation, keyset, permission, paths } = oauthLogin(login);
   if (permission !== p.scope || !Object.keys(p.cli.labels).every(path => paths.includes(path))) return false;
   const { authentication, errors, requests, issuance, source: rows } = p.cli;
   if (authentication.issuer !== url.origin || !['required','none'].includes(authentication.refresh) ||

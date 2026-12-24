@@ -16,7 +16,7 @@ import { location } from './connectorLocation';
 import { realConversationDeps } from './setupConversation';
 
 const codes = {
-  RUNNER_UNAVAILABLE: 'Check the local tool grant, approved mappings and executable digest.',
+  RUNNER_UNAVAILABLE: 'Check the installed connector release, approved mappings and required tools.',
   INVALID_VARIABLES: 'Check the selected fields, variable names and mode.',
   CONVERSATION_NOT_OPENED: 'Restart the request and open the new Keep link before its deadline.',
   LOGIN_CASE_REQUIRED: 'Exercise discover with phase login and the exact HTTPS challenge URL string.',
@@ -309,7 +309,7 @@ export async function executeVersion(
         !map.every(pair => candidate.spec.fields.some(f => f.field === pair.split('=')[0]))))
       return fail('INVALID_DEFINITION');
     // Selecting creation is the only action that allocates a draft. The original
-    // connector, account, project bindings and runner grant remain untouched.
+    // connector, account and project bindings remain untouched.
     const createNew = async (requestId: string, beforeCreate?: () => Promise<void>) => {
       const fresh = await location(context.deployment.api, true);
       if (Object.entries(binding).some(([k,v]) => fresh.binding[k as keyof typeof binding] !== v))
@@ -442,7 +442,7 @@ export function registerVersions(connector: Command, inspect: (path: string) => 
     .action((id: string, _opts: unknown, cmd: Command) =>
       execute(id, cmd.optsWithGlobals<Options>(), 'configure', []),
     );
-  base('retrieve', 'Use a saved connector with a locally authorized runner and review the write in Keep')
+  base('retrieve', 'Use an approved connector and review the write in Keep')
     .requiredOption('--definition-version <number>')
     .requiredOption('--mode <mode>', 'add or edit')
     .requiredOption(

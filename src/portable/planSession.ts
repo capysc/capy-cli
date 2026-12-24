@@ -142,21 +142,8 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
       const cursor = current(before);
       const step = cursor.turn.goal.id;
       const t = body.turn;
-      if (t.kind === 'goal') {
-        // Legacy checklist broadcasts have no authority here. Keep the private
-        // runner handoff marker on the active row, never on the public wire.
-        if (!change && !(row(t.goal) && t.goal.working)) return before.sent;
-        const { goal, goals } = cursor.turn;
-        const working = row(t.goal) && typeof t.goal.working === 'string' ? t.goal.working : undefined;
-        const progress = { kind: 'goal', flowContract: 1, goal: { ...goal, ...(working ? { working } : {}) }, goals };
-        return raw.send(kind, { v: 1, turn: progress }, state => {
-          check(state, before);
-          if (!change) return state;
-          const marker = change(state).goals.find(g => g.code === 'RUNNER_AUTHORIZATION_REQUIRED');
-          return { ...state, goals: goals.map(g => g.id === step && marker
-            ? { ...g, code: marker.code, result: marker.result } : g) };
-        });
-      }
+      // Only the authenticated cursor controls checklist progress.
+      if (t.kind === 'goal') return before.sent;
       if (t.kind === 'display') return raw.send(kind, body, change);
       const name = interaction(t, cursor);
       const source = t.goal === 'existing' || t.goal === 'manual' ? t.goal : 'connector';

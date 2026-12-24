@@ -3,6 +3,7 @@ import { validateChecklist, validatePlan } from '../../src/portable/flowContract
 import { runnerCoverage } from '../../src/portable/coverage';
 import { terminalSource, publicRead, terminalProof, terminalRoute } from '../../src/portable/terminalCapability';
 import { validPairingChallenge, validPairingReply } from '../../src/conversation/terminalPairing';
+import { approvedArgs } from '../../src/portable/localTool';
 import { challengeIn } from '../../src/portable/toolLogin';
 import { readProfiles } from '../../src/portable/transportPolicy';
 import { examples, fixtureRelease } from './fixtures/flowPlans';
@@ -19,7 +20,6 @@ type Sample = Readonly<{
   foreignLogin: string;
   invalidParameter: string;
   challengeSample: Readonly<{ session: string; publicKey: string; reply: string }>;
-  grant: Parameters<typeof terminalProof>[1];
   id: string;
   source: Readonly<{ id: string; account_id: string; label: string }>;
   row: Readonly<Record<string, string>>;
@@ -27,8 +27,9 @@ type Sample = Readonly<{
   other: Readonly<Record<string, string>>;
   url: string;
 }>;
-const { spec, alternateTemplate, foreignLogin, invalidParameter, grant, id, source, row, key, other, url, challengeSample } = testData<Sample>('terminal.json');
+const { spec, alternateTemplate, foreignLogin, invalidParameter, id, source, row, key, other, url, challengeSample } = testData<Sample>('terminal.json');
 const release = fixtureRelease(spec);
+const access = spec.access[0].id;
 
 test('a new service can request reviewed pairing without inheriting a historic alias', () => {
   const coverage = runnerCoverage(release, profiles);
@@ -42,8 +43,8 @@ test('a new service can request reviewed pairing without inheriting a historic a
     const old = { ...result.plan, steps: plan.steps };
     expect(validatePlan(old, release, release.hash, mappings, action, profiles).ok).toBeFalse();
   }
-  expect(terminalProof(release.spec, grant, release.hash, profiles).wire).toEqual({
-    protocol: 'terminal-pairing', hash: release.hash, tool: terminal.tool, endpoint: grant.challenge.base,
+  expect(terminalProof(release.spec, access, release.hash, profiles).wire).toEqual({
+    protocol: 'terminal-pairing', hash: release.hash, tool: terminal.tool, endpoint: terminal.endpoint,
     sessionParam: terminal.sessionParam, publicKeyParam: terminal.publicKeyParam,
   });
   expect(terminalRoute(examples[2].release.spec, 'cli', profiles)).toBe('legacy');
@@ -54,7 +55,7 @@ test('missing, malformed and ambiguous authorities confer no privilege', () => {
     ...[{ endpoint: terminal.endpoint.replace('https:', 'http:') }, { cli: {} }, { params: { [terminal.sessionParam]: 'wrong' } }]
       .map(change => readProfiles({ version: 1, profiles: [{ ...terminal, ...change }] }))]) {
     expect(runnerCoverage(release, policy).completeRoutes).toEqual([]);
-    expect(() => terminalProof(release.spec, grant, release.hash, policy)).toThrow();
+    expect(() => terminalProof(release.spec, access, release.hash, policy)).toThrow();
   }
 });
 
@@ -67,14 +68,20 @@ test('reject incomplete pairing, new scopes, dangerous fields, altered version o
   ]) {
     const changed = fixtureRelease({ ...spec, ...patch });
     expect(validateChecklist(rows, changed, changed.hash, map, 'add', profiles).ok).toBeFalse();
-    expect(() => terminalProof(changed.spec, grant, changed.hash, profiles)).toThrow();
+    expect(() => terminalProof(changed.spec, access, changed.hash, profiles)).toThrow();
   }
-  for (const patch of [
-    { tool: 'other' }, { version: '4.0.0' }, { login: ['other'] }, { discover: ['other'] },
-    { read: [...terminal.cli.read, '--linked'] }, { env: { UNAPPROVED: '1' } },
-    ...[{ base: foreignLogin }, { session: 'other' }, { publicKey: 'other' }]
-      .map(change => ({ challenge: { ...grant.challenge, ...change } })),
-  ]) expect(() => terminalProof(release.spec, { ...grant, ...patch }, release.hash, profiles)).toThrow();
+  expect(() => terminalProof(spec, 'other', release.hash, profiles)).toThrow();
+});
+
+test('only exact command arguments from the reviewed profile can reach the executable', () => {
+  const { profile } = terminalProof(spec, access, release.hash, profiles);
+  const { cli, tool } = profile;
+  for (const template of [cli.login, cli.discover, cli.read]) {
+    const args = template.map(arg => arg.replaceAll('{resource}', id));
+    expect(approvedArgs(template, { tool, args }, tool, id)).toEqual(args);
+    expect(() => approvedArgs(template, { tool: 'other', args }, tool, id)).toThrow();
+    expect(() => approvedArgs(template, { tool, args: [...args, '--linked'] }, tool, id)).toThrow();
+  }
 });
 
 test('authorize only actual account membership and the selected public outputs', () => {
@@ -98,7 +105,9 @@ test('the reviewed transport supplies the challenge format, exact parameters and
   const params = new URLSearchParams({ ...terminal.params, [terminal.sessionParam]: session,
     [terminal.publicKeyParam]: publicKey });
   const href = terminal.endpoint + '?' + params;
-  const parse = (value: string) => challengeIn(value, grant.challenge, terminal.pairing, terminal.params);
+  const { challenge } = terminalProof(spec, access, release.hash, profiles);
+  const parse = (value: string) => challengeIn(value, challenge, terminal.pairing, terminal.params);
+  expect(parse(foreignLogin + '?' + params)).toBeUndefined();
   expect(parse(href)).toEqual({ session, publicKey });
   expect(parse('Sign in\n  ' + href)).toEqual({ session, publicKey });
   const relaxed = { ...terminal.pairing, sessionPattern: '^[a-z]+$' };
@@ -132,24 +141,23 @@ test('changing the signed list projections changes both reads without accepting 
   expect(() => read([key, other])).toThrow();
 });
 
-test('only configuration accepts a grant that omits retrieval commands', () => {
-  const limited = { ...grant, read: [] };
-  expect(() => terminalProof(spec, limited, release.hash, profiles)).toThrow();
-  expect(terminalProof(spec, { ...limited, scope: { mode: 'configure' } }, release.hash, profiles).profile).toEqual(terminal);
+test('a missing reviewed read command disables the route', () => {
+  const profiles = readProfiles({ version: 1, profiles: [{ ...terminal, cli: { ...terminal.cli, read: [] } }] });
+  expect(() => terminalProof(spec, access, release.hash, profiles)).toThrow();
 });
 
 test('multiple fields of one type require explicit, independent projections', () => {
   const [first, second] = spec.fields;
   const fields = [first, { ...second, type: first.type }];
   const changed = { ...spec, fields };
-  expect(terminalRoute(changed, grant.access, profiles)).toBe('unsupported');
+  expect(terminalRoute(changed, access, profiles)).toBe('unsupported');
   const alternate = alternateTemplate;
   const rules = { [first.field]: terminal.cli.outputs[first.type], [second.field]: { template: alternate } };
   const transport = { ...terminal, types: [first.type], cli: { ...terminal.cli, outputs: {
     [first.type]: { fields: rules },
   } } };
   const authorities = readProfiles({ version: 1, profiles: [transport] });
-  expect(terminalRoute(changed, grant.access, authorities)).toBe('terminal-pairing');
+  expect(terminalRoute(changed, access, authorities)).toBe('terminal-pairing');
   const [approved] = authorities;
   if (approved.protocol !== 'terminal-pairing') throw Error('Expected pairing');
   const projection = publicRead(approved.cli, id, []);

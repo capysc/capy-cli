@@ -28,7 +28,7 @@ test('old plans retain the pairing alias, compact plans use the access capabilit
 
 test('no fallback to a different service, tool or auth method', () => {
   expect(terminalProfile(preview.release.spec, 'cli', [])).toBeUndefined();
-  expect(oauthProfile(replacement, grant.access, [])).toBeUndefined();
+  expect(oauthProfile(replacement, replacement.access[0].id, [])).toBeUndefined();
   for (const spec of [
     {...project,service:'unknown'},
     {...project, tools:[{name:'other',exact:project.tools[0].exact}], access:project.access.map(a => a.method === 'cli' ? {...a,tool:'other'} : a)},
@@ -40,10 +40,8 @@ test('no fallback to a different service, tool or auth method', () => {
 });
 
 const { spec: current } = testData<Readonly<{ spec: Spec }>>('oauth.json');
-const { policy, grant, requests, plan } = testData<Readonly<{
+const { policy, plan } = testData<Readonly<{
   policy: Readonly<{ url: string; field: string; body: Readonly<Record<string, string>> }>;
-  grant: Parameters<typeof oauthProof>[2];
-  requests: Readonly<Record<string, unknown>>;
   plan: FlowPlan;
 }>>('rotation.json');
 const replacement = { ...current, operations: current.operations.map(op => ({
@@ -56,7 +54,7 @@ const valid = (spec: Spec, action: 'rotate' | 'edit' = 'rotate') => {
   return validatePlan({ ...plan, action }, release, release.hash, map, action, approved).ok;
 };
 
-test('only the exact rotation request can reach the grant check', () => {
+test('only the exact rotation request can pass offline validation', () => {
   expect(valid(replacement)).toBeTrue();
   expect(valid(replacement,'edit')).toBeFalse();
   expect(valid({...replacement,service:'other'})).toBeFalse();
@@ -64,22 +62,14 @@ test('only the exact rotation request can reach the grant check', () => {
   expect(valid({...replacement,operations:replacement.operations.map(op => ({...op, scopes:['other']}))})).toBeFalse();
 });
 
-test('a supported plan cannot change the grant endpoint, resource binding, field or scope', () => {
+test('an offline rotation plan cannot authorize credential issuance in Edit', () => {
   const {spec,hash} = fixtureRelease(replacement);
-  const { body } = policy;
-  const bound = Object.entries(oauth.cli.issuance!.body).filter(([, value]) => value !== '{label}');
-  const altered = bound.map(([key]) => ({body:{...body, [key]:'foreign'}}));
-  expect(altered.length).toBeGreaterThan(0);
-  const check = (fields: readonly string[], issuance: unknown) => oauthProof(spec, {
+  const check = (fields: readonly string[]) => oauthProof(spec, {
     mode: 'edit', id: 'instance', hash, version: spec.version, fields: fields.map(field => ({ field, variable: field.toUpperCase() })),
     binding: { owner: 'user', organization: 'org', project: 'app', branch: 'demo' },
-  }, grant, { requests, issuance }, approved);
-  expect(check([policy.field], policy).wire).toBeUndefined();
-  expect(() => check([policy.field, 'extra'], policy)).toThrow();
-  for (const patch of [{url:policy.url + '/other'}, {url:'https://example.test/unrelated'}, {replaceHash:'bad'},
-    ...altered, {body:{...body,other:true}},
-    {operation:'read'}, {field:'other'}, {scopes:['read','extra']}])
-    expect(() => check([policy.field], {...policy,...patch})).toThrow();
+  }, spec.access[0].id, approved);
+  expect(() => check([policy.field])).toThrow();
+  expect(() => check([policy.field, 'extra'])).toThrow();
 });
 
 test('unclassified discovery IDs stay out of the agent channel', () => {

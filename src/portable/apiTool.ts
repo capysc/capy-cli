@@ -14,14 +14,14 @@ type Approval = Readonly<{ request: Request; scopes: readonly string[] }>;
 type Inspection = Readonly<{ ready: boolean; records: readonly Row[] }>;
 
 // The local host owns authentication, exact allowed requests and sealed handles.
-// Neither the backend nor the provider program can supply or change the grant.
+// A proposed operation cannot change independently verified transport policy.
 export type ApiHost = Readonly<{
   access: string;
   account: string;
   hash: string;
   check: () => void;
   login: Local['login'];
-  expected: (operation: string, resource?: Source) => Request;
+  expected: (operation: string, resource?: Source, proposal?: unknown) => Request;
   request: (approved: Request, stage: 'discover' | 'inspect' | 'read' | 'issue') => Promise<unknown>;
   inputRules?: readonly InputRule[];
   inspection?: 'absent';
@@ -49,7 +49,7 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     host.check();
     if (resource && resource.account_id !== account) return refuse();
     const request = invoke(verb, access, { phase: 'request', resource, account_id: account });
-    const allowed = host.expected(operation(verb).id, resource);
+    const allowed = host.expected(operation(verb).id, resource, request);
     return isDeepStrictEqual(request, allowed) ? allowed : refuse();
   };
   const query = async (verb: 'discover' | 'inspect' | 'read', resource?: Source, inputs: Row = {}) => {

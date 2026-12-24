@@ -10,6 +10,9 @@ import { confirm, interactiveFlow } from '../../src/connectors/retrievalEngine';
 import { mappings } from '../../src/portable/mappings';
 import { checkIssuer, writeRequest } from '../../src/portable/writeRequest';
 import { examples } from './fixtures/flowPlans';
+import { validateChecklist } from '../../src/portable/flowContract';
+import { bindPlan } from '../../src/portable/planSession';
+import { providerExecution } from '../../src/commands/portableRetrieval';
 
 const binding = { owner: 'tester', organization: 'org', project: 'project', branch: 'test' };
 const inputFor = ({ release, plan, map }: typeof examples[number]) => ({
@@ -60,7 +63,9 @@ test('typed receipts cannot also submit a confirmation or values', () => {
 // Use the real CLI engine, key exchange and leased recovery store. The peer
 // sends one authenticated opening followed by exactly one answer or Stop.
 async function pair(reply: 'stop' | 'yes' | WriteEffect, unlock: 'fresh' | 'remembered' = 'fresh',
-  writeCheck?: ConversationApi['writeCheck']) {
+  writeCheck?: ConversationApi['writeCheck'], selected = request) {
+  const request = selected;
+  const digest = createHash('sha256').update(JSON.stringify(request)).digest('hex');
   const id = randomUUID();
   const expires = new Date(Date.now() + 60000).toISOString();
   const local = randomBytes(32);
@@ -73,7 +78,7 @@ async function pair(reply: 'stop' | 'yes' | WriteEffect, unlock: 'fresh' | 'reme
     ...conversationApi(async (method, path, body) => {
       expect(method).toBe('POST');
       expect(path).toBe('/flows/conversation');
-      expect(body).toEqual({ cli_pub: expect.any(String), purpose: 'add', project_id: binding.project,
+      expect(body).toEqual({ cli_pub: expect.any(String), purpose: request.action, project_id: binding.project,
         transport_id: transportId, write_digest: digest });
       return { status: 201, data: { id, open_by: expires, ends_at: expires } };
     }),
@@ -102,15 +107,16 @@ async function pair(reply: 'stop' | 'yes' | WriteEffect, unlock: 'fresh' | 'reme
   };
   const deps = { store, api, localRoot: () => local };
   const state = await openConversation(deps, { userId, orgId: binding.organization, projectId: binding.project,
-    transportId, purpose: 'add', folder: '.', writeRequest: request });
+    transportId, purpose: request.action, folder: '.', writeRequest: request });
   const cliPub = wire.unb64u(state.cliPub);
   const ctx = { ...state, k: wire.unb64u(state.k) };
   const auth = wire.authKey(local, id, ctx.k);
   const keys = wire.sessionKeys(page, 'page', auth, ctx, cliPub, page.publicKey);
-  const { flow, writeCheck: check } = leasedFlow(deps, state);
+  const lease = leasedFlow(deps, state);
+  const { flow, writeCheck: check } = lease;
   expect(await flow.next(Date.now() + 5000)).toEqual({ kind: 'hello' });
   expect(flow.state.unlock).toBe(unlock);
-  return { flow: interactiveFlow(flow), check };
+  return { flow: interactiveFlow(flow), check, lease, store };
 }
 
 const open = async (...args: Parameters<typeof pair>) => (await pair(...args)).flow;
@@ -147,9 +153,9 @@ for (const effect of ['issue', 'mapping'] as const) {
     await expect(check('stop')).rejects.toThrow('CONVERSATION_ENDED');
   });
 }
-test('a fresh opening cannot silently complete a grant decision', async () => {
+test('a fresh opening cannot answer a provider retry with a use receipt', async () => {
   await expect(confirm(await open('use'), Date.now() + 5000, 'connector',
-    'Wait for access?', 'Pending', 'Wait', request)).rejects.toThrow('CONVERSATION_REFUSED');
+    'Retry sign-in?', 'Pending', 'Retry', request, undefined, 'access-retry')).rejects.toThrow('CONVERSATION_REFUSED');
 });
 
 test('only a 204 from the exact branch write check can satisfy the issuance preflight', async () => {
@@ -164,3 +170,58 @@ test('only a 204 from the exact branch write check can satisfy the issuance pref
   await check(204);
   for (const status of [200, 202, 302, 403, 409, 500]) await expect(check(status)).rejects.toThrow();
 });
+
+for (const mode of ['add', 'edit'] as const) {
+  const setup = async (check: NonNullable<ConversationApi['writeCheck']>) => {
+    const example = examples[0];
+    const { release, map } = example;
+    const rows = example.plan.steps.filter(step => mode === 'add' || step.id !== 'value-source')
+      .map(({ id, title }) => ({ id, title }));
+    const result = validateChecklist(rows, release, release.hash, map, mode);
+    if (!result.ok) throw Error(result.code);
+    const { plan } = result;
+    const base = inputFor(example);
+    const scope = { ...base.scope, mode };
+    const requested = writeRequest({ ...base, plan, scope });
+    const { lease, store } = await pair('use', 'remembered', check, requested);
+    const contract = bindPlan(lease.flow, plan, () => undefined, async () => undefined);
+    await contract.start();
+    await contract.panel('connector.select');
+    const session = { ...lease, flow: contract.flow, contract };
+    const verify = mock(async () => base.selection);
+    const approved = { id: scope.id, release, binding, mode, map, contract: plan, selection: base.selection, verify };
+    const deadline = Date.parse(lease.flow.state.endsAt);
+    return { approved, session, deadline, store, scope };
+  };
+  test(mode + ' derives access without a prompt and stops if the authenticated opening changes', async () => {
+    const permission = mock(async () => undefined);
+    const { approved, session, deadline, store, scope } = await setup(permission);
+    const state = session.flow.state;
+    const chosen = await providerExecution(approved, session, deadline);
+    expect(chosen.scope).toEqual(scope);
+    expect(chosen.execution.access).toBe(approved.release.spec.access[0].id);
+    expect(chosen.execution.expires).toBe(deadline);
+    expect(approved.verify).toHaveBeenCalledTimes(1);
+    expect(permission).toHaveBeenCalledTimes(1);
+    expect(session.flow.state).toEqual(state);
+    chosen.execution.check();
+    for (const change of [{ pagePub: null }, { transportId: randomUUID() }, { writeRequest: undefined },
+      { secretSince: new Date(0).toISOString() }, { endsAt: new Date(0).toISOString() }]) {
+      store.save({ ...state, ...change });
+      expect(chosen.execution.check).toThrow();
+    }
+    store.erase(state.userId, state.id);
+    expect(chosen.execution.check).toThrow();
+  });
+  test(mode + ' blocks access on permission denial, stale readback, expiry or substitution', async () => {
+    const denied = mock(async () => { throw Error('DENIED'); });
+    const { approved, session, deadline } = await setup(denied);
+    for (const change of [{ id: randomUUID() }, { map: ['other=NAME'] }, { contract: undefined },
+      { binding: { ...binding, branch: 'other' } }, { verify: async () => ({ revision: 2, configuration: null }) }])
+      await expect(providerExecution({ ...approved, ...change }, session, deadline)).rejects.toThrow('SCOPE_CHANGED');
+    await expect(providerExecution(approved, session, 0)).rejects.toThrow('SCOPE_CHANGED');
+    expect(denied).not.toHaveBeenCalled();
+    await expect(providerExecution(approved, session, deadline)).rejects.toThrow('DENIED');
+    expect(denied).toHaveBeenCalledTimes(1);
+  });
+}

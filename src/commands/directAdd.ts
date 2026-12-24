@@ -48,7 +48,7 @@ export async function readPickedValue(ctx: ResolvedContext, pick: SavedPick) {
   return result.value;
 }
 
-// Direct sources have no connector attribution, provider calls or runner grant.
+// Direct sources have no connector attribution or provider calls.
 export async function directAdd(session: Session, scope: Scope, service: string, method: 'existing' | 'manual',
   deadline: number, context: () => Promise<ResolvedContext>) {
   const { binding, fields } = scope;
