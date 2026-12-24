@@ -17,7 +17,7 @@ export async function resolveInput(rule: InputRule, resource: Resource) {
   const input = { field: rule.field, resource };
   const prompt = evaluate(input);
   const { pattern, hint } = prompt;
-  if (!safe(pattern, 1000) || !safe(hint, 200) || Object.keys(prompt).length !== 2 ||
+  if (!safe(pattern, 1000) || !safe(hint, 1000) || Object.keys(prompt).length !== 2 ||
       !pattern.startsWith('^') || !pattern.endsWith('$')) return refuse();
   const validate = (value: string) => {
     if (!safe(value, 4096)) return;
