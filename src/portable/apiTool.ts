@@ -25,7 +25,8 @@ export type ApiHost = Readonly<{
   request: (approved: Request, stage: 'discover' | 'inspect' | 'read' | 'issue') => Promise<unknown>;
   inputRules?: readonly InputRule[];
   inspection?: 'absent';
-  verifyResponse?: (verb: 'discover' | 'inspect' | 'read', response: unknown, output: unknown, resource?: Source) => void;
+  verifyResponse?: (verb: 'discover' | 'inspect' | 'read', response: unknown, output: unknown,
+    resource?: Source) => readonly Source[] | undefined;
   replaceHash?: string;
   issue?: (resource: Source, field: string, approved: Request) => Promise<string>;
   savedFields?: readonly string[];
@@ -57,14 +58,15 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     const response = await host.request(request, verb);
     host.check();
     const output = invoke(verb, access, { ...host.parameters, ...inputs, phase: 'response', account_id: account, resource, response });
-    host.verifyResponse?.(verb, response, output, resource);
-    return output;
+    if (!host.verifyResponse) return output;
+    const sources = host.verifyResponse(verb, response, output, resource);
+    return verb === 'discover' ? sources ?? refuse() : output;
   };
   const discover = async () => {
     const rows = await query('discover') as readonly Source[];
     if (rows.length > 100 || rows.some(row => row.account_id !== account ||
-        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(row.id) || row.label.length > 200)) return refuse();
-    return rows;
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(row.id))) return refuse();
+    return rows.map(row => typeof row.label === 'string' ? row : { ...row, label: '' });
   };
   const inspect = host.inspection === 'absent' ? undefined :
     async (resource: Source) => await query('inspect', resource) as Inspection;

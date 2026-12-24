@@ -34,7 +34,7 @@ import type { apiTool } from '../portable/apiTool';
 import { localGrant, type Scope } from '../portable/localTool';
 import { inlineDefinitionStep } from './inlineDefinitionStep';
 import { reviewVersion } from './connectorVersionCommand';
-import { sourceIdentity } from '../portable/sourceIdentity';
+import { displayName, sourceIdentity } from '../portable/sourceIdentity';
 import type { ConversationApi } from '../conversation/api';
 import { runnerCoverage } from '../portable/coverage';
 import { runnerFor } from '../portable/runnerFor';
@@ -747,7 +747,7 @@ export async function transfer(
     };
     return finishTransfer(await withFreshSnapshot(initial, save, refresh), 'dashboard');
   }
-  const attempt = async ({ selection, sourceLabel: pinnedLabel, inputs: previousInputs }: Checkpoint) => {
+  const attempt = async ({ selection, inputs: previousInputs }: Checkpoint) => {
     await validate(selection);
     await accessStep();
     const { configuration, revision } = selection;
@@ -769,12 +769,15 @@ export async function transfer(
       if (!(await authorized.login(flow, deadline, check))) throw new ProviderFailure('signin', 'signin');
       await progress(2);
       await validate(selection);
-      const rows = await authorized.discover(configuration ?? undefined);
+      const rows = await authorized.discover();
       const projects = rows.filter(
         (p) => (!expected || p.id === expected) && (!configuration || configuration.account_id === p.account_id),
       );
       if (!projects.length) throw new ProviderFailure('source', 'discover');
-      const choices = projects.map((p) => ({ value: p.id, label: p.label }));
+      const choices = projects.map(({ id, account_id, label }) => ({
+        value: id,
+        label: displayName(label, [id, account_id ?? '']) ?? '',
+      }));
       const choose = () => ask(flow, deadline, 'discover', 'Choose a ' + sourceLabel,
         'source', '^[A-Za-z0-9._-]{1,128}$', choices);
       const resource = spec.operations.find(op => op.verb === 'discover')?.resource;
@@ -788,7 +791,6 @@ export async function transfer(
       const selected = candidate || userChoice
         ? choices.find(c => c.value === (candidate ?? userChoice)) ?? cancel()
         : await selectSource(choices, choose);
-      if (pinnedLabel !== undefined && pinnedLabel !== selected.label) return reject('SCOPE_CHANGED');
       const source = selected.value;
       const discovered = projects.find((p) => p.id === source);
       if (!discovered?.account_id) return reject('ACCOUNT_UNVERIFIED');
@@ -847,9 +849,8 @@ export async function transfer(
       await progress(3);
       const emailFields = api ? spec.fields.filter(f => f.type === 'email' &&
         fields.some(m => m.field === f.field)) : [];
-      const inputs = previousInputs ?? await emailFields.reduce(async (previous, field) => {
+      const inputs = await emailFields.reduce(async (previous, field) => {
         const values = await previous;
-        await contract?.panel('text');
         const declaration = api?.inputRules.find(rule => rule.field === field.field && rule.type === field.type);
         const rule = declaration ? await resolveInput(declaration, { id: discovered.id, label: discovered.label }) : undefined;
         const normalize = (candidate: string) => {
@@ -857,7 +858,14 @@ export async function transfer(
           const result = rule ? rule.validate(candidate) : candidate;
           return validReviewAddress(result) ? result : undefined;
         };
-        const suggestion = rule && discovered.account_id ? await contract?.candidate(field.field, discovered.account_id, deadline,
+        if (previousInputs) {
+          const value = previousInputs[field.field];
+          if (!value || normalize(value) !== value) return reject('INVALID_VARIABLES');
+          return { ...values, [field.field]: value };
+        }
+        await contract?.panel('text');
+        const suggestion = rule && discovered.account_id && resource && isPublicResource(resource)
+          ? await contract?.candidate(field.field, discovered.account_id, deadline,
           v => validPublicInput('email', normalize(v)), { inputKind: 'email', parent: source }) : undefined;
         const value = suggestion ?? await ask(flow, deadline, 'refine', field.label + ' · ' + selected.label,
           field.field, rule?.pattern ?? '^[^@\\s]+@[^@\\s]+$', undefined, undefined, undefined, rule?.hint);
@@ -902,7 +910,7 @@ export async function transfer(
                   ...(plan?.sealed ? {sealed:true} : {}),
                   fields: fields.map(mapping => Object.hasOwn(inputs, mapping.field)
                     ? { ...mapping, publicInput: inputs[mapping.field] } : mapping),
-                  ...(api || choices.length === 1 ? { sourceLabel: selected.label } : {}),
+                  ...(selected.label && (api || choices.length === 1) ? { sourceLabel: selected.label } : {}),
                 },
               },
             ))
@@ -914,9 +922,9 @@ export async function transfer(
           await progress(4);
           return leased(async (writer) => {
             if (writer.state.pending || Date.now() >= deadline) reject('SCOPE_CHANGED');
-            const accessible = (await authorized.discover(chosen)).filter((r) => r.id === source && r.account_id === chosen.account_id);
+            const accessible = (await authorized.discover()).filter((r) => r.id === source && r.account_id === chosen.account_id);
             if (!accessible.length) throw new ProviderFailure('source', 'discover');
-            if (accessible.length !== 1 || accessible[0].label !== selected.label) return reject('SCOPE_CHANGED');
+            if (accessible.length !== 1) return reject('SCOPE_CHANGED');
             // Discovery may outlast the conversation or the facts the person reviewed.
             if (writer.state.pending || Date.now() >= deadline) return reject('SCOPE_CHANGED');
             const current = await snapshot();
@@ -932,7 +940,7 @@ export async function transfer(
         return finishTransfer(saved, method);
       } catch (error) {
         if (error instanceof ProviderFailure || error instanceof UnconfirmedIssue)
-          throw new AfterSelection({ selection: active, sourceLabel: selected.label, inputs }, error);
+          throw new AfterSelection({ selection: active, inputs }, error);
         throw error;
       }
     } finally {

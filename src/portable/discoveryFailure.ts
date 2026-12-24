@@ -3,7 +3,6 @@ const codes = [
   'DISCOVERY_TOOL_FAILED',
   'DISCOVERY_RESPONSE_INVALID',
   'SOURCE_IDENTITY_INVALID',
-  'SOURCE_DISPLAY_UNSAFE',
   'SOURCE_UNAVAILABLE',
 ] as const;
 export type DiscoveryCode = typeof codes[number];

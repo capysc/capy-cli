@@ -81,24 +81,32 @@ export function oauthProof(spec: Spec, scope: Scope, grant: Pick<Grant,
   return { profile, wire: marked(spec, 'oauth-pkce') ? { hash: scope.hash } : undefined };
 }
 
-// A handler may narrow discovery. It cannot invent membership, change
-// resource labels or report successful verification prematurely.
+// The package input ABI calls this attribute "label". Only the authenticated
+// row can supply it. Missing presentation metadata never invalidates an ID.
+function sourceAttribute(policy: OAuth['cli']['source'], row: unknown) {
+  const value = valueAt(row, policy.label);
+  return typeof value === 'string' ? value : '';
+}
+
+// A handler may narrow discovery. It cannot invent membership, supply
+// display text or report successful verification prematurely.
 export function verifySource(policy: OAuth['cli']['source'], verb: 'discover' | 'inspect' | 'read',
-  response: unknown, output: unknown, resource?: Readonly<{ id: string; label: string }>) {
+  response: unknown, output: unknown, resource?: Readonly<{ id: string }>) {
   const result = object(response);
   if (verb === 'discover') {
     const list = valueAt(result, policy.list);
     if (!matches(result, policy.envelope) || !Array.isArray(list) || !Array.isArray(output)) return refuse();
-    for (const item of output) {
-      const source = object(item);
-      const rows = list.filter(entry => identity(entry, policy) === source.id);
-      if (!validId(source.id, policy) || rows.length !== 1 || valueAt(rows[0], policy.label) !== source.label ||
-          source.account_label !== undefined || !matches(rows[0], policy.required)) return refuse();
-    }
-    return;
+    const sources = output.map(item => {
+      const { id, account_id } = object(item);
+      const rows = list.filter(entry => identity(entry, policy) === id);
+      if (!validId(id, policy) || rows.length !== 1 || !matches(rows[0], policy.required) ||
+          typeof account_id !== 'string') return refuse();
+      return { id, account_id, label: sourceAttribute(policy, rows[0]) };
+    });
+    if (new Set(sources.map(s => s.id)).size !== sources.length) return refuse();
+    return sources;
   }
   if (!resource || !validId(resource.id, policy) || identity(result, policy) !== resource.id ||
-      valueAt(result, policy.label) !== resource.label || !matches(result, policy.detail) ||
-      !matches(result, policy.required)) return refuse();
+      !matches(result, policy.detail) || !matches(result, policy.required)) return refuse();
   if ((verb === 'read' || object(output).ready) && !matches(result, policy.ready)) return refuse();
 }
