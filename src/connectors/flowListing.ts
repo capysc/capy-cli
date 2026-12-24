@@ -20,7 +20,7 @@ export const approvalFlow = (branch: string, variable: string) => connectorFlow(
 );
 
 export function retrievalFlowDetails(mode: Mode, label: string, branch: string, names: readonly string[]) {
-  const title = (mode === 'add' ? 'Add' : 'Replace') + ' ' + label + ' settings';
+  const title = (mode === 'add' ? 'Add' : 'Replace') + ' ' + label + (names.length === 1 ? ' variable' : ' variables');
   const fields = names.join(', ');
   const target = fields.length <= 450 ? fields : names.length + ' variables';
   const description = 'Confirm the ' + label + ' source before ' + (mode === 'add' ? 'adding ' : 'replacing ') + target + '.';

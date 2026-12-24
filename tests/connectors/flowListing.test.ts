@@ -26,9 +26,9 @@ test('the Flows list gets the same titles and descriptions as the sealed connect
   const names = ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'];
   for (const [purpose, details, title, variables] of [
     ['setup', approvalFlow('development', names[1]), 'Approve the connector', names.slice(1)],
-    ['add', retrievalFlowDetails('add', 'Supabase', 'development', names), 'Add Supabase settings', names],
-    ['edit', retrievalFlowDetails('edit', 'Supabase', 'development', names.slice(1)), 'Replace Supabase settings', names.slice(1)],
-    ['edit', retrievalFlowDetails('edit', 'Resend', 'development', ['EMAIL_FROM_ADDRESS']), 'Replace Resend settings', ['EMAIL_FROM_ADDRESS']],
+    ['add', retrievalFlowDetails('add', 'Supabase', 'development', names), 'Add Supabase variables', names],
+    ['edit', retrievalFlowDetails('edit', 'Supabase', 'development', names.slice(1)), 'Replace Supabase variable', names.slice(1)],
+    ['edit', retrievalFlowDetails('edit', 'Resend', 'development', ['EMAIL_FROM_ADDRESS']), 'Replace Resend variable', ['EMAIL_FROM_ADDRESS']],
   ] as const) {
     const request = await create({ purpose, ...details });
     expect(details.about.title).toBe(title);
