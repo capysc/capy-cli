@@ -1,3 +1,4 @@
+import { profiles } from './fixtures/transportProfiles';
 import { expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -92,9 +93,11 @@ test('source selection, required value, review and save cannot be skipped', () =
 const keep = process.env.KEEP_APP;
 test.skipIf(!keep)('one authenticated Keep conversation preserves the plan through a real resource question', async () => {
   const { pair, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
-  const { plan, release, map } = supabase;
+  const { plan: original, release, map } = supabase;
+  const plan = check(validateChecklist(original.steps.map(({ id, title }) => ({ id, title })),
+    release, release.hash, map, 'add', profiles));
   const { flow, page, posted } = await pair();
-  const session = bindPlan(flow, check(validateAddPlan(plan, release, release.hash, map)), () => undefined, async () => undefined);
+  const session = bindPlan(flow, check(validateAddPlan(plan, release, release.hash, map, profiles)), () => undefined, async () => undefined);
   await session.start();
   const deadline = Date.now() + 8000;
   const choices = [{ value: 'one', label: 'First' }, { value: 'two', label: 'Second' }];
@@ -109,10 +112,10 @@ test.skipIf(!keep)('one authenticated Keep conversation preserves the plan throu
   };
   await inspect('find');
   await expect(session.start()).rejects.toThrow();
-  await session.panel('access.supabase');
+  await session.panel('access.tool-login');
   await session.panel('select');
   await inspect('discover');
-  await expect(session.panel('access.supabase')).rejects.toThrow();
+  await expect(session.panel('access.tool-login')).rejects.toThrow();
   const waiting = ask(session.flow, deadline, 'discover', 'Choose a project', 'source', '^[a-z]+$', choices);
   await Promise.race([posted, waiting.then(() => { throw Error('question never posted'); })]);
   await inspect('discover');
@@ -135,19 +138,20 @@ test.skipIf(!keep)('Keep decodes each CLI progress record without reconstructing
     const file = resolve(import.meta.dir, 'fixtures/quill-' + action + '.json');
     const map = ['sender=EMAIL_FROM_ADDRESS', ...(action === 'add' ? ['sending=RESEND_API_KEY'] : [])];
     const { release } = resend;
-    return check(validateChecklist(readPlan(file), release, release.hash, map, action));
+    return check(validateChecklist(readPlan(file), release, release.hash, map, action, profiles));
   };
   const { plan: original, release, map } = supabase;
   const rows = original.steps.map(({ id, title }) => ({ id, title }));
   const paired = (action: 'add' | 'edit') => check(validateChecklist(rows, release, release.hash,
-    action === 'add' ? map : ['publishable=PUBLIC_SUPABASE_PUBLISHABLE_KEY'], action));
+    action === 'add' ? map : ['publishable=PUBLIC_SUPABASE_PUBLISHABLE_KEY'], action, profiles));
   const plans = [...examples.map(({ plan, validate }) => check(validate(plan))), quill('add'), quill('edit'),
     paired('add'), paired('edit')];
   for (const plan of plans) {
     const ctx = { orgId: 'organization', projectId: 'project', purpose: plan.action ?? 'add' };
     const first = beginFlow(plan);
     const replay = async (cursor: typeof first, turns: readonly unknown[]): Promise<void> => {
-      const turn = await decodeBoundTurn(encodeBody({ v: 1, turn: cursor.turn }), ctx, turns);
+      const turn = await decodeBoundTurn(encodeBody({ v: 1, turn: cursor.turn }), ctx, turns,
+        undefined, undefined, undefined, async () => profiles);
       const history = [...turns, turn];
       const view = keepConversationView({ ...ctx, turns: history, title: 'Add', answered: {}, draft: {}, sending: false });
       expect(view.flowContract).toBe(1);
@@ -194,7 +198,7 @@ test('allow a smaller request, different titles, grouping and public prefill opt
   const steps = plan.steps.filter(s => !['issue', 'sender'].includes(s.id))
     .map(({inputs, ...s}) => ({ ...s, title: 'Quill ' + s.title, panels: s.panels.toReversed() }));
   const partial = { ...plan, steps, bind: { domain_id: 'DOMAIN_ID' } };
-  expect(validateAddPlan(partial, release, release.hash, ['domain_id=DOMAIN_ID']).ok).toBeTrue();
+  expect(validateAddPlan(partial, release, release.hash, ['domain_id=DOMAIN_ID'], profiles).ok).toBeTrue();
   const grouped = plan.steps.filter(s => s.id !== 'sender').map(s => s.id === 'issue' ?
     { ...s, panels: ['text', 'issue.confirm'], inputs: ['sender'] } : s);
   expect(resend.validate({ ...plan, steps: grouped }).ok).toBeTrue();
@@ -202,7 +206,7 @@ test('allow a smaller request, different titles, grouping and public prefill opt
 test('one executable access route must cover every binding', () => {
   const release = fixtureRelease({ ...supabaseSpec, operations: supabaseSpec.operations.flatMap(op =>
     op.verb === 'read' ? [{ ...op, fields: ['url'] }, { ...op, id: 'other', fields: ['publishable'], access: ['browser'] }] : [op]) });
-  expect(validateAddPlan(supabase.plan, release, release.hash, supabase.map)).toMatchObject({ ok: false, code: 'UNSUPPORTED_ROUTE' });
+  expect(validateAddPlan(supabase.plan, release, release.hash, supabase.map, profiles)).toMatchObject({ ok: false, code: 'UNSUPPORTED_ROUTE' });
 });
 test('development command refuses unsafe public plans with a nonzero exit and a safe diagnostic', () => {
   const tmp = mkdtempSync(resolve(tmpdir(), 'capy-plan-test-'));

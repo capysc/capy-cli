@@ -36,8 +36,28 @@ test('plain capy pins deployment, child state and the complete planned command s
     for (const flag of ['--from', '--hash', '--map', '--plan', '--checkout']) assert.ok(help.includes(flag));
   }
   assert.match(run('flow', '--help'), /start[\s\S]*status[\s\S]*wait[\s\S]*step/);
-  const contract = JSON.parse(run('connector', 'standard', '--json')).flowContract;
-  assert.ok(contract.panels.includes('access.tool-login') && contract.panels.includes('access.supabase'));
+  const standard = () => JSON.parse(run('connector', 'standard', '--json')).flowContract;
+  assert.ok(standard().panels.includes('access.tool-login'));
+  assert.ok(!standard().panels.includes('access.demo'));
+  const release = { version: 1, profiles: [{
+    id: 'demo', protocol: 'terminal-pairing', provider: 'example', tool: 'democtl', exact: '4.0.0',
+    endpoint: 'https://example.test/sign-in', sessionParam: 's', publicKeyParam: 'k', params: {},
+    resource: 'project', discover: ['list'], read: ['get'], types: ['url'], exposure: 'public',
+    legacy: { service: 'demo', panel: 'access.demo' },
+    cli: { login: ['pair'], discover: ['list'], read: ['lookup', '{resource}'],
+      source: { ids: ['id'], idPattern: '^[0-9]+$', label: 'title', account: 'owner' },
+      outputs: { url: { template: 'https://example.test/{resource}' } } },
+  }] };
+  writeFileSync(join(root, 'dist/config/transportPolicy.json'), JSON.stringify(release));
+  assert.ok(standard().panels.includes('access.demo'));
+  const policy = require(join(root, 'dist/portable/transportPolicy'));
+  const digest = require('node:crypto').createHash('sha256').update(JSON.stringify(release)).digest('hex');
+  for (const scopes of [[], ['runner:terminal-pairing']]) {
+    const spec = { access: [{ auth: 'tool_login' }], operations: [{ scopes }] };
+    assert.equal(policy.approvedPolicy(spec, digest), true);
+    assert.equal(policy.approvedPolicy(spec, 'a'.repeat(64)), false);
+    assert.equal(policy.approvedPolicy(spec, undefined), false);
+  }
   const child = exec(['-e', `
     const config = require('./dist/config/connectorDeployment');
     const { api, keep } = config.activeConnectorDeployment();

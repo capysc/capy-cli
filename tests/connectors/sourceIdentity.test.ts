@@ -1,18 +1,20 @@
 import { expect, test } from 'bun:test';
-import { projectDisplay } from '../../src/commands/connectors/supabase';
+import { terminalSource } from '../../src/portable/terminalCapability';
+import { terminal } from './fixtures/transportProfiles';
+const projectDisplay = terminalSource.bind(null, terminal.cli.source);
 import { sourceIdentity } from '../../src/portable/sourceIdentity';
 import { conversationApi } from '../../src/conversation/api';
-const source = { id:'abcdefghijklmnopqrst', account_id:'org123', label:'Example (abcdefghijklmnopqrst)' };
+const source = { id:'doc-123', account_id:'org123', label:'doc-123' };
 const config = { configuration:1, organization_id:'org', connector_id:'connector', resource:'project',
   definition:{ id:'project', version:1, hash:'hash' }, revision:2, account_id:'org123', resource_id:source.id } as const;
-const project = { ref:source.id, organization_id:source.account_id, name:'Fieldboard Production', organization_name:'Example' };
+const project = { desk:source.id, owner:source.account_id, title:'Fieldboard Production', company:'Example' };
 test('provider identity uses the matching account and resource only', () => {
   const row = projectDisplay(source,[project]);
-  expect(sourceIdentity(config,row,false)).toEqual({configuration:config,used:false,account:'Example',resource:project.name});
+  expect(sourceIdentity(config,row,false)).toEqual({configuration:config,used:false,account:'Example',resource:project.title});
   expect(sourceIdentity(config,{...row,account_id:'other'},true)).toBeUndefined();
   expect(sourceIdentity(config,{...row,id:'other'},true)).toBeUndefined();
-  expect(projectDisplay(source,[{...project,organization_id:'other'}])).toEqual(source);
-  expect(projectDisplay(source,[project,project])).toEqual(source);
+  expect(() => projectDisplay(source,[{...project,owner:'other'}])).toThrow();
+  expect(() => projectDisplay(source,[project,project])).toThrow();
   expect(sourceIdentity(config,source,true)).toEqual({configuration:config,used:true});
 });
 test('no label falls back to a raw id, URL or credential', () => {

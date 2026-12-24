@@ -1,6 +1,6 @@
-import { oauthRoute } from './oauthCapability';
-import { terminalRoute } from './terminalCapability';
-import { supportsReplacement, pairingFor, legacyPairingPanel } from '../commands/connectors/portable';
+import { oauthRoute, supportsReplacement } from './oauthCapability';
+import { terminalRoute, terminalProfile } from './terminalCapability';
+import { installed, type Profiles } from './transportPolicy';
 import { isPublicResource, publicResources } from './publicInputs';
 import { runnerCoverage } from './coverage';
 import type { Portable } from './exercise';
@@ -9,9 +9,13 @@ import { mappings } from './mappings';
 import { scrub } from '../utils/scrub';
 import { exerciseSource, readPlanText } from './package';
 
+type Alias = `access.${string}`;
+const alias = (x: unknown): x is Alias => typeof x === 'string' && /^access\.[a-z][a-z0-9_-]*$/.test(x) &&
+  !['access.guided','access.tool-login','access.oauth-pkce'].includes(x);
+const aliases = installed.flatMap(p => p.protocol === 'terminal-pairing' && alias(p.legacy?.panel) ? [p.legacy.panel] : []);
 const panels = [
   'ValueSourceList', 'connector.select', 'connector.review', 'access.guided', 'access.oauth-pkce',
-  'access.tool-login', legacyPairingPanel, 'select', 'requirements.confirm', 'configuration.confirm', 'text',
+  'access.tool-login', ...aliases, 'select', 'requirements.confirm', 'configuration.confirm', 'text',
   'issue.confirm', 'mapping.confirm',
 ] as const;
 export type Panel = typeof panels[number];
@@ -60,7 +64,7 @@ const only = (x: Row, keys: readonly string[]) => Object.keys(x).every(k => keys
 const distinct = (xs: readonly unknown[]) => new Set(xs).size === xs.length;
 const invalid = (code: string, path: string, expected?: Panel) =>
   ({ ok: false, code, path, ...(expected ? { expected } : {}) } as const);
-const panel = (x: unknown): x is Panel => panels.some(p => p === x);
+const panel = (x: unknown): x is Panel => panels.some(p => p === x) || alias(x);
 const routes = (x: unknown): x is SourcePanels => row(x) && only(x, ['connector', 'manual', 'existing']) &&
   (x.connector === 'access.guided' || x.connector === 'access.oauth-pkce') &&
   x.manual === 'secret.manual' && x.existing === 'secret.existing';
@@ -95,33 +99,33 @@ function parseStep(x: unknown): Step | undefined {
 // and the supplied interactions. Never import the connector or probe a session.
 const roles: Readonly<Partial<Record<Panel, string>>> = {
   ValueSourceList: 'value-source', 'connector.select': 'find', 'connector.review': 'find',
-  'access.guided': 'connector', 'access.oauth-pkce': 'connector', 'access.tool-login': 'connector', [legacyPairingPanel]: 'connector',
+  'access.guided': 'connector', 'access.oauth-pkce': 'connector', 'access.tool-login': 'connector',
   select: 'discover', 'requirements.confirm': 'discover', 'configuration.confirm': 'discover',
   'mapping.confirm': 'refine',
 };
 
 // Keep accepted full plans immutable, including the old pairing control.
 export function pairingPanel(plan: Partial<Pick<FlowPlan, 'steps'>>) {
-  return plan.steps?.some(step => has(step, legacyPairingPanel))
-    ? legacyPairingPanel : 'access.tool-login' as const;
+  return plan.steps?.flatMap(step => 'panels' in step ? step.panels : []).find(alias) ?? 'access.tool-login';
 }
 
-function requirements(plan: Pick<FlowPlan, 'action'|'bind'> & Partial<Pick<FlowPlan, 'steps'>>, release: Portable, access: Portable['spec']['access'][number]) {
+function requirements(plan: Pick<FlowPlan, 'action'|'bind'> & Partial<Pick<FlowPlan, 'steps'>>, release: Portable, access: Portable['spec']['access'][number], profiles: Profiles = installed) {
   const { spec } = release;
   const ops = spec.operations.filter(op => op.access.includes(access.id));
   const requested = (f: string) => Object.hasOwn(plan.bind, f);
   const guided = guidedRoute(release, access.id);
-  const authorization = oauthRoute(spec, access.id);
-  const oauth = access.method === 'api' && access.auth === 'tool_login' && access.tool === 'oauth-pkce';
-  const transport = terminalRoute(spec, access.id);
-  const pairing = transport === 'legacy' && access.method === 'cli' && access.auth === 'tool_login' &&
-    spec.tools.some(tool => tool.name === access.tool) && pairingFor(spec.service, access.tool);
+  const authorization = oauthRoute(spec, access.id, profiles);
+  const oauth = access.method === 'api' && access.auth === 'tool_login' && !!access.tool;
+  const transport = terminalRoute(spec, access.id, profiles);
+  const pairing = terminalProfile(spec, access.id, profiles);
+  const selected = pairingPanel(plan);
+  const panel = transport === 'legacy' && pairing?.legacy?.panel === selected ? selected : 'access.tool-login';
   if (transport === 'unsupported' || authorization === 'unsupported' ||
       (!guided && !oauth && !pairing && transport !== 'terminal-pairing')) return invalid('UNSUPPORTED_ACCESS', 'steps');
   const email = spec.fields.filter(f => requested(f.field) && f.type === 'email');
   const mint = ops.some(op => op.verb === 'mint' && op.fields.some(requested));
   if (plan.action === 'rotate' && (!oauth || !mint || authorization !== 'legacy' ||
-      !supportsReplacement(spec, access.id, Object.keys(plan.bind)) ||
+      !supportsReplacement(spec, access.id, Object.keys(plan.bind), profiles) ||
       !spec.fields.some(f => requested(f.field) && f.type === 'secret' && f.exposure === 'server') ||
       ops.some(op => op.verb === 'read' && op.fields.some(requested)))) return invalid('UNSUPPORTED_ROTATION', 'action');
   if (plan.action === 'edit' && mint) return invalid('ROTATION_REQUIRED', 'action');
@@ -134,7 +138,7 @@ function requirements(plan: Pick<FlowPlan, 'action'|'bind'> & Partial<Pick<FlowP
   const required: readonly Panel[] = [
     ...(picker ? ['ValueSourceList' as const] : []),
     'connector.select', 'connector.review',
-    guided ? 'access.guided' : oauth ? 'access.oauth-pkce' : pairing && pairing.legacyPanel ? pairingPanel(plan) : 'access.tool-login',
+    guided ? 'access.guided' : oauth ? 'access.oauth-pkce' : panel,
     ...(guided ? [] : ['select' as const]),
     ...(inspect ? ['requirements.confirm' as const] : []),
     ...(guided ? [] : ['configuration.confirm' as const]),
@@ -146,8 +150,8 @@ function requirements(plan: Pick<FlowPlan, 'action'|'bind'> & Partial<Pick<FlowP
   return { ok: true, required, picker, email, resource, issuers } as const;
 }
 
-export function routeIssue(plan: FlowPlan, release: Portable, access: Portable['spec']['access'][number]): Issue | undefined {
-  const needs = requirements(plan, release, access);
+export function routeIssue(plan: FlowPlan, release: Portable, access: Portable['spec']['access'][number], profiles: Profiles = installed): Issue | undefined {
+  const needs = requirements(plan, release, access, profiles);
   if (!needs.ok) return needs;
   const { required, picker, email, resource } = needs;
   const declared = plan.steps.flatMap(s => 'panels' in s ? s.panels : [s.bySource.connector]);
@@ -161,10 +165,11 @@ export function routeIssue(plan: FlowPlan, release: Portable, access: Portable['
   if (misplaced) return invalid('INTERACTION_ORDER', 'steps', misplaced);
   // These C1 roles already determine protected controls and review checks in Keep.
   // Arbitrary labels cannot route a question to a different authority.
-  const misplacedRole = required.find(p => roles[p] && plan.steps[indexOf(p)].id !== roles[p]);
+  const role = (p: Panel) => alias(p) ? 'connector' : roles[p];
+  const misplacedRole = required.find(p => role(p) && plan.steps[indexOf(p)].id !== role(p));
   if (misplacedRole) return invalid('INCOMPATIBLE_STEP', 'steps[' + indexOf(misplacedRole) + ']', misplacedRole);
   if (plan.steps.some(s => ['value-source', 'find', 'connector', 'discover', 'refine'].includes(s.id) &&
-      !required.some(p => roles[p] === s.id && has(s, p)))) return invalid('RESERVED_STEP', 'steps');
+      !required.some(p => role(p) === s.id && has(s, p)))) return invalid('RESERVED_STEP', 'steps');
   const inputs = plan.steps.flatMap(s => s.inputs ?? []);
   if (!distinct(inputs)) return invalid('DUPLICATE_INPUT', 'steps');
   for (const [i, s] of plan.steps.entries()) {
@@ -185,11 +190,11 @@ function checkOutput(release: Portable, fields: readonly Readonly<{field:string;
     return invalid('UNSUPPORTED_OUTPUT', 'bind');
 }
 
-function routeScope(release: Portable, fields: readonly Readonly<{field:string;variable:string}>[]) {
+function routeScope(release: Portable, fields: readonly Readonly<{field:string;variable:string}>[], profiles: Profiles) {
   const issue = checkOutput(release,fields);
   if (issue) return issue;
   const {spec} = release;
-  const eligible = runnerCoverage(release).routes.filter(r => !r.problems.length &&
+  const eligible = runnerCoverage(release, profiles).routes.filter(r => !r.problems.length &&
     fields.every(f => r.fields.includes(f.field) && !(r.method === 'api' && isPublic(f.variable))));
   return {ok:true, access:spec.access.filter(a => eligible.some(r => r.id === a.id))} as const;
 }
@@ -197,7 +202,7 @@ function routeScope(release: Portable, fields: readonly Readonly<{field:string;v
 // A display list supplies row identities, never an execution policy. Resolve
 // C1 controls only when a single supported route has an unambiguous mapping.
 // Do not guess from titles, synthesize rows, or infer any answer.
-export function validateChecklist(raw: unknown, release: Portable, hash: string, map: readonly string[], action: PlanAction): Result {
+export function validateChecklist(raw: unknown, release: Portable, hash: string, map: readonly string[], action: PlanAction, profiles: Profiles = installed): Result {
   if (!/^[a-f0-9]{64}$/.test(hash) || hash !== release.hash) return invalid('PIN_MISMATCH', 'hash');
   if (!Array.isArray(raw) || (action !== 'add' && action !== 'edit')) return invalid('INVALID_PLAN', 'plan');
   if (!raw.length || raw.length > 32) return invalid('INVALID_STEPS', 'steps');
@@ -213,10 +218,10 @@ export function validateChecklist(raw: unknown, release: Portable, hash: string,
   if (!fields) return invalid('INVALID_VARIABLES', 'map');
   const {spec} = release;
   const bind = Object.fromEntries(fields.map(f => [f.field, f.variable]));
-  const scope = routeScope(release, fields);
+  const scope = routeScope(release, fields, profiles);
   if (!scope.ok) return scope;
   if (scope.access.length !== 1) return invalid(scope.access.length ? 'AMBIGUOUS_ROUTE' : 'UNSUPPORTED_ROUTE', 'bind');
-  const needs = requirements({action,bind}, release, scope.access[0]);
+  const needs = requirements({action,bind}, release, scope.access[0], profiles);
   if (!needs.ok) return needs;
   const {required, picker, email, resource, issuers} = needs;
   const dynamic = [...email.map(f => f.field), ...issuers.map(op => op.id)];
@@ -232,10 +237,10 @@ export function validateChecklist(raw: unknown, release: Portable, hash: string,
       panels.includes('select') && resource && isPublicResource(resource) ? [resource] : [];
     return {id, title, panels, ...(inputs.length ? {inputs} : {})};
   });
-  return validatePlan({version:1, action, connector:spec.id+'@'+spec.version, bind, steps}, release, hash, map, action);
+  return validatePlan({version:1, action, connector:spec.id+'@'+spec.version, bind, steps}, release, hash, map, action, profiles);
 }
 
-export function validatePlan(raw: unknown, release: Portable, hash: string, map: readonly string[], action: PlanAction): Result {
+export function validatePlan(raw: unknown, release: Portable, hash: string, map: readonly string[], action: PlanAction, profiles: Profiles = installed): Result {
   if (!/^[a-f0-9]{64}$/.test(hash) || hash !== release.hash) return invalid('PIN_MISMATCH', 'hash');
   if (!row(raw) || !only(raw, ['version', 'action', 'connector', 'bind', 'steps']) ||
       !['add', 'edit', 'rotate'].includes(action) || (raw.action === undefined ? action !== 'add' : raw.action !== action)) return invalid('INVALID_PLAN', 'plan');
@@ -261,15 +266,15 @@ export function validatePlan(raw: unknown, release: Portable, hash: string, map:
       (s.id === 'save') !== ('panels' in s && s.panels.length === 0))) return invalid('INVALID_SAVE_STEP', 'steps');
   const plan: FlowPlan = Object.freeze({ version: 1, ...(raw.action === undefined ? {} : { action }), connector: raw.connector, steps: Object.freeze(steps),
     bind: Object.freeze(Object.fromEntries(fields.map(f => [f.field, f.variable]))) });
-  const scope = routeScope(release,fields);
+  const scope = routeScope(release, fields, profiles);
   if (!scope.ok) return scope;
-  const issues = scope.access.map(a => routeIssue(plan, release, a));
+  const issues = scope.access.map(a => routeIssue(plan, release, a, profiles));
   if (issues.some(i => !i)) return { ok: true, plan };
   return { ok: false, ...(issues[0] ?? invalid('UNSUPPORTED_ROUTE', 'bind')) };
 }
 
-export function validateAddPlan(raw: unknown, release: Portable, hash: string, map: readonly string[]) {
-  return validatePlan(raw, release, hash, map, 'add');
+export function validateAddPlan(raw: unknown, release: Portable, hash: string, map: readonly string[], profiles: Profiles = installed) {
+  return validatePlan(raw, release, hash, map, 'add', profiles);
 }
 
 export function readPlan(file: string): unknown {

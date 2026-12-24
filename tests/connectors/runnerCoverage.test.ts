@@ -1,3 +1,4 @@
+import { oldOAuth } from './fixtures/transportProfiles';
 import { expect, test } from 'bun:test';
 import { runnerCoverage } from '../../src/portable/coverage';
 import type { Portable } from '../../src/portable/exercise';
@@ -40,12 +41,14 @@ test('OAuth accepts server text from an authenticated read without enabling publ
   const coverage = (type: string, exposure: string, mint = false) => {
     const release = example('ambient', ['discover', 'inspect', 'read', ...(mint ? ['mint'] : [])]);
     const spec = {
-      ...release.spec,
+      ...release.spec, hosts: ['api.example.test'],
+      operations: release.spec.operations.map(op => ({ ...op, scopes: ['read'] })),
       access: [{ ...release.spec.access[0], auth: 'tool_login', tool: 'oauth-pkce' }],
       tools: [{ name: 'oauth-pkce', exact: '1.0.0' }],
       fields: [{ ...release.spec.fields[0], type, exposure }],
     };
-    return runnerCoverage({ ...release, spec });
+    return runnerCoverage({ ...release, spec }, [{ ...oldOAuth,
+      legacy: { service: 'demo' }, resource: 'site' }]);
   };
   expect(coverage('text', 'server').completeRoutes).toEqual(['management']);
   expect(coverage('email', 'server').completeRoutes).toEqual(['management']);

@@ -1,5 +1,5 @@
-import { terminalProof, projectSource, publicProjectRead } from './terminalCapability';
-import { pairingFor } from '../commands/connectors/portable';
+import { terminalProof, terminalSource, publicRead } from './terminalCapability';
+import { validId } from './transportPolicy';
 import { createHash } from 'node:crypto';
 import { readdirSync, lstatSync, readFileSync, realpathSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
@@ -132,7 +132,7 @@ export async function localTool(release: Portable, scope: Scope) {
     !scope.fields.every((m) => spec.fields.some((f) => f.field === m.field))
   )
     return refuse();
-  const proof = terminalProof(spec, grant, release.hash);
+  const { profile, wire } = terminalProof(spec, grant, release.hash);
   const invoke = await operationRunner(release);
   const login = invoke('discover', grant.access, { phase: 'login' });
   const args = approvedArgs(grant.login, login, grant.tool);
@@ -193,25 +193,22 @@ export async function localTool(release: Portable, scope: Scope) {
       rows.some((r) => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(r.id) || r.label.length > 200)
     )
       return refuse();
-    if (proof) return rows.map(source => projectSource(source, response));
-    const pairing = pairingFor(spec.service, grant.tool);
-    return pairing ? rows.map(source => pairing.display(source, response)) : rows;
+    return rows.map(source => terminalSource(profile.cli.source, source, response));
   };
   const read = (id: string) => {
     if (scope.mode === 'configure') return refuse();
-    if (proof && !/^[a-z]{20}$/.test(id)) return refuse();
+    if (!validId(id, profile.cli.source)) return refuse();
     const resource = { id };
     const request = invoke('read', grant.access, { phase: 'request', resource });
     const result = execute(approvedArgs(grant.read, request, grant.tool, id));
-    const project = proof ? publicProjectRead(id, result) : undefined;
-    const response = project?.response ?? result;
+    const { response, check: checkOutput } = publicRead(profile.cli, id, result);
     const output = invoke('read', grant.access, { phase: 'response', resource, response }) as Readonly<
       Record<string, string>
     >;
     return scope.fields.map(({ field, variable }) => {
       const value = output[field];
       if (!Object.hasOwn(output, field) || !value || /[\r\n\0]/.test(value)) return refuse();
-      project?.check(spec.fields.find(f => f.field === field)?.type, value);
+      checkOutput(spec.fields.find(f => f.field === field)?.type, value);
       return { field, variable, value };
     });
   };
@@ -225,6 +222,6 @@ export async function localTool(release: Portable, scope: Scope) {
       terminalLogin(launch, args, grant.challenge, spec.service, run, deadline, async () => {
         await valid();
         check();
-      }, proof),
+      }, wire, profile.params),
   };
 }

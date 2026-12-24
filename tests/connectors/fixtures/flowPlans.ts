@@ -1,3 +1,4 @@
+import { profiles } from './transportProfiles';
 import { digest, parsePortable } from '../../../src/portable/definition';
 import { validateAddPlan } from '../../../src/portable/flowContract';
 import guided from './plan-guided.json';
@@ -20,6 +21,6 @@ export function fixtureRelease(spec: Definition) {
 const fixture = <P extends typeof guided | typeof resend | typeof supabase>(plan: P, spec: Definition) => {
   const release = fixtureRelease(spec);
   const map = Object.entries(plan.bind).map(([field, variable]) => field + '=' + variable);
-  return { plan, release, map, validate: (raw: unknown) => validateAddPlan(raw, release, release.hash, map) };
+  return { plan, release, map, validate: (raw: unknown) => validateAddPlan(raw, release, release.hash, map, profiles) };
 };
 export const examples = [fixture(guided, guidedSpec), fixture(resend, resendSpec), fixture(supabase, supabaseSpec)] as const;
