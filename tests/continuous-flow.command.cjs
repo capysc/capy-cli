@@ -12,7 +12,51 @@ const command=(home,...args)=>spawnSync(process.execPath,['bin/capy-staging','fl
 });
 const argv=['add','FIRST','SECOND','--from',randomUUID(),'--definition-version','2','--hash','a'.repeat(64),
   '--map','a=FIRST','--map','b=SECOND'];
-if (process.argv[2]==='channel') {
+if (process.argv[2]==='restart') {
+  const {planAgent}=require('../dist/portable/planAgent');
+  const {bindPlan}=require('../dist/portable/planSession');
+  const {mock}=require('node:test');
+  const plan={connector:'test@1',action:'add',bind:{secret:'FIRST'},steps:[
+    {id:'value-source',title:'Choose a source',panels:['ValueSourceList']},
+    {id:'save',title:'Save',panels:[]}]};
+  const agent=planAgent(plan);
+  const conversation=(id,channel,ack)=>{
+    const initial={id,sent:1,pagePub:'page',purpose:'add',goals:[]};
+    const send=mock.fn((_kind,_body,change)=>({...change(initial),sent:2}));
+    return bindPlan({
+      get state(){return send.mock.calls.at(-1)?.result??initial},
+      send:async (...args)=>send(...args).sent,
+      end:async ()=>ack,
+    },plan,channel.emit,channel.suggest);
+  };
+  const run=async()=>{
+    const ack=process.argv[3]==='confirmed';
+    const first=conversation(randomUUID(),await agent.prepare(),ack);
+    await first.start();
+    const nextFlow=randomUUID();
+    const channel=await agent.prepare();
+    assert.equal(await first.flow.end('cancelled',{nextFlow},'SOURCE_RESTARTED'),ack);
+    const status=()=>JSON.parse(command(process.env.HOME,'status',process.env.CAPY_CONTINUOUS_ID,'--json').stdout);
+    const prior=status();
+    if (!ack) {
+      assert.equal(prior.status,'unconfirmed');
+      assert.equal(prior.terminal,true);
+      return;
+    }
+    assert.ok(!prior.terminal);
+    const replacement=conversation(nextFlow,channel,true);
+    await replacement.start();
+    const fresh=status();
+    assert.ok(fresh.revision>prior.revision);
+    assert.equal(fresh.conversation,nextFlow);
+    assert.equal(fresh.status,'started');
+    assert.equal(fresh.step,'value-source');
+    await replacement.flow.end('cancelled');
+    assert.equal(status().status,'cancelled');
+    assert.equal(status().terminal,true);
+  };
+  run().finally(()=>agent.close());
+} else if (process.argv[2]==='channel') {
   const {planAgent}=require('../dist/portable/planAgent');
   const plan={connector:'test@1',bind:{publishable:'FIRST'},steps:[
     {id:'discover',title:'Choose a project',panels:['select'],inputs:['project']},
@@ -34,6 +78,15 @@ if (process.argv[2]==='channel') {
     process.disconnect();
   });
 } else {
+test('Only a confirmed source restart keeps the continuous owner open',()=>{
+  for (const outcome of ['confirmed','lost']) {
+    const home=mkdtempSync(join(process.platform==='darwin'?'/private/tmp':tmpdir(),'cf-'));
+    const child=spawnSync(process.execPath,[__filename,'restart',outcome],{
+      env:{HOME:home,PATH:process.env.PATH,CAPY_GLOBAL_DIR_NAME:'.capy-staging',CAPY_CONTINUOUS_ID:randomUUID()},
+      encoding:'utf8',timeout:20000});
+    assert.equal(child.status,0,child.stderr);
+  }
+});
 test('Flow commands preserve exact operation and disallow conflicting flags',()=>{
   assert.deepEqual(operationArgs(argv,'p.json').slice(0,argv.length),argv);
   for (const flag of ['--plan','--plan-agent-fd','--force','--yes','--non-tty','--org']) {

@@ -132,6 +132,11 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
         throw error;
       });
       const receipt: unknown = args[1];
+      // A confirmed pre-effect handoff closes this conversation only. The same
+      // owner will publish the replacement's checklist under the same run ID.
+      if (ended && args[0] === 'cancelled' && args[2] === 'SOURCE_RESTARTED' &&
+          row(receipt) && typeof receipt.nextFlow === 'string' && receipt.nextFlow && receipt.nextFlow !== id)
+        return ended;
       const names = Object.values(plan.bind);
       const saved = ended && args[0] === 'succeeded' && row(receipt) && Array.isArray(receipt.saved)
         ? receipt.saved.filter((v): v is string => typeof v === 'string' && names.includes(v)) : undefined;
