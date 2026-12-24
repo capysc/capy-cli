@@ -43,6 +43,7 @@ export interface PendingQuestion {
   /** What the question asks, so a rerun that computes the same question does not send it twice. */
   readonly fingerprint: string;
   readonly kind: 'form' | 'confirm' | 'secret';
+  readonly effect?: import('./protocol').WriteEffect;
   readonly fields: ReadonlyArray<Readonly<Record<string, unknown>>>;
 }
 
@@ -85,6 +86,7 @@ export interface ConversationState {
   /** When the first secret turn was asked: the conversation ends 15 minutes later (Security doc F8). */
   readonly secretSince: string | null;
   readonly about?: ConversationAbout;
+  readonly writeRequest?: import('../portable/writeRequest').WriteRequest;
   /** CAP-957: the last stop shown in Keep (code and message), so a rerun that hits the same stop doesn't repeat it. */
   readonly shownStop?: string;
   /**

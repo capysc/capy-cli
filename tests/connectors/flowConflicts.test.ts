@@ -5,6 +5,12 @@ import type { FolderSync } from '../../src/sync/gate';
 import type { ResolvedContext } from '../../src/commands/connectors/shared';
 import { BRANCH } from '../helpers/pipedHarness';
 
+type Flow = Parameters<typeof resolveFlowConflicts>[0];
+const scoped=(names:readonly string[]=['X'],action:'add'|'edit'='edit')=>({
+  purpose:action,projectId:'fixture-id',orgId:'org',pagePub:'verified',unlock:'remembered',protection:'passphrase',
+  writeRequest:{action,project:'fixture-id',organization:'org',branch:BRANCH,
+    fields:names.map(variable=>({field:variable.toLowerCase(),variable}))},
+});
 const row={name:'X',project:'fixture',branch:BRANCH,type:'changed',pinned:'1111222233334444',
   local:'2222333344445555',remote:'3333444455556666'} as const;
 const conflict=(id:string,stale=false,rows:readonly unknown[]=[row]):FolderSync=>{
@@ -12,10 +18,11 @@ const conflict=(id:string,stale=false,rows:readonly unknown[]=[row]):FolderSync=
   return {ok:false,code,message:'',conflict:{ok:false,code,conflict_id:id,conflicts:rows}} as FolderSync;
 };
 const clean={ok:true} as const;
-function fixture(results:readonly FolderSync[],answers:readonly (string|boolean)[]) {
+function fixture(results:readonly FolderSync[],answers:readonly (string|boolean)[],
+  opening:Readonly<Record<string,unknown>>={}) {
   const sent=mock(async (_kind:string,_body:any,_update?:any)=>1);
   const questions=()=>sent.mock.calls.filter(([,body])=>body.turn.kind==='question');
-  const state={folder:'/fixture',purpose:'edit'};
+  const state={folder:'/fixture',purpose:'edit',...opening};
   const flow={
     state,send:sent,update:()=>undefined,
     get nextNumber(){return sent.mock.calls.length+1;},
@@ -33,7 +40,7 @@ function fixture(results:readonly FolderSync[],answers:readonly (string|boolean)
     if (!result) throw new Error('Unexpected sync');
     return result;
   });
-  const run=(valid=async()=>true)=>resolveFlowConflicts(flow,Date.now()+5000,BRANCH,valid,true,sync);
+  const run=(valid=async()=>true,deadline=Date.now()+5000)=>resolveFlowConflicts(flow,deadline,BRANCH,valid,true,sync);
   return {run,sent,sync,questions};
 }
 
@@ -110,4 +117,77 @@ test('a save requires new approval after drift and never retries an uncertain wr
   await expect(withFreshSnapshot(old,failed,review)).rejects.toThrow('NETWORK');
   expect(failed).toHaveBeenCalledTimes(1);
   expect(review).toHaveBeenCalledTimes(1);
+});
+
+test('scoped Edit applies a genuine version choice once, with no Apply turn or extra goal',async()=>{
+  const f=fixture([conflict('first'),conflict('second',true),clean],['remote','local'],scoped());
+  expect(await f.run()).toBeTrue();
+  expect(f.sent.mock.calls.map(([,body])=>body.turn.kind)).toEqual(['display','question','display','question']);
+  expect(f.questions().map(([,body])=>body.turn.elicitation.kind)).toEqual(['form','form']);
+  expect(f.sync.mock.calls.map(([,opts])=>opts.conflictFlags)).toEqual([undefined,
+    {resolve:['X=remote'],conflict:'first'},{resolve:['X=local'],conflict:'second'}]);
+  expect(JSON.stringify(f.sent.mock.calls)).not.toContain(row.local);
+});
+
+test('scoped Add keeps all batches together until the last choice',async()=>{
+  const rows=Array.from({length:9},(_,i)=>({...row,name:'X'+i}));
+  const names=rows.map(r=>r.name);
+  const f=fixture([conflict('all',false,rows),clean],['local','remote'],{...scoped(names,'add'),unlock:'fresh'});
+  await f.run();
+  expect(f.questions()).toHaveLength(2);
+  expect(f.sync.mock.calls[1][1].conflictFlags).toEqual({
+    conflict:'all',resolve:names.map((name,i)=>name+(i<8?'=local':'=remote'))});
+  const cancelled=fixture([conflict('all',false,rows)],['local','cancel'],scoped(names,'add'));
+  await expect(cancelled.run()).rejects.toBeInstanceOf(FlowDeclined);
+  expect(cancelled.sync).toHaveBeenCalledTimes(1);
+});
+
+test('scoped comparisons never offer or accept explicit or implicit deletion',async()=>{
+  for (const [source,absent] of [['delete',row],['local',{...row,local:null,choices:['local','remote']}],
+    ['remote',{...row,remote:null,choices:['local','remote']}]] as const) {
+    const f=fixture([conflict('one',false,[absent])],[source],scoped());
+    await expect(f.run()).rejects.toBeInstanceOf(FlowDeclined);
+    const turn=f.questions()[0][1].turn;
+    expect(turn.conflict.rows[0].choices).not.toContain(source);
+    expect(turn.elicitation.fields[0].options.map((o:Readonly<{value:string}>)=>o.value)).not.toContain(source);
+    expect(f.sync).toHaveBeenCalledTimes(1);
+  }
+});
+
+test('scoped conflicts reject unrelated rows, targets, duplicate names and removal-only choices before asking',async()=>{
+  for (const rows of [[row,{...row,name:'Y'}],[{...row,target:'other'}],[{...row,branch:BRANCH+'-elsewhere'}],
+    [row,row],[{...row,local:null,choices:['local']}]]) {
+    const f=fixture([conflict('one',false,rows)],[],scoped());
+    await expect(f.run()).rejects.toThrow('SCOPE_CHANGED');
+    expect(f.sent).not.toHaveBeenCalled();
+    expect(f.sync).toHaveBeenCalledTimes(1);
+  }
+});
+
+test('scoped sync checks opening, expiry and live access before applying a choice',async()=>{
+  for (const change of [{pagePub:undefined},{orgId:'elsewhere'},{projectId:'elsewhere'},{purpose:'add'}]) {
+    const f=fixture([clean],[],{...scoped(),...change});
+    await expect(f.run()).rejects.toThrow('SCOPE_CHANGED');
+    expect(f.sync).not.toHaveBeenCalled();
+  }
+  const expired=fixture([clean],[],scoped());
+  await expect(expired.run(undefined,Date.now()-1)).rejects.toThrow();
+  expect(expired.sync).not.toHaveBeenCalled();
+  const f=fixture([conflict('one')],['remote'],scoped());
+  await expect(f.run(async()=>f.questions().length===0)).rejects.toThrow('SCOPE_CHANGED');
+  expect(f.sync).toHaveBeenCalledTimes(1);
+});
+
+test('scoped stale recovery drops prior answers and stops on repeated drift or uncertain sync',async()=>{
+  const stale={ok:false,code:'SECRETS_STALE_BASE',message:''} as const;
+  const f=fixture([conflict('one'),conflict('empty',true,[]),conflict('new'),clean],['local','remote'],scoped());
+  await f.run();
+  expect(f.sync.mock.calls.map(([,opts])=>opts.conflictFlags)).toEqual([undefined,
+    {resolve:['X=local'],conflict:'one'},undefined,{resolve:['X=remote'],conflict:'new'}]);
+  const moving=fixture([stale,stale],[],scoped());
+  await expect(moving.run()).rejects.toThrow('SECRETS_STALE_BASE');
+  expect(moving.questions()).toHaveLength(0);
+  const uncertain=fixture([conflict('one'),{ok:false,code:'NETWORK',message:''}],['local'],scoped());
+  await expect(uncertain.run()).rejects.toThrow('NETWORK');
+  expect(uncertain.sync).toHaveBeenCalledTimes(2);
 });

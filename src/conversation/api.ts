@@ -41,8 +41,9 @@ export interface FlowListing {
 }
 
 export interface ConversationApi {
+  readonly writeCheck?: (id: string, input: Readonly<{ write_digest: string; branch: string; project_id: string }>) => Promise<void>;
   readonly reportIdentity?: (id: string, identity: import('../portable/sourceIdentity').SourceIdentity) => Promise<void>;
-  readonly create: (input: { readonly cliPub: string; readonly transportId: string; readonly purpose: string; readonly projectId: string | null; readonly listing?: FlowListing }) => Promise<{ readonly id: string; readonly openBy: string; readonly endsAt: string }>;
+  readonly create: (input: { readonly cliPub: string; readonly transportId: string; readonly purpose: string; readonly projectId: string | null; readonly listing?: FlowListing; readonly writeDigest?: string }) => Promise<{ readonly id: string; readonly openBy: string; readonly endsAt: string }>;
   readonly info: (id: string) => Promise<ConversationInfo>;
   readonly lease: (id: string, waitSeconds: number) => Promise<Lease>;
   readonly release: (id: string, leaseId: string) => Promise<void>;
@@ -90,9 +91,10 @@ export function conversationApi(call: Call): ConversationApi {
     return res.data;
   };
   return {
-    create: async ({ cliPub, purpose, projectId, transportId, listing }) => {
+    create: async ({ cliPub, purpose, projectId, transportId, listing, writeDigest }) => {
       const data = await ok('POST', '/conversation', {
         cli_pub: cliPub, purpose, project_id: projectId, transport_id: transportId,
+        ...(writeDigest ? { write_digest: writeDigest } : {}),
         ...(listing ? { title: listing.title, description: listing.description } : {}),
         ...(projectId && listing?.branch ? { branch: listing.branch } : {}),
         ...(listing?.names?.length ? { names: listing.names } : {}),
@@ -109,6 +111,10 @@ export function conversationApi(call: Call): ConversationApi {
     },
     release: async (id, leaseId) => { await ok('DELETE', `/${id}/lease`, undefined, { 'x-capy-lease-id': leaseId }); },
     cancel: async (id) => { await ok('POST', `/${id}/conversation/cancel`); },
+    writeCheck: async (id, input) => {
+      const response = await call('POST', '/flows/' + encodeURIComponent(id) + '/conversation/write-check', input);
+      if (response.status !== 204) throw new ConversationApiError('CONVERSATION_REFUSED', response.status);
+    },
     reportIdentity: async (id, identity) => { await ok('POST', `/${id}/conversation/identity`, identity, undefined, 5000); },
     pageAuth: async (id, pageAuth, opening) => {
       await ok('POST', `/${id}/page-auth`, {

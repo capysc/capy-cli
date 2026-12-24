@@ -89,7 +89,7 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
     const approval: Approval | undefined = secret && !existing
       ? { request: describe('mint', resource), scopes: operation('mint').scopes }
       : undefined;
-    const collect = async (authorized?: Approval): Promise<readonly Value[]> => {
+    const collect = async (authorized?: Approval, beforeIssue?: () => Promise<void>): Promise<readonly Value[]> => {
       if (!isDeepStrictEqual(authorized, approval) || (inspect && !(await inspect(resource)).ready)) return refuse();
       const values = await query('read', resource, inputs) as Readonly<Record<string, string>>;
       if (emails.some(({field}) => inputs[field] !== values[field])) return refuse();
@@ -104,6 +104,9 @@ export async function apiTool(release: Portable, host: ApiHost, fields: readonly
         if (!approval || !secret || approval.request.method !== 'POST' ||
             !isDeepStrictEqual(describe('mint', resource), approval.request) ||
             await host.saved(resource, secret.field) !== null) return refuse();
+        // Recheck destination authority after all reads and before even
+        // recording an issuance intent. Never retry a denied preflight.
+        if (beforeIssue) await beforeIssue();
         host.check();
         if (host.issue) return host.issue(resource, secret.field, approval.request);
         const response = await host.request(approval.request, 'issue');

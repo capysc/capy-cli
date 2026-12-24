@@ -1,3 +1,4 @@
+import { openedForWrite } from './writeRequest';
 import { discoveryCode } from './discoveryFailure';
 import type { PublicRequest } from './publicInputs';
 import { isDeepStrictEqual } from 'node:util';
@@ -14,6 +15,7 @@ type Source = 'manual' | 'existing' | 'connector';
 type Row = Readonly<Record<string, unknown>>;
 const row = (x: unknown): x is Row => !!x && typeof x === 'object' && !Array.isArray(x);
 const refuse = (): never => { throw Error('INVALID_FLOW_PROGRESS'); };
+export class StoppedBeforeEffect extends Error {}
 export type ContractSession = ReturnType<typeof bindPlan>;
 
 // The sealed goals are the cursor. All writes still go through the existing
@@ -111,8 +113,13 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
     get state() { return raw.state; },
     get nextNumber() { return raw.nextNumber; },
     next: async until => {
+      const before = raw.state;
       const event = await raw.next(until);
-      if (event.kind === 'answer') emit({ status: 'answered', step: current(raw.state).turn.goal.id, turn: raw.state.sent });
+      if (event.kind === 'ended' && event.declined) {
+        emit({ event: 'receipt', status: 'cancelled', step: current(before).turn.goal.id, turn: before.sent });
+        throw new StoppedBeforeEffect();
+      }
+      if (event.kind === 'answer' && !('effect' in event.answer)) emit({ status: 'answered', step: current(raw.state).turn.goal.id, turn: raw.state.sent });
       return event;
     },
     update: change => raw.update(change),
@@ -158,9 +165,11 @@ export function bindPlan(raw: Flow, plan: FlowPlan, emit: Agent['emit'], suggest
         check(state, before);
         const next = change?.(state);
         if (!next?.pending || next.pending.n !== state.sent + 1 || next.pending.id !== t.id) return refuse();
+        if (body.effect !== next.pending.effect || (body.effect && !openedForWrite(state)))
+          return refuse();
         return next;
       });
-      emit({ step, status: 'waiting', panel: name, turn: sent, deadline: Date.parse(before.endsAt) });
+      if (!body.effect) emit({ step, status: 'waiting', panel: name, turn: sent, deadline: Date.parse(before.endsAt) });
       return sent;
     },
   };

@@ -1,3 +1,4 @@
+import { openedForWrite } from './writeRequest';
 import { isDeepStrictEqual } from 'node:util';
 import { ConversationRun, ConversationStop, type EngineDeps, type Event } from '../conversation/engine';
 import type { ConversationState } from '../conversation/recovery';
@@ -33,6 +34,8 @@ export function leasedFlow(deps: EngineDeps, state: ConversationState) {
       value.orgId !== state.orgId ||
       value.folder !== state.folder ||
       value.purpose !== state.purpose ||
+      !isDeepStrictEqual(value.writeRequest, state.writeRequest) ||
+      (state.writeRequest && value.pagePub && !openedForWrite(value)) ||
       value.cliPub !== state.cliPub
     )
       throw new ConversationStop('CONVERSATION_REFUSED', false);
@@ -60,7 +63,13 @@ export function leasedFlow(deps: EngineDeps, state: ConversationState) {
         const event = await run.next(until);
         // The engine holds accepted counters in memory until update. Commit
         // them under this lease, without persisting the answer or its contents.
-        if (event.kind === 'answer') run.update((s) => ({ ...s, pending: null }));
+        if (event.kind === 'answer') {
+          const effect = 'effect' in event.answer ? event.answer.effect : undefined;
+          if (effect !== before.pending?.effect ||
+              (effect && (!state.writeRequest || event.secret || !openedForWrite(run.state))))
+            throw new ConversationStop('CONVERSATION_REFUSED', false);
+          run.update((s) => ({ ...s, pending: null }));
+        }
         return event;
       });
     return waitForAnswer(deadline, deps.now ?? Date.now, read);

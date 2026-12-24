@@ -11,6 +11,7 @@
  *   - MUST 9: the deadlines (1 hour to open within the 1-hour lifetime, 15 minutes after a secret turn) are enforced here.
  *   - MUST 10: the recovery file, which holds the private key, is erased at the end.
  */
+import { createHash } from 'node:crypto';
 import { clean } from '@noble/hashes/utils.js';
 import { scrub } from '../utils/scrub';
 import {
@@ -69,7 +70,11 @@ export interface OpenInput {
   readonly about?: ConversationAbout;
   /** Opt in explicitly. Never copy sealed setup notes or answers to the public listing. */
   readonly listing?: FlowListing;
+  readonly writeRequest?: ConversationState['writeRequest'];
 }
+
+export const writeDigest = (request: ConversationState['writeRequest']) => request
+  ? createHash('sha256').update(JSON.stringify(request)).digest('hex') : undefined;
 
 /** Roll out encrypted, fragment-free navigation only on the paired staging deployment. */
 export function conversationUrl(keepOrigin: string, state: LinkState, localRoot: EngineDeps['localRoot']): string {
@@ -90,6 +95,9 @@ export function conversationFingerprint(k: string): string {
 /** Creates the conversation at the service and saves its recovery file before anything else can use it. */
 export async function openConversation(deps: EngineDeps, input: OpenInput): Promise<ConversationState> {
   if (input.purpose !== 'setup' && (!input.projectId || !['add','edit'].includes(input.purpose))) throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
+  const { writeRequest } = input;
+  if (writeRequest && (writeRequest.action !== input.purpose || writeRequest.project !== input.projectId ||
+      writeRequest.organization !== input.orgId)) throw new ConversationStop('CONVERSATION_UNAVAILABLE', false);
   const kLocal = deps.localRoot(input.orgId, input.userId);
   if (!kLocal) throw new ConversationStop('CONVERSATION_LOCAL_KEY_MISSING', false);
   const pair = newKeyPair();
@@ -97,6 +105,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
   const created = await deps.api.create({
     cliPub: b64u(pair.publicKey), purpose: input.purpose, projectId: input.projectId, transportId: input.transportId,
     ...(input.listing ? { listing: input.listing } : {}),
+    ...(writeRequest ? { writeDigest: writeDigest(writeRequest) } : {}),
   });
   // The deadlines are the CLI's own (MUST 9): the service's can only shorten them, and one that is not a date is refused.
   const serviceOpenBy = Date.parse(created.openBy);
@@ -136,7 +145,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
     return (await deps.api.handoff(created.id, tag).catch(() => ({ opensInKeep: false }))).opensInKeep;
   })();
   const state: ConversationState = {
-    v: 1, ...link, cliPrivate: b64u(pair.privateKey),
+    v: 1, ...link, ...(writeRequest ? { writeRequest } : {}), cliPrivate: b64u(pair.privateKey),
     cliPub: b64u(pair.publicKey), pagePub: null, unlock: null, protection: null, openBy, endsAt,
     folder: input.folder, sent: 0, received: 0, peerAck: 0, outbox: [], goals: [], pending: null, answers: input.answers ?? {},
     secretSince: null, ...(input.about ? { about: input.about } : {}), ...(opensInKeep ? { opensInKeep: true } : {}),
@@ -153,7 +162,7 @@ export async function openConversation(deps: EngineDeps, input: OpenInput): Prom
 export type Event =
   | { readonly kind: 'hello' }
   | { readonly kind: 'answer'; readonly question: PendingQuestion; readonly answer: AnswerBody; readonly secret?: true }
-  | { readonly kind: 'ended'; readonly outcome: Outcome | 'expired'; readonly code?: string }
+  | { readonly kind: 'ended'; readonly outcome: Outcome | 'expired'; readonly code?: string; readonly declined?: true }
   | { readonly kind: 'timeout' };
 
 /** Where a run's captured output comes from (CAP-930): scrubbed, record-sized pieces, whole lines until `final`. */
@@ -257,8 +266,7 @@ export class ConversationRun {
   get nextNumber(): number { return this.current.sent + 1; }
 
   /** Seals one c2p record into `state`'s outbox, numbered after it. Nothing is saved or sent. */
-  private sealInto(state: ConversationState, kind: CliKind, body: unknown, ackOverride?: number): ConversationState {
-    const key = this.sessionKeys().c2p;
+  private sealInto(state: ConversationState, kind: CliKind, body: unknown, ackOverride?: number, key = this.sessionKeys().c2p): ConversationState {
     const n = state.sent + 1;
     const ack = ackOverride ?? state.received;
     if (ack >= 2 && (ack !== state.received || !state.receivedHash)) throw new ConversationStop('CONVERSATION_REFUSED', true);
@@ -452,27 +460,29 @@ export class ConversationRun {
     if (record.direction !== 'p2c' || record.name !== '' || !acceptNumber(s.received, record.n)) return this.refuse();
     if (record.n === 1) return this.hello(record, pagePub);
     if (!acceptAck(s.peerAck, record.ack, s.sent)) return this.refuse();
-    let plaintext: Buffer;
     // From n = 3 a page record binds the hash of the page record before it, which is the one this CLI accepted last:
     // a record that follows another history than the one shown here (an answer swapped under a number) fails to open.
     if (record.n >= 3 && !s.receivedHash) return this.refuse();
     const prev = record.n >= 3 ? { prev: unb64u(s.receivedHash!) } : {};
-    try {
-      plaintext = openRecord(this.sessionKeys().p2c, { id: s.id, direction: 'p2c', n: record.n, ack: record.ack, kind: record.kind, name: '', ...prev }, record.record);
-    } catch {
-      return this.refuse();
-    }
+    const checked = <T>(read: () => T) => {
+      try { return read(); } catch { return undefined; }
+    };
+    const plaintext = checked(() => openRecord(this.sessionKeys().p2c, { id: s.id, direction: 'p2c', n: record.n, ack: record.ack, kind: record.kind, name: '', ...prev }, record.record));
+    if (!plaintext) return this.refuse();
     const accepted = { ...s, received: record.n, receivedHash: b64u(ackedHash(record.record)), peerAck: record.ack };
     if (record.kind === 'end') {
-      let end: EndBody;
-      try { end = decodeEnd(plaintext); } catch { return this.refuse(); }
+      const end = checked(() => decodeEnd(plaintext));
+      if (!end) return this.refuse();
+      // A relay close alone cannot decline an effect. The authenticated page
+      // must have seen the pending turn and stopped before its receipt.
+      const declined = s.writeRequest && s.pending?.effect && record.ack >= s.pending.n && end.outcome === 'cancelled';
       this.save(accepted);
       this.deps.store.erase(s.userId, s.id);
-      return { kind: 'ended', outcome: end.outcome, ...(end.code ? { code: end.code } : {}) };
+      return { kind: 'ended', outcome: end.outcome, ...(declined ? { declined: true } : {}), ...(end.code ? { code: end.code } : {}) };
     }
     if (record.kind !== 'answer') { this.save(accepted); return null; }
-    let answer: AnswerBody;
-    try { answer = decodeAnswer(plaintext); } catch { return this.refuse(); }
+    const answer = checked(() => decodeAnswer(plaintext));
+    if (!answer) return this.refuse();
     const question = s.pending;
     // An answer to a question that is no longer open, or one sent before the page saw that question, is stale: counted, not used.
     if (question === null || answer.turn !== question.id || record.ack < question.n) { this.save(accepted); return null; }
@@ -488,22 +498,27 @@ export class ConversationRun {
     const ctx = this.ctx();
     const cliPub = unb64u(s.cliPub);
     const kAuth = this.kAuth();
-    let page: Buffer;
-    let hello: ReturnType<typeof decodeHello>;
-    try {
-      page = unb64u(pagePub);
-      const key = helloKey(this.pair(), 'cli', ctx, cliPub, page);
-      hello = decodeHello(openRecord(key, { id: s.id, direction: 'p2c', n: 1, ack: 0, kind: 'hello', name: '' }, record.record));
-      if (!tagsEqual(helloTag(kAuth, ctx, page, hello.unlock, hello.protection), unb64u(hello.tag))) return this.refuse();
-    } catch {
-      return this.refuse();
-    }
+    const verified = (() => {
+      try {
+        const page = unb64u(pagePub);
+        const key = helloKey(this.pair(), 'cli', ctx, cliPub, page);
+        const plaintext = openRecord(key, { id: s.id, direction: 'p2c', n: 1, ack: 0, kind: 'hello', name: '' }, record.record);
+        const hello = decodeHello(plaintext, writeDigest(s.writeRequest));
+        return tagsEqual(helloTag(kAuth, ctx, page, hello.unlock, hello.protection), unb64u(hello.tag))
+          ? { page, hello } : null;
+      } catch {
+        return null;
+      }
+    })();
+    if (!verified) return this.refuse();
+    const { page, hello } = verified;
     // The page's point and the cli-hello are saved together: a crash between them would leave a conversation whose
     // first c2p record is not a cli-hello, which the page must refuse.
     const pinned: ConversationState = { ...s, pagePub, unlock: hello.unlock, protection: hello.protection, received: 1, peerAck: 0 };
-    this.current = pinned;
-    this.keys = null;
-    this.save(this.sealInto(pinned, 'cli-hello', { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)), ...(s.about ? { about: s.about } : {}) }, 1));
+    const body = { v: 1, tag: b64u(cliTag(kAuth, ctx, cliPub, page)), ...(s.about ? { about: s.about } : {}),
+      ...(s.writeRequest ? { writeRequest: s.writeRequest } : {}) };
+    const keys = sessionKeys(this.pair(), 'cli', kAuth, ctx, cliPub, page);
+    this.save(this.sealInto(pinned, 'cli-hello', body, 1, keys.c2p));
     await this.flush();
     return { kind: 'hello' };
   }

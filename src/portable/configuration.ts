@@ -71,13 +71,17 @@ export async function requestSourceSave(
   deadline: number,
   configuration: ReturnType<typeof sourceRecord>,
   label: string,
+  suggested = false,
 ) {
+  const effect = flow.state.writeRequest ? { effect: 'configuration' as const } : {};
+  const source = suggested && flow.state.writeRequest
+    ? { sourceSuggestion: { id: configuration.resource_id, account: configuration.account_id } } : {};
   const n = flow.nextNumber;
   const id = 'configuration-' + n;
   const turn = { kind: 'connector-configuration', id, configuration, label } as const;
   const fingerprint = createHash('sha256').update(JSON.stringify(turn)).digest('hex');
-  const pending = { id, n, goal: 'discover', fingerprint, kind: 'confirm', fields: [] } as const;
-  await flow.send('turn', { v: 1, turn }, (s) => ({ ...s, pending }));
+  const pending = { id, n, ...effect, goal: 'discover', fingerprint, kind: 'confirm', fields: [] } as const;
+  await flow.send('turn', { v: 1, ...effect, ...source, turn }, (s) => ({ ...s, pending }));
   const event = await flow.next(deadline);
   if (
     event.kind !== 'answer' ||
@@ -88,5 +92,6 @@ export async function requestSourceSave(
   )
     return false;
   flow.update((s) => ({ ...s, pending: null }));
+  if ('effect' in effect) return 'effect' in event.answer && event.answer.effect === 'configuration';
   return 'yes' in event.answer && event.answer.yes === true;
 }

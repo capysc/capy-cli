@@ -66,11 +66,14 @@ export type Turn =
   | { readonly kind: 'note'; readonly id: string; readonly text: string }
   | { readonly kind: 'display'; readonly id: string; readonly display: string };
 
-export interface HelloBody { readonly v: 1; readonly unlock: Unlock; readonly protection: Protection; readonly tag: string }
-export interface CliHelloBody { readonly v: 1; readonly tag: string }
+export interface HelloBody { readonly v: 1; readonly writeDigest?: string; readonly unlock: Unlock; readonly protection: Protection; readonly tag: string }
+export interface CliHelloBody { readonly v: 1; readonly writeRequest?: import('../portable/writeRequest').WriteRequest; readonly tag: string }
 export interface TurnBody { readonly v: 1; readonly turn: Turn }
 export type SavedPick = Readonly<{ project_id: string; branch: string; name: string; value_hash: string }>;
+export type WriteEffect = 'definition' | 'configuration' | 'mapping' | 'issue' | 'use' | 'save';
+const effects: readonly WriteEffect[] = ['definition', 'configuration', 'mapping', 'issue', 'use', 'save'];
 export type AnswerBody =
+  | { readonly v: 1; readonly turn: string; readonly effect: WriteEffect }
   | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>>; readonly pick?: SavedPick }
   | { readonly v: 1; readonly turn: string; readonly yes: boolean };
 export interface EndBody { readonly v: 1; readonly outcome: Outcome; readonly code?: string; readonly summary?: Readonly<Record<string, unknown>> }
@@ -149,9 +152,11 @@ export function decodeSavedPick(plaintext: Buffer, turn: string, name: string): 
   return { v: 1, turn, values: {}, pick: { project_id, branch, name: source, value_hash } };
 }
 
-export function decodeHello(plaintext: Buffer): HelloBody {
+export function decodeHello(plaintext: Buffer, expectedDigest?: string): HelloBody {
   const value = decode(plaintext);
-  keysOnly(value, ['v', 'unlock', 'protection', 'tag']);
+  keysOnly(value, ['v', 'unlock', 'protection', 'tag', 'writeDigest']);
+  if (value.writeDigest !== expectedDigest ||
+      (expectedDigest !== undefined && !/^[a-f0-9]{64}$/.test(expectedDigest))) refused();
   if ((value.unlock !== 'fresh' && value.unlock !== 'remembered') || (value.protection !== 'passkey' && value.protection !== 'passphrase')
     || typeof value.tag !== 'string') refused();
   return value as unknown as HelloBody;
@@ -161,6 +166,11 @@ export function decodeHello(plaintext: Buffer): HelloBody {
 export function decodeAnswer(plaintext: Buffer): AnswerBody {
   const value = decode(plaintext);
   if (typeof value.turn !== 'string' || value.turn.length === 0 || value.turn.length > 64) refused();
+  if ('effect' in value) {
+    keysOnly(value, ['v', 'turn', 'effect']);
+    if (!effects.some(effect => value.effect === effect)) refused();
+    return value as unknown as AnswerBody;
+  }
   if ('yes' in value) {
     keysOnly(value, ['v', 'turn', 'yes']);
     if (typeof value.yes !== 'boolean') refused();

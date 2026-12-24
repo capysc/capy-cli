@@ -49,25 +49,28 @@ type ConnectorFacts = Readonly<{
   existing?:Readonly<{id:string;version:number;variable:string}>; source?:string;
   review?:Readonly<{sourceLabel?:string;method:'cli'|'api'|'dashboard'; issue:boolean; fields:readonly (Mapping & Readonly<{ publicInput?:string }>)[]}>;
 }>;
-// Provider consent and the subsequent protected write share a legacy question
-// role. Only the write needs fresh proof. Guided writes have no review facts.
+// Scoped effects use the same checked facts as legacy prompts. Each caller
+// must name its exact effect. Access, sync and other decisions remain human.
 type ConfirmationStep = string | Readonly<{ goal: 'refine'; action: 'issue' | 'write' }>;
-export async function confirm(run:Flow, deadline:number, step:ConfirmationStep, question:string, display:string, approve:string, scope:unknown, connector?:ConnectorFacts, prefix?:'access-retry') {
+export async function confirm(run:Flow, deadline:number, step:ConfirmationStep, question:string, display:string, approve:string, scope:unknown, connector?:ConnectorFacts,
+  prefix?:'access-retry', expectedEffect?: 'use' | 'mapping' | 'issue' | 'save') {
+  const effect = run.state.writeRequest && expectedEffect ? { effect: expectedEffect } : {};
   const goal = typeof step === 'string' ? step : step.goal;
   const n = run.nextNumber;
   const id = (prefix ?? goal)+'-'+n;
   const fingerprint = createHash('sha256').update(JSON.stringify(connector ? [id,scope,display,connector] : [id,scope,display])).digest('hex');
-  const pending = {id,n,goal,fingerprint,kind:'confirm',fields:[]} as const;
+  const pending = {id,n,goal,fingerprint,kind:'confirm',fields:[],...effect} as const;
   const elicitation = {kind:'confirm',question,display,approve,decline:'Cancel'};
   const protectedWrite = !!connector?.review || step === 'save' || step === 'sync' ||
     (typeof step !== 'string' && step.action === 'write');
   const fresh = protectedWrite && (run.state.purpose === 'add' || run.state.purpose === 'edit');
-  await run.send('turn',{v:1,turn:{kind:'question',id,goal,secret:false,elicitation,
+  await run.send('turn',{v:1,...effect,turn:{kind:'question',id,goal,secret:false,elicitation,
     ...(typeof step !== 'string' && step.action === 'issue' ? {action:'issue'} : {}),
     ...(fresh ? {fresh:true} : {}),...(connector ? {connector} : {})}},s=>({...s,pending}));
   const event = await run.next(deadline);
   if (event.kind !== 'answer' || event.secret || event.question.fingerprint !== fingerprint || event.answer.turn !== id || Date.now() >= deadline) return false;
   run.update(s=>({...s,pending:null}));
+  if (effect.effect) return 'effect' in event.answer && event.answer.effect === effect.effect;
   return 'yes' in event.answer && event.answer.yes === true;
 }
 
