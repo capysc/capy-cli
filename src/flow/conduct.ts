@@ -232,17 +232,19 @@ export async function conduct(session: Session): Promise<void> {
     return { ...done, state: done.answer === undefined ? after : { ...after, answers: new Map([...next.answers, [key, done.answer]]) } };
   };
 
-  // One command at a time, in the order they arrive. Between commands, notice if the person closed the page.
+  /** Stops the flow if the person closed the page or time ran out. The clock starts once the lease is held, so a slow connection still gets its read. */
+  const stillOpen = async (): Promise<void> => {
+    if (Date.now() >= deadline) throw new FlowStopped(FlowEnd.Expired);
+    const event = await leased(run => run.next(Date.now() + 500));
+    if (event.kind === 'ended') throw new FlowStopped(event.outcome === 'expired' ? FlowEnd.Expired : FlowEnd.Closed);
+  };
+
+  // One command at a time, in the order they arrive. A closed page is noticed between commands and before each one.
   const serve = async (state: State, access: Access, signOut: SignOut, next = queue.next()): Promise<unknown> => {
     const got = await Promise.race([next, new Promise<undefined>(done => setTimeout(done, 15_000, undefined))]);
-    if (!got) {
-      const event = await keep.next(Math.min(deadline, Date.now() + 1000)).catch((error: unknown) => error instanceof Error ? error : Error('FLOW_FAILED'));
-      if (event instanceof Error) return finish(state, failed(event), signOut);
-      if (event.kind === 'ended') return finish(state, failed(new FlowStopped(event.outcome === 'expired' ? FlowEnd.Expired : FlowEnd.Closed)), signOut);
-      return Date.now() >= deadline ? finish(state, failed(new FlowStopped(FlowEnd.Expired)), signOut) : serve(state, access, signOut, next);
-    }
+    if (!got) return stillOpen().then(() => serve(state, access, signOut, next), (error: unknown) => finish(state, failed(error), signOut));
     const [{ command, reply }] = got.value as readonly [Waiting];
-    const done = await perform(state, command, access).catch((error: unknown) =>
+    const done = await stillOpen().then(() => perform(state, command, access)).catch((error: unknown) =>
       ({ state, reply: { ok: false, code: codeOf(error) }, outcome: ends(error) ? failed(error) : undefined }));
     if (done.outcome) return reply({ ...done.reply, ...await finish(done.state, done.outcome, signOut) });
     reply(done.reply);

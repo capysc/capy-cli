@@ -177,10 +177,12 @@ test.skipIf(!keep)('a key goes with the flow that made it, a new flow makes its 
   expect(await first.send(create)).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
   expect(first.holds()).toBe(true);
   await first.page.cancel();
-  // The flow has not noticed yet. Asking it to save tells it the page is closed.
+  const before = first.requests().length;
   const leftover = [{ name: 'MAIL_KEY', made: 'quill' }];
-  expect(await first.send(finish)).toMatchObject({ ok: false, leftover });
+  // The page is closed, so the next request ends the flow and never reaches the provider. Only the sign-out does.
+  expect(await first.send({ do: 'fetch', step: 'key', url: base + '/domains', method: 'GET', save: {} })).toEqual({ ok: false, code: 'FLOW_ENDED', leftover });
   await first.done;
+  expect(first.requests().slice(before)).toEqual(['POST /revoke']);
   expect(first.saved()).toEqual([]);
   expect(first.last()).toMatchObject({ terminal: true, held: [], leftover });
   expect(first.holds()).toBe(false);
