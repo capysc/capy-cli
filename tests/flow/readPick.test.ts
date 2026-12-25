@@ -22,6 +22,7 @@ test('the index is not needed when the picked place can be read', async () => {
 });
 test('a value of another secret with the same name is never used, and the refusal says what went wrong', async () => {
   await expect(readPick(pick, readable({ c: 'other' }), async () => rows)).rejects.toMatchObject({ code: 'VALUE_UNAVAILABLE' });
-  await expect(readPick(pick, readable({ a: 'changed' }), async () => rows)).rejects.toMatchObject({ code: 'SECRET_VALUE_MOVED' });
+  // The old value still in project b is not used once the picked place has a newer one.
+  await expect(readPick(pick, readable({ a: 'changed', b: value }), async () => rows)).rejects.toMatchObject({ code: 'SECRET_VALUE_MOVED' });
   await expect(readPick(pick, readable({}), async () => { throw new Error('offline'); })).rejects.toMatchObject({ code: 'VALUE_UNAVAILABLE' });
 });

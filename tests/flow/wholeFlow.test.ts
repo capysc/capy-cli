@@ -402,3 +402,15 @@ test.skipIf(!keep)('without a provider, a first step nobody acted on is not tick
   expect(await reply).toMatchObject({ ok: true });
   await f.done;
 });
+
+test.skipIf(!keep)('running out of time is a failure, not the person saying no, and names the key that still exists', async () => {
+  const f = await open('late', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).status).toBe(201);
+  const read = f.api.read.bind(f.api);
+  spyOn(f.api, 'read').mockImplementation(async (...args: Parameters<typeof read>) => ({ ...(await read(...args)), records: [], state: 'expired' }));
+  expect(await f.send(create)).toMatchObject({ ok: false, code: 'FLOW_EXPIRED', leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await f.done;
+  expect(f.last()).toMatchObject({ status: FlowStatus.Failed, code: 'FLOW_EXPIRED', terminal: true });
+}, 30_000);
