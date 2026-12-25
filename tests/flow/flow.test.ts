@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { parsePlanText, PlanIssue, readPlan } from '../../src/flow/plan';
+import { codeOf } from '../../src/flow/codeOf';
+import { nextStep } from '../../src/flow/nextStep';
 import { close, enter, pending, StepRefusal } from '../../src/flow/progress';
 import { checkRequest, RequestRefusal, sendRequest, type Access, type FlowRequest } from '../../src/flow/request';
 
@@ -75,6 +77,8 @@ describe('capy flow fetch', () => {
   });
   test('a saved value is held and its reply stays hidden even for a safe lookup', async () => {
     const lookup = { ...access, show: [...access.show, { method: 'POST', url: make.url }] };
+    // Without --save the new key is still hidden, even when the connector lists the request.
+    expect(await sendRequest({ ...make, save: {} }, lookup, plan.save, reply({ id: '1', token: 'new-key' }))).toEqual({ status: 200, hidden: true, held: {} });
     expect(await sendRequest(make, lookup, plan.save, reply({ id: '1', token: 'new-key' })))
       .toEqual({ status: 200, hidden: true, held: { MAIL_API_KEY: 'new-key' } });
     expect(await sendRequest(make, access, plan.save, reply({ id: '1', key: { value: 'new-key' }, n: 2 })))
@@ -88,4 +92,14 @@ describe('capy flow fetch', () => {
     expect(failure).toMatchObject({ code: RequestRefusal.Unconfirmed });
     expect(String(failure)).not.toContain('sign-in');
   });
+});
+
+test('a code comes only from an error that carries one, and every code has a next step', () => {
+  expect(codeOf(Object.assign(new Error('x'), { code: 'HTTP_503' }))).toBe('HTTP_503');
+  expect(codeOf(new Error('NOT_SIGNED_IN'))).toBe('FLOW_FAILED');
+  expect(codeOf(Object.assign(new Error('x'), { code: 'the provider said no' }))).toBe('FLOW_FAILED');
+  ['HTTP_503', 'constructor', 'DECLINED'].forEach(code => expect(nextStep(code)).toMatch(/\.$/));
+  expect(nextStep('NETWORK_ERROR')).toContain('run the same command again');
+  expect(nextStep('NETWORK_ERROR', true)).not.toContain('again');
+  expect(nextStep('CONNECTOR_NOT_APPROVED', true)).toContain('approve');
 });

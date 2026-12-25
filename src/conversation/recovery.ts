@@ -7,6 +7,7 @@
  * to a secret question, a value or a token. It is deleted when the conversation ends, is cancelled or runs out
  * (Security doc MUST 10).
  */
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
@@ -130,13 +131,13 @@ export function fileRecoveryStore(
   now: () => number = Date.now,
 ): RecoveryStore {
   const directory = (userId: string): string => {
-    if (!SAFE_ID.test(userId)) throw new Error('CONVERSATION_INVALID');
+    if (!SAFE_ID.test(userId)) throw new FlowRuntimeError('CONVERSATION_INVALID');
     return join(root(), userId);
   };
   const pathOf = (userId: string, id: string): string => join(directory(userId), `${id}.json`);
   const seal = (state: ConversationState): string => {
     const kLocal = localRoot(state.orgId, state.userId);
-    if (!kLocal) throw new Error('CONVERSATION_LOCAL_KEY_MISSING');
+    if (!kLocal) throw new FlowRuntimeError('CONVERSATION_LOCAL_KEY_MISSING');
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', keyFor(kLocal, state.id), nonce);
     cipher.setAAD(aadFor(state.id, state.orgId, state.userId));
@@ -162,7 +163,7 @@ export function fileRecoveryStore(
   };
   return {
     save: (state) => {
-      if (!UUID.test(state.id) || !SAFE_ID.test(state.orgId)) throw new Error('CONVERSATION_INVALID');
+      if (!UUID.test(state.id) || !SAFE_ID.test(state.orgId)) throw new FlowRuntimeError('CONVERSATION_INVALID');
       const dir = directory(state.userId);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const path = pathOf(state.userId, state.id);

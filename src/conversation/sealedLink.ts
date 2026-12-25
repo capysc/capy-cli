@@ -1,6 +1,7 @@
 import { sealedLinkOrigin } from '../config/connectorDeployment';
 import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import { b64u, unb64u } from '../crypto/conversationWire';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import type { ConversationState } from './recovery';
 
 export type LinkState = Pick<ConversationState, 'id' | 'k' | 'userId' | 'orgId' | 'projectId' | 'purpose' | 'transportId'>;
@@ -17,7 +18,7 @@ export function sealOpeningPin(state: LinkState, root: Uint8Array): string {
   const { id, userId, orgId, projectId, purpose, transportId } = state;
   const pin = unb64u(state.k);
   if (pin.length !== 32 || root.length !== 32 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))
-    throw new Error('CONVERSATION_INVALID');
+    throw new FlowRuntimeError('CONVERSATION_INVALID');
   const aad = Buffer.from(JSON.stringify([label, sealedLinkOrigin, id, userId, orgId, projectId, purpose, transportId]));
   const key = hkdfSync('sha256', root, Buffer.from(id), Buffer.from(label), 32);
   const nonce = randomBytes(12);

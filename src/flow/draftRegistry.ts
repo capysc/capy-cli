@@ -1,4 +1,5 @@
 import { protectedPair, type Deployment } from '../config/connectorDeployment';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 
 export type ProjectBinding = Readonly<{ project_id: string }>;
 export type Draft = Readonly<{
@@ -26,7 +27,7 @@ export const draftErrors = {
 } as const;
 type DraftCode = keyof typeof draftErrors;
 export const reject = (code: DraftCode): never => {
-  throw new Error(code);
+  throw new FlowRuntimeError(code);
 };
 type Scope = Readonly<{ org: string; owner: string }>;
 type Create = Readonly<{ service_id: string | null; service_name?: string; bindings: readonly ProjectBinding[] }>;

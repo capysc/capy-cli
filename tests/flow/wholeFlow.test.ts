@@ -5,6 +5,8 @@ import { createConnection } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { getGlobalCapyDir, getLocalRootPath } from '../../src/config/globalConfig';
 import { ConversationApiError } from '../../src/conversation/api';
+import { FlowRuntimeError } from '../../src/errors/flowRuntimeError';
+import { CapyError, ERROR_CODES } from '../../src/types/index';
 import { conduct, type Saved } from '../../src/flow/conduct';
 import { parseConnector } from '../../src/flow/connector';
 import { heldValue } from '../../src/flow/heldValue';
@@ -69,7 +71,7 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
   const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
   const { conversation, api, page, organization: org } = await connect(project);
   const requested = mock((_: string) => {});
-  const save = mock(async (_: readonly Saved[]) => { if (!saves) throw Error('SYNC_FAILED'); });
+  const save = mock(async (_: readonly Saved[]) => { if (!saves) throw new FlowRuntimeError('SYNC_FAILED'); });
   const record = mock((_: Partial<FlowRecord>) => {});
   const last = () => record.mock.lastCall?.[0];
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -256,6 +258,31 @@ test.skipIf(!keep)('a step whose last request failed is not ticked, and a failed
   await f.done;
   expect(await states()).toEqual(['ok', 'fail', 'ok', 'fail']);
   expect(f.holds()).toBe(false);
+}, 20_000);
+
+test.skipIf(!keep)('a brief failure while the person decides on the save keeps the key and saves once', async () => {
+  const f = await open('brief', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).status).toBe(201);
+  const busy = () => new ConversationApiError('HTTP_503', 503);
+  const offline = () => new CapyError('offline', ERROR_CODES.NETWORK_ERROR);
+  // The update that shows the save step fails, and then its lease has lapsed.
+  const post = spyOn(f.api, 'post').mockRejectedValueOnce(busy()).mockRejectedValueOnce(offline())
+    .mockRejectedValueOnce(new ConversationApiError('CONVERSATION_LEASE_INVALID', 409));
+  const saving = f.send(finish);
+  const { id } = await f.question('save');
+  expect(post.mock.calls.length).toBeGreaterThan(3);
+  const read = spyOn(f.api, 'read').mockRejectedValueOnce(busy()).mockRejectedValueOnce(offline());
+  const before = read.mock.calls.length;
+  await until(() => read.mock.calls.length > before + 2);
+  expect(f.holds()).toBe(true);
+  await f.page.answer(id, true);
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  await f.done;
+  expect(f.saved()).toHaveLength(1);
+  expect(f.requests().filter(r => r === 'POST /keys')).toHaveLength(1);
+  expect(f.last()).toMatchObject({ status: FlowStatus.Saved, terminal: true });
 }, 20_000);
 
 test.skipIf(!keep)('removing the flow in Keep ends it at the next command and names the key that is left', async () => {

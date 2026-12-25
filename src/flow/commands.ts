@@ -1,3 +1,5 @@
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
+
 /** What an agent can ask a running flow to do. Checked here because it arrives over a socket. */
 export type Fetch = Readonly<{ do: 'fetch'; step: string; url: string; method: string; body?: string;
   save: Readonly<Record<string, string>>; made?: string; again: boolean }>;
@@ -8,7 +10,7 @@ export type Save = Readonly<{ do: 'save'; step: string; values: Readonly<Record<
 export type FlowCommand = Fetch | Ask | Save;
 
 type Row = Readonly<Record<string, unknown>>;
-const fail = (): never => { throw Error('INVALID_FLOW_COMMAND'); };
+const fail = (): never => { throw new FlowRuntimeError('INVALID_FLOW_COMMAND'); };
 const row = (x: unknown): Row => x && typeof x === 'object' && !Array.isArray(x) ? x as Row : fail();
 const text = (x: unknown, max: number): string => typeof x === 'string' && x.length > 0 && x.length <= max ? x : fail();
 const plain = (x: unknown, max: number): string => {
@@ -28,7 +30,7 @@ export function readCommand(raw: unknown): FlowCommand {
   if (c.do === 'fetch') {
     const save = texts(c.save, 128);
     // Without a name, a person who says no could not find the new credential at the provider.
-    if ((Object.keys(save).length > 0) !== (c.made !== undefined)) throw Error('CREDENTIAL_NAME_REQUIRED');
+    if ((Object.keys(save).length > 0) !== (c.made !== undefined)) throw new FlowRuntimeError('CREDENTIAL_NAME_REQUIRED');
     return { do: 'fetch', step, url: text(c.url, 4000), method: text(c.method, 10), save, again: c.again === true,
       ...(c.body === undefined ? {} : { body: text(c.body, 65_536) }), ...(c.made === undefined ? {} : { made: plain(c.made, 128) }) };
   }

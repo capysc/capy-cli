@@ -7,14 +7,16 @@ import { realConversationDeps } from '../commands/setupConversation';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { conversationUrl, openConversation } from '../conversation/engine';
 import { leasedFlow, waitForPage } from './leasedFlow';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { syncFolder } from '../sync/gate';
+import { codeOf } from './codeOf';
 import { conduct, type Saved } from './conduct';
 import { connectors } from './findConnector';
 import { heldValue } from './heldValue';
 import type { FlowPlan } from './plan';
-import { allRecords, createFlowFolder, FlowStatus, heldFolder, socketPath, writeRecord, type FlowRecord } from './record';
+import { allRecords, createFlowFolder, FlowStatus, heldFolder, readRecord, socketPath, writeRecord, type FlowRecord } from './record';
 
-const fail = (code: string): never => { throw Error(code); };
+const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 
 export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: string): Promise<void> {
   const api = activeConnectorDeployment().api;
@@ -71,6 +73,11 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
       conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
       held: plan.save.map(name => ({ name, ...heldValue(binding, flow, name) })),
       propose: source.propose, isApproved: source.isApproved, save, record, socket: socketPath(flow) });
+  } catch (error) {
+    // Nobody is listening once the link is out, so the reason goes where status can show it.
+    const last = readRecord(flow);
+    if (!last.terminal) writeRecord({ ...last, revision: last.revision + 1, status: FlowStatus.Failed, terminal: true, code: codeOf(error) });
+    throw error;
   } finally {
     // Still there only when something failed before the flow could end itself.
     if (deps.engine.store.load(owner, id)) {

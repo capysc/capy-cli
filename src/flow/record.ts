@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { join } from 'node:path';
 import { getGlobalCapyDir } from '../config/globalConfig';
 import type { Goal } from '../conversation/protocol';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 
 export enum FlowStatus {
   /** Waiting for the person to open Keep, approve the connector or sign in. */
@@ -31,7 +32,7 @@ export type FlowRecord = Readonly<{
   leftover?: readonly Leftover[];
   code?: string;
 }>;
-const fail = (code: string): never => { throw Error(code); };
+const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const root = () => join(getGlobalCapyDir(), 'flows');
 const folder = (flow: string) => uuid.test(flow) ? join(root(), flow) : fail('INVALID_FLOW');
@@ -61,7 +62,7 @@ export function readRecord(flow: string): FlowRecord {
   if (!existsSync(file(flow))) return fail('FLOW_NOT_FOUND');
   checked(folder(flow));
   const record = JSON.parse(readFileSync(file(flow), 'utf8')) as FlowRecord;
-  return record.terminal || alive(record.owner) ? record : { ...record, status: FlowStatus.Stopped, terminal: true };
+  return record.terminal || alive(record.owner) ? record : { ...record, status: FlowStatus.Stopped, terminal: true, code: 'FLOW_STOPPED' };
 }
 export const allRecords = (): readonly FlowRecord[] => existsSync(root())
   ? readdirSync(checked(root())).filter(name => uuid.test(name) && existsSync(file(name))).map(readRecord) : [];

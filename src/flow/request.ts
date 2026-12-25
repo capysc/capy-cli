@@ -86,8 +86,9 @@ export async function sendRequest(request: FlowRequest, access: Access, allowed:
   const values = found.filter((entry): entry is readonly [string, string] => typeof entry[1] === 'string' && entry[1] !== '');
   if (values.length < found.length) return { status, hidden: true, held: {}, missing: fieldNames(parsed) };
   const held = Object.fromEntries(values);
-  // A reply that holds a value being saved is never shown, whatever the connector says.
-  const shown = !Object.keys(held).length && access.show.some(rule =>
+  // A reply that holds a value being saved is never shown, whatever the connector says. Nor is a reply to a request
+  // that can change something, since it could hold a new credential.
+  const shown = request.method === 'GET' && !Object.keys(held).length && access.show.some(rule =>
     rule.method === request.method && rule.url === url.href);
   return { status, hidden: !shown, held, ...(shown ? { body: parsed } : {}) };
 }

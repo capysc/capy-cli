@@ -6,13 +6,15 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Command } from 'commander';
 import { activeConnectorDeployment, supportsDetachedFlow } from '../config/connectorDeployment';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { codeOf } from '../flow/codeOf';
+import { nextStep } from '../flow/nextStep';
 import { parsePlanText, readPlan } from '../flow/plan';
 import { pending } from '../flow/progress';
 import { allRecords, FlowStatus, readRecord, socketPath, type FlowRecord } from '../flow/record';
 
 type Row = Readonly<Record<string, unknown>>;
-const fail = (code: string): never => { throw Error(code); };
+const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 /** Tells the flow's own process which flow it is. */
 const flowProcess = 'CAPY_CONTINUOUS_ID';
 const shown = ({ owner, folder, conversation, ...record }: FlowRecord): Row =>
@@ -27,11 +29,11 @@ function start(planFile: string, connector?: string): Promise<Row> {
   const child = fork(resolve(process.argv[1]), ['flow', 'run', resolve(planFile), ...(connector ? ['--connector', resolve(connector)] : [])],
     { env: { ...process.env, [flowProcess]: flow }, execArgv: [], detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   return new Promise((done, reject) => {
-    child.once('error', () => reject(Error('FLOW_START_FAILED')));
-    child.once('exit', () => reject(Error('FLOW_START_FAILED')));
+    child.once('error', () => reject(new FlowRuntimeError('FLOW_START_FAILED')));
+    child.once('exit', () => reject(new FlowRuntimeError('FLOW_START_FAILED')));
     child.once('message', message => {
       const { code } = message as Readonly<{ code: string }>;
-      if (code !== 'CONVERSATION_OPEN') return reject(Error(code));
+      if (code !== 'CONVERSATION_OPEN') return reject(new FlowRuntimeError(code));
       // The link opens once, so it is relayed here and never kept where status could show it.
       console.error(JSON.stringify(message));
       child.disconnect();
@@ -52,12 +54,13 @@ function send(flow: string, command: Row, patience: number): Promise<Row> {
   if (readRecord(flow).terminal) return Promise.resolve(shown(readRecord(flow)));
   return new Promise((done, reject) => {
     const client = createConnection(socketPath(flow), () => client.write(JSON.stringify(command) + '\n'));
-    client.once('error', () => reject(Error('FLOW_NOT_READY')));
+    client.once('error', () => reject(new FlowRuntimeError('FLOW_NOT_READY')));
     client.setTimeout(patience * 1000, () => { client.destroy(); done({ ok: true, flow, status: 'waiting' }); });
-    client.toArray().then(parts => done(JSON.parse(Buffer.concat(parts as readonly Buffer[]).toString('utf8')) as Row))
+    client.toArray().then(parts => JSON.parse(Buffer.concat(parts as readonly Buffer[]).toString('utf8')) as Row)
+      .then(reply => done(readRecord(flow).terminal ? { ...reply, terminal: true } : reply))
       .catch(() => {
         const record = readRecord(flow);
-        return record.terminal ? done(shown(record)) : reject(Error('FLOW_NOT_REACHABLE'));
+        return record.terminal ? done(shown(record)) : reject(new FlowRuntimeError('FLOW_NOT_REACHABLE'));
       });
   });
 }
@@ -83,10 +86,11 @@ async function runProcess(planFile: string, connector?: string) {
 async function output(work: () => Promise<Row> | Row) {
   try {
     const result = await work();
-    console.log(JSON.stringify(result));
+    console.log(JSON.stringify(typeof result.code === 'string' ? { ...result, next: nextStep(result.code, result.terminal === true) } : result));
     if (result.ok === false) process.exit(1);
   } catch (error) {
-    console.log(JSON.stringify({ ok: false, code: codeOf(error) }));
+    const code = codeOf(error);
+    console.log(JSON.stringify({ ok: false, code, next: nextStep(code) }));
     process.exit(1);
   }
 }

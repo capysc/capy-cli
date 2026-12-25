@@ -6,7 +6,8 @@ import { EventEmitter, on } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { ConversationStop } from '../conversation/engine';
 import type { Goal } from '../conversation/protocol';
-import type { leasedFlow } from './leasedFlow';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
+import { passes, type leasedFlow } from './leasedFlow';
 import { scrub } from '../utils/scrub';
 import { fitsEnding, MAX_COMMAND_BYTES, readCommand, type Ask, type Fetch, type FlowCommand, type Save } from './commands';
 import { codeOf } from './codeOf';
@@ -49,10 +50,7 @@ export type Session = Readonly<{
 }>;
 
 type SignOut = () => Promise<boolean>;
-const fail = (code: string): never => { throw Error(code); };
-/** The service is busy or briefly down, or another call still holds the lease. It says nothing about the page. */
-const passes = (error: unknown) => error instanceof ConversationStop &&
-  (error.code === 'CONVERSATION_LEASE_INVALID' || error.status === 429 || (error.status ?? 0) >= 500);
+const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 /** The approval is one sealed record, and the service takes at most 64 KB a record. */
 const MAX_CODE_BYTES = 24_000;
 /** Errors that end the flow. Anything else is told to the agent, who can try something different. */
@@ -60,7 +58,7 @@ const ends = (error: unknown) => error instanceof FlowStopped || error instanceo
 
 function commandFrom(client: Socket): Promise<unknown> {
   return new Promise((done, reject) => {
-    const refuse = () => reject(Error('INVALID_FLOW_COMMAND'));
+    const refuse = () => reject(new FlowRuntimeError('INVALID_FLOW_COMMAND'));
     const read = (before: Buffer) => client.once('data', (more: Buffer) => {
       const bytes = Buffer.concat([before, more]);
       if (bytes.length > MAX_COMMAND_BYTES) return refuse();
@@ -92,10 +90,9 @@ export async function conduct(session: Session): Promise<void> {
       ...(doubtful.length ? { unconfirmed: doubtful } : {}), ...more });
   };
 
-  const show = async (goals: readonly Goal[], opening: Row = {}) => {
-    const goal = goals.findLast(g => g.status !== 'pending');
-    await keep.send('turn', { v: 1, turn: { kind: 'goal', flowContract: 1, goal, goals, ...opening } });
-  };
+  const progress = (goals: readonly Goal[], opening: Row = {}) =>
+    ({ v: 1, turn: { kind: 'goal', flowContract: 1, goal: goals.findLast(g => g.status !== 'pending'), goals, ...opening } });
+  const show = async (goals: readonly Goal[], opening?: Row) => { await keep.send('turn', progress(goals, opening)); };
   const move = async (state: State, step: string, status: FlowStatus): Promise<State> => {
     const goals = enter(state.goals, step, state.failed);
     const same = state.goals.some(g => g.id === step && g.status === 'started');
@@ -192,8 +189,9 @@ export async function conduct(session: Session): Promise<void> {
     record({ ...state, goals, revision: state.revision + 1 }, outcome.status, { terminal: true, held: [], saved: outcome.saved,
       ...(outcome.code ? { code: outcome.code } : {}), ...left });
     held.forEach(h => h.forget());
-    if (goals.some(g => g.status !== 'pending')) await show(goals).catch(() => undefined);
-    await keep.end(result[outcome.status], { saved: outcome.saved, project: { name: projectName }, branch: { name: branch } }, outcome.code).catch(() => false);
+    // One try each. The flow is over and recorded, so the agent's answer never waits for Keep to be back.
+    if (goals.some(g => g.status !== 'pending')) await leased(run => run.send('turn', progress(goals))).catch(() => undefined);
+    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, project: { name: projectName }, branch: { name: branch } }, outcome.code)).catch(() => false);
     return left;
   };
   const failed = (error: unknown): Outcome => {
@@ -243,7 +241,7 @@ export async function conduct(session: Session): Promise<void> {
     if (Date.now() >= deadline) throw new FlowStopped(FlowEnd.Expired);
     const event = await leased(run => run.next(Date.now() + 500)).catch((error: unknown) => {
       // It must not cost the person a key that was already made.
-      throw passes(error) ? Error(codeOf(error)) : error;
+      throw passes(error) ? new FlowRuntimeError(codeOf(error)) : error;
     });
     if (event.kind === 'ended') throw new FlowStopped(event.outcome === 'expired' ? FlowEnd.Expired : FlowEnd.Closed);
   };
@@ -267,7 +265,7 @@ export async function conduct(session: Session): Promise<void> {
   record(first, FlowStatus.Person);
   const run = async (): Promise<unknown> => {
     const hello = await keep.next(Math.min(deadline, openBy));
-    if (hello.kind !== 'hello') return finish(first, failed(Error('CONVERSATION_NOT_OPENED')));
+    if (hello.kind !== 'hello') return finish(first, failed(new FlowRuntimeError('CONVERSATION_NOT_OPENED')));
     const [{ id: step }] = plan.steps;
     const started: State = { ...first, goals: enter(first.goals, step), revision: 2 };
     await show(started.goals, { flowPlan: plan });

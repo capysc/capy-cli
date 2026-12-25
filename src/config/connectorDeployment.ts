@@ -1,3 +1,4 @@
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { installation, sealedOrigins, standardOrigins } from './installation';
 import { resolveActiveUrl } from './profileConfig';
 
@@ -29,7 +30,7 @@ export function selectedDeployment() {
 
 export function activeConnectorDeployment(): Deployment {
   const deployment = selectedDeployment();
-  if (!deployment) throw Error('DEPLOYMENT_REQUIRED');
+  if (!deployment) throw new FlowRuntimeError('DEPLOYMENT_REQUIRED');
   return deployment;
 }
 
