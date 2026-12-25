@@ -69,9 +69,8 @@ export type Turn =
 export interface HelloBody { readonly v: 1; readonly unlock: Unlock; readonly protection: Protection; readonly tag: string }
 export interface CliHelloBody { readonly v: 1; readonly tag: string }
 export interface TurnBody { readonly v: 1; readonly turn: Turn }
-export type SavedPick = Readonly<{ project_id: string; branch: string; name: string; value_hash: string }>;
 export type AnswerBody =
-  | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>>; readonly pick?: SavedPick }
+  | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>> }
   /** `values` holds what the person changed in the agent's suggestions, with an approval only. */
   | { readonly v: 1; readonly turn: string; readonly yes: boolean; readonly values?: Readonly<Record<string, string>> };
 export interface EndBody { readonly v: 1; readonly outcome: Outcome; readonly code?: string; readonly summary?: Readonly<Record<string, unknown>> }
@@ -128,26 +127,6 @@ export function decodeDashboardAnswer(plaintext:Buffer,turn:string,asked:string|
     if (!Object.hasOwn(values,name) || typeof value!=='string' || !validate(turn,name,value)) return refused();
     return [name,value] as const;
   }))};
-}
-
-/** Only the explicit reuse turn accepts a location. Never accept plaintext alongside it. */
-export function decodeSavedPick(plaintext: Buffer, turn: string, name: string): AnswerBody {
-  const body = decode(plaintext);
-  keysOnly(body, ['v', 'turn', 'values', 'from', 'entered']);
-  const from = record(body.from);
-  const entered = record(body.entered);
-  keysOnly(from, [name]);
-  keysOnly(entered, [name]);
-  if (body.turn !== turn || !/^existing-[0-9]+$/.test(turn) || Object.keys(record(body.values)).length ||
-      !Object.hasOwn(from, name) || entered[name] !== 'existing') return refused();
-  const pick = record(from[name]);
-  keysOnly(pick, ['project_id', 'branch', 'name', 'value_hash']);
-  const { project_id, branch, name: source, value_hash } = pick;
-  if (typeof project_id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(project_id) ||
-      typeof branch !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,255}$/.test(branch) || branch.includes('..') ||
-      typeof source !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(source) ||
-      typeof value_hash !== 'string' || !/^[a-f0-9]{16,64}$/.test(value_hash)) return refused();
-  return { v: 1, turn, values: {}, pick: { project_id, branch, name: source, value_hash } };
 }
 
 export function decodeHello(plaintext: Buffer): HelloBody {

@@ -23,9 +23,9 @@ function read(name: 'release.json' | 'release.sha256', max: number): Buffer {
   } finally { closeSync(file); }
 }
 
-type Release = Readonly<{ inputHandlers: Readonly<Record<string, string>>; policy: Readonly<{ version: 1; publicResources: readonly string[]; profiles: readonly unknown[] }>; discovery: readonly unknown[] }>;
+type Release = Readonly<{ discovery: readonly unknown[] }>;
 
-// One independently pinned snapshot for both discovery and execution. No
+// One independently pinned snapshot of the services Capy can recognise. No
 // package, environment, checkout, home or CLI installation can select this path.
 function load(): Release | undefined {
   try {
@@ -40,19 +40,7 @@ function load(): Release | undefined {
     if (expected !== digest && expected !== digest + '\n') return;
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     const value = JSON.parse(text);
-    if (value?.policy?.version !== 1 || !Array.isArray(value.policy.profiles) ||
-        !Array.isArray(value.services) || !Array.isArray(value.discovery) || !Array.isArray(value.releases)) return;
-    const classes = value.policy.publicResources;
-    if (!Array.isArray(classes) || classes.length > 128 || new Set(classes).size !== classes.length ||
-        classes.some((id: unknown) => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,62}$/.test(id))) return;
-    const handlers = value.inputHandlers;
-    if (!handlers || typeof handlers !== 'object' || Array.isArray(handlers) ||
-        Object.entries(handlers).some(([key, source]) => typeof source !== 'string' ||
-          !source.length || Buffer.byteLength(source) > 16384 ||
-          createHash('sha256').update(source).digest('hex') !== key) ||
-        value.policy.profiles.some((p: { inputs?: readonly {handler: string}[] }) =>
-          p.inputs?.some(rule => !Object.hasOwn(handlers, rule.handler)))) return;
-    return { policy: value.policy, discovery: value.discovery, inputHandlers: handlers };
+    return Array.isArray(value?.discovery) ? { discovery: value.discovery } : undefined;
   } catch { return; }
 }
 

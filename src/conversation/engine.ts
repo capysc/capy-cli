@@ -21,7 +21,7 @@ import { resolveKeepOrigin } from '../config/keepOrigin';
 import { sealOpeningPin, sealedLinkOrigin, sealedLocator, type LinkState } from './sealedLink';
 import { takeHandoff } from './handoff';
 import { ConversationApiError, type ConversationApi, type FlowListing, type Lease, type StoredRecord } from './api';
-import { type DashboardValidator, decodeSavedPick, decodeDashboardAnswer, decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
+import { type DashboardValidator, decodeDashboardAnswer, decodeAnswer, decodeEnd, decodeHello, encodeBody, type AnswerBody, type EndBody, type Outcome } from './protocol';
 import {
   capPending, CONVERSATION_CUT, MAX_CONVERSATION_OUTPUT_CHARS, MAX_CONVERSATION_OUTPUT_RECORDS, MAX_PIECE_CHARS, pieces, scrubbedOutput,
   type OutputChunk, type PendingOutput,
@@ -44,7 +44,6 @@ export class ConversationStop extends Error {
 export interface EngineDeps {
   /** Only a trusted runner may opt into receiving a protected field. */
   readonly validateDashboardValue?: DashboardValidator;
-  readonly reuseVariable?: string;
   readonly api: ConversationApi;
   readonly store: RecoveryStore;
   /** This machine's K_local for the org and user. */
@@ -434,8 +433,6 @@ export class ConversationRun {
         ack:record.ack,kind:record.kind,name:'',...prev},record.record);
       const answer = (() => {
         try {
-          if (state.purpose === 'add' && question.goal === 'existing' && this.deps.reuseVariable === names[0])
-            return decodeSavedPick(plaintext, question.id, names[0]);
           return decodeDashboardAnswer(plaintext,question.id,names,validate);
         }
         finally { clean(plaintext); }
