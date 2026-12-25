@@ -339,7 +339,9 @@ test.skipIf(!keep)('the person can go back from typing, pick a saved value inste
   f.readPick.mockRejectedValueOnce(new FlowRuntimeError('SECRET_VALUE_MOVED'));
   await f.page.answer((await f.question('choose')).id, { choice: 'existing' });
   await f.page.answerSecret((await f.question('enter')).id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
-  await f.page.answer((await f.question('choose')).id, { choice: 'existing' });
+  const again = await f.question('choose');
+  expect(again).toMatchObject({ pickProblem: 'SECRET_VALUE_MOVED' });
+  await f.page.answer(again.id, { choice: 'existing' });
   await f.page.answerSecret((await f.question('enter')).id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
   await f.ready();
   expect(f.readPick).toHaveBeenCalledWith(place);
@@ -366,8 +368,12 @@ test.skipIf(!keep)('a flow without a provider asks for the value when the agent 
   const entered = f.send(enter);
   const form = await f.question('enter');
   expect(form.elicitation.fields).toMatchObject([{ service: 'examplemail', find: { url: enter.page, line: enter.line } }]);
+  f.readPick.mockRejectedValueOnce(new FlowRuntimeError('VALUE_UNAVAILABLE'));
+  await f.page.answerSecret(form.id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
+  const again = await f.question('enter');
+  expect(again).toMatchObject({ pickProblem: 'VALUE_UNAVAILABLE' });
   // An agent in the person's own browser fills the form in the same way.
-  await f.page.answerSecret(form.id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'agent' } });
+  await f.page.answerSecret(again.id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'agent' } });
   expect(await entered).toEqual({ ok: true, entered: ['MAIL_KEY'] });
   expect(await f.send(enter)).toEqual({ ok: true, entered: ['MAIL_KEY'] });
   const reply = f.send(finishOne);

@@ -8,7 +8,6 @@ import { realConversationDeps } from '../commands/setupConversation';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { conversationUrl, openConversation } from '../conversation/engine';
 import type { SavedPick } from '../conversation/protocol';
-import { resolveSecretValue } from '../ui/secretsScreen';
 import { leasedFlow, waitForPage } from './leasedFlow';
 import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { syncFolder } from '../sync/gate';
@@ -17,6 +16,7 @@ import { conduct, type Saved } from './conduct';
 import { connectors } from './findConnector';
 import { heldValue } from './heldValue';
 import type { FlowPlan } from './plan';
+import { readPick } from './readPick';
 import { allRecords, createFlowFolder, FlowStatus, heldFolder, readRecord, socketPath, writeRecord, type FlowRecord } from './record';
 
 const fail = (code: string): never => { throw new FlowRuntimeError(code); };
@@ -66,12 +66,9 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
         source: credential?.source ?? 'chosen', mode: 'api' as const, created_at, fingerprint: 'hidden',
         definition_version: release.connector.version, definition_hash: release.hash } } : {}) })), { push: true });
   };
-  const readPick = async ({ project_id, branch: from, name, value_hash }: SavedPick) => {
-    const ctx = await checkedContext();
-    const row = { name, value_hash, users: [], locations: [{ project_id, project_name: '', branch: from, protected: false, service: null }] };
-    const result = await resolveSecretValue(row, createLocationDecryptor(ctx.orgId, ctx.userId, ctx.serviceClient));
-    if (result.status === 'ok' && result.value) return result.value;
-    return fail(result.status === 'unavailable' && result.code === 'HASH_MISMATCH' ? 'SECRET_VALUE_MOVED' : 'VALUE_UNAVAILABLE');
+  const readPicked = async (pick: SavedPick) => {
+    const { orgId, userId, serviceClient } = await checkedContext();
+    return readPick(pick, createLocationDecryptor(orgId, userId, serviceClient), async () => (await serviceClient.getSecretIndex(orgId)).rows);
   };
   createFlowFolder(flow);
   const record = (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'>) => writeRecord({ flow, owner: process.pid,
@@ -85,7 +82,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     await conduct({ id: flow, plan, release, branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
       conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
       held: plan.save.map(name => ({ name, ...heldValue(binding, flow, name) })),
-      propose: source.propose, isApproved: source.isApproved, readPick, save, record, socket: socketPath(flow) });
+      propose: source.propose, isApproved: source.isApproved, readPick: readPicked, save, record, socket: socketPath(flow) });
   } catch (error) {
     // Nobody is listening once the link is out, so the reason goes where status can show it.
     const last = readRecord(flow);

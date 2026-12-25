@@ -15,7 +15,7 @@ import type { Found, Proposal } from './findConnector';
 import { HoldRefusal, type heldValue, type HeldValue } from './heldValue';
 import type { FlowPlan } from './plan';
 import { close, enter, pending, type Left } from './progress';
-import { askEdited, askSecret, askText, askYes, FlowEnd, FlowStopped, signInPerson } from './question';
+import { askEdited, askSecret, askText, askYes, FlowEnd, FlowStopped, PickRefusal, signInPerson } from './question';
 import { FlowStatus, type FlowRecord, type Leftover } from './record';
 import { checkRequest, RequestRefusal, sendRequest, type Access } from './request';
 import { signIn } from './signIn';
@@ -118,28 +118,33 @@ export async function conduct(session: Session): Promise<void> {
     return answer === 'removed';
   };
 
-  /** Takes a value straight from the person. False when they went back to choose another way. */
-  const take = async (step: string, name: string, how: Readonly<{ entry?: string; service?: string; find?: Enter['find'] }>): Promise<boolean> => {
+  /** Takes a value straight from the person, or says why there is none yet: they went back, or their pick could not be read. */
+  const take = async (step: string, name: string, how: Readonly<{ entry?: string; service?: string; find?: Enter['find'] }>, problem?: PickRefusal): Promise<'given' | 'back' | PickRefusal> => {
     const { entry, service = connector?.service, find } = how;
-    const given = await askSecret(keep, deadline, step, { kind: 'secret', id: 'enter-' + keep.nextNumber, ...(entry ? { entry } : {}),
+    const given = await askSecret(keep, deadline, step, { kind: 'secret', id: 'enter-' + keep.nextNumber, ...(entry ? { entry } : {}), ...(problem ? { problem } : {}),
       fields: [{ name, ...(service ? { service } : {}), ...(find ? { find } : {}) }] }, name);
-    if (!given) return false;
-    const value = 'pick' in given ? await session.readPick(given.pick) : given.value;
-    held.find(h => h.name === name)?.hold({ value, made: '', source: '', entered: 'pick' in given ? 'existing' : 'typed' });
-    return true;
+    if (!given) return 'back';
+    const read = 'pick' in given ? await session.readPick(given.pick).then(value => ({ value }), (error: unknown) =>
+      Object.values(PickRefusal).find(code => code === codeOf(error)) ?? Promise.reject(error)) : given;
+    if (typeof read === 'string') return read;
+    held.find(h => h.name === name)?.hold({ value: read.value, made: '', source: '', entered: 'pick' in given ? 'existing' : 'typed' });
+    return 'given';
+  };
+  /** Asks again until the person gives the value. Every try waits for them. */
+  const takeAgain = async (step: string, name: string, how: Parameters<typeof take>[2], problem?: PickRefusal): Promise<boolean> => {
+    const got = await take(step, name, how, problem);
+    return got === 'given' || (got !== 'back' && takeAgain(step, name, how, got));
   };
   /** One new variable can come from the provider or from the person. True when the person gave it. */
-  const givenInstead = async (step: string): Promise<boolean> => {
+  const givenInstead = async (step: string, problem?: PickRefusal): Promise<boolean> => {
     const [name, another] = plan.save;
     if (!release || plan.action !== 'add' || another) return false;
     const count = release.instance ? 1 : 0;
-    const choice = await askText(keep, deadline, step, { kind: 'value-source', id: 'source-' + keep.nextNumber, name, count }, 'choice');
+    const choice = await askText(keep, deadline, step, { kind: 'value-source', id: 'source-' + keep.nextNumber, name, count, ...(problem ? { problem } : {}) }, 'choice');
     if (choice === 'connector-' + count) return false;
     const entry = ['manual', 'existing'].find(e => e === choice) ?? fail('INVALID_ANSWER');
-    // A pick that can't be read brings the list back. No command can ask again before the flow is ready.
-    const given = await take(step, name, { entry }).catch((error: unknown) =>
-      ['SECRET_VALUE_MOVED', 'VALUE_UNAVAILABLE'].includes(codeOf(error)) ? false : Promise.reject(error));
-    return given || givenInstead(step);
+    const got = await take(step, name, { entry });
+    return got === 'given' || givenInstead(step, got === 'back' ? undefined : got);
   };
 
   const entering = ({ step, variable, ...how }: Enter): Work => {
@@ -148,7 +153,7 @@ export async function conduct(session: Session): Promise<void> {
     const reply = { ok: true, entered: [variable] };
     if (before?.entered) return { status: FlowStatus.Ready, act: async () => ({ reply }) };
     if (before) return fail('CREDENTIAL_ALREADY_HELD');
-    return { status: FlowStatus.Person, act: async () => await take(step, variable, how) ? { reply } : fail('INVALID_ANSWER') };
+    return { status: FlowStatus.Person, act: async () => await takeAgain(step, variable, how) ? { reply } : fail('INVALID_ANSWER') };
   };
 
   const fetching = (command: Fetch, access: Access | null): Work => {
@@ -238,7 +243,8 @@ export async function conduct(session: Session): Promise<void> {
     return left;
   };
   const failed = (error: unknown): Outcome => {
-    const stopped = error instanceof FlowStopped || (error instanceof ConversationStop && error.code === 'CONVERSATION_ENDED');
+    // Running out of time is not the person saying no.
+    const stopped = (error instanceof FlowStopped && error.code !== FlowEnd.Expired) || (error instanceof ConversationStop && error.code === 'CONVERSATION_ENDED');
     return { status: stopped ? FlowStatus.Declined : FlowStatus.Failed, code: codeOf(error), saved: [], leftover: holding() };
   };
 

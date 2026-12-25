@@ -11,6 +11,11 @@ export enum FlowEnd {
   Closed = 'FLOW_ENDED',
   Expired = 'FLOW_EXPIRED',
 }
+/** Why a saved value the person picked could not be used. Keep shows it when it asks again. */
+export enum PickRefusal {
+  Moved = 'SECRET_VALUE_MOVED',
+  Unavailable = 'VALUE_UNAVAILABLE',
+}
 export class FlowStopped extends Error {
   constructor(readonly code: FlowEnd) { super(code); this.name = 'FlowStopped'; }
 }

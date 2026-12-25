@@ -31,8 +31,6 @@ const steps: Readonly<Record<string, string>> = {
   SECRET_IN_VALUE: 'Never pass a secret with --value. Let Capy receive it with capy flow fetch and --save, or from the person with capy flow enter.',
   CODE_TOO_LONG: 'Shorten the file given with --code and save again.',
   NO_PROVIDER_SIGN_IN: 'Nobody signed in to a provider in this flow. If entered names the variable, go on to capy flow save. Otherwise get the value with capy flow enter.',
-  SECRET_VALUE_MOVED: 'The value the person picked has changed since. Ask again with capy flow enter.',
-  VALUE_UNAVAILABLE: 'Capy could not read the value the person picked. Ask again with capy flow enter, and tell the person to pick another or type it.',
   ADDRESS_NOT_ALLOWED: 'Use only the addresses listed in the connector.',
   UNKNOWN_STEP: 'Use a step id from the plan.',
   STEP_ALREADY_PASSED: 'Use the current step or a later one. capy flow status shows them.',
