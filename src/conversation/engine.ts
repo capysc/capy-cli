@@ -35,7 +35,7 @@ export const OPEN_SECONDS = LIFETIME_SECONDS;
 
 /** Every way a conversation can stop a run. `code` is the CLI's refusal code. */
 export class ConversationStop extends Error {
-  constructor(readonly code: string, readonly erased: boolean) {
+  constructor(readonly code: string, readonly erased: boolean, /** The service's HTTP status, when it refused. */ readonly status?: number) {
     super(code);
     this.name = 'ConversationStop';
   }
@@ -241,7 +241,7 @@ export class ConversationRun {
   private static fromApi(deps: EngineDeps, state: ConversationState, error: ConversationApiError): ConversationStop {
     const final = ['CONVERSATION_ENDED', 'CONVERSATION_EXPIRED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_PAGE_KEY_PINNED'].includes(error.code);
     if (final) deps.store.erase(state.userId, state.id);
-    return new ConversationStop(error.code, final);
+    return new ConversationStop(error.code, final, error.status);
   }
 
   async release(): Promise<void> {

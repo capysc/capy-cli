@@ -251,6 +251,20 @@ test.skipIf(!keep)('a step whose last request failed is not ticked, and a failed
   expect(f.holds()).toBe(false);
 }, 20_000);
 
+test.skipIf(!keep)('removing the flow in Keep ends it at the next command and names the key that is left', async () => {
+  const f = await open('removed', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).ok).toBe(true);
+  const before = f.requests().length;
+  spyOn(f.api, 'lease').mockRejectedValue(new ConversationApiError('CONVERSATION_REMOVED', 410));
+  expect(await f.send(create)).toEqual({ ok: false, code: 'CONVERSATION_REMOVED', leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await f.done;
+  expect(f.requests().slice(before)).toEqual(['POST /revoke']);
+  expect(f.last()).toMatchObject({ terminal: true, held: [] });
+  expect(f.holds()).toBe(false);
+}, 20_000);
+
 test.skipIf(!keep)('refusing the sign-in ends the flow without contacting the provider', async () => {
   const f = await open('denied', true);
   await f.signIn(true);

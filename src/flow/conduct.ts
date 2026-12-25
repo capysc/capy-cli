@@ -50,6 +50,9 @@ export type Session = Readonly<{
 
 type SignOut = () => Promise<boolean>;
 const fail = (code: string): never => { throw Error(code); };
+/** The service is busy or briefly down, or another call still holds the lease. It says nothing about the page. */
+const passes = (error: unknown) => error instanceof ConversationStop &&
+  (error.code === 'CONVERSATION_LEASE_INVALID' || error.status === 429 || (error.status ?? 0) >= 500);
 /** Errors that end the flow. Anything else is told to the agent, who can try something different. */
 const ends = (error: unknown) => error instanceof FlowStopped || error instanceof ConversationStop;
 
@@ -236,8 +239,8 @@ export async function conduct(session: Session): Promise<void> {
   const stillOpen = async (): Promise<void> => {
     if (Date.now() >= deadline) throw new FlowStopped(FlowEnd.Expired);
     const event = await leased(run => run.next(Date.now() + 500)).catch((error: unknown) => {
-      // A brief service error says nothing about the page, so it must not cost the person a key that was already made.
-      throw error instanceof ConversationStop && !error.erased ? Error(error.code) : error;
+      // It must not cost the person a key that was already made.
+      throw passes(error) ? Error(codeOf(error)) : error;
     });
     if (event.kind === 'ended') throw new FlowStopped(event.outcome === 'expired' ? FlowEnd.Expired : FlowEnd.Closed);
   };
