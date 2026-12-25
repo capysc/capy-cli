@@ -53,6 +53,8 @@ const fail = (code: string): never => { throw Error(code); };
 /** The service is busy or briefly down, or another call still holds the lease. It says nothing about the page. */
 const passes = (error: unknown) => error instanceof ConversationStop &&
   (error.code === 'CONVERSATION_LEASE_INVALID' || error.status === 429 || (error.status ?? 0) >= 500);
+/** The approval is one sealed record, and the service takes at most 64 KB a record. */
+const MAX_CODE_BYTES = 24_000;
 /** Errors that end the flow. Anything else is told to the agent, who can try something different. */
 const ends = (error: unknown) => error instanceof FlowStopped || error instanceof ConversationStop;
 
@@ -158,16 +160,14 @@ export async function conduct(session: Session): Promise<void> {
         plan.save.some(name => !Object.hasOwn(values, name) && !secrets.some(s => s.name === name))) return fail('VALUES_INCOMPLETE');
     // These are shown to the person and came through the agent, so a secret must never arrive this way.
     if (given.some(([, value]) => scrub(value) !== value)) return fail('SECRET_IN_VALUE');
+    // The agent's own account of how it did this. It is kept in the flow's encrypted history, in the approval's entry.
+    const used = scrub(code, secrets.map(s => s.value));
+    if (Buffer.byteLength(JSON.stringify(used)) > MAX_CODE_BYTES) return fail('CODE_TOO_LONG');
     const act = async () => {
-      // The agent's own account of how it did this, kept in the flow's encrypted history.
-      await leased(async run => {
-        run.attachOutput({ take: () => [{ stream: 'stdout', text: scrub(code, secrets.map(s => s.value)) }] });
-        await run.streamOutput(true);
-      });
       const edits = await askEdited(keep, deadline, step, { kind: 'save', id: 'save', service: connector.service, branch, values: plan.save.map(name => {
         const secret = secrets.find(s => s.name === name);
         return secret ? { name, made: secret.made } : { name, value: values[name], ...(endings[name] ? { ending: endings[name] } : {}) };
-      }) });
+      }), code: used });
       if (!edits) {
         const answer = { code: FlowEnd.Declined, saved: [], leftover: holding() };
         return { reply: { ok: false, ...answer }, outcome: { status: FlowStatus.Declined, ...answer } as const };

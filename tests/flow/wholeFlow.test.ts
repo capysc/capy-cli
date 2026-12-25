@@ -146,6 +146,7 @@ test.skipIf(!keep)('a person approves the connector, signs in and saves once, an
   expect(made).toEqual({ ok: true, status: 201, held: ['MAIL_KEY'], hidden: true });
   expect(f.records().filter(r => r.unconfirmed).at(-1)).toMatchObject({ status: FlowStatus.Working, held: [], unconfirmed: [{ name: 'MAIL_KEY', made: 'quill' }] });
   expect(await f.send({ ...finish, values: {}, endings: {} })).toEqual({ ok: false, code: 'VALUES_INCOMPLETE' });
+  expect(await f.send({ ...finish, code: 'x'.repeat(24_000) })).toEqual({ ok: false, code: 'CODE_TOO_LONG' });
   const saving = f.send(finish);
   const approval = await f.question('save');
   expect(f.saved()).toEqual([]);
@@ -166,7 +167,9 @@ test.skipIf(!keep)('a person approves the connector, signs in and saves once, an
   const seen = JSON.stringify([replies, refused, made, result, f.records(), f.page.state.turns, f.page.state.output]);
   expect(seen).not.toContain(newKey);
   expect(seen).not.toContain(signInToken);
-  expect(JSON.stringify(f.page.state.output)).toContain('capy flow fetch');
+  // The code is in the approval's own entry, so the terminal view keeps showing the steps and questions.
+  expect(f.page.state.output ?? []).toEqual([]);
+  expect(approval.saving.code).toContain('capy flow fetch');
 }, 20_000);
 
 test.skipIf(!keep)('a key goes with the flow that made it, a new flow makes its own, and no saves nothing', async () => {
