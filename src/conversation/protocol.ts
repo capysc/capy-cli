@@ -62,20 +62,17 @@ export type QuestionElicitation = Omit<ElicitationForm, 'answer'> | Omit<Elicita
 
 export type Turn =
   | { readonly kind: 'question'; readonly id: string; readonly goal: string; readonly secret: false; readonly elicitation: QuestionElicitation }
-  | { readonly kind: 'goal'; readonly flowContract?: 1; readonly flowPlan?: import('../portable/flowContract').FlowPlan; readonly goal: Goal; readonly goals: readonly Goal[] }
+  | { readonly kind: 'goal'; readonly flowContract?: 1; readonly flowPlan?: import('../flow/plan').FlowPlan; readonly goal: Goal; readonly goals: readonly Goal[] }
   | { readonly kind: 'note'; readonly id: string; readonly text: string }
   | { readonly kind: 'display'; readonly id: string; readonly display: string };
 
-export interface HelloBody { readonly v: 1; readonly writeDigest?: string; readonly unlock: Unlock; readonly protection: Protection; readonly tag: string }
-export interface CliHelloBody { readonly v: 1; readonly writeRequest?: import('../portable/writeRequest').WriteRequest; readonly tag: string }
+export interface HelloBody { readonly v: 1; readonly unlock: Unlock; readonly protection: Protection; readonly tag: string }
+export interface CliHelloBody { readonly v: 1; readonly tag: string }
 export interface TurnBody { readonly v: 1; readonly turn: Turn }
-export type SavedPick = Readonly<{ project_id: string; branch: string; name: string; value_hash: string }>;
-export type WriteEffect = 'definition' | 'configuration' | 'mapping' | 'issue' | 'use' | 'save';
-const effects: readonly WriteEffect[] = ['definition', 'configuration', 'mapping', 'issue', 'use', 'save'];
 export type AnswerBody =
-  | { readonly v: 1; readonly turn: string; readonly effect: WriteEffect }
-  | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>>; readonly pick?: SavedPick }
-  | { readonly v: 1; readonly turn: string; readonly yes: boolean };
+  | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>> }
+  /** `values` holds what the person changed in the agent's suggestions, with an approval only. */
+  | { readonly v: 1; readonly turn: string; readonly yes: boolean; readonly values?: Readonly<Record<string, string>> };
 export interface EndBody { readonly v: 1; readonly outcome: Outcome; readonly code?: string; readonly summary?: Readonly<Record<string, unknown>> }
 
 export class ConversationProtocolError extends Error {
@@ -132,31 +129,9 @@ export function decodeDashboardAnswer(plaintext:Buffer,turn:string,asked:string|
   }))};
 }
 
-/** Only the explicit reuse turn accepts a location. Never accept plaintext alongside it. */
-export function decodeSavedPick(plaintext: Buffer, turn: string, name: string): AnswerBody {
-  const body = decode(plaintext);
-  keysOnly(body, ['v', 'turn', 'values', 'from', 'entered']);
-  const from = record(body.from);
-  const entered = record(body.entered);
-  keysOnly(from, [name]);
-  keysOnly(entered, [name]);
-  if (body.turn !== turn || !/^existing-[0-9]+$/.test(turn) || Object.keys(record(body.values)).length ||
-      !Object.hasOwn(from, name) || entered[name] !== 'existing') return refused();
-  const pick = record(from[name]);
-  keysOnly(pick, ['project_id', 'branch', 'name', 'value_hash']);
-  const { project_id, branch, name: source, value_hash } = pick;
-  if (typeof project_id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(project_id) ||
-      typeof branch !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,255}$/.test(branch) || branch.includes('..') ||
-      typeof source !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(source) ||
-      typeof value_hash !== 'string' || !/^[a-f0-9]{16,64}$/.test(value_hash)) return refused();
-  return { v: 1, turn, values: {}, pick: { project_id, branch, name: source, value_hash } };
-}
-
-export function decodeHello(plaintext: Buffer, expectedDigest?: string): HelloBody {
+export function decodeHello(plaintext: Buffer): HelloBody {
   const value = decode(plaintext);
-  keysOnly(value, ['v', 'unlock', 'protection', 'tag', 'writeDigest']);
-  if (value.writeDigest !== expectedDigest ||
-      (expectedDigest !== undefined && !/^[a-f0-9]{64}$/.test(expectedDigest))) refused();
+  keysOnly(value, ['v', 'unlock', 'protection', 'tag']);
   if ((value.unlock !== 'fresh' && value.unlock !== 'remembered') || (value.protection !== 'passkey' && value.protection !== 'passphrase')
     || typeof value.tag !== 'string') refused();
   return value as unknown as HelloBody;
@@ -166,14 +141,10 @@ export function decodeHello(plaintext: Buffer, expectedDigest?: string): HelloBo
 export function decodeAnswer(plaintext: Buffer): AnswerBody {
   const value = decode(plaintext);
   if (typeof value.turn !== 'string' || value.turn.length === 0 || value.turn.length > 64) refused();
-  if ('effect' in value) {
-    keysOnly(value, ['v', 'turn', 'effect']);
-    if (!effects.some(effect => value.effect === effect)) refused();
-    return value as unknown as AnswerBody;
-  }
   if ('yes' in value) {
-    keysOnly(value, ['v', 'turn', 'yes']);
+    keysOnly(value, ['v', 'turn', 'yes', 'values']);
     if (typeof value.yes !== 'boolean') refused();
+    if (value.values !== undefined && (value.yes !== true || !Object.values(record(value.values)).every((v) => typeof v === 'string' && v.length <= 4096))) refused();
     return value as unknown as AnswerBody;
   }
   keysOnly(value, ['v', 'turn', 'values']);
@@ -195,7 +166,7 @@ export function decodeEnd(plaintext: Buffer): EndBody {
  * value one of the field's options (or, with `other`, any value matching its pattern). Refused otherwise.
  */
 export function formValues(fields: readonly ElicitationField[], answer: AnswerBody): Readonly<Record<string, string>> {
-  if (!('values' in answer)) return refused();
+  if ('yes' in answer) return refused();
   const names = fields.map((field) => field.name);
   if (Object.keys(answer.values).length !== names.length || !names.every((name) => Object.hasOwn(answer.values, name))) refused();
   for (const field of fields) {
