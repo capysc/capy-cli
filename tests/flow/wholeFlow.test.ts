@@ -143,6 +143,7 @@ test.skipIf(!keep)('a person approves the connector, signs in and saves once, an
   expect(refused).toEqual({ ok: false, status: 422, code: 'PROVIDER_REFUSED', hidden: true });
   const made = await f.send(create);
   expect(made).toEqual({ ok: true, status: 201, held: ['MAIL_KEY'], hidden: true });
+  expect(f.records().filter(r => r.unconfirmed).at(-1)).toMatchObject({ status: FlowStatus.Working, held: [], unconfirmed: [{ name: 'MAIL_KEY', made: 'quill' }] });
   expect(await f.send({ ...finish, values: {}, endings: {} })).toEqual({ ok: false, code: 'VALUES_INCOMPLETE' });
   const saving = f.send(finish);
   const approval = await f.question('save');

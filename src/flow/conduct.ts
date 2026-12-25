@@ -25,7 +25,7 @@ type State = Readonly<{ goals: readonly Goal[]; revision: number; answers: Reado
   failed: boolean }>;
 type Outcome = Readonly<{ status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
 /** What a checked command will do. `act` runs once the step has moved, so an error in it never loses the step. */
-type Work = Readonly<{ status: FlowStatus; act: () => Promise<Readonly<{ reply: Row; answer?: string; outcome?: Outcome }>>; last?: true }>;
+type Work = Readonly<{ status: FlowStatus; act: (state: State) => Promise<Readonly<{ reply: Row; answer?: string; outcome?: Outcome }>>; last?: true }>;
 
 /** One value to write. `credential` is present when Capy received it from the provider. */
 export type Saved = Readonly<{ name: string; value: string; credential?: HeldValue }>;
@@ -120,11 +120,13 @@ export async function conduct(session: Session): Promise<void> {
     if (names.length && already.length === names.length)
       return { status: FlowStatus.Ready, act: async () => ({ reply: { ok: true, reused: true, held: names } }) };
     if (already.length) return fail('CREDENTIAL_ALREADY_HELD');
-    return { status: doubtful.length ? FlowStatus.Person : FlowStatus.Working, act: async () => {
+    return { status: doubtful.length ? FlowStatus.Person : FlowStatus.Working, act: async state => {
       // Only the person can see whether it exists, so only the person can clear the doubt.
       if (doubtful.length && !await askRemoved(step, doubtful)) return fail(HoldRefusal.Unconfirmed);
       wanted.forEach(h => h.forget());
       wanted.forEach(h => h.request(made ?? h.name));
+      // If this process dies while the provider answers, its record still says what may exist there.
+      if (wanted.length) record(state, FlowStatus.Working);
       const { status, hidden, body, missing, held: values } = await sendRequest({ ...request, save }, access, plan.save);
       Object.entries(values).forEach(([name, value]) => wanted.find(h => h.name === name)?.hold({ value, made: made ?? name,
         source: Object.keys(save).find(path => save[path] === name) ?? '' }));
@@ -221,7 +223,7 @@ export async function conduct(session: Session): Promise<void> {
     };
     const { status, act, last } = work();
     const next = await move(state, command.step, status);
-    const done = await act().catch((error: unknown) => ({ reply: { ok: false, code: codeOf(error) }, answer: undefined,
+    const done = await act(next).catch((error: unknown) => ({ reply: { ok: false, code: codeOf(error) }, answer: undefined,
       // Keep takes nothing after the final approval, so a failed save ends the flow.
       ...(last || ends(error) ? { outcome: failed(error) } : {}) }));
     if (!done.outcome) record(next, FlowStatus.Ready);
