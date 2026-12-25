@@ -1,5 +1,6 @@
 /** Asks one question in Keep and waits for the person's answer. */
 import { generateKeyPairSync, privateDecrypt, randomUUID } from 'node:crypto';
+import type { SavedPick } from '../conversation/protocol';
 import type { leasedFlow } from './leasedFlow';
 import { SignInRefusal, SignInRefused, type Person } from './signIn';
 
@@ -17,13 +18,24 @@ const stop = (code: FlowEnd): never => { throw new FlowStopped(code); };
 
 type Turn = Readonly<{ kind: string; id: string }> & Readonly<Record<string, unknown>>;
 
-async function ask(flow: Flow, deadline: number, step: string, turn: Turn, field?: string) {
-  const pending = { id: turn.id, n: flow.nextNumber, goal: step, fingerprint: turn.id,
-    ...(field ? { kind: 'form' as const, fields: [{ name: field }] } : { kind: 'confirm' as const, fields: [] }) };
-  await flow.send('turn', { v: 1, flowStep: step, turn }, state => ({ ...state, pending }));
+async function put(flow: Flow, deadline: number, step: string, turn: Turn, kind: 'form' | 'confirm' | 'secret', names: readonly string[]) {
+  const pending = { id: turn.id, n: flow.nextNumber, goal: step, fingerprint: turn.id, kind, fields: names.map(name => ({ name })) };
+  await flow.send('turn', { v: 1, flowStep: step, turn }, state => ({ ...state, pending,
+    ...(kind === 'secret' ? { secretSince: new Date().toISOString() } : {}) }));
   const event = await flow.next(deadline);
   if (event.kind === 'ended') return stop(event.outcome === 'expired' ? FlowEnd.Expired : FlowEnd.Closed);
-  return event.kind === 'answer' && !event.secret ? event.answer : stop(FlowEnd.Expired);
+  return event.kind === 'answer' ? event : stop(FlowEnd.Expired);
+}
+async function ask(flow: Flow, deadline: number, step: string, turn: Turn, field?: string) {
+  const event = await put(flow, deadline, step, turn, field ? 'form' : 'confirm', field ? [field] : []);
+  return event.secret ? stop(FlowEnd.Expired) : event.answer;
+}
+/** A value the person typed, or where one they picked lives. Null when they went back to choose another way. */
+export async function askSecret(flow: Flow, deadline: number, step: string, turn: Turn, name: string): Promise<Readonly<{ value: string } | { pick: SavedPick }> | null> {
+  const { secret, answer } = await put(flow, deadline, step, turn, 'secret', [name]);
+  if ('yes' in answer) return stop(FlowEnd.Closed);
+  if (!secret) return answer.values.action === 'restart' ? null : stop(FlowEnd.Closed);
+  return answer.pick ? { pick: answer.pick } : { value: answer.values[name] };
 }
 export async function askYes(flow: Flow, deadline: number, step: string, turn: Turn): Promise<boolean> {
   return (await askEdited(flow, deadline, step, turn)) !== null;

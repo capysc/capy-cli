@@ -9,6 +9,8 @@ type Flow = Pick<ConversationRun, 'state' | 'nextNumber' | 'send' | 'next' | 'up
 type Engine = Pick<EngineDeps, 'api' | 'sleep' | 'now'>;
 const LEASE_TAKEN = 'CONVERSATION_LEASE_INVALID';
 const RETRY_MS = 1000;
+/** The longest value Keep sends. */
+const MAX_SECRET_CHARS = 16_384;
 /** The service is busy, briefly down or out of reach, or an earlier lease hasn't lapsed. It says nothing about the page. */
 export const passes = (error: unknown): boolean => {
   if (error instanceof ConversationApiError || error instanceof ConversationStop)
@@ -61,6 +63,7 @@ export async function waitForAnswer(
 
 export function leasedFlow(deps: EngineDeps, state: ConversationState) {
   const { store } = deps;
+  const engine: EngineDeps = { validateDashboardValue: (_turn, _name, value) => value.length > 0 && value.length <= MAX_SECRET_CHARS, ...deps };
   const { userId, id } = state;
   const current = () => {
     const value = store.load(userId, id);
@@ -77,8 +80,8 @@ export function leasedFlow(deps: EngineDeps, state: ConversationState) {
       throw new ConversationStop('CONVERSATION_REFUSED', false);
     return value;
   };
-  const under = (engine: EngineDeps) => async <T>(operation: (run: ConversationRun) => Promise<T>) => {
-    const run = await ConversationRun.start(engine, state, 300);
+  const under = (using: EngineDeps) => async <T>(operation: (run: ConversationRun) => Promise<T>) => {
+    const run = await ConversationRun.start(using, state, 300);
     try {
       current();
       return await operation(run);
@@ -87,9 +90,9 @@ export function leasedFlow(deps: EngineDeps, state: ConversationState) {
     }
   };
   /** One try. A check before a provider request must fail rather than wait. */
-  const leased = under(deps);
+  const leased = under(engine);
   /** For what the person is shown and asked. A brief failure there must not cost them a key that was already made. */
-  const lasting = under({ ...deps, api: steady(deps, Date.parse(state.endsAt)) });
+  const lasting = under({ ...engine, api: steady(deps, Date.parse(state.endsAt)) });
   const next = async (deadline: number) => {
     const before = current();
     const read = (until: number) =>
@@ -104,7 +107,7 @@ export function leasedFlow(deps: EngineDeps, state: ConversationState) {
         // The engine holds accepted counters in memory until update. Commit
         // them under this lease, without persisting the answer or its contents.
         if (event.kind === 'answer') {
-          run.update((s) => ({ ...s, pending: null }));
+          run.update((s) => ({ ...s, pending: null, secretSince: null }));
         }
         return event;
       });

@@ -14,6 +14,7 @@
  * agent would have passed. The agent gets the CLI's JSON only, never a key or a decrypted record.
  */
 import { createHash } from 'crypto';
+import type { RefreshFailure } from '../auth/authService';
 import { CapyError, ERROR_CODES } from '../types/index';
 import { STEP_FAILURE_COPY, stepFailure } from '../core/stepFailure';
 import type { ElicitationField, ElicitationForm } from '../ui/elicitation';
@@ -722,6 +723,10 @@ export async function endWithSummary(deps: Pick<ConversationSetupDeps, 'engine' 
 }
 
 /** The real conversation steps: the signed-in session, this machine's K_local and key file, and the service. */
+/** The sign-in could not be renewed because the service was out of reach. That is an outage, not a sign-out. */
+export const renewalOutage = (failure: RefreshFailure | null): boolean =>
+  failure?.reason === 'network' || failure?.reason === 'server_error';
+
 export async function realConversationDeps(input: {
   readonly devMode: boolean;
   readonly apiUrl?: string;
@@ -747,7 +752,12 @@ export async function realConversationDeps(input: {
   let why: ConversationUnavailableReason = 'not_signed_in';
   return {
     engine: {
-      api: conversationApi((method, path, body, headers, timeoutMs) => client.conversationRequest(method, path, body, headers, timeoutMs)),
+      api: conversationApi(async (method, path, body, headers, timeoutMs) => {
+        const reply = await client.conversationRequest(method, path, body, headers, timeoutMs);
+        if (reply.status === 401 && renewalOutage(signedIn().getLastRefreshFailure()))
+          throw new CapyError('Capy could not renew your sign-in right now. Try again in a moment.', ERROR_CODES.NETWORK_ERROR); // COPY-FLAG
+        return reply;
+      }),
       store: fileRecoveryStore(localRoot),
       localRoot,
     },

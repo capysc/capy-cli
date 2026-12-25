@@ -1,5 +1,5 @@
 /**
- * A new credential, encrypted on this computer between the moment the provider makes it and the person's answer.
+ * A new credential, or a value the person gave in Keep, encrypted on this computer between the moment the provider makes it and the person's answer.
  * It belongs to the flow that made it and goes when that flow ends.
  * An exclusive "requested" mark is written before the provider is asked, so a run that stops in between can never
  * ask again without someone saying so.
@@ -12,7 +12,9 @@ import { Encryptor } from '../crypto/encryptor';
 import { heldFolder } from './record';
 
 /** `made` is what the credential is called at the provider, so a person can find it there. */
-export type HeldValue = Readonly<{ value: string; made: string; source: string }>;
+export type HeldValue = Readonly<{ value: string; made: string; source: string;
+  /** Set when the person gave the value in Keep. Nothing was made at a provider. */
+  entered?: 'typed' | 'existing' }>;
 export enum HoldRefusal {
   /** A credential may already exist at the provider, and Capy doesn't have it. */
   Unconfirmed = 'CREDENTIAL_UNCONFIRMED',

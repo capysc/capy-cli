@@ -105,7 +105,7 @@ const collect = (value: string, before: readonly string[]) => [...before, value]
 const patience = '100';
 
 export function registerFlowCommands(program: Command) {
-  const group = program.command('flow').description('Get or change a provider’s credentials, with a person signing in and approving in Keep');
+  const group = program.command('flow').description('Get or change an app’s credentials and other values, with a person approving in Keep');
   group.command('guide [service]').option('--json').description('How to run a flow, and the connector for a provider. Read this first.')
     .action((service?: string) => output(() => guide(service)));
   group.command('start').requiredOption('--plan <file>', 'Your steps and the variables to save, as JSON')
@@ -137,6 +137,12 @@ export function registerFlowCommands(program: Command) {
     .action((flow: string, opts: Readonly<{ step: string; question: string; option: readonly string[]; seconds: string }>) =>
       output(() => send(flow, { do: 'ask', step: opts.step, question: opts.question,
         options: Object.entries(pairs(opts.option)).map(([value, label]) => ({ value, label })) }, seconds(opts.seconds, 600))));
+  group.command('enter <flow>').requiredOption('--step <id>').requiredOption('--variable <VARIABLE>', 'One variable from the plan')
+    .option('--service <id>', 'Whose value it is, if it comes from a provider').option('--page <url>', 'The provider’s page where a person finds it')
+    .option('--line <text>', 'Where to go from that page').option('--seconds <n>', 'At most 600', patience).option('--json')
+    .description('Ask the person to type a value in Keep, or pick one already in Capy. You never see it.')
+    .action((flow: string, { step, variable, service, page, line, seconds: limit }: Readonly<{ step: string; variable: string; service?: string; page?: string; line?: string; seconds: string }>) =>
+      output(() => send(flow, { do: 'enter', step, variable, service, page, line }, seconds(limit, 600))));
   group.command('save <flow>').requiredOption('--step <id>').requiredOption('--code <file>', 'The commands or code you used, without values')
     .option('--value <VARIABLE=value>', 'A value you suggest. Never a secret. The person can change it.', collect, [])
     .option('--ending <VARIABLE=text>', 'What that value must still end with if the person changes it', collect, []).option('--seconds <n>', 'At most 600', patience).option('--json')

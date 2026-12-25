@@ -1,4 +1,5 @@
 import { FlowRuntimeError } from '../errors/flowRuntimeError';
+import { scrub } from '../utils/scrub';
 
 /** What an agent can ask a running flow to do. Checked here because it arrives over a socket. */
 export type Fetch = Readonly<{ do: 'fetch'; step: string; url: string; method: string; body?: string;
@@ -7,7 +8,9 @@ export type Ask = Readonly<{ do: 'ask'; step: string; question: string; options:
 export type Save = Readonly<{ do: 'save'; step: string; values: Readonly<Record<string, string>>;
   /** Text a value has to keep at its end if the person changes it. */
   endings: Readonly<Record<string, string>>; code: string }>;
-export type FlowCommand = Fetch | Ask | Save;
+/** Asks the person to type a value, or pick one already in Capy. `find` is where a person would get it. */
+export type Enter = Readonly<{ do: 'enter'; step: string; variable: string; service?: string; find?: Readonly<{ url: string; line?: string }> }>;
+export type FlowCommand = Fetch | Ask | Save | Enter;
 
 type Row = Readonly<Record<string, unknown>>;
 const fail = (): never => { throw new FlowRuntimeError('INVALID_FLOW_COMMAND'); };
@@ -22,6 +25,20 @@ const texts = (x: unknown, max: number) => Object.fromEntries(Object.entries(row
 export const fitsEnding = (value: string, ending = ''): boolean => {
   try { return plain(value, 500).endsWith(ending) && value.length > ending.length; } catch { return false; }
 };
+/** Shown to the person beside a link to the page, so it is held to what Keep accepts. */
+function readFind(url: unknown, line: unknown): NonNullable<Enter['find']> {
+  const page = plain(url, 2048);
+  const parsed = (() => { try { return new URL(page); } catch { return fail(); } })();
+  const where = line === undefined ? undefined : plain(line, 300);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || scrub(page) !== page || (where && scrub(where) !== where)) return fail();
+  return { url: page, ...(where === undefined ? {} : { line: where }) };
+}
+function readEnter(step: string, { variable, service, page, line }: Row): Enter {
+  if (service !== undefined && (typeof service !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(service))) return fail();
+  if (page === undefined && line !== undefined) return fail();
+  return { do: 'enter', step, variable: text(variable, 128), ...(service === undefined ? {} : { service }),
+    ...(page === undefined ? {} : { find: readFind(page, line) }) };
+}
 export const MAX_COMMAND_BYTES = 256 * 1024;
 
 export function readCommand(raw: unknown): FlowCommand {
@@ -40,6 +57,7 @@ export function readCommand(raw: unknown): FlowCommand {
     if (new Set(read.map(o => o.value)).size !== read.length) return fail();
     return { do: 'ask', step, question: plain(c.question, 500), options: read };
   }
+  if (c.do === 'enter') return readEnter(step, c);
   if (c.do !== 'save') return fail();
   const values = texts(c.values, 500);
   const endings = texts(c.endings ?? {}, 500);

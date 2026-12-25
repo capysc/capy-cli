@@ -1,3 +1,4 @@
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { installedData } from './installedData';
 import { homedir } from 'node:os';
 import selection from './installation.json';
@@ -9,7 +10,7 @@ import policy from './originPolicy.json';
 export const standardOrigins = Object.freeze({ ...policy.default, sealedLinks: false } as const);
 export const sealedOrigins = Object.freeze({ ...policy.sealed, sealedLinks: true } as const);
 
-const invalid = (): never => { throw Error('INVALID_INSTALLATION'); };
+const invalid = (): never => { throw new FlowRuntimeError('INVALID_INSTALLATION'); };
 
 export function resolveInstallation(input: unknown, home = homedir()) {
   if (!input || typeof input !== 'object' || !('target' in input) ||

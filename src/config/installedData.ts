@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 
 // Plain Node loads the JSON modules in dist/config directly. The bundle
 // contains only empty defaults. Resolve the same installation files beside
@@ -14,6 +15,6 @@ export function installedData(name: File, local: unknown): unknown {
     return JSON.parse(readFileSync(join(directory, '..', 'dist', 'config', name), 'utf8'));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return local;
-    throw Error('INVALID_INSTALLATION');
+    throw new FlowRuntimeError('INVALID_INSTALLATION');
   }
 }

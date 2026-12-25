@@ -17,6 +17,7 @@ describe('the plan belongs to the agent', () => {
   test('any step ids and titles are kept as written', () => {
     expect(readPlan(plan)).toEqual(plan);
     const renamed = { ...plan, steps: [{ id: 'connector', title: 'Pick' }, { id: 'refine', title: 'Finish' }] };
+    expect(readPlan({ ...plan, connector: null }).connector).toBeNull();
     expect(readPlan(renamed).steps).toEqual(renamed.steps);
   });
   test('a plan that is not plain and complete is refused with a code', () => {
@@ -40,8 +41,8 @@ describe('a tick means Capy did it', () => {
     expect(statuses(close(enter(start, 'save'), 'cancelled'))).toEqual(['skipped', 'skipped', 'cancelled']);
   });
   test('a step whose last request failed is not ticked', () => {
-    expect(statuses(enter(enter(start, 'choose-domain'), 'create-key', true))).toEqual(['failed', 'started', 'pending']);
-    expect(statuses(enter(enter(start, 'choose-domain'), 'choose-domain', true))).toEqual(['started', 'pending', 'pending']);
+    expect(statuses(enter(enter(start, 'choose-domain'), 'create-key', 'failed'))).toEqual(['failed', 'started', 'pending']);
+    expect(statuses(enter(enter(start, 'choose-domain'), 'choose-domain', 'failed'))).toEqual(['started', 'pending', 'pending']);
   });
   test('adding a step or going back is refused', () => {
     expect(code(() => enter(start, 'new-step'))).toBe(StepRefusal.Unknown);

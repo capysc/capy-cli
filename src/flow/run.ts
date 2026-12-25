@@ -3,9 +3,12 @@ import { rmSync } from 'node:fs';
 import { location } from '../commands/connectorLocation';
 import { resolveContext, writeImportedAndSync } from '../commands/connectors/shared';
 import { variableExists } from '../commands/pipedWrite';
+import { createLocationDecryptor } from '../commands/secretsValueDecryptor';
 import { realConversationDeps } from '../commands/setupConversation';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { conversationUrl, openConversation } from '../conversation/engine';
+import type { SavedPick } from '../conversation/protocol';
+import { resolveSecretValue } from '../ui/secretsScreen';
 import { leasedFlow, waitForPage } from './leasedFlow';
 import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { syncFolder } from '../sync/gate';
@@ -32,7 +35,8 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   };
   const projectName = (await checkedContext()).keep.project_name;
   const source = await connectors(auth, binding);
-  const release = await source.find(plan.connector, connectorFile);
+  const release = plan.connector ? await source.find(plan.connector, connectorFile) : undefined;
+  if (!plan.connector && connectorFile !== undefined) return fail('CONNECTOR_MISMATCH');
   const deps = await realConversationDeps({ apiUrl: api, devMode: true, setup: async () => fail('NOT_SIGNED_IN') });
   const identity = await deps.identity();
   if (!identity || identity.orgId !== organization || identity.userId !== owner) return fail('NOT_SIGNED_IN');
@@ -48,21 +52,30 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     deps.engine.store.erase(owner, s.id);
   }));
 
-  const { connector } = release;
-  const about = { title: (plan.action === 'add' ? 'Add ' : 'Replace ') + connector.label + ' credentials', // COPY-FLAG
+  const subject = plan.save.length === 1 ? plan.save[0] : plan.save.length + ' variables'; // COPY-FLAG
+  const about = { title: (plan.action === 'add' ? 'Add ' : 'Replace ') + (release ? release.connector.label + ' credentials' : subject), // COPY-FLAG
     description: 'Saves ' + plan.save.join(', ') + '.' }; // COPY-FLAG
   const conversation = await openConversation(deps.engine, { ...identity, projectId: project, folder: deps.folder, purpose: plan.action,
     about, listing: { ...about, branch, names: plan.save } });
   const { id, openBy, endsAt } = conversation;
   const save = async (values: readonly Saved[]) => {
     const created_at = Math.floor(Date.now() / 1000);
-    await writeImportedAndSync(await checkedContext(), values.map(({ name, value, credential }) => ({ varName: name, value, entry: {
-      provider: connector.service, label: connector.label, source: credential?.source ?? 'chosen', mode: 'api', created_at,
-      fingerprint: 'hidden', definition_version: connector.version, definition_hash: release.hash } })), { push: true });
+    await writeImportedAndSync(await checkedContext(), values.map(({ name, value, credential }) => ({ varName: name, value,
+      // A value the person gave in Keep did not come from the connector.
+      ...(release && !credential?.entered ? { entry: { provider: release.connector.service, label: release.connector.label,
+        source: credential?.source ?? 'chosen', mode: 'api' as const, created_at, fingerprint: 'hidden',
+        definition_version: release.connector.version, definition_hash: release.hash } } : {}) })), { push: true });
+  };
+  const readPick = async ({ project_id, branch: from, name, value_hash }: SavedPick) => {
+    const ctx = await checkedContext();
+    const row = { name, value_hash, users: [], locations: [{ project_id, project_name: '', branch: from, protected: false, service: null }] };
+    const result = await resolveSecretValue(row, createLocationDecryptor(ctx.orgId, ctx.userId, ctx.serviceClient));
+    if (result.status === 'ok' && result.value) return result.value;
+    return fail(result.status === 'unavailable' && result.code === 'HASH_MISMATCH' ? 'SECRET_VALUE_MOVED' : 'VALUE_UNAVAILABLE');
   };
   createFlowFolder(flow);
   const record = (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'>) => writeRecord({ flow, owner: process.pid,
-    connector: plan.connector.id + '@' + plan.connector.version, action: plan.action, folder: deps.folder, conversation: id, ...facts });
+    connector: plan.connector && plan.connector.id + '@' + plan.connector.version, action: plan.action, folder: deps.folder, conversation: id, ...facts });
   record({ revision: 0, status: FlowStatus.Person, steps: [], held: [], terminal: false });
   try {
     process.send?.({ code: 'CONVERSATION_OPEN', elicitation: { kind: 'link', open_by: openBy, ends_at: endsAt,
@@ -72,7 +85,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     await conduct({ id: flow, plan, release, branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
       conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
       held: plan.save.map(name => ({ name, ...heldValue(binding, flow, name) })),
-      propose: source.propose, isApproved: source.isApproved, save, record, socket: socketPath(flow) });
+      propose: source.propose, isApproved: source.isApproved, readPick, save, record, socket: socketPath(flow) });
   } catch (error) {
     // Nobody is listening once the link is out, so the reason goes where status can show it.
     const last = readRecord(flow);

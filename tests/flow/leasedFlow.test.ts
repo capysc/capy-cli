@@ -1,3 +1,4 @@
+import { renewalOutage } from '../../src/commands/setupConversation';
 import { expect, mock, test } from 'bun:test';
 import { ConversationApiError, conversationApi, type ConversationApi } from '../../src/conversation/api';
 import { waitForAnswer, waitForPage } from '../../src/flow/leasedFlow';
@@ -54,4 +55,9 @@ test('waiting for the page outlasts a failed read, and reports a real refusal', 
   expect(await waiting(read)).toBe(true);
   expect(read).toHaveBeenCalledTimes(2);
   await expect(waiting(async () => { throw new ConversationApiError('CONVERSATION_NOT_FOUND', 404); })).rejects.toMatchObject({ code: 'CONVERSATION_NOT_FOUND' });
+});
+
+test('a sign-in that could not be renewed is an outage only when the service was out of reach', () => {
+  expect([{ reason: 'network' }, { reason: 'server_error', status: 503 }, { reason: 'session_ended' }, { reason: 'org_not_found' }, null]
+    .map(failure => renewalOutage(failure as Parameters<typeof renewalOutage>[0]))).toEqual([true, true, false, false, false]);
 });

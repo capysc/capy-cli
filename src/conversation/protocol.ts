@@ -69,8 +69,10 @@ export type Turn =
 export interface HelloBody { readonly v: 1; readonly unlock: Unlock; readonly protection: Protection; readonly tag: string }
 export interface CliHelloBody { readonly v: 1; readonly tag: string }
 export interface TurnBody { readonly v: 1; readonly turn: Turn }
+/** Where a value already in Capy lives. Never the value. */
+export type SavedPick = Readonly<{ project_id: string; branch: string; name: string; value_hash: string }>;
 export type AnswerBody =
-  | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>> }
+  | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>>; readonly pick?: SavedPick }
   /** `values` holds what the person changed in the agent's suggestions, with an approval only. */
   | { readonly v: 1; readonly turn: string; readonly yes: boolean; readonly values?: Readonly<Record<string, string>> };
 export interface EndBody { readonly v: 1; readonly outcome: Outcome; readonly code?: string; readonly summary?: Readonly<Record<string, unknown>> }
@@ -105,13 +107,32 @@ const decode = (plaintext: Buffer): Readonly<Record<string, unknown>> => {
 
 // Accept exactly the requested fields on the protected channel. No extra
 // values or recipes, and no value in the error or recovery state.
+/** Only a location is accepted, never plaintext beside it. */
+function savedPick(body: Readonly<Record<string, unknown>>, turn: string, name: string): AnswerBody {
+  keysOnly(body, ['v', 'turn', 'values', 'from', 'entered']);
+  const from = record(body.from);
+  keysOnly(from, [name]);
+  const entered = body.entered === undefined ? undefined : record(body.entered);
+  if (body.turn !== turn || Object.keys(record(body.values)).length || !Object.hasOwn(from, name) ||
+      (entered && (Object.keys(entered).length !== 1 || entered[name] !== 'existing'))) return refused();
+  const pick = record(from[name]);
+  keysOnly(pick, ['project_id', 'branch', 'name', 'value_hash']);
+  const { project_id, branch, name: source, value_hash } = pick;
+  if (typeof project_id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(project_id) ||
+      typeof branch !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,255}$/.test(branch) || branch.includes('..') ||
+      typeof source !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(source) ||
+      typeof value_hash !== 'string' || !/^[a-f0-9]{16,64}$/.test(value_hash)) return refused();
+  return { v: 1, turn, values: {}, pick: { project_id, branch, name: source, value_hash } };
+}
+
 export type DashboardValidator = (turn: string, name: string, value: string) => boolean;
 export function decodeDashboardAnswer(plaintext:Buffer,turn:string,asked:string|readonly string[],validate:DashboardValidator):AnswerBody {
   const names = typeof asked === 'string' ? [asked] : asked;
   const body = decode(plaintext);
+  if (body.from !== undefined) return names.length === 1 ? savedPick(body, turn, names[0]) : refused();
   // The browser companion sends the same protected value with an agent marker.
   // Its optional recipe is untrusted metadata. Never execute, persist or forward it.
-  const agent = names.length === 1 && /^(?:manual|guided)-[0-9]+$/.test(turn) &&
+  const agent = names.length === 1 && body.from === undefined &&
     body.entered !== undefined && record(body.entered)[names[0]] === 'agent';
   keysOnly(body, agent ? ['v','turn','values','entered','recipes'] : ['v','turn','values','entered']);
   if (agent && body.recipes !== undefined) keysOnly(record(body.recipes), names);

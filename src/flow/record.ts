@@ -20,9 +20,12 @@ export enum FlowStatus {
 export type Leftover = Readonly<{ name: string; made: string }>;
 export type FlowRecord = Readonly<{
   flow: string; owner: number; revision: number; status: FlowStatus; terminal: boolean;
-  connector: string; action: string; folder: string; conversation: string; steps: readonly Goal[];
+  /** Null when no provider is involved. */
+  connector: string | null; action: string; folder: string; conversation: string; steps: readonly Goal[];
   /** Names whose new credential is held encrypted on this computer until the person answers. */
   held: readonly string[];
+  /** Names whose value the person gave in Keep. */
+  entered?: readonly string[];
   /** Credentials that may exist at the provider, though Capy never received them. */
   unconfirmed?: readonly Leftover[];
   /** Present only when the provider did not confirm the sign-out. */

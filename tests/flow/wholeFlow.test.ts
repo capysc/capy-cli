@@ -34,6 +34,7 @@ const plan = readPlan({ version: 2, action: 'add', connector: { id: 'examplemail
   steps: [{ id: 'connect', title: 'Connect to Example Mail' }, { id: 'sender', title: 'Choose the sender' },
     { id: 'key', title: 'Create a key' }, { id: 'finish', title: 'Save to Quill' }] });
 const signInToken = 'signin-' + randomBytes(12).toString('hex');
+const pickedValue = 'picked-' + randomBytes(12).toString('hex');
 const newKey = 'newkey-' + randomBytes(12).toString('hex');
 const until = async (check: () => boolean | Promise<boolean>, left = 400): Promise<void> => {
   if (await check()) return;
@@ -65,7 +66,7 @@ const flowFolder = () => {
   return id;
 };
 
-async function open(branch: string, approved: boolean, { signsOut = true, saves = true } = {}) {
+async function open(branch: string, approved: boolean, { signsOut = true, saves = true, plan: chosen = plan, provider = true }: Partial<Readonly<{ signsOut: boolean; saves: boolean; plan: typeof plan; provider: boolean }>> = {}) {
   const { connect, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
   const { approvedSignIn } = await import(resolve(keep ?? '', 'src/lib/keepApp/approvedReview.ts'));
   const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
@@ -92,9 +93,10 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
   const release = { text, hash, connector: parseConnector(text), ...(approved ? { instance } : {}) };
   const proposal = { id: instance, revision: 1, bindings: [{ project_id: project }], hash, artifact: text, specText: '' as const };
   const id = flowFolder();
-  const done = conduct({ id, plan, release, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
+  const readPick = mock(async (_: unknown) => pickedValue);
+  const done = conduct({ id, plan: chosen, ...(provider ? { release } : {}), readPick, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
     openBy: Date.now() + 60_000, deadline: Date.now() + 60_000, socket,
-    held: plan.save.map(name => ({ name, ...heldValue({ owner, organization }, id, name) })),
+    held: chosen.save.map(name => ({ name, ...heldValue({ owner, organization }, id, name) })),
     propose: async () => proposal, isApproved: async () => true,
     save, record });
   const question = async (goal: string) => {
@@ -118,7 +120,7 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
     return keepConversationView({ title: 'Add', turns, answered, edits, draft: {}, sending: false, purpose: 'add',
       connectorBinding: { project, name: 'Quill' }, outcome: ended?.outcome, summary: ended?.summary });
   };
-  return { page, api, done, last,
+  return { page, api, done, last, readPick,
     requests: () => requested.mock.calls.map(([r]) => r), saved: () => save.mock.calls.map(([v]) => v), records: () => record.mock.calls.map(([r]) => r),
     question, signIn, ready, send, view, holds: () => existsSync(join(heldFolder(id), 'MAIL_KEY')) };
 }
@@ -320,4 +322,60 @@ test('a request that may have worked is never repeated by itself', () => {
   expect(held.read()).toEqual({ value: newKey, made: 'quill', source: 'token' });
   held.forget();
   expect(held.read()).toBeNull();
+});
+
+const onePlan = (connector: unknown) => readPlan({ version: 2, action: 'add', connector, save: ['MAIL_KEY'],
+  steps: [{ id: 'connect', title: 'Connect to Example Mail' }, { id: 'finish', title: 'Save to Quill' }] });
+const typed = 'typed-' + randomBytes(12).toString('hex');
+const place = { project_id: project, branch: 'development', name: 'OTHER_KEY', value_hash: 'a'.repeat(64) };
+const finishOne = { ...finish, values: {}, endings: {} };
+
+test.skipIf(!keep)('the person can go back from typing, pick a saved value instead, and nothing reaches the provider or the agent', async () => {
+  const f = await open('instead', true, { plan: onePlan({ id: 'examplemail', version: 1 }) });
+  await f.page.answer((await f.question('choose')).id, { choice: 'manual' });
+  const form = await f.question('enter');
+  expect(form).toMatchObject({ directEntry: 'manual', elicitation: { fields: [{ name: 'MAIL_KEY', service: 'examplemail' }] } });
+  await f.page.restartSource(form.id);
+  await f.page.answer((await f.question('choose')).id, { choice: 'existing' });
+  await f.page.answerSecret((await f.question('enter')).id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
+  await f.ready();
+  expect(f.readPick).toHaveBeenCalledWith(place);
+  expect(f.last()).toMatchObject({ entered: ['MAIL_KEY'], held: [] });
+  expect((await f.send({ do: 'fetch', step: 'connect', url: base + '/domains', method: 'GET', save: {} })).code).toBe('NO_PROVIDER_SIGN_IN');
+  const reply = f.send(finishOne);
+  const { id } = await f.question('save');
+  expect((await f.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', entered: 'existing' }]);
+  await f.page.answer(id, true);
+  expect(await reply).toMatchObject({ ok: true, saved: ['MAIL_KEY'] });
+  await f.done;
+  expect(f.saved()).toMatchObject([[{ name: 'MAIL_KEY', value: pickedValue, credential: { entered: 'existing' } }]]);
+  expect(f.last()?.steps?.map(s => s.status)).toEqual(['skipped', 'succeeded']);
+  expect(f.requests()).toEqual([]);
+  expect(JSON.stringify([f.records(), await reply])).not.toContain(pickedValue);
+});
+
+test.skipIf(!keep)('a flow without a provider asks for the value when the agent says so, and no leaves nothing behind', async () => {
+  const f = await open('no-provider', false, { plan: onePlan(null), provider: false });
+  await f.ready();
+  const enter = { do: 'enter', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', page: 'https://example.com/keys', line: 'Open API keys' };
+  expect((await f.send({ ...enter, variable: 'OTHER' })).code).toBe('VARIABLE_NOT_IN_PLAN');
+  expect((await f.send({ ...enter, page: 'http://example.com' })).code).toBe('INVALID_FLOW_COMMAND');
+  const entered = f.send(enter);
+  const form = await f.question('enter');
+  expect(form.elicitation.fields).toMatchObject([{ service: 'examplemail', find: { url: enter.page, line: enter.line } }]);
+  // An agent in the person's own browser fills the form in the same way.
+  await f.page.answerSecret(form.id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'agent' } });
+  expect(await entered).toEqual({ ok: true, entered: ['MAIL_KEY'] });
+  expect(await f.send(enter)).toEqual({ ok: true, entered: ['MAIL_KEY'] });
+  const reply = f.send(finishOne);
+  const { id } = await f.question('save');
+  expect((await f.view()).connectorDetails.service).toBeUndefined();
+  await f.page.answer(id, false);
+  const answer = await reply;
+  expect(answer).toMatchObject({ ok: false, code: 'DECLINED' });
+  await f.done;
+  expect(answer.leftover ?? []).toEqual([]);
+  expect(f.saved()).toEqual([]);
+  expect(f.holds()).toBe(false);
+  expect(JSON.stringify([f.records(), answer])).not.toContain(typed);
 });
