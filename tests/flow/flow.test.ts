@@ -37,6 +37,10 @@ describe('a tick means Capy did it', () => {
     expect(statuses(enter(start, 'save'))).toEqual(['skipped', 'skipped', 'started']);
     expect(statuses(close(enter(start, 'save'), 'cancelled'))).toEqual(['skipped', 'skipped', 'cancelled']);
   });
+  test('a step whose last request failed is not ticked', () => {
+    expect(statuses(enter(enter(start, 'choose-domain'), 'create-key', true))).toEqual(['failed', 'started', 'pending']);
+    expect(statuses(enter(enter(start, 'choose-domain'), 'choose-domain', true))).toEqual(['started', 'pending', 'pending']);
+  });
   test('adding a step or going back is refused', () => {
     expect(code(() => enter(start, 'new-step'))).toBe(StepRefusal.Unknown);
     expect(code(() => enter(enter(start, 'save'), 'create-key'))).toBe(StepRefusal.Passed);

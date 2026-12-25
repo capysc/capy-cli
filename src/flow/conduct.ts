@@ -20,7 +20,9 @@ import { checkRequest, RequestRefusal, sendRequest, type Access } from './reques
 import { signIn } from './signIn';
 
 type Row = Readonly<Record<string, unknown>>;
-type State = Readonly<{ goals: readonly Goal[]; revision: number; answers: ReadonlyMap<string, string> }>;
+type State = Readonly<{ goals: readonly Goal[]; revision: number; answers: ReadonlyMap<string, string>;
+  /** The last request in the current step failed. */
+  failed: boolean }>;
 type Outcome = Readonly<{ status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
 /** What a checked command will do. `act` runs once the step has moved, so an error in it never loses the step. */
 type Work = Readonly<{ status: FlowStatus; act: () => Promise<Readonly<{ reply: Row; answer?: string; outcome?: Outcome }>>; last?: true }>;
@@ -66,14 +68,14 @@ function commandFrom(client: Socket): Promise<unknown> {
   });
 }
 
-const opening = (plan: FlowPlan): State => ({ goals: pending(plan.steps), revision: 1, answers: new Map() });
+const opening = (plan: FlowPlan): State => ({ goals: pending(plan.steps), revision: 1, answers: new Map(), failed: false });
 
 export async function conduct(session: Session): Promise<void> {
   const { plan, release, branch, projectName, redirect, conversation, openBy, deadline, held, socket } = session;
   const { connector } = release;
   const { flow: keep, leased } = conversation;
-  const holding = () => held.flatMap(h => {
-    try { return h.read() ? [h.name] : []; } catch { return []; }
+  const holding = (): readonly Leftover[] => held.flatMap(h => {
+    try { const value = h.read(); return value ? [{ name: h.name, made: value.made }] : []; } catch { return []; }
   });
   const unconfirmed = () => held.flatMap(({ name, unconfirmed: madeAs }) => {
     const made = madeAs();
@@ -81,7 +83,7 @@ export async function conduct(session: Session): Promise<void> {
   });
   const record = (state: State, status: FlowStatus, more: Partial<FlowRecord> = {}) => {
     const doubtful = unconfirmed();
-    return session.record({ revision: state.revision, status, steps: state.goals, held: holding(), terminal: false,
+    return session.record({ revision: state.revision, status, steps: state.goals, held: holding().map(({ name }) => name), terminal: false,
       ...(doubtful.length ? { unconfirmed: doubtful } : {}), ...more });
   };
 
@@ -90,8 +92,9 @@ export async function conduct(session: Session): Promise<void> {
     await keep.send('turn', { v: 1, turn: { kind: 'goal', flowContract: 1, goal, goals, ...opening } });
   };
   const move = async (state: State, step: string, status: FlowStatus): Promise<State> => {
-    const goals = enter(state.goals, step);
-    const next = { ...state, goals, revision: state.revision + 1 };
+    const goals = enter(state.goals, step, state.failed);
+    const same = state.goals.some(g => g.id === step && g.status === 'started');
+    const next = { ...state, goals, revision: state.revision + 1, failed: same && state.failed };
     if (goals.some((g, i) => g.status !== state.goals[i].status)) await show(goals);
     record(next, status);
     return next;
@@ -113,7 +116,7 @@ export async function conduct(session: Session): Promise<void> {
     const doubtful = unconfirmed().filter(({ name }) => names.includes(name));
     if (doubtful.length && !again) return fail(HoldRefusal.Unconfirmed);
     const already = wanted.filter(h => h.unconfirmed() === null && h.read() !== null);
-    // An earlier run made this credential and stopped before the person answered. Asking again would make a second one.
+    // This flow already made this credential. Asking again would make a second one.
     if (names.length && already.length === names.length)
       return { status: FlowStatus.Ready, act: async () => ({ reply: { ok: true, reused: true, held: names } }) };
     if (already.length) return fail('CREDENTIAL_ALREADY_HELD');
@@ -161,9 +164,7 @@ export async function conduct(session: Session): Promise<void> {
         return secret ? { name, made: secret.made } : { name, value: values[name], ...(endings[name] ? { ending: endings[name] } : {}) };
       }) });
       if (!edits) {
-        const leftover = secrets.map(({ name, made }) => ({ name, made }));
-        held.forEach(h => h.forget());
-        const answer = { code: FlowEnd.Declined, saved: [], leftover };
+        const answer = { code: FlowEnd.Declined, saved: [], leftover: holding() };
         return { reply: { ok: false, ...answer }, outcome: { status: FlowStatus.Declined, ...answer } as const };
       }
       const changed = Object.keys(edits);
@@ -172,7 +173,6 @@ export async function conduct(session: Session): Promise<void> {
         const credential = secrets.find(s => s.name === name);
         return { name, value: credential?.value ?? edits[name] ?? values[name], ...(credential ? { credential } : {}) };
       }));
-      held.forEach(h => h.forget());
       // The agent learns which values the person changed, not what they typed.
       return { reply: { ok: true, saved: plan.save, ...(changed.length ? { changed } : {}) }, outcome: { status: FlowStatus.Saved, saved: plan.save, leftover: [] } as const };
     };
@@ -181,18 +181,19 @@ export async function conduct(session: Session): Promise<void> {
 
   /** Until sign-ins are kept between flows, each one ends with its flow. Says so when the provider didn't confirm it. */
   const finish = async (state: State, outcome: Outcome, signOut: SignOut = async () => true): Promise<Row> => {
-    const left = await signOut() ? {} : { signedOut: false } as const;
+    const left = { ...(outcome.leftover.length ? { leftover: outcome.leftover } : {}), ...(await signOut() ? {} : { signedOut: false } as const) };
     const result = { [FlowStatus.Saved]: 'succeeded', [FlowStatus.Declined]: 'cancelled', [FlowStatus.Failed]: 'failed' } as const;
     const goals = close(state.goals, result[outcome.status]);
-    record({ ...state, goals, revision: state.revision + 1 }, outcome.status, { terminal: true, saved: outcome.saved,
-      ...(outcome.leftover.length ? { leftover: outcome.leftover } : {}), ...(outcome.code ? { code: outcome.code } : {}), ...left });
+    record({ ...state, goals, revision: state.revision + 1 }, outcome.status, { terminal: true, held: [], saved: outcome.saved,
+      ...(outcome.code ? { code: outcome.code } : {}), ...left });
+    held.forEach(h => h.forget());
     if (goals.some(g => g.status !== 'pending')) await show(goals).catch(() => undefined);
     await keep.end(result[outcome.status], { saved: outcome.saved, project: { name: projectName }, branch: { name: branch } }, outcome.code).catch(() => false);
     return left;
   };
   const failed = (error: unknown): Outcome => {
     const stopped = error instanceof FlowStopped || (error instanceof ConversationStop && error.code === 'CONVERSATION_ENDED');
-    return { status: stopped ? FlowStatus.Declined : FlowStatus.Failed, code: codeOf(error), saved: [], leftover: [] };
+    return { status: stopped ? FlowStatus.Declined : FlowStatus.Failed, code: codeOf(error), saved: [], leftover: holding() };
   };
 
   const approve = async (step: string): Promise<string> => {
@@ -221,11 +222,12 @@ export async function conduct(session: Session): Promise<void> {
     const { status, act, last } = work();
     const next = await move(state, command.step, status);
     const done = await act().catch((error: unknown) => ({ reply: { ok: false, code: codeOf(error) }, answer: undefined,
-      // Keep takes nothing after the final approval, so a failed save ends the flow. The credential stays held.
+      // Keep takes nothing after the final approval, so a failed save ends the flow.
       ...(last || ends(error) ? { outcome: failed(error) } : {}) }));
     if (!done.outcome) record(next, FlowStatus.Ready);
+    const after = { ...next, failed: command.do === 'ask' ? next.failed : !done.reply.ok };
     const key = command.do === 'ask' ? JSON.stringify([command.step, command.question, command.options]) : '';
-    return { ...done, state: done.answer === undefined ? next : { ...next, answers: new Map([...next.answers, [key, done.answer]]) } };
+    return { ...done, state: done.answer === undefined ? after : { ...after, answers: new Map([...next.answers, [key, done.answer]]) } };
   };
 
   // One command at a time, in the order they arrive. Between commands, notice if the person closed the page.

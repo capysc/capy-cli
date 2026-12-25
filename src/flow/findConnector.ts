@@ -4,7 +4,8 @@ import type { AuthService } from '../auth/authService';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { createIntent, registry, type Draft } from './draftRegistry';
 import { parseConnector, type Connector } from './connector';
-import type { Destination } from './heldValue';
+
+type Project = Readonly<{ owner: string; organization: string; project: string }>;
 
 export enum ConnectorIssue {
   NotFound = 'CONNECTOR_NOT_FOUND',
@@ -39,7 +40,7 @@ export async function fromCatalog(auth: AuthService, id: string): Promise<Found 
   return response.ok ? found(await response.text()) : refuse(ConnectorIssue.Unavailable);
 }
 
-export async function connectors(auth: AuthService, { owner, organization, project }: Destination) {
+export async function connectors(auth: AuthService, { owner, organization, project }: Project) {
   const token = await auth.getValidToken();
   if (!token) return refuse(ConnectorIssue.Unavailable);
   const drafts = registry(activeConnectorDeployment(), { org: organization, owner }, token.access_token);

@@ -14,17 +14,17 @@ export const pending = (steps: readonly FlowStep[]): readonly Goal[] =>
   steps.map(({ id, title }) => ({ id, name: title, status: 'pending' }));
 
 /**
- * Capy started an action for this step. Steps only move forward. A step Capy acted on becomes succeeded, and one it
- * never acted on becomes skipped, so a tick always means Capy did something.
+ * Capy started an action for this step. Steps only move forward. The step before becomes succeeded, or failed when its
+ * last request `failed`. One Capy never acted on becomes skipped, so a tick always means Capy did something.
  */
-export function enter(goals: readonly Goal[], id: string): readonly Goal[] {
+export function enter(goals: readonly Goal[], id: string, failed = false): readonly Goal[] {
   const target = goals.findIndex(g => g.id === id);
   if (target < 0) return refuse(StepRefusal.Unknown);
   if (goals[target].status !== 'pending' && goals[target].status !== 'started') return refuse(StepRefusal.Passed);
   return goals.map((g, i): Goal => {
     if (i === target) return { ...g, status: 'started' };
     if (i > target) return g;
-    if (g.status === 'started') return { ...g, status: 'succeeded' };
+    if (g.status === 'started') return { ...g, status: failed ? 'failed' : 'succeeded' };
     return g.status === 'pending' ? { ...g, status: 'skipped' } : g;
   });
 }

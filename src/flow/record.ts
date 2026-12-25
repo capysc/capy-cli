@@ -43,6 +43,8 @@ const checked = (path: string) => {
   return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0 &&
     realpathSync(path) === realpathSync(getGlobalCapyDir()) + path.slice(getGlobalCapyDir().length) ? path : fail('UNSAFE_FLOW_DIRECTORY');
 };
+/** Where a flow keeps new credentials, encrypted, until it ends. */
+export const heldFolder = (flow: string) => join(checked(folder(flow)), 'held');
 export function createFlowFolder(flow: string) {
   mkdirSync(root(), { recursive: true, mode: 0o700 });
   checked(root());

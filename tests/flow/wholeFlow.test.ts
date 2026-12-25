@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, mock, test } from 'bun:test';
 import { constants, createHash, createPublicKey, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { getGlobalCapyDir, getLocalRootPath } from '../../src/config/globalConfig';
@@ -8,7 +8,7 @@ import { conduct, type Saved } from '../../src/flow/conduct';
 import { parseConnector } from '../../src/flow/connector';
 import { heldValue } from '../../src/flow/heldValue';
 import { readPlan } from '../../src/flow/plan';
-import { FlowStatus, type FlowRecord } from '../../src/flow/record';
+import { createFlowFolder, FlowStatus, heldFolder, type FlowRecord } from '../../src/flow/record';
 
 // The real CLI engine and the real Keep page, joined by an in-memory relay. The provider is made up.
 // KEEP_APP=/path/to/keep-app bun test tests/flow
@@ -44,22 +44,31 @@ const owner = 'user-' + randomUUID();
 const organization = 'org-' + randomUUID();
 const localKey = getLocalRootPath(organization, owner);
 const folder = mkdtempSync('/private/tmp/flow-');
+/** Ends every flow id made here, so the folders can be found and removed. */
+const thisRun = randomBytes(6).toString('hex');
 beforeAll(() => {
   mkdirSync(dirname(localKey), { recursive: true, mode: 0o700 });
   writeFileSync(localKey, randomBytes(32).toString('base64'), { mode: 0o600 });
 });
 afterAll(() => {
   globalThis.fetch = realFetch;
-  [localKey, folder].forEach(path => rmSync(path, { recursive: true, force: true }));
+  const flows = join(getGlobalCapyDir(), 'flows');
+  const made = readdirSync(flows).filter(id => id.endsWith(thisRun)).map(id => join(flows, id));
+  [localKey, folder, ...made].forEach(path => rmSync(path, { recursive: true, force: true }));
 });
+const flowFolder = () => {
+  const id = randomUUID().slice(0, -12) + thisRun;
+  createFlowFolder(id);
+  return id;
+};
 
-async function open(branch: string, approved: boolean, signsOut = true) {
+async function open(branch: string, approved: boolean, { signsOut = true, saves = true } = {}) {
   const { connect, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
   const { approvedSignIn } = await import(resolve(keep ?? '', 'src/lib/keepApp/approvedReview.ts'));
   const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
   const { conversation, page, organization: org } = await connect(project);
   const requested = mock((_: string) => {});
-  const save = mock(async (_: readonly Saved[]) => {});
+  const save = mock(async (_: readonly Saved[]) => { if (!saves) throw Error('SYNC_FAILED'); });
   const record = mock((_: Partial<FlowRecord>) => {});
   const last = () => record.mock.lastCall?.[0];
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -79,9 +88,10 @@ async function open(branch: string, approved: boolean, signsOut = true) {
   const socket = join(folder, randomUUID().slice(0, 8));
   const release = { text, hash, connector: parseConnector(text), ...(approved ? { instance } : {}) };
   const proposal = { id: instance, revision: 1, bindings: [{ project_id: project }], hash, artifact: text, specText: '' as const };
-  const done = conduct({ id: randomUUID(), plan, release, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
+  const id = flowFolder();
+  const done = conduct({ id, plan, release, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
     openBy: Date.now() + 60_000, deadline: Date.now() + 60_000, socket,
-    held: plan.save.map(name => ({ name, ...heldValue({ owner, organization, project, branch }, 'examplemail', name) })),
+    held: plan.save.map(name => ({ name, ...heldValue({ owner, organization }, id, name) })),
     propose: async () => proposal, isApproved: async () => true,
     save, record });
   const question = async (goal: string) => {
@@ -107,15 +117,13 @@ async function open(branch: string, approved: boolean, signsOut = true) {
   };
   return { page, done, last,
     requests: () => requested.mock.calls.map(([r]) => r), saved: () => save.mock.calls.map(([v]) => v), records: () => record.mock.calls.map(([r]) => r),
-    question, signIn, ready, send, view };
+    question, signIn, ready, send, view, holds: () => existsSync(join(heldFolder(id), 'MAIL_KEY')) };
 }
 const create = { do: 'fetch', step: 'key', url: base + '/keys', method: 'POST', body: '{"name":"quill"}', save: { token: 'MAIL_KEY' }, made: 'quill' };
 const finish = { do: 'save', step: 'finish', values: { MAIL_FROM: 'hello@quill.example' }, endings: { MAIL_FROM: '@quill.example' }, code: 'capy flow fetch ' + newKey };
-const heldFiles = () => readdirSync(join(getGlobalCapyDir(), 'held-values')).length;
 
 test.skipIf(!keep)('a person approves the connector, signs in and saves once, and no secret reaches the agent', async () => {
   const f = await open('whole', false);
-  const before = heldFiles();
   const review = await f.question('definition');
   await f.page.answer(review.id, true);
   await f.signIn();
@@ -152,30 +160,34 @@ test.skipIf(!keep)('a person approves the connector, signs in and saves once, an
     { name: 'MAIL_FROM', publicInput: 'team@quill.example', status: 'Saved' }]);
   expect((await f.view()).goals.map((g: { state: string }) => g.state)).toEqual(['ok', 'ok', 'ok', 'ok']);
   expect(f.last()).toMatchObject({ status: FlowStatus.Saved, terminal: true, held: [] });
-  expect(heldFiles()).toBe(before);
+  expect(f.holds()).toBe(false);
   const seen = JSON.stringify([replies, refused, made, result, f.records(), f.page.state.turns, f.page.state.output]);
   expect(seen).not.toContain(newKey);
   expect(seen).not.toContain(signInToken);
   expect(JSON.stringify(f.page.state.output)).toContain('capy flow fetch');
 }, 20_000);
 
-test.skipIf(!keep)('stopping after the key is made and starting again never makes a second one, and no saves nothing', async () => {
+test.skipIf(!keep)('a key goes with the flow that made it, a new flow makes its own, and no saves nothing', async () => {
   const first = await open('again', true);
   await first.signIn();
   await first.ready();
   expect((await first.send(create)).status).toBe(201);
+  // The agent was interrupted and asks the same open flow again.
+  expect(await first.send(create)).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
+  expect(first.holds()).toBe(true);
   await first.page.cancel();
-  // The first process has not noticed yet. Asking it to save tells it the page is closed.
-  expect((await first.send(finish)).ok).toBe(false);
+  // The flow has not noticed yet. Asking it to save tells it the page is closed.
+  const leftover = [{ name: 'MAIL_KEY', made: 'quill' }];
+  expect(await first.send(finish)).toMatchObject({ ok: false, leftover });
   await first.done;
   expect(first.saved()).toEqual([]);
-  expect(first.last()?.held).toEqual(['MAIL_KEY']);
+  expect(first.last()).toMatchObject({ terminal: true, held: [], leftover });
+  expect(first.holds()).toBe(false);
 
   const second = await open('again', true);
   await second.signIn();
   await second.ready();
-  expect(await second.send(create)).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
-  expect(second.requests()).not.toContain('POST /keys');
+  expect(await second.send(create)).toEqual({ ok: true, status: 201, held: ['MAIL_KEY'], hidden: true });
   const saving = second.send(finish);
   await second.page.answer((await second.question('save')).id, false);
   expect(await saving).toEqual({ ok: false, code: 'DECLINED', saved: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
@@ -187,7 +199,7 @@ test.skipIf(!keep)('stopping after the key is made and starting again never make
 }, 20_000);
 
 test.skipIf(!keep)('only the person can clear a key that may exist, and a held key is never dropped', async () => {
-  const f = await open('doubt', true, false);
+  const f = await open('doubt', true, { signsOut: false });
   await f.signIn();
   await f.ready();
   const made = () => f.requests().filter(r => r === 'POST /keys').length;
@@ -215,6 +227,22 @@ test.skipIf(!keep)('only the person can clear a key that may exist, and a held k
   expect(f.last()).toMatchObject({ terminal: true, signedOut: false });
 }, 20_000);
 
+test.skipIf(!keep)('a step whose last request failed is not ticked, and a failed save names the key that is left', async () => {
+  const f = await open('failed', true, { saves: false });
+  await f.signIn();
+  await f.ready();
+  const states = async () => (await f.view()).goals.map((g: { state: string }) => g.state);
+  expect((await f.send({ do: 'fetch', step: 'sender', url: base + '/nothing', method: 'GET', save: {} })).ok).toBe(false);
+  expect((await f.send(create)).ok).toBe(true);
+  expect(await states()).toEqual(['ok', 'fail', 'working', 'pending']);
+  const saving = f.send(finish);
+  await f.page.answer((await f.question('save')).id, true);
+  expect(await saving).toEqual({ ok: false, code: 'SYNC_FAILED', leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await f.done;
+  expect(await states()).toEqual(['ok', 'fail', 'ok', 'fail']);
+  expect(f.holds()).toBe(false);
+}, 20_000);
+
 test.skipIf(!keep)('refusing the sign-in ends the flow without contacting the provider', async () => {
   const f = await open('denied', true);
   await f.signIn(true);
@@ -224,7 +252,7 @@ test.skipIf(!keep)('refusing the sign-in ends the flow without contacting the pr
 }, 20_000);
 
 test('a request that may have worked is never repeated by itself', () => {
-  const held = heldValue({ owner, organization, project, branch: 'crash' }, 'examplemail', 'MAIL_KEY');
+  const held = heldValue({ owner, organization }, flowFolder(), 'MAIL_KEY');
   expect(held.read()).toBeNull();
   expect(held.unconfirmed()).toBeNull();
   held.request('quill');

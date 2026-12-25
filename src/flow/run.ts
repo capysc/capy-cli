@@ -12,7 +12,7 @@ import { conduct, type Saved } from './conduct';
 import { connectors } from './findConnector';
 import { heldValue } from './heldValue';
 import type { FlowPlan } from './plan';
-import { allRecords, createFlowFolder, FlowStatus, socketPath, writeRecord, type FlowRecord } from './record';
+import { allRecords, createFlowFolder, FlowStatus, heldFolder, socketPath, writeRecord, type FlowRecord } from './record';
 
 const fail = (code: string): never => { throw Error(code); };
 
@@ -37,6 +37,8 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
 
   // A flow whose process died can't be answered any more, so its Keep page is closed and this one takes over.
   const records = allRecords();
+  // It could not discard what it held either.
+  records.filter(r => r.terminal).forEach(r => rmSync(heldFolder(r.flow), { recursive: true, force: true }));
   const open = deps.engine.store.list(owner).filter(s => s.folder === deps.folder && s.orgId === organization);
   if (open.some(s => !records.some(r => r.conversation === s.id && r.terminal))) return fail('FLOW_ALREADY_OPEN');
   await Promise.all(open.map(async s => {
@@ -67,7 +69,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     await waitForPage(deps.engine, id, Date.parse(openBy));
     await conduct({ id: flow, plan, release, branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
       conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
-      held: plan.save.map(name => ({ name, ...heldValue(binding, connector.id, name) })),
+      held: plan.save.map(name => ({ name, ...heldValue(binding, flow, name) })),
       propose: source.propose, isApproved: source.isApproved, save, record, socket: socketPath(flow) });
   } finally {
     // Still there only when something failed before the flow could end itself.
