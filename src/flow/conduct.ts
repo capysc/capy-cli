@@ -235,14 +235,20 @@ export async function conduct(session: Session): Promise<void> {
   /** Stops the flow if the person closed the page or time ran out. The clock starts once the lease is held, so a slow connection still gets its read. */
   const stillOpen = async (): Promise<void> => {
     if (Date.now() >= deadline) throw new FlowStopped(FlowEnd.Expired);
-    const event = await leased(run => run.next(Date.now() + 500));
+    const event = await leased(run => run.next(Date.now() + 500)).catch((error: unknown) => {
+      // A brief service error says nothing about the page, so it must not cost the person a key that was already made.
+      throw error instanceof ConversationStop && !error.erased ? Error(error.code) : error;
+    });
     if (event.kind === 'ended') throw new FlowStopped(event.outcome === 'expired' ? FlowEnd.Expired : FlowEnd.Closed);
   };
 
   // One command at a time, in the order they arrive. A closed page is noticed between commands and before each one.
   const serve = async (state: State, access: Access, signOut: SignOut, next = queue.next()): Promise<unknown> => {
     const got = await Promise.race([next, new Promise<undefined>(done => setTimeout(done, 15_000, undefined))]);
-    if (!got) return stillOpen().then(() => serve(state, access, signOut, next), (error: unknown) => finish(state, failed(error), signOut));
+    if (!got) {
+      const stopped = await stillOpen().then(() => null, (error: unknown) => ends(error) ? failed(error) : null);
+      return stopped ? finish(state, stopped, signOut) : serve(state, access, signOut, next);
+    }
     const [{ command, reply }] = got.value as readonly [Waiting];
     const done = await stillOpen().then(() => perform(state, command, access)).catch((error: unknown) =>
       ({ state, reply: { ok: false, code: codeOf(error) }, outcome: ends(error) ? failed(error) : undefined }));

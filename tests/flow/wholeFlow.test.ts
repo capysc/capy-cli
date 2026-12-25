@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, expect, mock, spyOn, test } from 'bun:test';
 import { constants, createHash, createPublicKey, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { getGlobalCapyDir, getLocalRootPath } from '../../src/config/globalConfig';
+import { ConversationApiError } from '../../src/conversation/api';
 import { conduct, type Saved } from '../../src/flow/conduct';
 import { parseConnector } from '../../src/flow/connector';
 import { heldValue } from '../../src/flow/heldValue';
@@ -66,7 +67,7 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
   const { connect, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
   const { approvedSignIn } = await import(resolve(keep ?? '', 'src/lib/keepApp/approvedReview.ts'));
   const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
-  const { conversation, page, organization: org } = await connect(project);
+  const { conversation, api, page, organization: org } = await connect(project);
   const requested = mock((_: string) => {});
   const save = mock(async (_: readonly Saved[]) => { if (!saves) throw Error('SYNC_FAILED'); });
   const record = mock((_: Partial<FlowRecord>) => {});
@@ -115,7 +116,7 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
     return keepConversationView({ title: 'Add', turns, answered, edits, draft: {}, sending: false, purpose: 'add',
       connectorBinding: { project, name: 'Quill' }, outcome: ended?.outcome, summary: ended?.summary });
   };
-  return { page, done, last,
+  return { page, api, done, last,
     requests: () => requested.mock.calls.map(([r]) => r), saved: () => save.mock.calls.map(([v]) => v), records: () => record.mock.calls.map(([r]) => r),
     question, signIn, ready, send, view, holds: () => existsSync(join(heldFolder(id), 'MAIL_KEY')) };
 }
@@ -174,6 +175,10 @@ test.skipIf(!keep)('a key goes with the flow that made it, a new flow makes its 
   await first.ready();
   expect((await first.send(create)).status).toBe(201);
   // The agent was interrupted and asks the same open flow again.
+  expect(await first.send(create)).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
+  // A brief service error refuses one command. It does not end the flow or lose the key.
+  spyOn(first.api, 'lease').mockRejectedValueOnce(new ConversationApiError('CONVERSATION_UNAVAILABLE', 503));
+  expect(await first.send(create)).toEqual({ ok: false, code: 'CONVERSATION_UNAVAILABLE' });
   expect(await first.send(create)).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
   expect(first.holds()).toBe(true);
   await first.page.cancel();

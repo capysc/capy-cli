@@ -46,5 +46,5 @@ export async function connect(projectId = 'project') {
     k: Buffer.from(state.k, 'base64url'), userId: USER, orgId: ORG,
     kLocal: await hkdfKey(local), unlock: 'fresh', protection: 'passkey',
   });
-  return { conversation: leasedFlow(deps, state), page, posted: posted.promise, relay, organization: ORG, user: USER };
+  return { conversation: leasedFlow(deps, state), api, page, posted: posted.promise, relay, organization: ORG, user: USER };
 }
