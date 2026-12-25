@@ -8,6 +8,7 @@ import type { Command } from 'commander';
 import { activeConnectorDeployment, supportsDetachedFlow } from '../config/connectorDeployment';
 import { codeOf } from '../flow/codeOf';
 import { parsePlanText, readPlan } from '../flow/plan';
+import { pending } from '../flow/progress';
 import { allRecords, FlowStatus, readRecord, socketPath, type FlowRecord } from '../flow/record';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -21,7 +22,7 @@ const seconds = (text: string, max: number) => /^\d{1,3}$/.test(text) && Number(
 
 function start(planFile: string, connector?: string): Promise<Row> {
   if (process.versions.bun || process.platform === 'win32' || !supportsDetachedFlow() || process.env[flowProcess]) return fail('CONFIGURED_NODE_REQUIRED');
-  readPlan(parsePlanText(readFile(planFile)));
+  const { steps } = readPlan(parsePlanText(readFile(planFile)));
   const flow = randomUUID();
   const child = fork(resolve(process.argv[1]), ['flow', 'run', resolve(planFile), ...(connector ? ['--connector', resolve(connector)] : [])],
     { env: { ...process.env, [flowProcess]: flow }, execArgv: [], detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
@@ -35,7 +36,8 @@ function start(planFile: string, connector?: string): Promise<Row> {
       console.error(JSON.stringify(message));
       child.disconnect();
       child.unref();
-      done(shown(readRecord(flow)));
+      // The flow's own process may not have written its steps yet, and the agent copies them from here.
+      done({ ...shown(readRecord(flow)), steps: pending(steps) });
     });
   });
 }
@@ -129,8 +131,9 @@ export function registerFlowCommands(program: Command) {
       output(() => send(flow, { do: 'ask', step: opts.step, question: opts.question,
         options: Object.entries(pairs(opts.option)).map(([value, label]) => ({ value, label })) }, seconds(opts.seconds, 600))));
   group.command('save <flow>').requiredOption('--step <id>').requiredOption('--code <file>', 'The commands or code you used, without values')
-    .option('--value <VARIABLE=value>', 'A value that is not secret', collect, []).option('--seconds <n>', 'At most 600', patience).option('--json')
+    .option('--value <VARIABLE=value>', 'A value you suggest. Never a secret. The person can change it.', collect, [])
+    .option('--ending <VARIABLE=text>', 'What that value must still end with if the person changes it', collect, []).option('--seconds <n>', 'At most 600', patience).option('--json')
     .description('Ask the person once to save everything in the plan')
-    .action((flow: string, opts: Readonly<{ step: string; code: string; value: readonly string[]; seconds: string }>) =>
-      output(() => send(flow, { do: 'save', step: opts.step, values: pairs(opts.value), code: readFile(opts.code) }, seconds(opts.seconds, 600))));
+    .action((flow: string, opts: Readonly<{ step: string; code: string; value: readonly string[]; ending: readonly string[]; seconds: string }>) =>
+      output(() => send(flow, { do: 'save', step: opts.step, values: pairs(opts.value), endings: pairs(opts.ending), code: readFile(opts.code) }, seconds(opts.seconds, 600))));
 }

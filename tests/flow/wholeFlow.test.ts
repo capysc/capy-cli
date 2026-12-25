@@ -32,7 +32,6 @@ const plan = readPlan({ version: 2, action: 'add', connector: { id: 'examplemail
     { id: 'key', title: 'Create a key' }, { id: 'finish', title: 'Save to Quill' }] });
 const signInToken = 'signin-' + randomBytes(12).toString('hex');
 const newKey = 'newkey-' + randomBytes(12).toString('hex');
-const fresh = () => ({ at: Date.now(), protection: 'passkey' });
 const until = async (check: () => boolean | Promise<boolean>, left = 400): Promise<void> => {
   if (await check()) return;
   if (!left) throw Error('Nothing happened in time');
@@ -102,8 +101,8 @@ async function open(branch: string, approved: boolean, signsOut = true) {
   });
   const view = async () => {
     await page.poll(0);
-    const { turns, answered, ended } = page.state;
-    return keepConversationView({ title: 'Add', turns, answered, draft: {}, sending: false, purpose: 'add',
+    const { turns, answered, edits, ended } = page.state;
+    return keepConversationView({ title: 'Add', turns, answered, edits, draft: {}, sending: false, purpose: 'add',
       connectorBinding: { project, name: 'Quill' }, outcome: ended?.outcome, summary: ended?.summary });
   };
   return { page, done, last,
@@ -111,14 +110,14 @@ async function open(branch: string, approved: boolean, signsOut = true) {
     question, signIn, ready, send, view };
 }
 const create = { do: 'fetch', step: 'key', url: base + '/keys', method: 'POST', body: '{"name":"quill"}', save: { token: 'MAIL_KEY' }, made: 'quill' };
-const finish = { do: 'save', step: 'finish', values: { MAIL_FROM: 'hello@quill.example' }, code: 'capy flow fetch ' + newKey };
+const finish = { do: 'save', step: 'finish', values: { MAIL_FROM: 'hello@quill.example' }, endings: { MAIL_FROM: '@quill.example' }, code: 'capy flow fetch ' + newKey };
 const heldFiles = () => readdirSync(join(getGlobalCapyDir(), 'held-values')).length;
 
 test.skipIf(!keep)('a person approves the connector, signs in and saves once, and no secret reaches the agent', async () => {
   const f = await open('whole', false);
   const before = heldFiles();
   const review = await f.question('definition');
-  await f.page.answer(review.id, true, fresh());
+  await f.page.answer(review.id, true);
   await f.signIn();
   await f.ready();
   const replies = [
@@ -136,18 +135,21 @@ test.skipIf(!keep)('a person approves the connector, signs in and saves once, an
   expect(refused).toEqual({ ok: false, status: 422, code: 'PROVIDER_REFUSED', hidden: true });
   const made = await f.send(create);
   expect(made).toEqual({ ok: true, status: 201, held: ['MAIL_KEY'], hidden: true });
-  expect(await f.send({ ...finish, values: {} })).toEqual({ ok: false, code: 'VALUES_INCOMPLETE' });
+  expect(await f.send({ ...finish, values: {}, endings: {} })).toEqual({ ok: false, code: 'VALUES_INCOMPLETE' });
   const saving = f.send(finish);
   const approval = await f.question('save');
   expect(f.saved()).toEqual([]);
-  await expect(f.page.answer(approval.id, true)).rejects.toThrow();
-  await f.page.answer(approval.id, true, fresh());
+  for (const bad of [{ MAIL_KEY: 'x' }, { MAIL_FROM: 'team@elsewhere.example' }, { MAIL_FROM: '@quill.example' }, { MAIL_FROM: '' }])
+    await expect(f.page.answer(approval.id, true, bad)).rejects.toThrow();
+  await f.page.answer(approval.id, true, { MAIL_FROM: 'team@quill.example' });
   const result = await saving;
   await f.done;
-  expect(result).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
-  expect(f.saved()[0].map(v => [v.name, v.value])).toEqual([['MAIL_KEY', newKey], ['MAIL_FROM', 'hello@quill.example']]);
+  expect(result).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'], changed: ['MAIL_FROM'] });
+  expect(f.saved()[0].map(v => [v.name, v.value])).toEqual([['MAIL_KEY', newKey], ['MAIL_FROM', 'team@quill.example']]);
   expect(f.requests().filter(r => r === 'POST /keys')).toHaveLength(1);
   expect(f.requests().at(-1)).toBe('POST /revoke');
+  expect((await f.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', field: 'quill', status: 'Saved' },
+    { name: 'MAIL_FROM', publicInput: 'team@quill.example', status: 'Saved' }]);
   expect((await f.view()).goals.map((g: { state: string }) => g.state)).toEqual(['ok', 'ok', 'ok', 'ok']);
   expect(f.last()).toMatchObject({ status: FlowStatus.Saved, terminal: true, held: [] });
   expect(heldFiles()).toBe(before);
@@ -181,7 +183,7 @@ test.skipIf(!keep)('stopping after the key is made and starting again never make
   expect(second.saved()).toEqual([]);
   expect(second.last()).toMatchObject({ status: FlowStatus.Declined, held: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
   expect((await second.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', field: 'quill', status: 'Not saved' },
-    { name: 'MAIL_FROM', field: 'MAIL_FROM', publicInput: 'hello@quill.example', status: 'Not saved' }]);
+    { name: 'MAIL_FROM', publicInput: 'hello@quill.example', status: 'Not saved' }]);
 }, 20_000);
 
 test.skipIf(!keep)('only the person can clear a key that may exist, and a held key is never dropped', async () => {

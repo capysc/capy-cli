@@ -26,12 +26,16 @@ async function ask(flow: Flow, deadline: number, step: string, turn: Turn, field
   return event.kind === 'answer' && !event.secret ? event.answer : stop(FlowEnd.Expired);
 }
 export async function askYes(flow: Flow, deadline: number, step: string, turn: Turn): Promise<boolean> {
+  return (await askEdited(flow, deadline, step, turn)) !== null;
+}
+/** What the person changed while approving, or null when they said no. */
+export async function askEdited(flow: Flow, deadline: number, step: string, turn: Turn): Promise<Readonly<Record<string, string>> | null> {
   const answer = await ask(flow, deadline, step, turn);
-  return 'yes' in answer && answer.yes;
+  return 'yes' in answer && answer.yes ? answer.values ?? {} : null;
 }
 export async function askText(flow: Flow, deadline: number, step: string, turn: Turn, field: string): Promise<string> {
   const answer = await ask(flow, deadline, step, turn, field);
-  return 'values' in answer && typeof answer.values[field] === 'string' ? answer.values[field] : stop(FlowEnd.Closed);
+  return !('yes' in answer) && typeof answer.values[field] === 'string' ? answer.values[field] : stop(FlowEnd.Closed);
 }
 
 /** The provider's answer comes back sealed to a key only this process has. Keep has already matched the state. */

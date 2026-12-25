@@ -72,7 +72,8 @@ export interface TurnBody { readonly v: 1; readonly turn: Turn }
 export type SavedPick = Readonly<{ project_id: string; branch: string; name: string; value_hash: string }>;
 export type AnswerBody =
   | { readonly v: 1; readonly turn: string; readonly values: Readonly<Record<string, string>>; readonly pick?: SavedPick }
-  | { readonly v: 1; readonly turn: string; readonly yes: boolean };
+  /** `values` holds what the person changed in the agent's suggestions, with an approval only. */
+  | { readonly v: 1; readonly turn: string; readonly yes: boolean; readonly values?: Readonly<Record<string, string>> };
 export interface EndBody { readonly v: 1; readonly outcome: Outcome; readonly code?: string; readonly summary?: Readonly<Record<string, unknown>> }
 
 export class ConversationProtocolError extends Error {
@@ -162,8 +163,9 @@ export function decodeAnswer(plaintext: Buffer): AnswerBody {
   const value = decode(plaintext);
   if (typeof value.turn !== 'string' || value.turn.length === 0 || value.turn.length > 64) refused();
   if ('yes' in value) {
-    keysOnly(value, ['v', 'turn', 'yes']);
+    keysOnly(value, ['v', 'turn', 'yes', 'values']);
     if (typeof value.yes !== 'boolean') refused();
+    if (value.values !== undefined && (value.yes !== true || !Object.values(record(value.values)).every((v) => typeof v === 'string' && v.length <= 4096))) refused();
     return value as unknown as AnswerBody;
   }
   keysOnly(value, ['v', 'turn', 'values']);
@@ -185,7 +187,7 @@ export function decodeEnd(plaintext: Buffer): EndBody {
  * value one of the field's options (or, with `other`, any value matching its pattern). Refused otherwise.
  */
 export function formValues(fields: readonly ElicitationField[], answer: AnswerBody): Readonly<Record<string, string>> {
-  if (!('values' in answer)) return refused();
+  if ('yes' in answer) return refused();
   const names = fields.map((field) => field.name);
   if (Object.keys(answer.values).length !== names.length || !names.every((name) => Object.hasOwn(answer.values, name))) refused();
   for (const field of fields) {

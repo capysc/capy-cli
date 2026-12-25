@@ -8,13 +8,13 @@ import { ConversationStop } from '../conversation/engine';
 import type { Goal } from '../conversation/protocol';
 import type { leasedFlow } from './leasedFlow';
 import { scrub } from '../utils/scrub';
-import { MAX_COMMAND_BYTES, readCommand, type Ask, type Fetch, type FlowCommand, type Save } from './commands';
+import { fitsEnding, MAX_COMMAND_BYTES, readCommand, type Ask, type Fetch, type FlowCommand, type Save } from './commands';
 import { codeOf } from './codeOf';
 import type { Found, Proposal } from './findConnector';
 import { HoldRefusal, type heldValue, type HeldValue } from './heldValue';
 import type { FlowPlan } from './plan';
 import { close, enter, pending } from './progress';
-import { askText, askYes, FlowEnd, FlowStopped, signInPerson } from './question';
+import { askEdited, askText, askYes, FlowEnd, FlowStopped, signInPerson } from './question';
 import { FlowStatus, type FlowRecord, type Leftover } from './record';
 import { checkRequest, RequestRefusal, sendRequest, type Access } from './request';
 import { signIn } from './signIn';
@@ -143,7 +143,7 @@ export async function conduct(session: Session): Promise<void> {
     } };
   };
 
-  const saving = ({ step, values, code }: Save): Work => {
+  const saving = ({ step, values, endings, code }: Save): Work => {
     const secrets = held.flatMap(h => { const value = h.read(); return value ? [{ name: h.name, ...value }] : []; });
     const given = Object.entries(values);
     if (given.some(([name]) => !plan.save.includes(name) || secrets.some(s => s.name === name)) ||
@@ -156,22 +156,25 @@ export async function conduct(session: Session): Promise<void> {
         run.attachOutput({ take: () => [{ stream: 'stdout', text: scrub(code, secrets.map(s => s.value)) }] });
         await run.streamOutput(true);
       });
-      const yes = await askYes(keep, deadline, step, { kind: 'save', id: 'save', service: connector.service, branch, values: plan.save.map(name => {
+      const edits = await askEdited(keep, deadline, step, { kind: 'save', id: 'save', service: connector.service, branch, values: plan.save.map(name => {
         const secret = secrets.find(s => s.name === name);
-        return secret ? { name, made: secret.made } : { name, value: values[name] };
+        return secret ? { name, made: secret.made } : { name, value: values[name], ...(endings[name] ? { ending: endings[name] } : {}) };
       }) });
-      if (!yes) {
+      if (!edits) {
         const leftover = secrets.map(({ name, made }) => ({ name, made }));
         held.forEach(h => h.forget());
         const answer = { code: FlowEnd.Declined, saved: [], leftover };
         return { reply: { ok: false, ...answer }, outcome: { status: FlowStatus.Declined, ...answer } as const };
       }
+      const changed = Object.keys(edits);
+      if (changed.some(name => !Object.hasOwn(values, name) || !fitsEnding(edits[name], endings[name]))) return fail('INVALID_ANSWER');
       await session.save(plan.save.map(name => {
         const credential = secrets.find(s => s.name === name);
-        return { name, value: credential?.value ?? values[name], ...(credential ? { credential } : {}) };
+        return { name, value: credential?.value ?? edits[name] ?? values[name], ...(credential ? { credential } : {}) };
       }));
       held.forEach(h => h.forget());
-      return { reply: { ok: true, saved: plan.save }, outcome: { status: FlowStatus.Saved, saved: plan.save, leftover: [] } as const };
+      // The agent learns which values the person changed, not what they typed.
+      return { reply: { ok: true, saved: plan.save, ...(changed.length ? { changed } : {}) }, outcome: { status: FlowStatus.Saved, saved: plan.save, leftover: [] } as const };
     };
     return { status: FlowStatus.Person, act, last: true };
   };

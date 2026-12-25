@@ -2,7 +2,9 @@
 export type Fetch = Readonly<{ do: 'fetch'; step: string; url: string; method: string; body?: string;
   save: Readonly<Record<string, string>>; made?: string; again: boolean }>;
 export type Ask = Readonly<{ do: 'ask'; step: string; question: string; options: readonly Readonly<{ value: string; label: string }>[] }>;
-export type Save = Readonly<{ do: 'save'; step: string; values: Readonly<Record<string, string>>; code: string }>;
+export type Save = Readonly<{ do: 'save'; step: string; values: Readonly<Record<string, string>>;
+  /** Text a value has to keep at its end if the person changes it. */
+  endings: Readonly<Record<string, string>>; code: string }>;
 export type FlowCommand = Fetch | Ask | Save;
 
 type Row = Readonly<Record<string, unknown>>;
@@ -14,6 +16,10 @@ const plain = (x: unknown, max: number): string => {
   return value.trim() === value && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value) ? value : fail();
 };
 const texts = (x: unknown, max: number) => Object.fromEntries(Object.entries(row(x)).map(([k, v]) => [k, plain(v, max)]));
+/** A single line that ends as the agent said it must, with something before the ending. */
+export const fitsEnding = (value: string, ending = ''): boolean => {
+  try { return plain(value, 500).endsWith(ending) && value.length > ending.length; } catch { return false; }
+};
 export const MAX_COMMAND_BYTES = 256 * 1024;
 
 export function readCommand(raw: unknown): FlowCommand {
@@ -32,5 +38,9 @@ export function readCommand(raw: unknown): FlowCommand {
     if (new Set(read.map(o => o.value)).size !== read.length) return fail();
     return { do: 'ask', step, question: plain(c.question, 500), options: read };
   }
-  return c.do === 'save' ? { do: 'save', step, values: texts(c.values, 500), code: text(c.code, 100_000) } : fail();
+  if (c.do !== 'save') return fail();
+  const values = texts(c.values, 500);
+  const endings = texts(c.endings ?? {}, 500);
+  return Object.entries(endings).every(([name, ending]) => Object.hasOwn(values, name) && fitsEnding(values[name], ending))
+    ? { do: 'save', step, values, endings, code: text(c.code, 100_000) } : fail();
 }
