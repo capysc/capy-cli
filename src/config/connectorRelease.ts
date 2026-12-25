@@ -23,7 +23,7 @@ function read(name: 'release.json' | 'release.sha256', max: number): Buffer {
   } finally { closeSync(file); }
 }
 
-type Release = Readonly<{ digest: string; guidedPages?: Readonly<Record<string, string>>; inputHandlers: Readonly<Record<string, string>>; policy: Readonly<{ version: 1; publicResources: readonly string[]; profiles: readonly unknown[] }>; discovery: readonly unknown[] }>;
+type Release = Readonly<{ inputHandlers: Readonly<Record<string, string>>; policy: Readonly<{ version: 1; publicResources: readonly string[]; profiles: readonly unknown[] }>; discovery: readonly unknown[] }>;
 
 // One independently pinned snapshot for both discovery and execution. No
 // package, environment, checkout, home or CLI installation can select this path.
@@ -52,14 +52,8 @@ function load(): Release | undefined {
           createHash('sha256').update(source).digest('hex') !== key) ||
         value.policy.profiles.some((p: { inputs?: readonly {handler: string}[] }) =>
           p.inputs?.some(rule => !Object.hasOwn(handlers, rule.handler)))) return;
-    const pages = value.guidedPages;
-    if (pages !== undefined && (!pages || typeof pages !== 'object' || Array.isArray(pages) ||
-        Object.entries(pages).some(([hash, page]) => !/^[a-f0-9]{64}$/.test(hash) || typeof page !== 'string'))) return;
-    return { digest, guidedPages: pages, policy: value.policy, discovery: value.discovery, inputHandlers: handlers };
+    return { policy: value.policy, discovery: value.discovery, inputHandlers: handlers };
   } catch { return; }
 }
 
 export const connectorRelease = load();
-
-// A running flow must not outlive withdrawal or replacement of its reviewed policy.
-export const currentRelease = () => !!connectorRelease && load()?.digest === connectorRelease.digest;
