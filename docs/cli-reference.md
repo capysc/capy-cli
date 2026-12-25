@@ -494,7 +494,7 @@ Dry run: yes (`--dry-run`)
 
 ## `capy flow`
 
-Get or change a provider’s credentials, with a person signing in and approving in Keep
+Get or change an app’s credentials and other values, with a person approving in Keep
 
 ```
 capy flow
@@ -597,6 +597,26 @@ capy flow ask <flow> [options]
 | `--step <id>` |  |  |
 | `--question <text>` |  |  |
 | `--option <value=label>` | Repeat for each choice | `[]` |
+| `--seconds <n>` | At most 600 | `"100"` |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow enter`
+
+Ask the person to type a value in Keep, or pick one already in Capy. You never see it.
+
+```
+capy flow enter <flow> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--variable <VARIABLE>` | One variable from the plan |  |
+| `--service <id>` | Whose value it is, if it comes from a provider |  |
+| `--page <url>` | The provider’s page where a person finds it |  |
+| `--line <text>` | Where to go from that page |  |
 | `--seconds <n>` | At most 600 | `"100"` |
 | `--json` |  |  |
 

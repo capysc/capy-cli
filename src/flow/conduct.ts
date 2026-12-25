@@ -136,7 +136,10 @@ export async function conduct(session: Session): Promise<void> {
     const choice = await askText(keep, deadline, step, { kind: 'value-source', id: 'source-' + keep.nextNumber, name, count }, 'choice');
     if (choice === 'connector-' + count) return false;
     const entry = ['manual', 'existing'].find(e => e === choice) ?? fail('INVALID_ANSWER');
-    return await take(step, name, { entry }) || givenInstead(step);
+    // A pick that can't be read brings the list back. No command can ask again before the flow is ready.
+    const given = await take(step, name, { entry }).catch((error: unknown) =>
+      ['SECRET_VALUE_MOVED', 'VALUE_UNAVAILABLE'].includes(codeOf(error)) ? false : Promise.reject(error));
+    return given || givenInstead(step);
   };
 
   const entering = ({ step, variable, ...how }: Enter): Work => {
@@ -277,7 +280,7 @@ export async function conduct(session: Session): Promise<void> {
       ...(last || ends(error) ? { outcome: failed(error) } : {}) }));
     if (!done.outcome) record(next, FlowStatus.Ready);
     const worked = done.reply.ok ? 'succeeded' as const : 'failed' as const;
-    const after = { ...next, left: command.do === 'ask' ? next.left : worked };
+    const after = { ...next, left: command.do === 'ask' && next.left !== 'skipped' ? next.left : worked };
     const key = command.do === 'ask' ? JSON.stringify([command.step, command.question, command.options]) : '';
     return { ...done, state: done.answer === undefined ? after : { ...after, answers: new Map([...next.answers, [key, done.answer]]) } };
   };
@@ -321,8 +324,8 @@ export async function conduct(session: Session): Promise<void> {
       const { access, signOut } = release && !given ? await signedIn(step, release) : { access: null, signOut: undefined };
       try {
         await new Promise<void>((done, reject) => { server.once('error', reject); server.listen(socket, done); });
-        // Nobody signed in when the person gave the value, so that step is not ticked.
-        const ready: State = { ...started, revision: 3, left: given ? 'skipped' : 'succeeded' };
+        // Without a sign-in Capy has done nothing for this step yet, so it is not ticked.
+        const ready: State = { ...started, revision: 3, left: access ? 'succeeded' : 'skipped' };
         record(ready, FlowStatus.Ready);
         return await serve(ready, access, signOut);
       } catch (error) {

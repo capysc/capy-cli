@@ -336,6 +336,9 @@ test.skipIf(!keep)('the person can go back from typing, pick a saved value inste
   const form = await f.question('enter');
   expect(form).toMatchObject({ directEntry: 'manual', elicitation: { fields: [{ name: 'MAIL_KEY', service: 'examplemail' }] } });
   await f.page.restartSource(form.id);
+  f.readPick.mockRejectedValueOnce(new FlowRuntimeError('SECRET_VALUE_MOVED'));
+  await f.page.answer((await f.question('choose')).id, { choice: 'existing' });
+  await f.page.answerSecret((await f.question('enter')).id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
   await f.page.answer((await f.question('choose')).id, { choice: 'existing' });
   await f.page.answerSecret((await f.question('enter')).id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
   await f.ready();
@@ -378,4 +381,18 @@ test.skipIf(!keep)('a flow without a provider asks for the value when the agent 
   expect(f.saved()).toEqual([]);
   expect(f.holds()).toBe(false);
   expect(JSON.stringify([f.records(), answer])).not.toContain(typed);
+});
+
+test.skipIf(!keep)('without a provider, a first step nobody acted on is not ticked', async () => {
+  const steps = [{ id: 'look', title: 'Look' }, { id: 'enter', title: 'Enter' }, { id: 'finish', title: 'Save' }];
+  const f = await open('not-ticked', true, { plan: readPlan({ version: 2, action: 'add', connector: null, save: ['MAIL_KEY'], steps }), provider: false });
+  await f.ready();
+  const entered = f.send({ do: 'enter', step: 'enter', variable: 'MAIL_KEY' });
+  await f.page.answerSecret((await f.question('enter')).id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'typed' } });
+  expect(await entered).toMatchObject({ ok: true });
+  expect(f.last()?.steps?.map(s => s.status)).toEqual(['skipped', 'started', 'pending']);
+  const reply = f.send(finishOne);
+  await f.page.answer((await f.question('save')).id, true);
+  expect(await reply).toMatchObject({ ok: true });
+  await f.done;
 });
