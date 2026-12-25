@@ -579,7 +579,7 @@ capy flow fetch <flow> <url> [options]
 | `--body <json>` |  |  |
 | `--save <field=VARIABLE>` | Keep a reply field as this variable without showing it | `[]` |
 | `--made <name>` | What the new credential is called at the provider |  |
-| `--again` | Ask again, after the person removed the earlier credential |  |
+| `--again` | Ask again. The person confirms in Keep that the earlier credential is gone. |  |
 | `--json` |  |  |
 
 JSON support: yes (`--json`)
@@ -614,7 +614,8 @@ capy flow save <flow> [options]
 |---|---|---|
 | `--step <id>` |  |  |
 | `--code <file>` | The commands or code you used, without values |  |
-| `--value <VARIABLE=value>` | A value that is not secret | `[]` |
+| `--value <VARIABLE=value>` | A value you suggest. Never a secret. The person can change it. | `[]` |
+| `--ending <VARIABLE=text>` | What that value must still end with if the person changes it | `[]` |
 | `--seconds <n>` | At most 600 | `"100"` |
 | `--json` |  |  |
 
