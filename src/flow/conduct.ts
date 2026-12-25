@@ -212,8 +212,11 @@ export async function conduct(session: Session): Promise<void> {
   const events = new EventEmitter();
   const queue = on(events, 'command');
   type Waiting = Readonly<{ command: FlowCommand; reply: (row: Row) => void }>;
+  // A command still waiting its turn when the flow ends is hung up on. The flow's record says how it ended.
+  const over = new AbortController();
   const server = createServer(client => {
     client.on('error', () => client.destroy());
+    over.signal.addEventListener('abort', () => { if (!client.writableEnded) client.destroy(); });
     const reply = (value: Row) => { if (!client.destroyed) client.end(JSON.stringify(value)); };
     commandFrom(client).then(readCommand).then(command => events.emit('command', { command, reply } satisfies Waiting),
       error => reply({ ok: false, code: codeOf(error) }));
@@ -285,5 +288,5 @@ export async function conduct(session: Session): Promise<void> {
       return finish(started, failed(error));
     }
   };
-  await run().finally(() => server.close());
+  await run().finally(() => { over.abort(); server.close(); });
 }

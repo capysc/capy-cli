@@ -55,7 +55,10 @@ function send(flow: string, command: Row, patience: number): Promise<Row> {
     client.once('error', () => reject(Error('FLOW_NOT_READY')));
     client.setTimeout(patience * 1000, () => { client.destroy(); done({ ok: true, flow, status: 'waiting' }); });
     client.toArray().then(parts => done(JSON.parse(Buffer.concat(parts as readonly Buffer[]).toString('utf8')) as Row))
-      .catch(() => reject(Error('FLOW_NOT_REACHABLE')));
+      .catch(() => {
+        const record = readRecord(flow);
+        return record.terminal ? done(shown(record)) : reject(Error('FLOW_NOT_REACHABLE'));
+      });
   });
 }
 async function guide(service?: string): Promise<Row> {

@@ -197,8 +197,12 @@ test.skipIf(!keep)('a key goes with the flow that made it, a new flow makes its 
   await second.ready();
   expect(await second.send(create)).toEqual({ ok: true, status: 201, held: ['MAIL_KEY'], hidden: true });
   const saving = second.send(finish);
-  await second.page.answer((await second.question('save')).id, false);
+  const { id } = await second.question('save');
+  // The agent asks again while the person decides. When the flow ends that command is hung up on, not left waiting.
+  const again = second.send(finish).catch(() => 'hung up');
+  await second.page.answer(id, false);
   expect(await saving).toEqual({ ok: false, code: 'DECLINED', saved: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  expect(await again).toBe('hung up');
   await second.done;
   expect(second.saved()).toEqual([]);
   expect(second.last()).toMatchObject({ status: FlowStatus.Declined, held: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
