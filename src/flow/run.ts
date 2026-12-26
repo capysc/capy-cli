@@ -64,7 +64,8 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     about, listing: { ...about, branch, names: plan.save } });
   const { id, openBy, endsAt } = conversation;
   const others = (ctx: typeof began) => Object.fromEntries(Object.entries(ctx.localPlaintext).filter(([name]) => !plan.save.includes(name)));
-  // Saving rewrites the folder from Capy, so an edit made there since the last sync goes to Capy first.
+  // Saving rewrites the folder from Capy, so an edit made there since the last sync goes to Capy first. The person has
+  // chosen by now, so cancelling leaves the folder as it was.
   const settledContext = async () => {
     const ctx = await checkedContext();
     if (synced.ok && isDeepStrictEqual(others(ctx), others(began))) return ctx;
@@ -80,7 +81,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
         definition_version: release.connector.version, definition_hash: release.hash } } : {}) })), { push: true, seen });
   };
   const save = (values: readonly Saved[], choose: Choose) => settle({ action: plan.action, values, began: pinnedHashes(began.keep, branch), write, choose,
-    read: async () => { const ctx = await settledContext(); return readSnapshot(ctx.serviceClient, project, branch, ctx.projectKey); } });
+    read: async () => { const ctx = await checkedContext(); return readSnapshot(ctx.serviceClient, project, branch, ctx.projectKey); } });
   const readPicked = async (pick: SavedPick) => {
     const { orgId, userId, serviceClient } = await checkedContext();
     return readPick(pick, createLocationDecryptor(orgId, userId, serviceClient), async () => (await serviceClient.getSecretIndex(orgId)).rows);
