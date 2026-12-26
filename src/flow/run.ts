@@ -11,15 +11,17 @@ import { conversationUrl, openConversation } from '../conversation/engine';
 import type { SavedPick } from '../conversation/protocol';
 import { leasedFlow, waitForPage } from './leasedFlow';
 import { FlowRuntimeError } from '../errors/flowRuntimeError';
-import { pinnedHashes, readSnapshot, type Snapshot } from '../sync/commit';
+import { hashValue } from '../sync/compareSecrets';
+import { pinnedHashes, readSnapshot } from '../sync/commit';
 import { syncFolder, type GateOptions } from '../sync/gate';
+import { CapyError, ERROR_CODES } from '../types/index';
 import { codeOf } from './codeOf';
 import { conduct, type Saved } from './conduct';
 import { connectors } from './findConnector';
 import { heldValue } from './heldValue';
 import type { FlowPlan } from './plan';
 import { readPick } from './readPick';
-import { savable, settle, syncAround, type Choose } from './settle';
+import { savable, settle, syncAround, type Choose, type Now } from './settle';
 import { allRecords, createFlowFolder, FlowStatus, heldFolder, readRecord, socketPath, writeRecord, type FlowRecord } from './record';
 
 const fail = (code: string): never => { throw new FlowRuntimeError(code); };
@@ -64,24 +66,37 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     about, listing: { ...about, branch, names: plan.save } });
   const { id, openBy, endsAt } = conversation;
   const others = (ctx: typeof began) => Object.fromEntries(Object.entries(ctx.localPlaintext).filter(([name]) => !plan.save.includes(name)));
+  const folder = (ctx: typeof began) => Object.fromEntries(Object.entries(ctx.localPlaintext).flatMap(([name, value]) =>
+    plan.save.includes(name) ? [[name, hashValue(value)]] : []));
+  const look = async (ctx: typeof began): Promise<Now> =>
+    ({ seen: await readSnapshot(ctx.serviceClient, project, branch, ctx.projectKey), folder: folder(ctx) });
   // Saving rewrites the folder from Capy, so an edit made there since the last sync goes to Capy first. The person has
-  // chosen by now, so cancelling leaves the folder as it was.
-  const settledContext = async () => {
+  // chosen by now. If Capy moved again they are asked again before that sync, so cancelling leaves the folder as it was.
+  const settled = async (compared: Now) => {
+    const latest = async (ctx: typeof began) => {
+      const { seen } = await look(ctx);
+      if (plan.save.some(name => seen.entries[name]?.hash !== compared.seen.entries[name]?.hash)) throw new CapyError('Capy changed while saving.', ERROR_CODES.SECRETS_STALE_BASE); // COPY-FLAG
+      return { ctx, seen };
+    };
     const ctx = await checkedContext();
-    if (synced.ok && isDeepStrictEqual(others(ctx), others(began))) return ctx;
+    // Edited in the folder while the person was choosing.
+    if (!isDeepStrictEqual(folder(ctx), compared.folder)) return fail('SECRETS_CONFLICT');
+    if (synced.ok && isDeepStrictEqual(others(ctx), others(began))) return { ctx, seen: compared.seen };
+    await latest(ctx);
     await syncAround(plan.save, sync);
-    return checkedContext();
+    return latest(await checkedContext());
   };
-  const write = async (values: readonly Saved[], seen: Snapshot) => {
+  const write = async (values: readonly Saved[], now: Now) => {
     const created_at = Math.floor(Date.now() / 1000);
-    await writeImportedAndSync(await settledContext(), values.map(({ name, value, credential }) => ({ varName: name, value,
+    const { ctx, seen } = await settled(now);
+    await writeImportedAndSync(ctx, values.map(({ name, value, credential }) => ({ varName: name, value,
       // A value the person gave in Keep did not come from the connector.
       ...(release && !credential?.entered ? { entry: { provider: release.connector.service, label: release.connector.label,
         source: credential?.source ?? 'chosen', mode: 'api' as const, created_at, fingerprint: 'hidden',
         definition_version: release.connector.version, definition_hash: release.hash } } : {}) })), { push: true, seen });
   };
   const save = (values: readonly Saved[], choose: Choose) => settle({ action: plan.action, values, began: pinnedHashes(began.keep, branch), write, choose,
-    read: async () => { const ctx = await checkedContext(); return readSnapshot(ctx.serviceClient, project, branch, ctx.projectKey); } });
+    read: async () => look(await checkedContext()) });
   const readPicked = async (pick: SavedPick) => {
     const { orgId, userId, serviceClient } = await checkedContext();
     return readPick(pick, createLocationDecryptor(orgId, userId, serviceClient), async () => (await serviceClient.getSecretIndex(orgId)).rows);

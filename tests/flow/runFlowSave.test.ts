@@ -1,0 +1,72 @@
+/** How runFlow connects to the save: real folders, sync, writer and stale refusals against the mock service. */
+import { describe, expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
+import { createHarness, trackFixtureKeep } from '../helpers/pipedHarness';
+import type { Case } from './runFlowSaveChild';
+
+type Facts = Readonly<{ asked: readonly unknown[]; saved?: readonly string[]; stopped?: string; capy: object; folder: object }>;
+const run = async (input: Case): Promise<Facts> => {
+  const h = await createHarness();
+  if (input.git) trackFixtureKeep(h.project);
+  try {
+    const child = spawn('bun', [join(import.meta.dir, 'runFlowSaveChild.ts'), h.root, h.projectKey, JSON.stringify(input)], { cwd: h.project,
+      env: { ...process.env, HOME: h.home, USERPROFILE: h.home, CAPY_API_URL: h.apiUrl, CAPY_WEB_NO_OPEN: '1', CAPY_NO_AUTOCOMMIT: '1' } });
+    const [out, err] = await Promise.all([text(child.stdout), text(child.stderr)]);
+    const facts = out.split('\n').filter(line => line.startsWith('FACT ')).map(line => JSON.parse(line.slice(5)));
+    if (!facts.some(fact => fact.capy) || (facts.some(fact => fact.saved) && facts.some(fact => fact.stopped))) throw Error(out + err);
+    return { ...Object.assign({}, ...facts), asked: facts.flatMap(fact => fact.asked ?? []) };
+  } finally {
+    await h.dispose();
+  }
+};
+const both = { A: 'old', OTHER: 'o' };
+const row = (remote: string) => ['A', 'old', 'flow', remote];
+
+describe.each([['a plain folder', false], ['a Git-shared folder', true]] as const)('saving a flow in %s', (_, git) => {
+  const edit = (more: Partial<Case> = {}) => run({ git, action: 'edit', save: ['A'], ...more });
+  const add = (more: Partial<Case> = {}) => run({ git, action: 'add', save: ['N'], ...more });
+
+  test.concurrent('replaces only its own variable, and asks nobody', async () => {
+    expect(await edit()).toEqual({ asked: [], saved: ['A'], capy: { A: 'flow', OTHER: 'o' }, folder: { A: 'flow', OTHER: 'o' } });
+    expect(await edit({ during: { mate: { OTHER: 'mate' } } })).toMatchObject({ asked: [], saved: ['A'], capy: { A: 'flow', OTHER: 'mate' } });
+  }, 60_000);
+
+  test.concurrent('asks about a value someone else saved, before the save or just as it uploads', async () => {
+    for (const during of [{ mate: { A: 'mate' } }, { race: { A: 'mate' } }])
+      expect(await edit({ during, answers: [{ pick: 'remote' }] })).toEqual({ asked: [row('mate')], saved: [], capy: { A: 'mate', OTHER: 'o' }, folder: both });
+    expect(await edit({ during: { mate: { A: 'mate' } }, answers: [{ pick: 'local' }] })).toMatchObject({ saved: ['A'], capy: { A: 'flow', OTHER: 'o' } });
+    expect(await edit({ during: { mate: { A: 'mate' } }, answers: [{ pick: 'local', mate: { A: 'mate2' } }, { pick: 'remote' }] }))
+      .toMatchObject({ asked: [row('mate'), row('mate2')], saved: [], capy: { A: 'mate2', OTHER: 'o' } });
+    expect(await add({ during: { race: { N: 'mate' } }, answers: [{ pick: 'remote' }] }))
+      .toMatchObject({ asked: [['N', null, 'flow', 'mate']], saved: [], capy: { ...both, N: 'mate' } });
+  }, 60_000);
+
+  test.concurrent('stops with everything as it was when the folder holds its own edit of a variable it saves', async () => {
+    const stopped = { asked: [], stopped: 'SECRETS_CONFLICT' };
+    const hand = { A: 'hand', OTHER: 'o' };
+    expect(await edit({ during: { hand: { A: 'hand' } } })).toEqual({ ...stopped, capy: both, folder: hand });
+    expect(await edit({ before: { hand: { A: 'hand' }, mate: { A: 'mate' } } })).toEqual({ ...stopped, capy: { A: 'mate', OTHER: 'o' }, folder: hand });
+    expect(await edit({ save: ['A', 'OTHER'], during: { hand: { A: 'hand' }, mate: { A: 'mate' } } }))
+      .toEqual({ ...stopped, capy: { A: 'mate', OTHER: 'o' }, folder: hand });
+    expect(await add({ during: { hand: { N: 'hand' } } })).toEqual({ ...stopped, capy: both, folder: { ...both, N: 'hand' } });
+    // Edited while the question is open.
+    expect(await edit({ during: { mate: { A: 'mate' } }, answers: [{ pick: 'local', hand: { A: 'hand' } }] }))
+      .toEqual({ asked: [row('mate')], stopped: 'SECRETS_CONFLICT', capy: { A: 'mate', OTHER: 'o' }, folder: hand });
+  }, 60_000);
+
+  test.concurrent('cancelling leaves the folder and Capy as they were', async () => {
+    expect(await edit({ during: { hand: { OTHER: 'hand' }, mate: { A: 'mate' } }, answers: [{ pick: 'cancel' }] }))
+      .toEqual({ asked: [row('mate')], stopped: 'DECLINED', capy: { A: 'mate', OTHER: 'o' }, folder: { A: 'old', OTHER: 'hand' } });
+    // Asked twice, because Capy moved again meanwhile.
+    expect(await edit({ during: { hand: { OTHER: 'hand' }, mate: { A: 'mate' } }, answers: [{ pick: 'local', mate: { A: 'mate2' } }, { pick: 'cancel' }] }))
+      .toEqual({ asked: [row('mate'), row('mate2')], stopped: 'DECLINED', capy: { A: 'mate2', OTHER: 'o' }, folder: { A: 'old', OTHER: 'hand' } });
+  }, 60_000);
+});
+
+test('in a plain folder an edit of another variable is saved with the flow, even when someone else saves too', async () => {
+  const edit = (race?: Readonly<Record<string, string>>) => run({ git: false, action: 'edit', save: ['A'], during: { hand: { OTHER: 'hand' }, ...(race ? { race } : {}) } });
+  expect(await edit()).toMatchObject({ saved: ['A'], capy: { A: 'flow', OTHER: 'hand' }, folder: { A: 'flow', OTHER: 'hand' } });
+  expect(await edit({ Z: 'z' })).toMatchObject({ saved: ['A'], capy: { A: 'flow', OTHER: 'hand', Z: 'z' } });
+}, 60_000);

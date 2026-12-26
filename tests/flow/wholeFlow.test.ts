@@ -12,7 +12,7 @@ import { parseConnector } from '../../src/flow/connector';
 import { heldValue } from '../../src/flow/heldValue';
 import { readPlan } from '../../src/flow/plan';
 import { createFlowFolder, FlowStatus, heldFolder, type FlowRecord } from '../../src/flow/record';
-import { settle, syncAround, type Choose } from '../../src/flow/settle';
+import { settle, syncAround, type Choose, type Now } from '../../src/flow/settle';
 import { hashValue } from '../../src/sync/compareSecrets';
 import type { Snapshot } from '../../src/sync/commit';
 import type { FolderSync, GateOptions } from '../../src/sync/gate';
@@ -427,14 +427,15 @@ test.skipIf(!keep)('running out of time is a failure, not the person saying no, 
 const held = (values: Readonly<Record<string, string>>): Snapshot => ({ keep: undefined,
   entries: Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { line: '', plaintext: value, hash: hashValue(value) }])) });
 const stale = () => new CapyError('stale', ERROR_CODES.SECRETS_STALE_BASE);
-const capy = (looks: readonly Readonly<Record<string, string>>[], began: Readonly<Record<string, string>> = {}, action: 'add' | 'edit' = 'add') => {
-  const read = mock(async () => held(looks[Math.min(read.mock.calls.length, looks.length) - 1]));
-  const write = mock(async (_: readonly Readonly<{ name: string; value: string }>[], __: Snapshot) => {
+const hashes = (values: Readonly<Record<string, string>>) => Object.fromEntries(Object.entries(values).map(([name, value]) => [name, hashValue(value)]));
+const capy = (looks: readonly Readonly<Record<string, string>>[], began: Readonly<Record<string, string>> = {}, action: 'add' | 'edit' = 'add', folder = began) => {
+  const read = mock(async (): Promise<Now> => ({ seen: held(looks[Math.min(read.mock.calls.length, looks.length) - 1]), folder: hashes(folder) }));
+  const write = mock(async (_: readonly Readonly<{ name: string; value: string }>[], __: Now) => {
     if (read.mock.calls.length < looks.length) throw stale();
   });
   return { read, write, written: () => write.mock.calls.at(-1)?.[0].map(({ name, value }) => [name, value]) ?? [],
     settles: (values: readonly Saved[], choose: Choose) => settle({ action, values, read, write, choose,
-      began: Object.fromEntries(Object.entries(began).map(([name, value]) => [name, hashValue(value)])) }) };
+      began: hashes(began) }) };
 };
 const toTheConflict = async (name: string, server: ReturnType<typeof capy>) => {
   const f = await open(name, true, { settles: server.settles });
@@ -502,6 +503,18 @@ describe('the save compares with what Capy holds', () => {
     expect(await code(run(gone))).toBe('VARIABLE_MISSING');
     expect(gone.write).not.toHaveBeenCalled();
   });
+  test('an edit made in the folder is never replaced: the save stops before it asks or writes', async () => {
+    const was = { A: 'old', B: 'b' };
+    for (const [server, folder] of [[was, { A: 'hand', B: 'b' }], [{ A: 'theirs', B: 'b' }, { A: 'hand', B: 'b' }], [was, { B: 'b' }]] as const) {
+      const edit = capy([server], was, 'edit', folder);
+      expect(await code(run(edit))).toBe('SECRETS_CONFLICT');
+      expect(edit.write).not.toHaveBeenCalled();
+    }
+    expect(await code(run(capy([{}], {}, 'add', { A: 'hand' })))).toBe('SECRETS_CONFLICT');
+    // The folder already holds what is saved, or what Capy has.
+    expect(await run(capy([was], was, 'edit', { A: 'new', B: 'b' }))).toEqual(['A', 'B']);
+    expect(await run(capy([{ A: 'theirs', B: 'b' }], was, 'edit', { A: 'theirs', B: 'b' }), pick('remote'))).toEqual(['B']);
+  });
   test('a change while saving is looked at again, and asks again only about a version the person has not seen', async () => {
     const unrelated = capy([{}, { OTHER: 'x' }]);
     expect(await run(unrelated)).toEqual(['A', 'B']);
@@ -521,12 +534,12 @@ describe('the save compares with what Capy holds', () => {
     expect(server.write).toHaveBeenCalledTimes(1);
   });
   test('the folder gives way only for the variables of this flow', async () => {
-    const row = { name: 'A', project: 'Quill', branch: 'development', type: 'changed' as const, local: 'a', remote: 'b' };
+    const row = { name: 'A', project: 'Quill', branch: 'development', type: 'changed' as const, pinned: 'a', local: 'a', remote: 'b' };
     const refusal = (more: object): FolderSync => ({ ok: false, code: 'SECRETS_CONFLICT', message: '', conflict: { conflicts: [{ ...row, ...more }], conflict_id: 'c_1' } as never });
     const sync = mock(async (more?: GateOptions): Promise<FolderSync> => more ? { ok: true } : refusal({}));
     await syncAround(['A'], sync);
     expect(sync.mock.calls.at(-1)?.[0]).toEqual({ conflictFlags: { resolve: ['A=remote'], conflict: 'c_1' } });
-    for (const other of [{ name: 'OTHER' }, { local: null }, { remote: null }]) {
+    for (const other of [{ name: 'OTHER' }, { local: null }, { remote: null }, { local: 'hand' }, { pinned: null }, { pinned: undefined }]) {
       const refused = mock(async (_?: GateOptions) => refusal(other));
       expect(await code(syncAround(['A'], refused))).toBe('SECRETS_CONFLICT');
       expect(refused).toHaveBeenCalledTimes(1);
