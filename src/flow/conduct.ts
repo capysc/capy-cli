@@ -15,9 +15,10 @@ import type { Found, Proposal } from './findConnector';
 import { HoldRefusal, type heldValue, type HeldValue } from './heldValue';
 import type { FlowPlan } from './plan';
 import { close, enter, pending, type Left } from './progress';
-import { askEdited, askSecret, askText, askYes, FlowEnd, FlowStopped, PickRefusal, signInPerson } from './question';
+import { askEdited, askSecret, askText, askVersions, askYes, FlowEnd, FlowStopped, PickRefusal, signInPerson } from './question';
 import { FlowStatus, type FlowRecord, type Leftover } from './record';
 import { checkRequest, RequestRefusal, sendRequest, type Access } from './request';
+import type { Choose } from './settle';
 import { signIn } from './signIn';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -46,7 +47,8 @@ export type Session = Readonly<{
   isApproved: (id: string, release: Found) => Promise<boolean>;
   /** Reads a value the person picked from another place in Capy. */
   readPick: (pick: SavedPick) => Promise<string>;
-  save: (values: readonly Saved[]) => Promise<void>;
+  /** Returns the names it saved. For any other name the person kept the value Capy already had. */
+  save: (values: readonly Saved[], choose: Choose) => Promise<readonly string[]>;
   record: (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'> & Partial<FlowRecord>) => void;
   /** Where the agent's commands arrive. */
   socket: string;
@@ -219,12 +221,14 @@ export async function conduct(session: Session): Promise<void> {
       }
       const changed = Object.keys(edits);
       if (changed.some(name => !Object.hasOwn(values, name) || !fitsEnding(edits[name], endings[name]))) return fail('INVALID_ANSWER');
-      await session.save(plan.save.map(name => {
+      const saved = await session.save(plan.save.map(name => {
         const credential = secrets.find(s => s.name === name);
         return { name, value: credential?.value ?? edits[name] ?? values[name], ...(credential ? { credential } : {}) };
-      }));
+      }), askVersions(keep, deadline, step, { projectName, branch }));
       // The agent learns which values the person changed, not what they typed.
-      return { reply: { ok: true, saved: plan.save, ...(changed.length ? { changed } : {}) }, outcome: { status: FlowStatus.Saved, saved: plan.save, leftover: [] } as const };
+      const edited = changed.filter(name => saved.includes(name));
+      return { reply: { ok: true, saved, ...(edited.length ? { changed: edited } : {}) },
+        outcome: { status: FlowStatus.Saved, saved, leftover: holding().filter(({ name }) => !saved.includes(name)) } as const };
     };
     return { status: FlowStatus.Person, act, last: true };
   };
@@ -282,7 +286,7 @@ export async function conduct(session: Session): Promise<void> {
     const { status, act, last } = work();
     const next = await move(state, command.step, status);
     const done = await act(next).catch((error: unknown) => ({ reply: { ok: false, code: codeOf(error) }, answer: undefined,
-      // Keep takes nothing after the final approval, so a failed save ends the flow.
+      // After the final approval Keep takes only conflicts, so a failed save ends the flow.
       ...(last || ends(error) ? { outcome: failed(error) } : {}) }));
     if (!done.outcome) record(next, FlowStatus.Ready);
     const worked = done.reply.ok ? 'succeeded' as const : 'failed' as const;

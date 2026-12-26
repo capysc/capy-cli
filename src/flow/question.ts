@@ -2,6 +2,7 @@
 import { generateKeyPairSync, privateDecrypt, randomUUID } from 'node:crypto';
 import type { SavedPick } from '../conversation/protocol';
 import type { leasedFlow } from './leasedFlow';
+import { Version, type Choose } from './settle';
 import { SignInRefusal, SignInRefused, type Person } from './signIn';
 
 export type Flow = ReturnType<typeof leasedFlow>['flow'];
@@ -54,6 +55,21 @@ export async function askText(flow: Flow, deadline: number, step: string, turn: 
   const answer = await ask(flow, deadline, step, turn, field);
   return !('yes' in answer) && typeof answer.values[field] === 'string' ? answer.values[field] : stop(FlowEnd.Closed);
 }
+
+const mask = (hash: string | null) => hash === null ? null : '•••' + hash.slice(-4);
+/** Keep's conflict screen shows every row at once and answers them one by one, against the same table. */
+export const askVersions = (flow: Flow, deadline: number, step: string, place: Readonly<{ projectName: string; branch: string }>): Choose => async differences => {
+  const batch = flow.nextNumber;
+  const rows = differences.map(({ name, pinned, local, remote }) => ({ variable: name, type: 'changed', pinned: mask(pinned), local: mask(local),
+    remote: mask(remote), choices: [Version.Flow, Version.Capy] }));
+  const next = async (index: number): Promise<readonly (readonly [string, Version])[]> => {
+    if (index === rows.length) return [];
+    const answer = await askText(flow, deadline, step, { kind: 'conflict', id: 'conflict-' + batch + '-' + index, ...place, batch, index, rows }, 'resolution');
+    const version = [Version.Flow, Version.Capy].find(v => v === answer) ?? stop(FlowEnd.Declined);
+    return [[rows[index].variable, version], ...await next(index + 1)];
+  };
+  return Object.fromEntries(await next(0));
+};
 
 /** The provider's answer comes back sealed to a key only this process has. Keep has already matched the state. */
 export const signInPerson = (flow: Flow, deadline: number, step: string,

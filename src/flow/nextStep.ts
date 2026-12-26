@@ -24,7 +24,7 @@ const steps: Readonly<Record<string, string>> = {
   CONVERSATION_RATE_LIMITED: later, CONVERSATION_LEASE_INVALID: later, CONVERSATION_READ_FAILED: later,
   NOT_SIGNED_IN: signIn, AUTH_FAILED: signIn,
   PROJECT_REQUIRED: project, PROJECT_CHANGED: project,
-  VARIABLE_EXISTS: 'Use action edit in the plan to replace a variable that already exists, then start again.',
+  SECRETS_CONFLICT: 'This folder and Capy disagree about a variable this flow can’t settle. Ask the person to run capy in the project’s folder and choose, then start again.',
   VARIABLE_MISSING: 'Use action add in the plan for a variable that doesn’t exist yet, then start again.',
   VARIABLE_NOT_IN_PLAN: 'Save only the variables in the plan, each once.',
   VALUES_INCOMPLETE: 'Every variable in the plan needs a value. Fetch each credential with --save, get what the person has to give with capy flow enter, and give each other one with --value.',

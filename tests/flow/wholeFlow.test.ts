@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import { constants, createHash, createPublicKey, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
@@ -12,6 +12,10 @@ import { parseConnector } from '../../src/flow/connector';
 import { heldValue } from '../../src/flow/heldValue';
 import { readPlan } from '../../src/flow/plan';
 import { createFlowFolder, FlowStatus, heldFolder, type FlowRecord } from '../../src/flow/record';
+import { settle, syncAround, type Choose } from '../../src/flow/settle';
+import { hashValue } from '../../src/sync/compareSecrets';
+import type { Snapshot } from '../../src/sync/commit';
+import type { FolderSync, GateOptions } from '../../src/sync/gate';
 
 // The real CLI engine and the real Keep page, joined by an in-memory relay. The provider is made up.
 // KEEP_APP=/path/to/keep-app bun test tests/flow
@@ -66,13 +70,17 @@ const flowFolder = () => {
   return id;
 };
 
-async function open(branch: string, approved: boolean, { signsOut = true, saves = true, plan: chosen = plan, provider = true }: Partial<Readonly<{ signsOut: boolean; saves: boolean; plan: typeof plan; provider: boolean }>> = {}) {
+async function open(branch: string, approved: boolean, { signsOut = true, saves = true, plan: chosen = plan, provider = true, settles }: Partial<Readonly<{ signsOut: boolean; saves: boolean; plan: typeof plan; provider: boolean;
+  settles: (values: readonly Saved[], choose: Choose) => Promise<readonly string[]> }>> = {}) {
   const { connect, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
   const { approvedSignIn } = await import(resolve(keep ?? '', 'src/lib/keepApp/approvedReview.ts'));
   const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
   const { conversation, api, page, organization: org } = await connect(project);
   const requested = mock((_: string) => {});
-  const save = mock(async (_: readonly Saved[]) => { if (!saves) throw new FlowRuntimeError('SYNC_FAILED'); });
+  const save = mock(async (values: readonly Saved[], choose: Choose) => {
+    if (!saves) throw new FlowRuntimeError('SYNC_FAILED');
+    return settles ? settles(values, choose) : values.map(({ name }) => name);
+  });
   const record = mock((_: Partial<FlowRecord>) => {});
   const last = () => record.mock.lastCall?.[0];
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -414,3 +422,114 @@ test.skipIf(!keep)('running out of time is a failure, not the person saying no, 
   await f.done;
   expect(f.last()).toMatchObject({ status: FlowStatus.Failed, code: 'FLOW_EXPIRED', terminal: true });
 }, 30_000);
+
+// What Capy holds each time the save looks, from made-up values. The upload is refused when the next look differs.
+const held = (values: Readonly<Record<string, string>>): Snapshot => ({ keep: undefined,
+  entries: Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { line: '', plaintext: value, hash: hashValue(value) }])) });
+const stale = () => new CapyError('stale', ERROR_CODES.SECRETS_STALE_BASE);
+const capy = (looks: readonly Readonly<Record<string, string>>[], began: Readonly<Record<string, string>> = {}, action: 'add' | 'edit' = 'add') => {
+  const read = mock(async () => held(looks[Math.min(read.mock.calls.length, looks.length) - 1]));
+  const write = mock(async (_: readonly Readonly<{ name: string; value: string }>[], __: Snapshot) => {
+    if (read.mock.calls.length < looks.length) throw stale();
+  });
+  return { read, write, written: () => write.mock.calls.at(-1)?.[0].map(({ name, value }) => [name, value]) ?? [],
+    settles: (values: readonly Saved[], choose: Choose) => settle({ action, values, read, write, choose,
+      began: Object.fromEntries(Object.entries(began).map(([name, value]) => [name, hashValue(value)])) }) };
+};
+const toTheConflict = async (name: string, server: ReturnType<typeof capy>) => {
+  const f = await open(name, true, { settles: server.settles });
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).ok).toBe(true);
+  const saving = f.send(finish);
+  await f.page.answer((await f.question('save')).id, true);
+  return { f, saving, first: await f.question('sync') };
+};
+const nextRow = async (f: Awaited<ReturnType<typeof open>>, last: string) => {
+  await until(async () => { await f.page.poll(0); return ![undefined, last].includes(f.page.openQuestion()?.id); });
+  return f.page.openQuestion();
+};
+
+test.skipIf(!keep)('a value someone else saved is only replaced when the person says so, and a key they pass over is named', async () => {
+  const server = capy([{ MAIL_KEY: 'their-key', MAIL_FROM: 'their@quill.example', OTHER: 'x' }]);
+  const { f, saving, first } = await toTheConflict('conflict', server);
+  expect(server.write).not.toHaveBeenCalled();
+  expect(first.conflict).toMatchObject({ index: 0, projectName: 'Quill', branch: 'conflict', rows: [
+    { variable: 'MAIL_KEY', pinned: null, choices: ['local', 'remote'] }, { variable: 'MAIL_FROM', pinned: null, choices: ['local', 'remote'] }] });
+  const shown = (await f.view()).messages.at(-1);
+  expect(shown.control).toMatchObject({ kind: 'sync-conflict-resolver', cancellable: true });
+  await f.page.answer(first.id, { resolution: 'remote' });
+  await f.page.answer((await nextRow(f, first.id)).id, { resolution: 'local' });
+  const reply = await saving;
+  await f.done;
+  expect(reply).toEqual({ ok: true, saved: ['MAIL_FROM'], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  expect(server.written()).toEqual([['MAIL_FROM', 'hello@quill.example']]);
+  expect(f.last()).toMatchObject({ status: FlowStatus.Saved, saved: ['MAIL_FROM'], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  expect((await f.view()).connectorDetails.variables.map((v: { status: string }) => v.status)).toEqual(['Unchanged', 'Saved']);
+  expect(f.holds()).toBe(false);
+  // Keep and the agent only ever get four characters of a hash.
+  const seen = JSON.stringify([f.page.state.turns, f.records(), reply]);
+  [newKey, 'their-key', 'their@quill.example', hashValue(newKey), hashValue('their-key')].forEach(value => expect(seen).not.toContain(value));
+}, 20_000);
+
+test.skipIf(!keep)('cancelling the conflict saves nothing and names the key that is left', async () => {
+  const server = capy([{ MAIL_KEY: 'their-key' }]);
+  const { f, saving, first } = await toTheConflict('conflict-cancel', server);
+  await f.page.answer(first.id, { resolution: 'cancel' });
+  expect(await saving).toEqual({ ok: false, code: 'DECLINED', leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await f.done;
+  expect(server.write).not.toHaveBeenCalled();
+  expect(f.last()).toMatchObject({ status: FlowStatus.Declined, terminal: true, held: [] });
+}, 20_000);
+
+describe('the save compares with what Capy holds', () => {
+  const values = [{ name: 'A', value: 'new' }, { name: 'B', value: 'b' }];
+  const run = (server: ReturnType<typeof capy>, choose: Choose = async () => { throw Error('asked'); }) => server.settles(values, choose);
+  const pick = (version: string) => mock<Choose>(async rows => Object.fromEntries(rows.map(({ name }) => [name, version as never])));
+  const code = (work: Promise<unknown>) => work.then(() => 'saved', (error: { code: string }) => error.code);
+
+  test('nobody is asked when nothing they could lose is there', async () => {
+    expect(await run(capy([{}]))).toEqual(['A', 'B']);
+    expect(await run(capy([{ A: 'new', B: 'b' }]))).toEqual(['A', 'B']);
+    expect(await run(capy([{ A: 'old', B: 'b' }], { A: 'old', B: 'b' }, 'edit'))).toEqual(['A', 'B']);
+  });
+  test('an edit asks about what changed since the flow began, and never brings back what was deleted', async () => {
+    const theirs = pick('remote');
+    const server = capy([{ A: 'theirs', B: 'b' }], { A: 'old', B: 'b' }, 'edit');
+    expect(await run(server, theirs)).toEqual(['B']);
+    expect(theirs.mock.calls[0][0]).toEqual([{ name: 'A', pinned: hashValue('old'), local: hashValue('new'), remote: hashValue('theirs') }]);
+    const gone = capy([{ B: 'b' }], { A: 'old', B: 'b' }, 'edit');
+    expect(await code(run(gone))).toBe('VARIABLE_MISSING');
+    expect(gone.write).not.toHaveBeenCalled();
+  });
+  test('a change while saving is looked at again, and asks again only about a version the person has not seen', async () => {
+    const unrelated = capy([{}, { OTHER: 'x' }]);
+    expect(await run(unrelated)).toEqual(['A', 'B']);
+    expect(unrelated.write).toHaveBeenCalledTimes(2);
+    const ours = pick('local');
+    expect(await run(capy([{ A: 'theirs' }, { A: 'theirs', OTHER: 'x' }]), ours)).toEqual(['A', 'B']);
+    expect(ours).toHaveBeenCalledTimes(1);
+    const again = pick('local');
+    expect(await run(capy([{ A: 'theirs' }, { A: 'newer' }]), again)).toEqual(['A', 'B']);
+    expect(again.mock.calls.map(([rows]) => rows[0].remote)).toEqual([hashValue('theirs'), hashValue('newer')]);
+  });
+  test('it stops when Capy keeps changing, and never repeats a save that may have worked', async () => {
+    expect(await code(run(capy([{}, { X: '1' }, { X: '2' }])))).toBe('SECRETS_STALE_BASE');
+    const server = capy([{}]);
+    server.write.mockRejectedValue(new CapyError('lost', ERROR_CODES.NETWORK_ERROR));
+    expect(await code(run(server))).toBe('NETWORK_ERROR');
+    expect(server.write).toHaveBeenCalledTimes(1);
+  });
+  test('the folder gives way only for the variables of this flow', async () => {
+    const row = { name: 'A', project: 'Quill', branch: 'development', type: 'changed' as const, local: 'a', remote: 'b' };
+    const refusal = (more: object): FolderSync => ({ ok: false, code: 'SECRETS_CONFLICT', message: '', conflict: { conflicts: [{ ...row, ...more }], conflict_id: 'c_1' } as never });
+    const sync = mock(async (more?: GateOptions): Promise<FolderSync> => more ? { ok: true } : refusal({}));
+    await syncAround(['A'], sync);
+    expect(sync.mock.calls.at(-1)?.[0]).toEqual({ conflictFlags: { resolve: ['A=remote'], conflict: 'c_1' } });
+    for (const other of [{ name: 'OTHER' }, { local: null }, { remote: null }]) {
+      const refused = mock(async (_?: GateOptions) => refusal(other));
+      expect(await code(syncAround(['A'], refused))).toBe('SECRETS_CONFLICT');
+      expect(refused).toHaveBeenCalledTimes(1);
+    }
+  });
+});
