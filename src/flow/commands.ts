@@ -8,8 +8,10 @@ export type Ask = Readonly<{ do: 'ask'; step: string; question: string; options:
 export type Save = Readonly<{ do: 'save'; step: string; values: Readonly<Record<string, string>>;
   /** Text a value has to keep at its end if the person changes it. */
   endings: Readonly<Record<string, string>>; code: string }>;
-/** Asks the person to type a value, or pick one already in Capy. `find` is where a person would get it. */
-export type Enter = Readonly<{ do: 'enter'; step: string; variable: string; service?: string; find?: Readonly<{ url: string; line?: string }> }>;
+/** Where a person would get a value. */
+export type Find = Readonly<{ url: string; line?: string }>;
+/** Asks the person to type a value, or pick one already in Capy. */
+export type Enter = Readonly<{ do: 'enter'; step: string; variable: string; service?: string; find?: Find }>;
 export type FlowCommand = Fetch | Ask | Save | Enter;
 
 type Row = Readonly<Record<string, unknown>>;
@@ -26,11 +28,11 @@ export const fitsEnding = (value: string, ending = ''): boolean => {
   try { return plain(value, 500).endsWith(ending) && value.length > ending.length; } catch { return false; }
 };
 /** Shown to the person beside a link to the page, so it is held to what Keep accepts. */
-function readFind(url: unknown, line: unknown): NonNullable<Enter['find']> {
+export function readFind(url: unknown, line: unknown): Find {
   const page = plain(url, 2048);
   const parsed = (() => { try { return new URL(page); } catch { return fail(); } })();
   const where = line === undefined ? undefined : plain(line, 300);
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || scrub(page) !== page || (where && scrub(where) !== where)) return fail();
+  if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password || scrub(page) !== page || (where && scrub(where) !== where)) return fail();
   return { url: page, ...(where === undefined ? {} : { line: where }) };
 }
 function readEnter(step: string, { variable, service, page, line }: Row): Enter {

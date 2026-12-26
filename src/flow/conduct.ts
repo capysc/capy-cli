@@ -15,7 +15,7 @@ import type { Found, Proposal } from './findConnector';
 import { HoldRefusal, type heldValue, type HeldValue } from './heldValue';
 import type { FlowPlan } from './plan';
 import { close, enter, pending, type Left } from './progress';
-import { askEdited, askSecret, askText, askVersions, askYes, FlowEnd, FlowStopped, PickRefusal, signInPerson } from './question';
+import { askEdited, askSecret, askText, askVersions, askYes, FlowEnd, FlowStopped, PickRefusal, SetManually, signInPerson } from './question';
 import { FlowStatus, type FlowRecord, type Leftover } from './record';
 import { checkRequest, RequestRefusal, sendRequest, type Access } from './request';
 import type { Choose } from './settle';
@@ -24,7 +24,9 @@ import { signIn } from './signIn';
 type Row = Readonly<Record<string, unknown>>;
 type State = Readonly<{ goals: readonly Goal[]; revision: number; answers: ReadonlyMap<string, string>;
   /** What the current step becomes when the flow moves on. */
-  left: Left }>;
+  left: Left;
+  /** The person left the automated steps to give the values themself. */
+  manual?: true }>;
 type Outcome = Readonly<{ status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
 /** What a checked command will do. `act` runs once the step has moved, so an error in it never loses the step. */
 type Work = Readonly<{ status: FlowStatus; act: (state: State) => Promise<Readonly<{ reply: Row; answer?: string; outcome?: Outcome }>>; last?: true }>;
@@ -97,7 +99,7 @@ export async function conduct(session: Session): Promise<void> {
     const doubtful = unconfirmed();
     const given = more.terminal ? [] : entered();
     return session.record({ revision: state.revision, status, steps: state.goals, held: holding().map(({ name }) => name), terminal: false,
-      ...(given.length ? { entered: given } : {}), ...(doubtful.length ? { unconfirmed: doubtful } : {}), ...more });
+      ...(state.manual ? { manual: true } : {}), ...(given.length ? { entered: given } : {}), ...(doubtful.length ? { unconfirmed: doubtful } : {}), ...more });
   };
 
   const progress = (goals: readonly Goal[], opening: Row = {}) =>
@@ -120,33 +122,22 @@ export async function conduct(session: Session): Promise<void> {
     return answer === 'removed';
   };
 
-  /** Takes a value straight from the person, or says why there is none yet: they went back, or their pick could not be read. */
-  const take = async (step: string, name: string, how: Readonly<{ entry?: string; service?: string; find?: Enter['find'] }>, problem?: PickRefusal): Promise<'given' | 'back' | PickRefusal> => {
-    const { entry, service = connector?.service, find } = how;
-    const given = await askSecret(keep, deadline, step, { kind: 'secret', id: 'enter-' + keep.nextNumber, ...(entry ? { entry } : {}), ...(problem ? { problem } : {}),
+  /** Takes a value straight from the person. Asks again when the one they picked could not be read. */
+  const take = async (step: string, name: string, how: Pick<Enter, 'service' | 'find'>, problem?: PickRefusal): Promise<void> => {
+    const { service = connector?.service, find } = how;
+    const given = await askSecret(keep, deadline, step, { kind: 'secret', id: 'enter-' + keep.nextNumber, ...(problem ? { problem } : {}),
       fields: [{ name, ...(service ? { service } : {}), ...(find ? { find } : {}) }] }, name);
-    if (!given) return 'back';
     const read = 'pick' in given ? await session.readPick(given.pick).then(value => ({ value }), (error: unknown) =>
       Object.values(PickRefusal).find(code => code === codeOf(error)) ?? Promise.reject(error)) : given;
-    if (typeof read === 'string') return read;
+    if (typeof read === 'string') return take(step, name, how, read);
     held.find(h => h.name === name)?.hold({ value: read.value, made: '', source: '', entered: 'pick' in given ? 'existing' : 'typed' });
-    return 'given';
   };
-  /** Asks again until the person gives the value. Every try waits for them. */
-  const takeAgain = async (step: string, name: string, how: Parameters<typeof take>[2], problem?: PickRefusal): Promise<boolean> => {
-    const got = await take(step, name, how, problem);
-    return got === 'given' || (got !== 'back' && takeAgain(step, name, how, got));
-  };
-  /** One new variable can come from the provider or from the person. True when the person gave it. */
-  const givenInstead = async (step: string, problem?: PickRefusal): Promise<boolean> => {
-    const [name, another] = plan.save;
-    if (!release || plan.action !== 'add' || another) return false;
-    const count = release.instance ? 1 : 0;
-    const choice = await askText(keep, deadline, step, { kind: 'value-source', id: 'source-' + keep.nextNumber, name, count, ...(problem ? { problem } : {}) }, 'choice');
-    if (choice === 'connector-' + count) return false;
-    const entry = ['manual', 'existing'].find(e => e === choice) ?? fail('INVALID_ANSWER');
-    const got = await take(step, name, { entry });
-    return got === 'given' || givenInstead(step, got === 'back' ? undefined : got);
+  /** Keep takes one value at a time. */
+  const takeMissing = async (step: string): Promise<void> => {
+    const missing = held.find(h => h.read() === null);
+    if (!missing) return;
+    await take(step, missing.name, { find: plan.find?.[missing.name] });
+    return takeMissing(step);
   };
 
   const entering = ({ step, variable, ...how }: Enter): Work => {
@@ -155,7 +146,7 @@ export async function conduct(session: Session): Promise<void> {
     const reply = { ok: true, entered: [variable] };
     if (before?.entered) return { status: FlowStatus.Ready, act: async () => ({ reply }) };
     if (before) return fail('CREDENTIAL_ALREADY_HELD');
-    return { status: FlowStatus.Person, act: async () => await takeAgain(step, variable, how) ? { reply } : fail('INVALID_ANSWER') };
+    return { status: FlowStatus.Person, act: async () => { await take(step, variable, how); return { reply }; } };
   };
 
   const fetching = (command: Fetch, access: Access | null): Work => {
@@ -194,7 +185,9 @@ export async function conduct(session: Session): Promise<void> {
     const before = state.answers.get(JSON.stringify([step, question, options]));
     if (before !== undefined) return { status: FlowStatus.Ready, act: async () => ({ reply: { ok: true, answer: before } }) };
     return { status: FlowStatus.Person, act: async () => {
-      const answer = await askText(keep, deadline, step, { kind: 'choose', id: 'choose-' + keep.nextNumber, question, options }, 'choice');
+      const answer = await askText(keep, deadline, step, { kind: 'choose', id: 'choose-' + keep.nextNumber, question, options }, 'choice',
+        // A value given by hand would hide that a key may exist at the provider.
+        unconfirmed().length === 0);
       return options.some(o => o.value === answer) ? { answer, reply: { ok: true, answer } } : fail('INVALID_ANSWER');
     } };
   };
@@ -255,7 +248,7 @@ export async function conduct(session: Session): Promise<void> {
   const approve = async (step: string, release: NonNullable<Session['release']>): Promise<string> => {
     if (release.instance) return release.instance;
     const proposal = await session.propose(release, session.id);
-    if (!await askYes(keep, deadline, step, { kind: 'connector-version', id: 'connector', proposal })) throw new FlowStopped(FlowEnd.Declined);
+    if (!await askYes(keep, deadline, step, { kind: 'connector-version', id: 'connector', proposal }, true)) throw new FlowStopped(FlowEnd.Declined);
     // The service decides whether it was approved. The answer alone is not enough.
     return await session.isApproved(proposal.id, release) ? proposal.id : fail('CONNECTOR_NOT_APPROVED');
   };
@@ -277,7 +270,25 @@ export async function conduct(session: Session): Promise<void> {
       error => reply({ ok: false, code: codeOf(error) }));
   });
 
-  const perform = async (state: State, command: FlowCommand, access: Access | null) => {
+  /** After the final approval Keep takes only conflicts, so a failed save ends the flow. */
+  const refused = (error: unknown, last = false): Readonly<{ reply: Row; answer?: string; outcome?: Outcome }> =>
+    ({ reply: { ok: false, code: codeOf(error) }, ...(last || ends(error) ? { outcome: failed(error) } : {}) });
+  /** Goes to the plan's last step and asks the person there for every value that is still missing. */
+  const setManually = async (from: State) => {
+    const { id: step } = plan.steps[plan.steps.length - 1];
+    const state = await move({ ...from, left: 'skipped', manual: true }, step, FlowStatus.Person);
+    const done = await takeMissing(step).then(() => ({ reply: { ok: true, manual: true, entered: entered() }, outcome: undefined }), refused);
+    return { ...done, state: { ...state, left: done.reply.ok ? 'succeeded' as const : 'failed' as const } };
+  };
+
+  const perform = async (state: State, command: FlowCommand, access: Access | null): Promise<Readonly<{ state: State; reply: Row; outcome?: Outcome }>> => {
+    const byHand = async (from: State) => {
+      const done = await setManually(from);
+      if (!done.outcome) record(done.state, FlowStatus.Ready);
+      return done;
+    };
+    // The agent repeats a question it stopped waiting for. Its step is over by now.
+    if (state.manual && command.do === 'ask') return byHand(state);
     const work = (): Work => {
       if (command.do === 'fetch') return fetching(command, access);
       if (command.do === 'enter') return entering(command);
@@ -285,9 +296,8 @@ export async function conduct(session: Session): Promise<void> {
     };
     const { status, act, last } = work();
     const next = await move(state, command.step, status);
-    const done = await act(next).catch((error: unknown) => ({ reply: { ok: false, code: codeOf(error) }, answer: undefined,
-      // After the final approval Keep takes only conflicts, so a failed save ends the flow.
-      ...(last || ends(error) ? { outcome: failed(error) } : {}) }));
+    const done = await act(next).catch((error: unknown) => error instanceof SetManually ? error : refused(error, last));
+    if (done instanceof SetManually) return byHand(next);
     if (!done.outcome) record(next, FlowStatus.Ready);
     const worked = done.reply.ok ? 'succeeded' as const : 'failed' as const;
     const after = { ...next, left: command.do === 'ask' && next.left !== 'skipped' ? next.left : worked };
@@ -327,19 +337,24 @@ export async function conduct(session: Session): Promise<void> {
     if (hello.kind !== 'hello') return finish(first, failed(new FlowRuntimeError('CONVERSATION_NOT_OPENED')));
     const [{ id: step }] = plan.steps;
     const started: State = { ...first, goals: enter(first.goals, step), revision: 2 };
-    await show(started.goals, { flowPlan: plan });
+    const { find: _pages, ...flowPlan } = plan;
+    await show(started.goals, { flowPlan });
     record(started, FlowStatus.Person);
     try {
-      const given = await givenInstead(step);
-      const { access, signOut } = release && !given ? await signedIn(step, release) : { access: null, signOut: undefined };
+      const nobody = { access: null, signOut: undefined };
+      const opened = release ? await signedIn(step, release).catch((error: unknown) => error instanceof SetManually ? error : Promise.reject(error)) : nobody;
+      const byHand = opened instanceof SetManually ? await setManually(started) : null;
+      if (byHand?.outcome) return finish(byHand.state, byHand.outcome);
+      const { access, signOut } = opened instanceof SetManually ? nobody : opened;
+      const begun = byHand?.state ?? started;
       try {
         await new Promise<void>((done, reject) => { server.once('error', reject); server.listen(socket, done); });
         // Without a sign-in Capy has done nothing for this step yet, so it is not ticked.
-        const ready: State = { ...started, revision: 3, left: access ? 'succeeded' : 'skipped' };
+        const ready: State = { ...begun, revision: begun.revision + 1, left: byHand ? begun.left : access ? 'succeeded' : 'skipped' };
         record(ready, FlowStatus.Ready);
         return await serve(ready, access, signOut);
       } catch (error) {
-        return await finish(started, failed(error), signOut);
+        return await finish(begun, failed(error), signOut);
       }
     } catch (error) {
       return finish(started, failed(error));

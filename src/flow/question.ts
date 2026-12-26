@@ -21,38 +21,45 @@ export class FlowStopped extends Error {
   constructor(readonly code: FlowEnd) { super(code); this.name = 'FlowStopped'; }
 }
 const stop = (code: FlowEnd): never => { throw new FlowStopped(code); };
+/** The person left the automated steps to give the values themself. The flow goes on. */
+export class SetManually extends Error {
+  constructor() { super('SET_MANUALLY'); this.name = 'SetManually'; }
+}
 
 type Turn = Readonly<{ kind: string; id: string }> & Readonly<Record<string, unknown>>;
 
-async function put(flow: Flow, deadline: number, step: string, turn: Turn, kind: 'form' | 'confirm' | 'secret', names: readonly string[]) {
+async function put(flow: Flow, deadline: number, step: string, turn: Turn, kind: 'form' | 'confirm' | 'secret', names: readonly string[], manual = false) {
   const pending = { id: turn.id, n: flow.nextNumber, goal: step, fingerprint: turn.id, kind, fields: names.map(name => ({ name })) };
-  await flow.send('turn', { v: 1, flowStep: step, turn }, state => ({ ...state, pending,
+  await flow.send('turn', { v: 1, flowStep: step, ...(manual ? { manual } : {}), turn }, state => ({ ...state, pending,
     ...(kind === 'secret' ? { secretSince: new Date().toISOString() } : {}) }));
   const event = await flow.next(deadline);
   if (event.kind === 'ended') return stop(event.outcome === 'expired' ? FlowEnd.Expired : FlowEnd.Closed);
   return event.kind === 'answer' ? event : stop(FlowEnd.Expired);
 }
-async function ask(flow: Flow, deadline: number, step: string, turn: Turn, field?: string) {
-  const event = await put(flow, deadline, step, turn, field ? 'form' : 'confirm', field ? [field] : []);
-  return event.secret ? stop(FlowEnd.Expired) : event.answer;
+/** `manual` lets the person set the values themself instead of answering. */
+async function ask(flow: Flow, deadline: number, step: string, turn: Turn, field?: string, manual = false) {
+  const event = await put(flow, deadline, step, turn, field ? 'form' : 'confirm', field ? [field] : [], manual);
+  if (event.secret) return stop(FlowEnd.Expired);
+  if (manual && !('yes' in event.answer) && event.answer.values.action === 'manual') throw new SetManually();
+  return event.answer;
 }
-/** A value the person typed, or where one they picked lives. Null when they went back to choose another way. */
-export async function askSecret(flow: Flow, deadline: number, step: string, turn: Turn, name: string): Promise<Readonly<{ value: string } | { pick: SavedPick }> | null> {
+/** A value the person typed, or where one they picked lives. */
+export async function askSecret(flow: Flow, deadline: number, step: string, turn: Turn, name: string): Promise<Readonly<{ value: string } | { pick: SavedPick }>> {
   const { secret, answer } = await put(flow, deadline, step, turn, 'secret', [name]);
-  if ('yes' in answer) return stop(FlowEnd.Closed);
-  if (!secret) return answer.values.action === 'restart' ? null : stop(FlowEnd.Closed);
+  if ('yes' in answer || !secret) return stop(FlowEnd.Closed);
   return answer.pick ? { pick: answer.pick } : { value: answer.values[name] };
 }
-export async function askYes(flow: Flow, deadline: number, step: string, turn: Turn): Promise<boolean> {
-  return (await askEdited(flow, deadline, step, turn)) !== null;
+export async function askYes(flow: Flow, deadline: number, step: string, turn: Turn, manual = false): Promise<boolean> {
+  const answer = await ask(flow, deadline, step, turn, undefined, manual);
+  return 'yes' in answer && answer.yes;
 }
 /** What the person changed while approving, or null when they said no. */
 export async function askEdited(flow: Flow, deadline: number, step: string, turn: Turn): Promise<Readonly<Record<string, string>> | null> {
   const answer = await ask(flow, deadline, step, turn);
   return 'yes' in answer && answer.yes ? answer.values ?? {} : null;
 }
-export async function askText(flow: Flow, deadline: number, step: string, turn: Turn, field: string): Promise<string> {
-  const answer = await ask(flow, deadline, step, turn, field);
+export async function askText(flow: Flow, deadline: number, step: string, turn: Turn, field: string, manual = false): Promise<string> {
+  const answer = await ask(flow, deadline, step, turn, field, manual);
   return !('yes' in answer) && typeof answer.values[field] === 'string' ? answer.values[field] : stop(FlowEnd.Closed);
 }
 
@@ -78,7 +85,7 @@ export const signInPerson = (flow: Flow, deadline: number, step: string,
   const session = randomUUID();
   const id = 'sign-in-' + randomUUID();
   const sealed = await askText(flow, deadline, step, { kind: 'sign-in', id, ...connector, url, state, session,
-    modulus: keys.publicKey.export({ format: 'jwk' }).n }, 'sealed');
+    modulus: keys.publicKey.export({ format: 'jwk' }).n }, 'sealed', true);
   const code = (() => {
     try {
       return privateDecrypt({ key: keys.privateKey, oaepHash: 'sha256', oaepLabel: Buffer.from(session + '/' + id + '/sealed') },

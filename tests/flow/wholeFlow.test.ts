@@ -338,34 +338,89 @@ const typed = 'typed-' + randomBytes(12).toString('hex');
 const place = { project_id: project, branch: 'development', name: 'OTHER_KEY', value_hash: 'a'.repeat(64) };
 const finishOne = { ...finish, values: {}, endings: {} };
 
-test.skipIf(!keep)('the person can go back from typing, pick a saved value instead, and nothing reaches the provider or the agent', async () => {
-  const f = await open('instead', true, { plan: onePlan({ id: 'examplemail', version: 1 }) });
-  await f.page.answer((await f.question('choose')).id, { choice: 'manual' });
+const site = 'https://example.com/keys';
+const byHand = readPlan({ ...plan, find: { MAIL_KEY: { page: site, line: 'Open API keys' } } });
+
+test.skipIf(!keep)('a person can set everything manually before approving the connector, and nothing reaches the provider or the agent', async () => {
+  const f = await open('manual-first', false, { plan: byHand });
+  const review = await f.question('definition');
+  expect(review.manual).toBe(true);
+  expect(JSON.stringify(f.page.state.turns)).not.toContain(site);
+  await f.page.setManually(review.id);
   const form = await f.question('enter');
-  expect(form).toMatchObject({ directEntry: 'manual', elicitation: { fields: [{ name: 'MAIL_KEY', service: 'examplemail' }] } });
-  await f.page.restartSource(form.id);
+  expect(form.elicitation.fields).toMatchObject([{ name: 'MAIL_KEY', find: { url: site, line: 'Open API keys' } }]);
+  expect(form.manual).toBeUndefined();
   f.readPick.mockRejectedValueOnce(new FlowRuntimeError('SECRET_VALUE_MOVED'));
-  await f.page.answer((await f.question('choose')).id, { choice: 'existing' });
-  await f.page.answerSecret((await f.question('enter')).id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
-  const again = await f.question('choose');
+  await f.page.answerSecret(form.id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
+  const again = await nextRow(f, form.id);
   expect(again).toMatchObject({ pickProblem: 'SECRET_VALUE_MOVED' });
-  await f.page.answer(again.id, { choice: 'existing' });
-  await f.page.answerSecret((await f.question('enter')).id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
+  await f.page.answerSecret(again.id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
+  const sender = await nextRow(f, again.id);
+  expect(sender.elicitation.fields).toMatchObject([{ name: 'MAIL_FROM' }]);
+  await f.page.answerSecret(sender.id, { MAIL_FROM: typed }, {}, {}, { MAIL_FROM: { how: 'typed' } });
   await f.ready();
-  expect(f.readPick).toHaveBeenCalledWith(place);
-  expect(f.last()).toMatchObject({ entered: ['MAIL_KEY'], held: [] });
-  expect((await f.send({ do: 'fetch', step: 'connect', url: base + '/domains', method: 'GET', save: {} })).code).toBe('NO_PROVIDER_SIGN_IN');
-  const reply = f.send(finishOne);
-  const { id } = await f.question('save');
-  expect((await f.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', entered: 'existing' }]);
-  await f.page.answer(id, true);
-  expect(await reply).toMatchObject({ ok: true, saved: ['MAIL_KEY'] });
+  expect(f.last()).toMatchObject({ manual: true, entered: ['MAIL_KEY', 'MAIL_FROM'], held: [] });
+  expect((await f.send({ ...create, step: 'finish' })).code).toBe('NO_PROVIDER_SIGN_IN');
+  expect((await f.send(finish)).code).toBe('VALUES_INCOMPLETE');
+  const reply = f.send({ ...finish, values: {}, endings: {} });
+  await f.page.answer((await f.question('save')).id, true);
+  expect(await reply).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
   await f.done;
-  expect(f.saved()).toMatchObject([[{ name: 'MAIL_KEY', value: pickedValue, credential: { entered: 'existing' } }]]);
-  expect(f.last()?.steps?.map(s => s.status)).toEqual(['skipped', 'succeeded']);
+  expect(f.saved()).toMatchObject([[{ value: pickedValue, credential: { entered: 'existing' } }, { value: typed, credential: { entered: 'typed' } }]]);
+  expect(f.last()?.steps?.map(s => s.status)).toEqual(['skipped', 'skipped', 'skipped', 'succeeded']);
   expect(f.requests()).toEqual([]);
-  expect(JSON.stringify([f.records(), await reply])).not.toContain(pickedValue);
-});
+  [pickedValue, typed].forEach(value => expect(JSON.stringify([f.records(), f.page.state.turns])).not.toContain(value));
+}, 20_000);
+
+test.skipIf(!keep)('setting manually at the sign-in works, and closing the page there ends the flow', async () => {
+  const f = await open('manual-sign-in', true, { plan: onePlan({ id: 'examplemail', version: 1 }) });
+  await f.page.setManually((await f.question('sign-in')).id);
+  await f.question('enter');
+  await f.page.cancel();
+  await f.done;
+  expect(f.last()).toMatchObject({ status: FlowStatus.Declined, terminal: true, code: 'FLOW_ENDED' });
+  expect(f.requests()).toEqual([]);
+}, 20_000);
+
+test.skipIf(!keep)('setting manually at a question keeps the key already made, asks only for the rest, and gives a repeated question the same reply', async () => {
+  const f = await open('manual-later', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send({ ...create, step: 'sender' })).ok).toBe(true);
+  const question = { do: 'ask', step: 'sender', question: 'Which domain?', options: [{ value: 'd1', label: 'quill.example' }] };
+  const asking = f.send(question);
+  await f.page.setManually((await f.question('choose')).id);
+  const form = await f.question('enter');
+  expect(form.elicitation.fields).toMatchObject([{ name: 'MAIL_FROM' }]);
+  await f.page.answerSecret(form.id, { MAIL_FROM: typed }, {}, {}, { MAIL_FROM: { how: 'typed' } });
+  const reply = { ok: true, manual: true, entered: ['MAIL_FROM'] };
+  expect(await asking).toEqual(reply);
+  expect(await f.send(question)).toEqual(reply);
+  expect((await f.send(create)).code).toBe('STEP_ALREADY_PASSED');
+  const saving = f.send({ ...finish, values: {}, endings: {} });
+  await f.page.answer((await f.question('save')).id, true);
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  await f.done;
+  expect(f.saved()[0].map(v => v.value)).toEqual([newKey, typed]);
+  expect(f.last()?.steps?.map(s => s.status)).toEqual(['succeeded', 'skipped', 'skipped', 'succeeded']);
+  expect(f.requests().at(-1)).toBe('POST /revoke');
+}, 20_000);
+
+test.skipIf(!keep)('Set manually is not offered while a key may exist that Capy never received', async () => {
+  const f = await open('manual-doubt', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send({ ...create, step: 'sender', save: { key: 'MAIL_KEY' } })).code).toBe('SAVED_FIELD_MISSING');
+  const asking = f.send({ do: 'ask', step: 'sender', question: 'Which domain?', options: [{ value: 'd1', label: 'quill.example' }] });
+  const asked = await f.question('choose');
+  expect(asked.manual).toBeUndefined();
+  await expect(f.page.setManually(asked.id)).rejects.toThrow();
+  await f.page.answer(asked.id, { choice: 'd1' });
+  expect(await asking).toEqual({ ok: true, answer: 'd1' });
+  await f.page.cancel();
+  expect((await f.send(create)).code).toBe('FLOW_ENDED');
+  await f.done;
+}, 20_000);
 
 test.skipIf(!keep)('a flow without a provider asks for the value when the agent says so, and no leaves nothing behind', async () => {
   const f = await open('no-provider', false, { plan: onePlan(null), provider: false });

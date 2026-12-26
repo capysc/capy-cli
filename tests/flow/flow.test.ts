@@ -20,6 +20,13 @@ describe('the plan belongs to the agent', () => {
     expect(readPlan({ ...plan, connector: null }).connector).toBeNull();
     expect(readPlan(renamed).steps).toEqual(renamed.steps);
   });
+  test('a page for a value is kept, and one Keep would not link to is refused', () => {
+    const find = { MAIL_API_KEY: { page: 'https://example.com/keys', line: 'Open API keys' }, MAIL_FROM: { page: 'https://example.com' } };
+    expect(readPlan({ ...plan, find }).find).toEqual({ MAIL_API_KEY: { url: 'https://example.com/keys', line: 'Open API keys' }, MAIL_FROM: { url: 'https://example.com' } });
+    for (const bad of [null, [], { OTHER: { page: 'https://example.com' } }, { MAIL_FROM: {} }, { MAIL_FROM: { page: 'http://example.com' } },
+      { MAIL_FROM: { page: 'https://example.com:8443' } }, { MAIL_FROM: { page: 'https://example.com', more: 1 } }])
+      expect(code(() => readPlan({ ...plan, find: bad }))).toBe(PlanIssue.Find);
+  });
   test('a plan that is not plain and complete is refused with a code', () => {
     expect(code(() => readPlan({ ...plan, version: 1 }))).toBe(PlanIssue.Version);
     expect(code(() => readPlan({ ...plan, connector: 'examplemail' }))).toBe(PlanIssue.Connector);

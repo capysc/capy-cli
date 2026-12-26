@@ -1,4 +1,5 @@
 import { scrub } from '../utils/scrub';
+import { readFind, type Find } from './commands';
 
 export type FlowStep = Readonly<{ id: string; title: string }>;
 export type FlowPlan = Readonly<{
@@ -10,6 +11,8 @@ export type FlowPlan = Readonly<{
   save: readonly string[];
   /** The agent's own steps. Capy never adds, rewords or interprets one. */
   steps: readonly FlowStep[];
+  /** Where a person finds a variable's value if they set it manually. */
+  find?: Readonly<Record<string, Find>>;
 }>;
 export enum PlanIssue {
   DuplicateMember = 'DUPLICATE_PLAN_MEMBER',
@@ -18,6 +21,7 @@ export enum PlanIssue {
   Connector = 'INVALID_CONNECTOR',
   Variables = 'INVALID_VARIABLES',
   Steps = 'INVALID_STEPS',
+  Find = 'INVALID_PLAN_FIND',
 }
 export class PlanRefused extends Error {
   constructor(readonly code: PlanIssue) { super(code); this.name = 'PlanRefused'; }
@@ -48,9 +52,17 @@ function readName(x: unknown): NonNullable<FlowPlan['connector']> {
   return Object.freeze({ id: x.id, version: x.version });
 }
 
+function readPages(raw: unknown, save: readonly string[]): NonNullable<FlowPlan['find']> {
+  const entries = row(raw) ? Object.entries(raw) : refuse(PlanIssue.Find);
+  return Object.freeze(Object.fromEntries(entries.map(([name, place]) => {
+    if (!save.includes(name) || !row(place) || !only(place, ['page', 'line'])) return refuse(PlanIssue.Find);
+    try { return [name, Object.freeze(readFind(place.page, place.line))]; } catch { return refuse(PlanIssue.Find); }
+  })));
+}
+
 export function readPlan(raw: unknown): FlowPlan {
-  if (!row(raw) || !only(raw, ['version', 'action', 'connector', 'save', 'steps'])) return refuse(PlanIssue.Shape);
-  const { version, action, connector, save, steps } = raw;
+  if (!row(raw) || !only(raw, ['version', 'action', 'connector', 'save', 'steps', 'find'])) return refuse(PlanIssue.Shape);
+  const { version, action, connector, save, steps, find } = raw;
   if (version !== 2) return refuse(PlanIssue.Version);
   if (action !== 'add' && action !== 'edit') return refuse(PlanIssue.Shape);
   const named = connector === null ? null : readName(connector);
@@ -60,5 +72,6 @@ export function readPlan(raw: unknown): FlowPlan {
   if (!Array.isArray(steps) || !steps.length || steps.length > 32 || !steps.every(isStep) || !distinct(steps.map(s => s.id)))
     return refuse(PlanIssue.Steps);
   return Object.freeze({ version, action, connector: named, save: Object.freeze([...save]),
-    steps: Object.freeze(steps.map(({ id, title }) => Object.freeze({ id, title }))) });
+    steps: Object.freeze(steps.map(({ id, title }) => Object.freeze({ id, title }))),
+    ...(find === undefined ? {} : { find: readPages(find, save) }) });
 }
