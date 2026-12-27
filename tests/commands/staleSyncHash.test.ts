@@ -3,19 +3,21 @@
  *
  * State from the report: `.capy/sync-state` holds a `keep_hash` for the branch that differs from keep.lock's, while
  * every value is equal everywhere (folder, keep.lock pins, Capy). `capy checkout` refused with "unpushed changes"
- * (`findDirtyBranchIssue`, check B), and the remedy it named (`capy push`, bare `capy`) printed "Everything is up to
+ * (the former pin guard), and the remedy it named (`capy push`, bare `capy`) printed "Everything is up to
  * date!" without recording anything, so the folder could never leave its branch.
  *
  * Bare `capy`'s sync runs for real (`CapyCommand.runSync`) over a real folder on disk and an in-memory Capy server;
  * only the network edge is replaced. `mock.module()` is process-wide: this file runs isolated (tests/run-tests.sh).
  */
 import { describe, test, expect, beforeAll, afterAll, afterEach, mock, spyOn } from 'bun:test';
-import { rmSync } from 'fs';
+import { readFileSync, rmSync } from 'fs';
+import { join } from 'path';
 import { getGlobalCapyDir } from '../../src/config/globalConfig';
 import { FIXED_PROJECT_KEY } from '../helpers/deployServer';
 import { fakeCapyServer, seedServer } from '../helpers/fakeCapyServer';
 import { makeFolder, removeFolder, type Folder } from '../helpers/folderWorld';
 import { SyncEngine } from '../../src/sync/syncEngine';
+import { hashValue } from '../../src/sync/compareSecrets';
 import { getSyncKeepHash, setSyncKeepHash, type KeepFile } from '../../src/types/index';
 
 const KEY = FIXED_PROJECT_KEY;
@@ -65,7 +67,6 @@ mock.module('../../src/crypto/keyResolver', () => ({
 }));
 
 import { CapyCommand } from '../../src/commands/capyCommand';
-import { findDirtyBranchIssue } from '../../src/commands/checkoutCommand';
 
 const globalDirName = `.capy-test-stale-hash-${process.pid}`;
 const savedGlobalDirName = process.env.CAPY_GLOBAL_DIR_NAME;
@@ -104,11 +105,11 @@ function stuckFolder() {
   return folder;
 }
 
-async function bareCapy() {
+async function bareCapy(dryRun = false) {
   const log = spyOn(console, 'log').mockImplementation(() => {});
   const err = spyOn(console, 'error').mockImplementation(() => {});
   try {
-    return await new CapyCommand({}).runSync();
+    return await new CapyCommand({ dryRun }).runSync();
   } finally {
     log.mockRestore();
     err.mockRestore();
@@ -116,11 +117,6 @@ async function bareCapy() {
 }
 
 describe('a stale saved hash with nothing different anywhere (CAP-834, fault 1)', () => {
-  test('starting point: checkout refuses with UNPUSHED_CHANGES', () => {
-    const folder = stuckFolder();
-    expect(findDirtyBranchIssue(folder.pm, folder.fileManager, KEY)).toEqual({ code: 'UNPUSHED_CHANGES', branch: MAIN });
-  });
-
   test('bare capy is up to date AND records the current hash, so checkout may switch', async () => {
     const folder = stuckFolder();
 
@@ -128,7 +124,6 @@ describe('a stale saved hash with nothing different anywhere (CAP-834, fault 1)'
 
     const expected = SyncEngine.computeKeepHash(folder.keep(), MAIN);
     expect(getSyncKeepHash(folder.pm.readSyncState(), MAIN)).toBe(expected);
-    expect(findDirtyBranchIssue(folder.pm, folder.fileManager, KEY)).toBeNull();
   });
 
   test('other branches\' saved hashes are kept', async () => {
@@ -159,5 +154,32 @@ describe('a stale saved hash with nothing different anywhere (CAP-834, fault 1)'
       log.mockRestore();
     }
     expect(getSyncKeepHash(folder.pm.readSyncState(), MAIN)).toBe(STALE);
+  });
+});
+
+describe('a value already saved in Keep is missing from the working pins', () => {
+  test('dry run leaves the pins alone; sync removes the false checkout block without pushing', async () => {
+    const branch = 'staging';
+    const values = { ...VALUES, NEW_VALUE: 'already-saved' };
+    const previous = seedServer({ projectKey: KEY, values: { [branch]: VALUES, development: { OTHER: 'keep-me' } } });
+    const latest = seedServer({ projectKey: KEY, values: { [branch]: values, development: { OTHER: 'keep-me' } } });
+    const server = fakeCapyServer({ initial: latest });
+    serverOf.mockReturnValue(server);
+    const folder = makeFolder({ projectKey: KEY, branch, keep: previous.keep!, env: values, client: server.client });
+    made(folder);
+    folder.pm.writeActiveBranch(branch);
+    process.chdir(folder.dir);
+    const tracked = join(folder.dir, 'keep.lock');
+    const before = readFileSync(tracked, 'utf8');
+
+    expect(await bareCapy(true)).toBe('up-to-date');
+    expect(folder.pin('NEW_VALUE')).toBeUndefined();
+
+    expect(await bareCapy()).toBe('up-to-date');
+    expect(folder.pin('NEW_VALUE')).toBe(hashValue(values.NEW_VALUE));
+    expect(folder.keep().variables.OTHER).toEqual(previous.keep!.variables.OTHER);
+    expect(folder.env()).toEqual(values);
+    expect(readFileSync(tracked, 'utf8')).toBe(before);
+    expect(server.pushSecrets).not.toHaveBeenCalled();
   });
 });
