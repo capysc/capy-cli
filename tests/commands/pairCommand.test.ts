@@ -60,11 +60,14 @@ const mockReadLocalRoot = jest.fn();
 const mockSaveLocalRoot = jest.fn();
 const mockWriteOrgKeyFileRaw = jest.fn();
 const mockHasUsableOrgKeys = jest.fn();
+/** Whether this machine holds any usable keys: what `capy --remote` decides by. */
+const mockHasAnyUsableOrgKeys = jest.fn();
 const mockSaveSourceTransport = jest.fn();
 const mockClearSourceTransport = jest.fn();
 mock.module('../../src/config/globalConfig', () => ({
   ...realGlobalConfig,
   hasUsableOrgKeys: mockHasUsableOrgKeys,
+  hasAnyUsableOrgKeys: mockHasAnyUsableOrgKeys,
   readLocalRoot: mockReadLocalRoot,
   saveLocalRoot: mockSaveLocalRoot,
   writeOrgKeyFileRaw: mockWriteOrgKeyFileRaw,
@@ -169,7 +172,18 @@ describe('pairCommand', () => {
     mockHasUsableOrgKeys.mockReturnValue(false);
   });
 
-  describe('sign-in only (capy --remote, CAP-1035): no keys move, and none need to be here', () => {
+  test('capy --remote with no keys here opens the key handover, not a sign-in alone (CAP-1250)', async () => {
+    mockHasAnyUsableOrgKeys.mockReturnValue(false);
+    await withCapturedIo(() => pairCommand({ signIn: true }));
+    const [, , scope] = mockAuthorizeDevice.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect(scope).toMatchObject({ mode: 'transport' });
+    const [qrArg] = mockRenderTerminalQr.mock.calls[0] as [string];
+    expect(qrArg).toBe('https://keep.capy.sc/transport/pair?code=ABCD-EFGH');
+  });
+
+  describe('sign-in only (capy --remote with keys here, CAP-1035): no keys move', () => {
+    beforeEach(() => mockHasAnyUsableOrgKeys.mockReturnValue(true));
+
     test('asks Keep /pair, sends --org only as a hint, and never sends a project', async () => {
       await withCapturedIo(() => pairCommand({ signIn: true, org: 'org-hint' }));
       const [, , scope] = mockAuthorizeDevice.mock.calls[0] as [string, string, Record<string, unknown>];
@@ -178,14 +192,10 @@ describe('pairCommand', () => {
       expect(qrArg).toBe('https://keep.capy.sc/pair?code=ABCD-EFGH');
     });
 
-    test('with or without keys here: the session is installed, nothing is picked up and no key file is touched', async () => {
-      for (const keysHere of [true, false]) {
-        mockInstallDeviceGrantSession.mockClear();
-        mockHasUsableOrgKeys.mockReturnValue(keysHere);
-        const { stdout } = await withCapturedIo(() => pairCommand({ signIn: true, json: true }));
-        expect(JSON.parse(stdout)).toMatchObject({ ok: true, keys: 'not_sent', paired: [] });
-        expect(mockInstallDeviceGrantSession).toHaveBeenCalledTimes(1);
-      }
+    test('the session is installed, nothing is picked up and no key file is touched', async () => {
+      const { stdout } = await withCapturedIo(() => pairCommand({ signIn: true, json: true }));
+      expect(JSON.parse(stdout)).toMatchObject({ ok: true, keys: 'not_sent', paired: [] });
+      expect(mockInstallDeviceGrantSession).toHaveBeenCalledTimes(1);
       expect(mockPickupDevicePairing).not.toHaveBeenCalled();
       expect(mockSaveLocalRoot).not.toHaveBeenCalled();
       expect(mockWriteOrgKeyFileRaw).not.toHaveBeenCalled();

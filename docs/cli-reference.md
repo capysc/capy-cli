@@ -35,7 +35,7 @@ capy [options]
 | `--no-run-scripts` | Leave package.json as it is |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
 | `--non-tty` | same as --json: never ask, and answer in JSON (agents/CI) |  |
-| `--remote` | sign in from another device: approve in Keep, then enter the one-time code Keep shows. No keys are sent |  |
+| `--remote` | for a person at a terminal: sign in from another device by approving in Keep, then entering the one-time code Keep shows. If this device has no keys, the same approval sends them. Agents: do not sign in first; run the command you need with --json and it returns the right link |  |
 | `--wait` | agent mode, with --remote: wait for the pending sign-in to be approved (returns only when something changes, up to 9 minutes: exits 3 with PAIR_CODE_REQUIRED once approved, PAIR_LINK_RENEWED with a new link when the old one expired, PAIR_STILL_WAITING at the 9-minute cap, or PAIR_EXPIRED with a question to start again; give it a tool timeout of at least 10 minutes; when it returns a link, show it and end your turn) |  |
 | `--code <code>` | agent mode, with --remote --wait: the one-time code Keep shows the person who approved; ask them for it |  |
 | `--cancel` | agent mode, with --remote: drop the pending sign-in |  |
@@ -428,7 +428,7 @@ JSON support: yes (`--json`)
 
 ## `capy pair`
 
-Receive this project's keys from Keep and sign in, once per machine. Nothing is installed until the one-time code Keep shows the approver is entered here. Signing in alone sends no keys: commands sign in by themselves, or run capy --remote
+Receive this project's keys from Keep and sign in, once per machine. Nothing is installed until the one-time code Keep shows the approver is entered here. Commands start this by themselves when keys are missing
 
 ```
 capy pair [options]

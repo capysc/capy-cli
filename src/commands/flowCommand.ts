@@ -6,6 +6,8 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Command } from 'commander';
 import { activeConnectorDeployment, supportsDetachedFlow } from '../config/connectorDeployment';
+import { startAgentSignInInstead } from '../auth/agentSignIn';
+import { ERROR_CODES } from '../types/index';
 import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { codeOf } from '../flow/codeOf';
 import { nextStep } from '../flow/nextStep';
@@ -70,7 +72,12 @@ async function guide(service?: string): Promise<Row> {
   const { AuthService } = await import('../auth/authService');
   const { fromCatalog } = await import('../flow/findConnector');
   const auth = new AuthService(activeConnectorDeployment().api, true);
-  if (!(await auth.authenticateSilent()).success) return fail('NOT_SIGNED_IN');
+  const signedIn = await auth.authenticateSilent();
+  if (!signedIn.success) {
+    // Agents run this first, so it hands back the link that fits this machine (keys or none), like every other command.
+    startAgentSignInInstead(true, ERROR_CODES.AUTH_FAILED, signedIn.error_code);
+    return fail('NOT_SIGNED_IN');
+  }
   const release = await fromCatalog(auth, service);
   return { ok: true, guide: flowGuide, connector: release?.connector ?? null, ...(release ? {} : { connectorExample }) };
 }

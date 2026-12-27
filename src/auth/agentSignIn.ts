@@ -99,11 +99,11 @@ function proseLines(body: Record<string, unknown>): readonly string[] {
  * Starts the automatic device grant and ends the run with its answer: exit 3 and the link when it
  * started. A start that fails ends with that failure's own code and next step, never silently.
  */
-export function startAgentSignInAndExit(json: boolean, missingKeys = false): never {
+export function startAgentSignInAndExit(json: boolean, missingKeys = false, bringsKeys = false): never {
   const devMode = isDevBuild();
   const run = spawnSync(process.execPath, [...selfArgs(), '--remote', '--json'], {
     encoding: 'utf8',
-    env: { ...process.env, [CHILD_RUN]: '1', CAPY_AGENT_ORG_HINT: requestedOrg() ?? '', CAPY_AGENT_MISSING_KEYS: missingKeys ? '1' : '0' },
+    env: { ...process.env, [CHILD_RUN]: '1', CAPY_AGENT_ORG_HINT: requestedOrg() ?? '', CAPY_AGENT_MISSING_KEYS: missingKeys ? '1' : '0', CAPY_AGENT_BRINGS_KEYS: bringsKeys ? '1' : '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
     // Starting a grant is one request to Keep; a hung start must not hang the command.
     timeout: START_TIMEOUT_MS,
@@ -129,9 +129,12 @@ export function startAgentSignInAndExit(json: boolean, missingKeys = false): nev
   return process.exit(exitCode);
 }
 
-/** For a refusal printer: when this refusal is a missing sign-in in an agent run, start the sign-in instead. */
-export function startAgentSignInInstead(json: boolean, code: unknown, reason: unknown): void {
-  if (startsAgentSignIn(code, reason)) startAgentSignInAndExit(json, code === ERROR_CODES.ORG_KEYS_MISSING);
+/**
+ * For a refusal printer: when this refusal is a missing sign-in in an agent run, start the sign-in instead.
+ * `bringsKeys`: the command supplies the keys itself, so it only signs in (CAP-1250).
+ */
+export function startAgentSignInInstead(json: boolean, code: unknown, reason: unknown, bringsKeys = false): void {
+  if (startsAgentSignIn(code, reason)) startAgentSignInAndExit(json, code === ERROR_CODES.ORG_KEYS_MISSING, bringsKeys);
 }
 
 /**

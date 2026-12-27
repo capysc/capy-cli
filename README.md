@@ -231,8 +231,8 @@ starts a Keep request and returns `PAIR_APPROVAL_PENDING` (exit 3). When the
 account has usable organization keys, a session renewal sends no keys
 (`"keys": "not_sent"`). Without keys, Capy asks for pairing, which also
 signs in. Show the link and QR, follow `answer.wait`, then run `rerun`.
-Never ask someone to run the command themselves. Explicit `capy --remote`
-requests a session only. An `ORG_KEYS_MISSING` refusal requires pairing.
+Never ask someone to run the command themselves. `capy --remote` is for
+a person at a terminal and follows the same rule: without keys, it asks for them. An `ORG_KEYS_MISSING` refusal requires pairing.
 
 To bring this project's keys to a machine, run `capy pair --title "<what you are doing and why>" --description "<what you
 will do once approved>" --json`, in your own words, without asking the human

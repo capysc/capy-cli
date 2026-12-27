@@ -9,16 +9,25 @@ const keys = () => true;
 const noKeys = () => false;
 
 describe('resolvePairScope: keep.lock and --org are hints, never required', () => {
-  test('capy --remote is sign-in only, hinting the keep.lock org, with or without keys here (CAP-1035)', () => {
-    for (const hasKeys of [keys, noKeys]) {
-      expect(resolvePairScope({ signIn: true }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys }))
-        .toEqual({ mode: 'session', orgId: 'org_1', projectId: null, signup: false });
-    }
+  test('capy --remote with keys here only signs in, hinting the keep.lock org (CAP-1035)', () => {
+    expect(resolvePairScope({ signIn: true }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: keys }))
+      .toEqual({ mode: 'session', orgId: 'org_1', projectId: null, signup: false });
+    expect(resolvePairScope({ signIn: true }, '/x', { readProject: none, hasKeys: keys }))
+      .toEqual({ mode: 'session', orgId: null, projectId: null, signup: false });
   });
 
-  test('capy --remote outside a project with no --org hints nothing: the Keep session org decides', () => {
+  test('capy --remote with no keys here is a key handover, never a sign-in alone, in a project or not (CAP-1250)', () => {
+    expect(resolvePairScope({ signIn: true }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: noKeys }))
+      .toEqual({ mode: 'transport', orgId: 'org_1', projectId: 'proj_1', signup: false });
     expect(resolvePairScope({ signIn: true }, '/x', { readProject: none, hasKeys: noKeys }))
-      .toEqual({ mode: 'session', orgId: null, projectId: null, signup: false });
+      .toEqual({ mode: 'transport', orgId: null, projectId: null, signup: false });
+  });
+
+  test('a command that brings the keys itself only signs in, with or without keys here (CAP-1250)', () => {
+    for (const hasKeys of [keys, noKeys]) {
+      expect(resolvePairScope({ automatic: true, bringsKeys: true, org: 'org_1' }, '/x', { readProject: none, hasKeys }))
+        .toEqual({ mode: 'session', orgId: 'org_1', projectId: null, signup: false });
+    }
   });
 
   test('capy pair is always a key handover, keys here or not (CAP-1035): sign-in only is capy --remote', () => {
