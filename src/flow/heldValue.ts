@@ -11,8 +11,11 @@ import { readLocalRoot } from '../config/globalConfig';
 import { Encryptor } from '../crypto/encryptor';
 import { heldFolder } from './record';
 
-/** `made` is what the credential is called at the provider, so a person can find it there. */
-export type HeldValue = Readonly<{ value: string; made: string; source: string;
+/**
+ * `created` says whether this flow made it. It is a fact of its own, so nothing else can make an existing key look new.
+ * `made` is what a new one is called at the provider, so a person can find it there.
+ */
+export type HeldValue = Readonly<{ value: string; created: boolean; made?: string; source: string;
   /** Set when the person gave the value in Keep. Nothing was made at a provider. */
   entered?: 'typed' | 'existing' }>;
 export enum HoldRefusal {
@@ -26,7 +29,8 @@ export class HoldRefused extends Error {
 const refuse = (code: HoldRefusal): never => { throw new HoldRefused(code); };
 
 const isHeld = (x: unknown): x is HeldValue => !!x && typeof x === 'object' &&
-  ['value', 'made', 'source'].every(k => typeof (x as Readonly<Record<string, unknown>>)[k] === 'string');
+  'value' in x && typeof x.value === 'string' && 'source' in x && typeof x.source === 'string' &&
+  'created' in x && typeof x.created === 'boolean' && (!('made' in x) || typeof x.made === 'string');
 
 export function heldValue({ owner, organization }: Readonly<{ owner: string; organization: string }>, flow: string, variable: string) {
   const root = readLocalRoot(organization, owner) ?? refuse(HoldRefusal.NoKey);

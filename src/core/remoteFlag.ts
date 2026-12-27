@@ -1,6 +1,6 @@
 /**
  * `capy --remote` (CAP-1039, spec 3t): sign this machine in from another device, through the device grant with the
- * paste-back code. With no keys here it asks for them too, in the same approval (CAP-1250). A person at a terminal can request sign-in explicitly. An agent never
+ * paste-back code. With no keys here it asks for them too, in the same approval. A person at a terminal can request sign-in explicitly. An agent never
  * needs to, because every `--json` run that stops for a missing sign-in starts the same grant by itself.
  */
 import { Option } from 'commander';

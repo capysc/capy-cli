@@ -4,6 +4,7 @@ import type { SavedPick } from '../conversation/protocol';
 import type { leasedFlow } from './leasedFlow';
 import { Version, type Choose } from './settle';
 import { SignInRefusal, SignInRefused, type Person } from './signIn';
+import type { AskPage } from './tool';
 
 export type Flow = ReturnType<typeof leasedFlow>['flow'];
 export enum FlowEnd {
@@ -84,21 +85,32 @@ export const askVersions = (flow: Flow, deadline: number, step: string, place: R
   return Object.fromEntries(await next(0));
 };
 
-/** The provider's answer comes back sealed to a key only this process has. Keep has already matched the state. */
-export const signInPerson = (flow: Flow, deadline: number, step: string,
-  connector: Readonly<{ connector: string; version: number; hash: string }>): Person => async (url, state) => {
+export type Approved = Readonly<{ connector: string; version: number; hash: string }>;
+/** Asks for a sign-in code. It comes back sealed to a key only this process has, so the record of the flow never holds it. */
+async function askSealed(flow: Flow, deadline: number, step: string, turn: Readonly<{ kind: string }> & Readonly<Record<string, unknown>>): Promise<string> {
   const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const session = randomUUID();
   const id = 'sign-in-' + randomUUID();
-  const sealed = await askText(flow, deadline, step, { kind: 'sign-in', id, ...connector, url, state, session,
+  const sealed = await askText(flow, deadline, step, { ...turn, id, session,
     modulus: keys.publicKey.export({ format: 'jwk' }).n }, 'sealed', true);
-  const code = (() => {
-    try {
-      return privateDecrypt({ key: keys.privateKey, oaepHash: 'sha256', oaepLabel: Buffer.from(session + '/' + id + '/sealed') },
-        Buffer.from(sealed, 'base64url')).toString('utf8');
-    } catch { throw new SignInRefused(SignInRefusal.Return); }
-  })();
+  try {
+    return privateDecrypt({ key: keys.privateKey, oaepHash: 'sha256', oaepLabel: Buffer.from(session + '/' + id + '/sealed') },
+      Buffer.from(sealed, 'base64url')).toString('utf8');
+  } catch { throw new SignInRefused(SignInRefusal.Return); }
+}
+/** Keep has already matched the state. */
+export const signInPerson = (flow: Flow, deadline: number, step: string, connector: Approved): Person => async (url, state) => {
+  const code = await askSealed(flow, deadline, step, { kind: 'sign-in', ...connector, url, state });
   // Keep answers "!…" when the provider returned an error instead of a code.
   if (!/^[A-Za-z0-9._~-]{1,180}$/.test(code)) throw new SignInRefused(SignInRefusal.Return);
   return { state, code };
+};
+/** The person opens the page anywhere. With `paste` they bring back the code it shows, otherwise they say when they are done. */
+export const pagePerson = (flow: Flow, deadline: number, step: string, connector: Approved, paste: boolean): AskPage => async (url, again, compare) => {
+  const turn = { kind: 'sign-in-tool', ...connector, url, again, paste, ...(compare ? { code: compare } : {}) };
+  if (!paste) return await askYes(flow, deadline, step, { ...turn, id: 'sign-in-' + randomUUID() }, true) ? null : stop(FlowEnd.Declined);
+  const code = (await askSealed(flow, deadline, step, turn)).trim();
+  // Typed into a program, so nothing that could act as a key press gets through.
+  if (!/^[\x21-\x7e]{1,180}$/.test(code)) throw new SignInRefused(SignInRefusal.Return);
+  return code;
 };

@@ -131,7 +131,7 @@ export function startAgentSignInAndExit(json: boolean, missingKeys = false, brin
 
 /**
  * For a refusal printer: when this refusal is a missing sign-in in an agent run, start the sign-in instead.
- * `bringsKeys`: the command supplies the keys itself, so it only signs in (CAP-1250).
+ * `bringsKeys`: the command supplies the keys itself, so it only signs in.
  */
 export function startAgentSignInInstead(json: boolean, code: unknown, reason: unknown, bringsKeys = false): void {
   if (startsAgentSignIn(code, reason)) startAgentSignInAndExit(json, code === ERROR_CODES.ORG_KEYS_MISSING, bringsKeys);

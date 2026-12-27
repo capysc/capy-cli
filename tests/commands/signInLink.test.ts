@@ -1,4 +1,4 @@
-/** CAP-1250: signed out, which one link each command hands back, from the real CLI. */
+/** Signed out, which one link each command hands back, from the real CLI. */
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

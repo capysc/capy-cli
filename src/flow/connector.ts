@@ -16,15 +16,40 @@ export type OpenStep = Readonly<{
   expect: Texts;
   hold: Texts;
 }>;
-export type Connector = Readonly<{
-  connector: 3;
-  id: string; service: string; label: string; version: number;
+type Named = Readonly<{ connector: 3; id: string; service: string; label: string; version: number }>;
+/** A provider reached with requests. */
+export type WebConnector = Named & Readonly<{
+  tool?: undefined;
   addresses: readonly string[];
   signIn: readonly (SendStep | OpenStep)[];
   signOut: readonly SendStep[];
   headers: Texts;
   show: readonly Readonly<{ method: string; url: string }>[];
 }>;
+/** The provider's own command line program. Capy downloads this exact copy into its own folder. */
+export type Tool = Readonly<{
+  name: string; version: string;
+  /** One gzipped tar archive for each system, by Node's platform and processor names. */
+  downloads: Readonly<Record<string, Readonly<{ url: string; sha256: string; file: string }>>>;
+  /** {folder} is a private folder that exists only while a command runs. The sign-in must be kept inside it. */
+  environment: Texts;
+  /** Prints a link at or below `page`. With `paste` it then takes the code the person was shown there. Without, it finishes by itself.
+   * `code` is the exact text printed right before a code that the page shows too, so the person can compare them. */
+  signIn: Readonly<{ run: readonly string[]; page: string; paste: boolean; code?: string }>;
+  /** Empty when the program can only forget the sign-in here, so the person has to end it at the provider. */
+  signOut: readonly string[];
+  /** What an agent may run: these first words, then the listed options, each as --name or --name=value. Only with `words`
+   * may other words follow, such as a name for something new. The program can read the sign-in, so a command that sends
+   * files, or an option that changes where it connects, doesn't belong here. `creates` is true when it makes a new
+   * credential, so Capy never makes one twice. */
+  run: readonly Readonly<{ command: readonly string[]; options: readonly string[]; words: boolean; creates: boolean }>[];
+}>;
+export type ToolConnector = Named & Readonly<{
+  tool: Tool;
+  /** Commands whose output the agent may read, word for word. */
+  show: readonly (readonly string[])[];
+}>;
+export type Connector = WebConnector | ToolConnector;
 /** Values Capy makes fresh for each sign-in. */
 export const oneTimeNames = ['redirect', 'oauth.verifier', 'oauth.challenge', 'oauth.state'] as const;
 
@@ -49,9 +74,63 @@ const placeholder = /\{([a-z][a-z0-9_.]*)\}/g;
 /** Every {name} used anywhere inside a value. */
 const uses = (x: unknown): readonly string[] => Array.from(JSON.stringify(x ?? null).matchAll(placeholder), m => m[1]);
 
+const named = (c: Row): Named => ({
+  connector: c.connector === 3 ? 3 : refuse(), id: text(c.id, /^[a-z][a-z0-9_-]{0,62}$/), service: text(c.service, /^[a-z][a-z0-9_-]{0,62}$/),
+  label: text(c.label, /^[^\p{C}\p{Zl}\p{Zp}]{1,80}$/u),
+  version: typeof c.version === 'number' && Number.isSafeInteger(c.version) && c.version >= 1 ? c.version : refuse(),
+});
+const page = (x: unknown): string => {
+  const value = text(x, /^https:\/\/[^\s{}?#]+$/);
+  return URL.canParse(value) && new URL(value).href === value && !new URL(value).username ? value : refuse();
+};
+/** Whether a link a program printed is at or below the page the connector names. */
+export const opensPage = (link: string, start: string): boolean => {
+  if (!URL.canParse(link)) return false;
+  const [to, from] = [new URL(link), new URL(start)];
+  return to.origin === from.origin && !to.username && !to.password &&
+    (to.pathname === from.pathname || to.pathname.startsWith(from.pathname.replace(/\/?$/, '/')));
+};
+/** Whether a command is one of those listed, with nothing after it that isn't listed too. */
+export const mayRun = (args: readonly string[], run: Tool['run']): boolean =>
+  run.some(({ command, options, words }) => command.every((word, i) => word === args[i]) &&
+    args.slice(command.length).every(arg => arg.startsWith('-') ? options.includes(arg.split('=', 1)[0]) : words));
+const wordList = (x: unknown): readonly string[] => {
+  const all = list(x, 24).map(word => text(word, /^[A-Za-z0-9_@%+=:,./-]{1,200}$/));
+  return all.length ? all : refuse();
+};
+function readToolConnector(raw: Row): ToolConnector {
+  const c = only(raw, ['connector', 'id', 'service', 'label', 'version', 'tool', 'show']);
+  const t = only(c.tool, ['name', 'version', 'downloads', 'environment', 'signIn', 'signOut', 'run']);
+  const login = only(t.signIn, ['run', 'page', 'paste', 'code']);
+  const downloads = Object.fromEntries(Object.entries(row(t.downloads)).map(([system, value]) => {
+    const d = only(value, ['url', 'sha256', 'file']);
+    const file = text(d.file, /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/);
+    return [text(system, /^(darwin|linux)-(arm64|x64)$/), { url: page(d.url), sha256: text(d.sha256, /^[a-f0-9]{64}$/), file }];
+  }));
+  const environment = texts(t.environment);
+  const plainValue = /^(?:\{folder\})?[A-Za-z0-9_./-]*$/;
+  // These three belong to Capy: they decide what is run and where the sign-in lands.
+  const own = ['PATH', 'HOME', 'TERM'];
+  if (!Object.keys(downloads).length || Object.entries(environment).some(([key, value]) =>
+    !/^[A-Z][A-Z0-9_]{0,63}$/.test(key) || own.includes(key) || /^(LD|DYLD|NODE|BUN)_/.test(key) || !plainValue.test(value) || value.includes('..'))) return refuse();
+  const run = list(t.run, 32).map(x => {
+    const r = only(x, ['command', 'options', 'words', 'creates']);
+    if (typeof r.words !== 'boolean' || typeof r.creates !== 'boolean') return refuse();
+    return { command: wordList(r.command), options: list(r.options, 32).map(o => text(o, /^--?[A-Za-z][A-Za-z0-9-]{0,40}$/)), words: r.words, creates: r.creates };
+  });
+  const show = list(c.show, 32).map(wordList);
+  if (!run.length || !show.every(args => mayRun(args, run))) return refuse();
+  return { ...named(c), show, tool: {
+    name: text(t.name, /^[a-z][a-z0-9_-]{0,62}$/), version: text(t.version, /^[0-9][A-Za-z0-9.+-]{0,40}$/), downloads, environment,
+    signIn: { run: wordList(login.run), page: page(login.page), paste: typeof login.paste === 'boolean' ? login.paste : refuse(),
+      ...(login.code === undefined ? {} : { code: text(login.code, /^[!-~](?:[ -~]{0,78}[!-~])?$/) }) },
+    signOut: list(t.signOut, 24).length ? wordList(t.signOut) : [], run } };
+}
+
 export function readConnector(raw: unknown): Connector {
+  if (row(raw).tool !== undefined) return readToolConnector(row(raw));
   const c = only(raw, ['connector', 'id', 'service', 'label', 'version', 'addresses', 'signIn', 'signOut', 'headers', 'show']);
-  if (c.connector !== 3 || typeof c.version !== 'number' || !Number.isSafeInteger(c.version) || c.version < 1) return refuse();
+  const name = named(c);
   const addresses = list(c.addresses, 16).map(a => {
     const origin = text(a, /^https:\/\/[a-z0-9.-]+(:\d+)?$/);
     return URL.canParse(origin) && new URL(origin).origin === origin ? origin : refuse();
@@ -93,8 +172,7 @@ export function readConnector(raw: unknown): Connector {
   checkUses(known, headers);
   checkUses(known, signOut);
   return {
-    connector: 3, id: text(c.id, /^[a-z][a-z0-9_-]{0,62}$/), service: text(c.service, /^[a-z][a-z0-9_-]{0,62}$/),
-    label: text(c.label, /^[^\p{C}\p{Zl}\p{Zp}]{1,80}$/u), version: c.version, addresses, signIn, signOut, headers,
+    ...name, addresses, signIn, signOut, headers,
     show: list(c.show, 32).map(x => {
       const s = only(x, ['method', 'url']);
       return { method: method(s.method), url: url(s.url) };

@@ -1,4 +1,4 @@
-/** CAP-1250: signed out, `capy flow guide <provider>` hands back the link this machine needs, never a dead end. */
+/** Signed out, `capy flow guide <provider>` hands back the link this machine needs, never a dead end. */
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

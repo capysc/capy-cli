@@ -893,7 +893,7 @@ describe('capy pair, agent mode', () => {
       expect(mockPickupDevicePairing).not.toHaveBeenCalled();
     });
 
-    test('capy --remote with no keys here asks for them in the one link, and never starts a sign-in alone (CAP-1250)', async () => {
+    test('capy --remote with no keys here asks for them in the one link, and never starts a sign-in alone', async () => {
       const fetchMock = stubFetch([PENDING]);
       const started = await run({ json: true, signIn: true, title: 'Set up the app' });
       expect(started.json.code).toBe(ERROR_CODES.PAIR_APPROVAL_PENDING);

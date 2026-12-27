@@ -78,7 +78,7 @@ if (!ready.ok) throw Error(ready.code);
 apply(test.before);
 const { runFlow } = await import('../../src/flow/run');
 const { readPlan } = await import('../../src/flow/plan');
-await runFlow(randomUUID(), readPlan({ version: 2, action: test.action, connector: null, save: test.save,
+await runFlow(randomUUID(), readPlan({ version: 2, action: test.action, connector: null, save: test.save.map(name => ({ name, from: null })),
   steps: [{ id: 'enter', title: 'Enter it' }, { id: 'finish', title: 'Save it' }] })).catch((error: { code?: string; message: string }) => say({ stopped: error.code ?? error.message }));
 say({ capy: server(), folder: readLocalPlaintext(files, key) });
 process.exit(0);

@@ -283,7 +283,7 @@ export class AuthService {
   /**
    * Stop the caller's spinner just before the remote approval prompt.
    * A terminal is no evidence that the browser can reach this machine.
-   * `bringsKeys`: `capy redeem` and `capy recover` supply the keys themselves, so they only sign in (CAP-1250).
+   * `bringsKeys`: `capy redeem` and `capy recover` supply the keys themselves, so they only sign in.
    */
   async authenticate(organizationId?: string, options: { readonly beforeSignIn?: () => void; readonly bringsKeys?: boolean } = {}): Promise<AuthResult> {
     try {

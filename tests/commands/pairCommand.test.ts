@@ -172,7 +172,7 @@ describe('pairCommand', () => {
     mockHasUsableOrgKeys.mockReturnValue(false);
   });
 
-  test('capy --remote with no keys here opens the key handover, not a sign-in alone (CAP-1250)', async () => {
+  test('capy --remote with no keys here opens the key handover, not a sign-in alone', async () => {
     mockHasAnyUsableOrgKeys.mockReturnValue(false);
     await withCapturedIo(() => pairCommand({ signIn: true }));
     const [, , scope] = mockAuthorizeDevice.mock.calls[0] as [string, string, Record<string, unknown>];

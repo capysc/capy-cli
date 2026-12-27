@@ -4,6 +4,7 @@ import type { FlowStep } from './plan';
 export enum StepRefusal {
   Unknown = 'UNKNOWN_STEP',
   Passed = 'STEP_ALREADY_PASSED',
+  NotDone = 'STEP_NOT_DONE',
 }
 export class StepRefused extends Error {
   constructor(readonly code: StepRefusal) { super(code); this.name = 'StepRefused'; }
@@ -29,6 +30,12 @@ export function enter(goals: readonly Goal[], id: string, left: Left = 'succeede
     if (g.status === 'started') return { ...g, status: left };
     return g.status === 'pending' ? { ...g, status: 'skipped' } : g;
   });
+}
+
+/** What the agent says a step found. It moves nothing, and only a step Capy acted on can have one. */
+export function found(goals: readonly Goal[], id: string, result: Readonly<Record<string, string>>): readonly Goal[] {
+  const target = goals.find(g => g.id === id) ?? refuse(StepRefusal.Unknown);
+  return target.status === 'started' || target.status === 'succeeded' ? goals.map(g => g === target ? { ...g, result } : g) : refuse(StepRefusal.NotDone);
 }
 
 /** The flow ended. The step in progress takes the flow's outcome. */

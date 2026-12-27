@@ -138,6 +138,13 @@ export function registerFlowCommands(program: Command) {
     .description('Send a request with the person’s sign-in added')
     .action((flow: string, url: string, { step, method, body, save, made, again }: Readonly<{ step: string; method: string; body?: string; save: readonly string[]; made?: string; again?: boolean }>) =>
       output(() => send(flow, { do: 'fetch', step, url, method, body, save: pairs(save), made, again }, Number(patience))));
+  group.command('exec <flow> <command...>').requiredOption('--step <id>')
+    .option('--save <field=VARIABLE>', 'Keep a field of the output as this variable without showing it', collect, [])
+    .option('--made <name>', 'What a new credential is called at the provider. Leave out for one that already exists.')
+    .option('--again', 'Ask again. The person confirms in Keep that the earlier credential is gone.').option('--json')
+    .description('Run the provider’s own tool with the person’s sign-in. Put its command after --')
+    .action((flow: string, [tool, ...args]: readonly string[], { step, save, made, again }: Readonly<{ step: string; save: readonly string[]; made?: string; again?: boolean }>) =>
+      output(() => send(flow, { do: 'exec', step, tool, args, save: pairs(save), made, again }, Number(patience))));
   group.command('ask <flow>').requiredOption('--step <id>').requiredOption('--question <text>')
     .requiredOption('--option <value=label>', 'Repeat for each choice', collect, []).option('--seconds <n>', 'At most 600', patience).option('--json')
     .description('Ask the person to choose in Keep. Never for a secret.')
@@ -150,6 +157,10 @@ export function registerFlowCommands(program: Command) {
     .description('Ask the person to type a value in Keep, or pick one already in Capy. You never see it.')
     .action((flow: string, { step, variable, service, page, line, seconds: limit }: Readonly<{ step: string; variable: string; service?: string; page?: string; line?: string; seconds: string }>) =>
       output(() => send(flow, { do: 'enter', step, variable, service, page, line }, seconds(limit, 600))));
+  group.command('result <flow>').requiredOption('--step <id>').requiredOption('--value <NAME=value>', 'What the step found. Never a secret.').option('--json')
+    .description('Show the person what a step found, beside that step in Keep')
+    .action((flow: string, opts: Readonly<{ step: string; value: string }>) =>
+      output(() => send(flow, { do: 'result', step: opts.step, result: pairs([opts.value]) }, Number(patience))));
   group.command('save <flow>').requiredOption('--step <id>').requiredOption('--code <file>', 'The commands or code you used, without values')
     .option('--value <VARIABLE=value>', 'A value you suggest. Never a secret. The person can change it.', collect, [])
     .option('--ending <VARIABLE=text>', 'What that value must still end with if the person changes it', collect, []).option('--seconds <n>', 'At most 600', patience).option('--json')

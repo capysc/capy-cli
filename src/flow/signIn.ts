@@ -1,6 +1,6 @@
 /** Runs a connector's sign-in list. Capy can send a request, open a page and catch its return, and hold a value. */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { Connector, OpenStep, SendStep } from './connector';
+import type { WebConnector, OpenStep, SendStep } from './connector';
 import type { Access } from './request';
 
 type Held = Readonly<Record<string, string>>;
@@ -51,7 +51,7 @@ const open = async (step: OpenStep, held: Held, person: Person): Promise<Held> =
     ? take(answer, step.hold, SignInRefusal.Return) : refuse(SignInRefusal.Return);
 };
 
-export async function signIn(connector: Connector, redirect: string, person: Person, send: Send = fetch) {
+export async function signIn(connector: WebConnector, redirect: string, person: Person, send: Send = fetch) {
   const verifier = randomBytes(32).toString('base64url');
   const run = async (index: number, held: Held): Promise<Held> => {
     const step = connector.signIn[index];

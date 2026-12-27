@@ -9,7 +9,7 @@
  * the orgs a multi-org user belongs to: Keep asks the approver to switch org
  * when the hint names another of theirs, and nobody else sees the request.
  *
- *  - Sign-in (`capy --remote` or automatic renewal, only with usable keys here, CAP-1035 / CAP-1250 / spec 3t):
+ *  - Sign-in (`capy --remote` or automatic renewal, only with usable keys here, CAP-1035 / spec 3t):
  *    approval goes through Keep `/pair`, then the paste-back code. No keys move.
  *  - `capy pair` is only a key handover (CAP-1035): Keep `/transport/pair` seals the session org's keys to this run,
  *    then the paste-back code. When the approving account's keys turn out to be here already, nothing is picked up
@@ -42,13 +42,13 @@ export interface PairScope {
 }
 
 export interface PairScopeOptions {
-  /** `capy --remote` (CAP-1035, CAP-1039): sign this machine in. With no keys here it is a key handover instead (CAP-1250). */
+  /** `capy --remote` (CAP-1035, CAP-1039): sign this machine in. With no keys here it is a key handover instead. */
   readonly signIn?: boolean;
   readonly signup?: boolean;
   /** A sign-in a command starts by itself. The keys on this machine decide, the same way. */
   readonly automatic?: boolean;
   readonly missingKeys?: boolean;
-  /** `capy redeem` and `capy recover` only (CAP-1250): the invite or the phrase supplies the keys, so it only signs in. */
+  /** `capy redeem` and `capy recover` only: the invite or the phrase supplies the keys, so it only signs in. */
   readonly bringsKeys?: boolean;
   readonly userId?: string;
   /** An org hint for a multi-org account, when this folder does not give one. */

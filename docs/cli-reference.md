@@ -584,6 +584,24 @@ capy flow fetch <flow> <url> [options]
 
 JSON support: yes (`--json`)
 
+### `capy flow exec`
+
+Run the provider’s own tool with the person’s sign-in. Put its command after --
+
+```
+capy flow exec <flow> <command...> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--save <field=VARIABLE>` | Keep a field of the output as this variable without showing it | `[]` |
+| `--made <name>` | What a new credential is called at the provider. Leave out for one that already exists. |  |
+| `--again` | Ask again. The person confirms in Keep that the earlier credential is gone. |  |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
 ### `capy flow ask`
 
 Ask the person to choose in Keep. Never for a secret.
@@ -618,6 +636,22 @@ capy flow enter <flow> [options]
 | `--page <url>` | The provider’s page where a person finds it |  |
 | `--line <text>` | Where to go from that page |  |
 | `--seconds <n>` | At most 600 | `"100"` |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow result`
+
+Show the person what a step found, beside that step in Keep
+
+```
+capy flow result <flow> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--value <NAME=value>` | What the step found. Never a secret. |  |
 | `--json` |  |  |
 
 JSON support: yes (`--json`)

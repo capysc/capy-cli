@@ -16,14 +16,14 @@ describe('resolvePairScope: keep.lock and --org are hints, never required', () =
       .toEqual({ mode: 'session', orgId: null, projectId: null, signup: false });
   });
 
-  test('capy --remote with no keys here is a key handover, never a sign-in alone, in a project or not (CAP-1250)', () => {
+  test('capy --remote with no keys here is a key handover, never a sign-in alone, in a project or not', () => {
     expect(resolvePairScope({ signIn: true }, '/x', { readProject: lock('org_1', 'proj_1'), hasKeys: noKeys }))
       .toEqual({ mode: 'transport', orgId: 'org_1', projectId: 'proj_1', signup: false });
     expect(resolvePairScope({ signIn: true }, '/x', { readProject: none, hasKeys: noKeys }))
       .toEqual({ mode: 'transport', orgId: null, projectId: null, signup: false });
   });
 
-  test('a command that brings the keys itself only signs in, with or without keys here (CAP-1250)', () => {
+  test('a command that brings the keys itself only signs in, with or without keys here', () => {
     for (const hasKeys of [keys, noKeys]) {
       expect(resolvePairScope({ automatic: true, bringsKeys: true, org: 'org_1' }, '/x', { readProject: none, hasKeys }))
         .toEqual({ mode: 'session', orgId: 'org_1', projectId: null, signup: false });
