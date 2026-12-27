@@ -1,0 +1,82 @@
+/** Sets a flow up on this computer, opens it in Keep and conducts it. This process lives exactly as long as the flow. */
+import { rmSync } from 'node:fs';
+import { location } from '../commands/connectorLocation';
+import { resolveContext, writeImportedAndSync } from '../commands/connectors/shared';
+import { variableExists } from '../commands/pipedWrite';
+import { realConversationDeps } from '../commands/setupConversation';
+import { activeConnectorDeployment } from '../config/connectorDeployment';
+import { conversationUrl, openConversation } from '../conversation/engine';
+import { leasedFlow, waitForPage } from './leasedFlow';
+import { syncFolder } from '../sync/gate';
+import { conduct, type Saved } from './conduct';
+import { connectors } from './findConnector';
+import { heldValue } from './heldValue';
+import type { FlowPlan } from './plan';
+import { allRecords, createFlowFolder, FlowStatus, heldFolder, socketPath, writeRecord, type FlowRecord } from './record';
+
+const fail = (code: string): never => { throw Error(code); };
+
+export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: string): Promise<void> {
+  const api = activeConnectorDeployment().api;
+  const { binding, auth } = await location(api, true);
+  const { project, organization, owner, branch } = binding;
+  const synced = await syncFolder(process.cwd(), { devMode: true, json: true, nonTty: true });
+  if (!synced.ok) return fail(synced.code);
+  const checkedContext = async () => {
+    const ctx = await resolveContext({ apiUrl: api, devMode: true, interactive: false, json: true, refuse: code => fail(code) });
+    if (ctx.orgId !== organization || ctx.projectId !== project || ctx.userId !== owner || ctx.branch !== branch) return fail('PROJECT_CHANGED');
+    const wrong = plan.save.some(name => variableExists(ctx, name) !== (plan.action === 'edit'));
+    return wrong ? fail(plan.action === 'add' ? 'VARIABLE_EXISTS' : 'VARIABLE_MISSING') : ctx;
+  };
+  const projectName = (await checkedContext()).keep.project_name;
+  const source = await connectors(auth, binding);
+  const release = await source.find(plan.connector, connectorFile);
+  const deps = await realConversationDeps({ apiUrl: api, devMode: true, setup: async () => fail('NOT_SIGNED_IN') });
+  const identity = await deps.identity();
+  if (!identity || identity.orgId !== organization || identity.userId !== owner) return fail('NOT_SIGNED_IN');
+
+  // A flow whose process died can't be answered any more, so its Keep page is closed and this one takes over.
+  const records = allRecords();
+  // It could not discard what it held either.
+  records.filter(r => r.terminal).forEach(r => rmSync(heldFolder(r.flow), { recursive: true, force: true }));
+  const open = deps.engine.store.list(owner).filter(s => s.folder === deps.folder && s.orgId === organization);
+  if (open.some(s => !records.some(r => r.conversation === s.id && r.terminal))) return fail('FLOW_ALREADY_OPEN');
+  await Promise.all(open.map(async s => {
+    await deps.engine.api.cancel(s.id).catch(() => undefined);
+    deps.engine.store.erase(owner, s.id);
+  }));
+
+  const { connector } = release;
+  const about = { title: (plan.action === 'add' ? 'Add ' : 'Replace ') + connector.label + ' credentials', // COPY-FLAG
+    description: 'Saves ' + plan.save.join(', ') + '.' }; // COPY-FLAG
+  const conversation = await openConversation(deps.engine, { ...identity, projectId: project, folder: deps.folder, purpose: plan.action,
+    about, listing: { ...about, branch, names: plan.save } });
+  const { id, openBy, endsAt } = conversation;
+  const save = async (values: readonly Saved[]) => {
+    const created_at = Math.floor(Date.now() / 1000);
+    await writeImportedAndSync(await checkedContext(), values.map(({ name, value, credential }) => ({ varName: name, value, entry: {
+      provider: connector.service, label: connector.label, source: credential?.source ?? 'chosen', mode: 'api', created_at,
+      fingerprint: 'hidden', definition_version: connector.version, definition_hash: release.hash } })), { push: true });
+  };
+  createFlowFolder(flow);
+  const record = (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'>) => writeRecord({ flow, owner: process.pid,
+    connector: plan.connector.id + '@' + plan.connector.version, action: plan.action, folder: deps.folder, conversation: id, ...facts });
+  record({ revision: 0, status: FlowStatus.Person, steps: [], held: [], terminal: false });
+  try {
+    process.send?.({ code: 'CONVERSATION_OPEN', elicitation: { kind: 'link', open_by: openBy, ends_at: endsAt,
+      url: conversationUrl(deps.keepOrigin, conversation, deps.engine.localRoot) } });
+    // Waiting here keeps the lease free until the page is really there. conduct() reports a page that never opened.
+    await waitForPage(deps.engine, id, Date.parse(openBy));
+    await conduct({ id: flow, plan, release, branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
+      conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
+      held: plan.save.map(name => ({ name, ...heldValue(binding, flow, name) })),
+      propose: source.propose, isApproved: source.isApproved, save, record, socket: socketPath(flow) });
+  } finally {
+    // Still there only when something failed before the flow could end itself.
+    if (deps.engine.store.load(owner, id)) {
+      await deps.engine.api.cancel(id).catch(() => undefined);
+      deps.engine.store.erase(owner, id);
+    }
+    rmSync(socketPath(flow), { force: true });
+  }
+}

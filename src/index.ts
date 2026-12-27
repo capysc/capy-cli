@@ -5,7 +5,6 @@ import { setCommandShape, setRequestedOrg, setTypedNoTerminal } from './core/req
 import { scrub } from './utils/scrub';
 import { exitIfOrgRefusal } from './core/orgSelection';
 import { applyProdPins, formatPinNotice } from './config/prodPins';
-import { connectorOptions, usesConnector } from './commands/connectorOptions';
 import { Command, Option } from 'commander';
 import { execSync } from 'child_process';
 import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
@@ -182,8 +181,8 @@ program
     await cmd.execute({ json: options.json });
   });
 
-connectorOptions(program
-  .command('edit [name]'))
+program
+  .command('edit [name]')
   // COPY-FLAG — minimal-neutral; names the three modes.
   .description('Inspect and edit secrets in an interactive TUI, or set one variable from a hidden prompt or a piped value')
   .option('--no-push', 'with a name: write .env only; do not push to Capy') // COPY-FLAG
@@ -204,10 +203,6 @@ connectorOptions(program
   .addOption(resolveOption())
   .addOption(conflictOption())
   .action(async (name, options, command) => {
-    if (usesConnector(options)) {
-      const { fromConnector } = await import('./commands/fromConnector');
-      return fromConnector('edit', name ? [name] : [], command.optsWithGlobals());
-    }
     const { EditCommand } = await import('./commands/editCommand');
     const { prFlagsFromCommand } = await import('./commands/keepLockPr');
     const cmd = new EditCommand();
@@ -840,11 +835,8 @@ program
     });
   });
 
-import { registerFlowCommands } from './commands/continuousFlow';
+import { registerFlowCommands } from './commands/flowCommand';
 registerFlowCommands(program);
-
-import { registerFactory } from './commands/connectorFactoryCommand';
-registerFactory(program.command('connector').description('Run capy connector guide --json to choose or create a connector for Add or Edit'));
 
 program
   .command('kb [ref]')
@@ -1216,8 +1208,8 @@ program
     await cmd.execute();
   });
 
-connectorOptions(program
-  .command('add <vars...>'))
+program
+  .command('add <vars...>')
   .description('Add one or more secret values to the project (encrypts + syncs)')
   .option('--no-push', 'write to .env only; do not push to Capy')
   .option('-f, --force', 'overwrite existing values without prompting')
@@ -1238,10 +1230,6 @@ connectorOptions(program
   .addOption(conflictOption())
   .action(async (varNames, options, command) => {
     assertNotLocalOnly('add');
-    if (usesConnector(options)) {
-      const { fromConnector } = await import('./commands/fromConnector');
-      return fromConnector('add', varNames, command.optsWithGlobals());
-    }
     const { AddCommand } = await import('./commands/addCommand');
     const { prFlagsFromCommand } = await import('./commands/keepLockPr');
     const cmd = new AddCommand();
@@ -1367,15 +1355,6 @@ program
 
 program
   .command('rotate [var]')
-  .option('--plan <file>', 'portable rotation needs separate authority and is unavailable in this release')
-  .option('--plan-events', 'emit public flow progress as JSON lines on stderr')
-  .option('--plan-agent-fd <fd>', 'inherited duplex socket for public flow events and scoped suggestions')
-  .option('--from <id>', 'connector or draft ID')
-  .option('--definition-version <number>', 'exact version from fetch or package')
-  .option('--hash <sha256>', 'exact digest from fetch or package')
-  .option('--map <field=VARIABLE>', 'map one definition field per variable in order', (v: string, prev: readonly string[] = []) => [...prev, v])
-  .option('--checkout <directory>', 'paired checkout, repeat for all selected projects', (v: string, prev: readonly string[] = []) => [...prev, v])
-  .option('--json', 'emit machine-readable connector results')
   .description('Rotate a managed credential previously set up via `capy connect`')
   .option('--all', 'rotate every managed credential in this project')
   .option('--no-push', 'update .env only; do not push to Capy')
@@ -1387,10 +1366,6 @@ program
   .addOption(conflictOption())
   .action(async (varName, options, command) => {
     assertNotLocalOnly('rotate');
-    if (usesConnector(options)) {
-      const { fromConnector } = await import('./commands/fromConnector');
-      return fromConnector('rotate', varName ? [varName] : [], command.optsWithGlobals());
-    }
     const { RotateCommand } = await import('./commands/rotateCommand');
     const cmd = new RotateCommand();
     await cmd.execute(varName, {
