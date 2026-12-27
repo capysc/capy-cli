@@ -528,14 +528,59 @@ test.skipIf(!keep)('a value someone else saved is only replaced when the person 
   [newKey, 'their-key', 'their@quill.example', hashValue(newKey), hashValue('their-key')].forEach(value => expect(seen).not.toContain(value));
 }, 20_000);
 
-test.skipIf(!keep)('cancelling the conflict saves nothing and names the key that is left', async () => {
+test.skipIf(!keep)('going back from a conflict returns to the save card with every value, and saving asks again', async () => {
+  const server = capy([{ MAIL_KEY: 'their-key' }]);
+  const f = await open('conflict-back', true, { settles: server.settles });
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).ok).toBe(true);
+  const saving = f.send(finish);
+  const one = await f.question('save');
+  await f.page.answer(one.id, true, { MAIL_FROM: 'team@quill.example' });
+  const conflict = await f.question('sync');
+  await expect(f.page.answer(conflict.id, { resolution: 'cancel' })).rejects.toThrow();
+  await f.page.answer(conflict.id, { resolution: 'back' });
+  const two = await f.question('save');
+  expect(two.id).not.toBe(one.id);
+  // What the person typed the first time is still there.
+  expect(two.saving.values).toMatchObject([{ name: 'MAIL_KEY', type: 'secret' }, { name: 'MAIL_FROM', value: 'team@quill.example' }]);
+  expect(server.write).not.toHaveBeenCalled();
+  expect(f.holds()).toBe(true);
+  expect(f.last()).toMatchObject({ terminal: false, held: ['MAIL_KEY'] });
+  await f.page.answer(two.id, true);
+  await f.page.answer((await f.question('sync')).id, { resolution: 'local' });
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'], changed: ['MAIL_FROM'] });
+  await f.done;
+  expect(server.written()).toEqual([['MAIL_KEY', newKey], ['MAIL_FROM', 'team@quill.example']]);
+  expect(f.requests().filter(r => r === 'POST /keys')).toHaveLength(1);
+}, 20_000);
+
+test.skipIf(!keep)('a value changed back to the suggestion after a conflict is not reported as changed', async () => {
+  const server = capy([{ MAIL_FROM: 'their@quill.example' }]);
+  const f = await open('conflict-undo', true, { settles: server.settles });
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).ok).toBe(true);
+  const saving = f.send(finish);
+  await f.page.answer((await f.question('save')).id, true, { MAIL_FROM: 'team@quill.example' });
+  await f.page.answer((await f.question('sync')).id, { resolution: 'back' });
+  await f.page.answer((await f.question('save')).id, true, { MAIL_FROM: 'hello@quill.example' });
+  await f.page.answer((await f.question('sync')).id, { resolution: 'local' });
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  await f.done;
+  expect(server.written()).toContainEqual(['MAIL_FROM', 'hello@quill.example']);
+}, 20_000);
+
+test.skipIf(!keep)('Cancel on the save card after going back ends the flow, saves nothing and names the key that is left', async () => {
   const server = capy([{ MAIL_KEY: 'their-key' }]);
   const { f, saving, first } = await toTheConflict('conflict-cancel', server);
-  await f.page.answer(first.id, { resolution: 'cancel' });
-  expect(await saving).toEqual({ ok: false, code: 'DECLINED', leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await f.page.answer(first.id, { resolution: 'back' });
+  await f.page.answer((await f.question('save')).id, false);
+  expect(await saving).toEqual({ ok: false, code: 'DECLINED', saved: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
   await f.done;
   expect(server.write).not.toHaveBeenCalled();
   expect(f.last()).toMatchObject({ status: FlowStatus.Declined, terminal: true, held: [] });
+  expect(f.holds()).toBe(false);
 }, 20_000);
 
 describe('the save compares with what Capy holds', () => {

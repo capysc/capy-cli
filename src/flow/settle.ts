@@ -10,7 +10,7 @@ import type { FlowPlan } from './plan';
 export enum Version { Flow = 'local', Capy = 'remote' }
 /** Hashes only. `pinned` is what the variable held when the flow began. */
 export type Difference = Readonly<{ name: string; pinned: string | null; local: string; remote: string }>;
-/** Asks the person about every row. Stops the flow when they cancel. */
+/** Asks the person about every row. Throws when they go back to the save, so nothing is written. */
 export type Choose = (rows: readonly Difference[]) => Promise<Readonly<Record<string, Version>>>;
 type Value = Readonly<{ name: string; value: string }>;
 type Hashes = Readonly<Record<string, string>>;

@@ -26,6 +26,11 @@ export class SetManually extends Error {
   constructor() { super('SET_MANUALLY'); this.name = 'SetManually'; }
 }
 
+/** The person left a conflict to review the save again. Nothing was written. */
+export class BackToSave extends Error {
+  constructor() { super('BACK_TO_SAVE'); this.name = 'BackToSave'; }
+}
+
 type Turn = Readonly<{ kind: string; id: string }> & Readonly<Record<string, unknown>>;
 
 async function put(flow: Flow, deadline: number, step: string, turn: Turn, kind: 'form' | 'confirm' | 'secret', names: readonly string[], manual = false) {
@@ -71,7 +76,8 @@ export const askVersions = (flow: Flow, deadline: number, step: string, place: R
     remote: mask(remote), choices: [Version.Flow, Version.Capy] }));
   const next = async (index: number): Promise<readonly (readonly [string, Version])[]> => {
     if (index === rows.length) return [];
-    const answer = await askText(flow, deadline, step, { kind: 'conflict', id: 'conflict-' + batch + '-' + index, ...place, batch, index, rows }, 'resolution');
+    const answer = await askText(flow, deadline, step, { kind: 'conflict', id: 'conflict-' + batch + '-' + index, ...place, batch, index, rows, back: true }, 'resolution');
+    if (answer === 'back') throw new BackToSave();
     const version = [Version.Flow, Version.Capy].find(v => v === answer) ?? stop(FlowEnd.Declined);
     return [[rows[index].variable, version], ...await next(index + 1)];
   };
