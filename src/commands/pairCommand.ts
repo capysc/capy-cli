@@ -3,7 +3,7 @@
  * RFC 8628 device-grant login. Two modes (`auth/pairing/pairScope.ts`), both ending in the paste-back code (spec 3t:
  * never skipped):
  *
- *  - Sign-in (`capy --remote`, or automatic renewal with usable keys, CAP-1035): Keep `/pair`. No keys move, and
+ *  - Sign-in (`capy --remote` or automatic renewal, only with usable keys here, CAP-1035): Keep `/pair`. No keys move, and
  *    none need to be here.
  *  - Key handover (`capy pair`, or `--signup` for a fresh project): Keep `/transport/pair` seals `local.key` +
  *    `key.enc` to this run's key, and they are picked up as described below. Meant to happen once per runtime.
@@ -49,8 +49,10 @@ export interface PairOptions {
   readonly force?: boolean;
   readonly apiUrl?: string;
   readonly devMode?: boolean;
-  /** `capy --remote` (CAP-1035, CAP-1039): sign in only, through Keep `/pair`. No keys move, and none need to be here. */
+  /** `capy --remote` (CAP-1035, CAP-1039): sign in through Keep `/pair`, or a key handover when no keys are here. */
   readonly signIn?: boolean;
+  /** Internal (`capy redeem`, `capy recover`): the command supplies the keys itself, so this only signs in. No flag sets it. */
+  readonly bringsKeys?: boolean;
   /** `--signup`: a fresh project; the approver creates the org in Keep. */
   readonly signup?: boolean;
   /** `--org <id>`: an org hint for a multi-org account, when this folder does not give one. */

@@ -539,7 +539,7 @@ program
 
 program
   .command('pair')
-  .description('Receive this project\'s keys from Keep and sign in, once per machine. Nothing is installed until the one-time code Keep shows the approver is entered here. Signing in alone sends no keys: commands sign in by themselves, or run capy --remote') // COPY-FLAG
+  .description('Receive this project\'s keys from Keep and sign in, once per machine. Nothing is installed until the one-time code Keep shows the approver is entered here. Commands start this by themselves when keys are missing') // COPY-FLAG
   .option('--json', 'emit machine-readable JSON instead of the human UI')
   .option('--force', 'receive the keys again when this machine already has them, and overwrite a different local key already on this machine')
   .option('--wait', 'agent mode: wait for the pending pairing to be approved (returns only when something changes, up to 9 minutes: exits 3 with PAIR_CODE_REQUIRED once approved, PAIR_LINK_RENEWED with a new link when the old one expired, PAIR_STILL_WAITING at the 9-minute cap, or PAIR_EXPIRED with a question to start again once 5 links expired unapproved; give it a tool timeout of at least 10 minutes; when it returns a link, show it and end your turn)') // COPY-FLAG

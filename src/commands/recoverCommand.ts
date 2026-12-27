@@ -203,7 +203,7 @@ export class RecoverCommand {
     if (silent.success) return silent;
     // CAP-1035: only a run with someone at the terminal gets a browser sign-in; any other run starts the device grant itself (CAP-1039).
     if (isInteractive(noTerminalTyped())) console.log(`\n  No active session. Launching browser to sign in...\n`);
-    return authService.authenticate();
+    return authService.authenticate(undefined, { bringsKeys: true });
   }
 
   async execute(): Promise<void> {

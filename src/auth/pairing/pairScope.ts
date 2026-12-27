@@ -9,8 +9,8 @@
  * the orgs a multi-org user belongs to: Keep asks the approver to switch org
  * when the hint names another of theirs, and nobody else sees the request.
  *
- *  - Sign-in (`capy --remote`, or automatic renewal with usable keys, CAP-1035 / spec 3t): approval goes through
- *    Keep `/pair`, then the paste-back code. No keys move, and none need to be here.
+ *  - Sign-in (`capy --remote` or automatic renewal, only with usable keys here, CAP-1035 / spec 3t):
+ *    approval goes through Keep `/pair`, then the paste-back code. No keys move.
  *  - `capy pair` is only a key handover (CAP-1035): Keep `/transport/pair` seals the session org's keys to this run,
  *    then the paste-back code. When the approving account's keys turn out to be here already, nothing is picked up
  *    and the pairing only signs in (`already_present`, decided after approval, when the account is known).
@@ -42,12 +42,14 @@ export interface PairScope {
 }
 
 export interface PairScopeOptions {
-  /** `capy --remote` (CAP-1035, CAP-1039): sign this machine in only. No keys move, and none need to be here. */
+  /** `capy --remote` (CAP-1035, CAP-1039): sign this machine in. With no keys here it is a key handover instead. */
   readonly signIn?: boolean;
   readonly signup?: boolean;
-  /** An implicit sign-in can pair when local keys are missing. Explicit --remote stays session-only. */
+  /** A sign-in a command starts by itself. The keys on this machine decide, the same way. */
   readonly automatic?: boolean;
   readonly missingKeys?: boolean;
+  /** `capy redeem` and `capy recover` only: the invite or the phrase supplies the keys, so it only signs in. */
+  readonly bringsKeys?: boolean;
   readonly userId?: string;
   /** An org hint for a multi-org account, when this folder does not give one. */
   readonly org?: string;
@@ -77,10 +79,9 @@ export function resolvePairScope(options: PairScopeOptions, cwd: string = proces
     return { mode: 'transport', orgId: null, projectId: null, signup: true, ...setup };
   }
   const org = options.org?.trim() || project?.orgId || null;
-  // Sign-in only (CAP-1035): keys are neither sent nor needed.
-  if (options.signIn === true) return { mode: 'session', orgId: org, projectId: null, signup: false, ...setup };
+  if (options.bringsKeys === true) return { mode: 'session', orgId: org, projectId: null, signup: false, ...setup };
   const projectId = project && project.orgId === org ? project.projectId : null;
-  if (!options.missingKeys && (options.setup || options.automatic)) {
+  if (!options.missingKeys && (options.setup || options.automatic || options.signIn)) {
     const user = options.userId ?? (projectId ? new ProjectManager(cwd).readSyncState()?.user_id : undefined);
     if ((org !== null && !safeId(org)) || (user != null && !safeId(user))) {
       throw scopeRequired('Check the organization and account in this folder before pairing.');

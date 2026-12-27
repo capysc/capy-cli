@@ -260,7 +260,8 @@ export async function removeAndSync(ctx: ResolvedContext, names: readonly string
  */
 export async function writeImportedAndSync(
   ctx: ResolvedContext,
-  entries: ReadonlyArray<{ varName: string; value: string; entry: ConnectorMetadata }>,
+  /** Without `entry`, the value has no connector behind it. */
+  entries: ReadonlyArray<{ varName: string; value: string; entry?: ConnectorMetadata }>,
   opts: {
     push: boolean;
     readonly seen?: import('../../sync/commit').Snapshot;
@@ -282,7 +283,7 @@ export async function writeImportedAndSync(
   if (entries.length === 0 && placeholders.length === 0 && !opts.forceWrite) return;
   const { fileManager, branch, projectKey, keep, localPlaintext } = ctx;
   const clear = opts.clear ?? [];
-  const also = entries.map((e) => ({ varName: e.varName, entry: e.entry }));
+  const also = entries.flatMap((e) => e.entry ? [{ varName: e.varName, entry: e.entry }] : []);
   // `entries[0]?.varName ?? ''`: the positional `varName` argument below is
   // only ever READ by `applyConnectors` when its own `connector` argument
   // (always `undefined` here) is set — so on a clear-only call (`entries`

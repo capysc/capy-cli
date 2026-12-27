@@ -44,15 +44,39 @@ const address = (text: string, access: Access) => {
   const url = URL.canParse(text) ? new URL(text) : refuse(RequestRefusal.Address);
   return access.addresses.includes(url.origin) && !url.username && !url.password ? url : refuse(RequestRefusal.Address);
 };
-const at = (value: unknown, path: string): unknown => path.split('.').reduce<unknown>((x, key) =>
-  x && typeof x === 'object' && Object.hasOwn(x, key) ? (x as Readonly<Record<string, unknown>>)[key] : undefined, value);
+type Fields = Readonly<Record<string, unknown>>;
+/** One part of a path: a field, a position in a list, or `field:text` for the only item in a list with that field. */
+const inside = (x: unknown, key: string): unknown => {
+  if (!x || typeof x !== 'object') return undefined;
+  const colon = key.indexOf(':');
+  if (!Array.isArray(x) || colon < 1) return Object.hasOwn(x, key) ? (x as Fields)[key] : undefined;
+  const matches = x.filter((item: unknown) => !!item && typeof item === 'object' && Object.hasOwn(item, key.slice(0, colon)) &&
+    (item as Fields)[key.slice(0, colon)] === key.slice(colon + 1));
+  return matches.length === 1 ? matches[0] : undefined;
+};
+const at = (value: unknown, path: string): unknown => path.split('.').reduce(inside, value);
 /** Names of the text fields in a reply, never their contents. */
 const fieldNames = (value: unknown, before = '', depth = 3): readonly string[] =>
-  !value || typeof value !== 'object' || Array.isArray(value) || !depth ? [] : Object.entries(value).flatMap(([key, inner]) => {
-    if (!/^[A-Za-z_][\w-]{0,40}$/.test(key) || scrub(key) !== key) return [];
+  !value || typeof value !== 'object' || !depth ? [] : Object.entries(value).flatMap(([key, inner]) => {
+    if (!/^(?:[A-Za-z_][\w-]{0,40}|\d{1,3})$/.test(key) || scrub(key) !== key) return [];
     return typeof inner === 'string' ? [before + key] : fieldNames(inner, before + key + '.', depth - 1);
   }).slice(0, 50);
 const json = (text: string): unknown => { try { return JSON.parse(text); } catch { return undefined; } };
+/** What a tool printed: JSON, or the part of TOML that settings files use, which is text on one line, at the top or under one [name]. The rest of the TOML is left out.
+ * shortcut: no nested tables, numbers or text over several lines, add them when a tool's output needs them. */
+export function readOutput(text: string): unknown {
+  const parsed = json(text);
+  if (parsed !== undefined) return parsed;
+  if (/'''|"""|[\u2028\u2029]/.test(text)) return undefined;
+  const quoted = (value: string) => value.startsWith("'") ? value.slice(1, -1) : json(value);
+  const parts = text.split(/\r?\n(?=[ \t]*\[)/).map(part => {
+    const name = /^\s*\[([^\]]*)\]/.exec(part)?.[1].trim();
+    const fields = Array.from(part.matchAll(/^[ \t]*([\w-]+)[ \t]*=[ \t]*('[^'\r\n]*'|"(?:[^"\\\r\n]|\\.)*")[ \t]*(?:#.*)?$/gm), m => [m[1], quoted(m[2])] as const);
+    return { name, fields };
+  });
+  const entries = parts.flatMap(({ name, fields }) => name === undefined ? fields : /^[\w-]+$/.test(name) ? [[name, Object.fromEntries(fields)] as const] : []);
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
 
 /** Checks everything that can be checked before the provider is contacted. */
 export function checkRequest(request: FlowRequest, access: Access, allowed: readonly string[]): URL {
@@ -62,6 +86,14 @@ export function checkRequest(request: FlowRequest, access: Access, allowed: read
   const names = Object.values(request.save);
   if (names.some(name => !allowed.includes(name)) || new Set(names).size !== names.length) return refuse(RequestRefusal.Variable);
   return url;
+}
+
+/** Takes the values to save out of a reply. If any is missing, only the names of the fields that were there come back. */
+export function takeValues(text: string, save: Readonly<Record<string, string>>, read = json) {
+  const parsed = read(text);
+  const found = Object.entries(save).map(([path, name]) => [name, at(parsed, path)] as const);
+  const values = found.filter((entry): entry is readonly [string, string] => typeof entry[1] === 'string' && entry[1] !== '');
+  return values.length < found.length ? { parsed, held: {}, missing: fieldNames(parsed) } : { parsed, held: Object.fromEntries(values) };
 }
 
 type Send = (url: URL, options: RequestInit) => Promise<Response>;
@@ -81,13 +113,11 @@ export async function sendRequest(request: FlowRequest, access: Access, allowed:
   // The original error may quote the request, so it goes no further.
   const { status, ok, text } = await exchange().catch(() => refuse(RequestRefusal.Unconfirmed));
   if (!ok) return { status, hidden: true, held: {} };
-  const parsed = json(text);
-  const found = Object.entries(request.save).map(([path, name]) => [name, at(parsed, path)] as const);
-  const values = found.filter((entry): entry is readonly [string, string] => typeof entry[1] === 'string' && entry[1] !== '');
-  if (values.length < found.length) return { status, hidden: true, held: {}, missing: fieldNames(parsed) };
-  const held = Object.fromEntries(values);
-  // A reply that holds a value being saved is never shown, whatever the connector says.
-  const shown = !Object.keys(held).length && access.show.some(rule =>
+  const { parsed, held, missing } = takeValues(text, request.save);
+  if (missing) return { status, hidden: true, held, missing };
+  // A reply that holds a value being saved is never shown, whatever the connector says. Nor is a reply to a request
+  // that can change something, since it could hold a new credential.
+  const shown = request.method === 'GET' && !Object.keys(held).length && access.show.some(rule =>
     rule.method === request.method && rule.url === url.href);
   return { status, hidden: !shown, held, ...(shown ? { body: parsed } : {}) };
 }

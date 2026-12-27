@@ -30,6 +30,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -49,7 +50,7 @@ export const DEV_CLI = join(__dirname, '../../dist/index-dev.js');
 export const ORG_ID = 'org_test_piped';
 const WORKOS_ORG_ID = 'org_workos_test_piped';
 export const PROJECT_ID = 'proj_test_piped';
-const USER_ID = 'user_test_piped';
+export const USER_ID = 'user_test_piped';
 export const BRANCH = 'production';
 
 export interface RecordedRequest {
@@ -251,10 +252,17 @@ async function startMockService(requestLog: string, failFlag: string, root: stri
     if (path.endsWith('/wrap')) return send(200, { ciphertext: (JSON.parse(body) as { plaintext: string }).plaintext });
     if (path.startsWith('/secrets/') && req.method === 'POST') {
       if (existsSync(failFlag)) return send(500, { error: 'mock push failure' });
-      const parsed = JSON.parse(body) as { keep_file: string; env_blob?: string; branch: string };
+      const parsed = JSON.parse(body) as { keep_file: string; env_blob?: string; branch: string; base_keep_hash?: string };
       const keep = JSON.parse(parsed.keep_file) as KeepFile;
       // Remember the push, like the real server: the next read answers with it.
+      const race = join(root, 'race.json');
+      if (existsSync(race)) renameSync(race, join(root, 'store.json')); // a teammate's save lands just before this one
       const before = readStore(root);
+      // Until this branch is pushed, a fixture is its latest, not the store.
+      const fixed = fixture(`branch-${path.slice('/secrets/'.length).split('?')[0]}-${parsed.branch}.json`) !== undefined;
+      if (!fixed && before.keep && parsed.base_keep_hash !== undefined && parsed.base_keep_hash !== SyncEngine.computeKeepHash(before.keep, parsed.branch)) {
+        return send(409, { error: 'stale', code: ERROR_CODES.SECRETS_STALE_BASE });
+      }
       const spliced = SyncEngine.spliceKeepBranch(before.keep ?? null, keep, parsed.branch);
       const hash = SyncEngine.computeKeepHash(spliced, parsed.branch);
       writeFileSync(join(root, 'store.json'), JSON.stringify({ keep: spliced, blobs: { ...before.blobs, [hash]: parsed.env_blob ?? '' } }));

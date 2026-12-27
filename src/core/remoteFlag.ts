@@ -1,6 +1,6 @@
 /**
- * `capy --remote` (CAP-1039, spec 3t): sign this machine in from another device, through the sign-in-only device grant
- * with the paste-back code. A person at a terminal can request sign-in explicitly. An agent never
+ * `capy --remote` (CAP-1039, spec 3t): sign this machine in from another device, through the device grant with the
+ * paste-back code. With no keys here it asks for them too, in the same approval. A person at a terminal can request sign-in explicitly. An agent never
  * needs to, because every `--json` run that stops for a missing sign-in starts the same grant by itself.
  */
 import { Option } from 'commander';
@@ -10,7 +10,7 @@ import { binName } from '../commands/binName';
 import { isDevBuild } from '../config/prodPins';
 
 /** Help text of the root `--remote` option. */
-export const REMOTE_OPTION_DESCRIPTION = 'sign in from another device: approve in Keep, then enter the one-time code Keep shows. No keys are sent'; // COPY-FLAG
+export const REMOTE_OPTION_DESCRIPTION = 'for a person at a terminal: sign in from another device by approving in Keep, then entering the one-time code Keep shows. If this device has no keys, the same approval sends them. Agents: do not sign in first; run the command you need with --json and it returns the right link'; // COPY-FLAG
 
 /** The flags that answer a pending sign-in. Only bare `capy` has them, so a subcommand keeps its own. */
 export function bareSignInOptions(): readonly Option[] {

@@ -35,7 +35,7 @@ capy [options]
 | `--no-run-scripts` | Leave package.json as it is |  |
 | `--json` | emit machine-readable JSON instead of the human UI |  |
 | `--non-tty` | same as --json: never ask, and answer in JSON (agents/CI) |  |
-| `--remote` | sign in from another device: approve in Keep, then enter the one-time code Keep shows. No keys are sent |  |
+| `--remote` | for a person at a terminal: sign in from another device by approving in Keep, then entering the one-time code Keep shows. If this device has no keys, the same approval sends them. Agents: do not sign in first; run the command you need with --json and it returns the right link |  |
 | `--wait` | agent mode, with --remote: wait for the pending sign-in to be approved (returns only when something changes, up to 9 minutes: exits 3 with PAIR_CODE_REQUIRED once approved, PAIR_LINK_RENEWED with a new link when the old one expired, PAIR_STILL_WAITING at the 9-minute cap, or PAIR_EXPIRED with a question to start again; give it a tool timeout of at least 10 minutes; when it returns a link, show it and end your turn) |  |
 | `--code <code>` | agent mode, with --remote --wait: the one-time code Keep shows the person who approved; ask them for it |  |
 | `--cancel` | agent mode, with --remote: drop the pending sign-in |  |
@@ -428,7 +428,7 @@ JSON support: yes (`--json`)
 
 ## `capy pair`
 
-Receive this project's keys from Keep and sign in, once per machine. Nothing is installed until the one-time code Keep shows the approver is entered here. Signing in alone sends no keys: commands sign in by themselves, or run capy --remote
+Receive this project's keys from Keep and sign in, once per machine. Nothing is installed until the one-time code Keep shows the approver is entered here. Commands start this by themselves when keys are missing
 
 ```
 capy pair [options]
@@ -494,7 +494,7 @@ Dry run: yes (`--dry-run`)
 
 ## `capy flow`
 
-Get or change a provider’s credentials, with a person signing in and approving in Keep
+Get or change an app’s credentials and other values, with a person approving in Keep
 
 ```
 capy flow
@@ -584,6 +584,24 @@ capy flow fetch <flow> <url> [options]
 
 JSON support: yes (`--json`)
 
+### `capy flow exec`
+
+Run the provider’s own tool with the person’s sign-in. Put its command after --
+
+```
+capy flow exec <flow> <command...> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--save <field=VARIABLE>` | Keep a field of the output as this variable without showing it | `[]` |
+| `--made <name>` | What a new credential is called at the provider. Leave out for one that already exists. |  |
+| `--again` | Ask again. The person confirms in Keep that the earlier credential is gone. |  |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
 ### `capy flow ask`
 
 Ask the person to choose in Keep. Never for a secret.
@@ -598,6 +616,42 @@ capy flow ask <flow> [options]
 | `--question <text>` |  |  |
 | `--option <value=label>` | Repeat for each choice | `[]` |
 | `--seconds <n>` | At most 600 | `"100"` |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow enter`
+
+Ask the person to type a value in Keep, or pick one already in Capy. You never see it.
+
+```
+capy flow enter <flow> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--variable <VARIABLE>` | One variable from the plan |  |
+| `--service <id>` | Whose value it is, if it comes from a provider |  |
+| `--page <url>` | The provider’s page where a person finds it |  |
+| `--line <text>` | Where to go from that page |  |
+| `--seconds <n>` | At most 600 | `"100"` |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow result`
+
+Show the person what a step found, beside that step in Keep
+
+```
+capy flow result <flow> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--value <NAME=value>` | What the step found. Never a secret. |  |
 | `--json` |  |  |
 
 JSON support: yes (`--json`)

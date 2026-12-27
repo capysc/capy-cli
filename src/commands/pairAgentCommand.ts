@@ -301,7 +301,7 @@ async function startRun(options: PairAgentOptions, deps: PairAgentDeps): Promise
   const devMode = options.devMode === true;
   const apiUrl = options.apiUrl || resolveActiveUrl(devMode);
   const scope = startedByAgentCommand() && options.signIn
-    ? resolvePairScope({ automatic: true, missingKeys: process.env.CAPY_AGENT_MISSING_KEYS === '1', org: organizationHint(process.env.CAPY_AGENT_ORG_HINT) })
+    ? resolvePairScope({ automatic: true, missingKeys: process.env.CAPY_AGENT_MISSING_KEYS === '1', bringsKeys: process.env.CAPY_AGENT_BRINGS_KEYS === '1', org: organizationHint(process.env.CAPY_AGENT_ORG_HINT) })
     : resolvePairScope(options);
   const reused = await reusePending(options, deps, scope, apiUrl);
   if (reused !== undefined) return reused;

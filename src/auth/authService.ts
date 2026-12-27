@@ -283,8 +283,9 @@ export class AuthService {
   /**
    * Stop the caller's spinner just before the remote approval prompt.
    * A terminal is no evidence that the browser can reach this machine.
+   * `bringsKeys`: `capy redeem` and `capy recover` supply the keys themselves, so they only sign in.
    */
-  async authenticate(organizationId?: string, options: { readonly beforeSignIn?: () => void } = {}): Promise<AuthResult> {
+  async authenticate(organizationId?: string, options: { readonly beforeSignIn?: () => void; readonly bringsKeys?: boolean } = {}): Promise<AuthResult> {
     try {
       const cached = await this.authenticateSilent(organizationId);
       if (cached.success) return cached;
@@ -293,14 +294,14 @@ export class AuthService {
       if (cached.error_code !== 'no_session' && cached.error_code !== 'session_ended') return cached;
 
       if (!isInteractive(noTerminalTyped())) {
-        startAgentSignInInstead(noTerminalTyped(), ERROR_CODES.AUTH_FAILED, cached.error_code);
+        startAgentSignInInstead(noTerminalTyped(), ERROR_CODES.AUTH_FAILED, cached.error_code, options.bringsKeys);
         return { success: false, error: signInWithLogin(this.devMode), error_code: 'no_session' };
       }
 
       const { resolvePairScope } = await import('./pairing/pairScope');
-      const scope = resolvePairScope({ automatic: true, org: organizationId, userId: this.sessionUserId });
+      const scope = resolvePairScope({ automatic: true, bringsKeys: options.bringsKeys, org: organizationId, userId: this.sessionUserId });
       options.beforeSignIn?.();
-      return await this.signInFromAnotherDevice(scope.orgId ?? undefined, scope.mode === 'session');
+      return await this.signInFromAnotherDevice(scope.orgId ?? undefined, scope.mode === 'session', options.bringsKeys);
     } catch (error: any) {
       return {
         success: false,
@@ -383,11 +384,11 @@ export class AuthService {
   }
 
   /** Pairing installs a session too. The explicit remote renewal only signs in. */
-  private async signInFromAnotherDevice(organizationId: string | undefined, signIn: boolean): Promise<AuthResult> {
+  private async signInFromAnotherDevice(organizationId: string | undefined, signIn: boolean, bringsKeys = false): Promise<AuthResult> {
     const { runTerminalPairing, printPairedSummary } = await import('../commands/pairCommand');
     const { refuseError } = await import('../commands/pairingRefusal');
     const result = await runTerminalPairing({
-      signIn, apiUrl: this.serviceApiUrl, devMode: this.devMode, ...(organizationId ? { org: organizationId } : {}),
+      signIn, apiUrl: this.serviceApiUrl, devMode: this.devMode, ...(organizationId ? { org: organizationId } : {}), ...(bringsKeys ? { bringsKeys } : {}),
     }).catch((error: unknown) => refuseError(error, false));
     printPairedSummary(result);
     this.setSessionUserId(result.exchange.user.id);

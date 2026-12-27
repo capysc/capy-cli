@@ -1,15 +1,22 @@
-import { afterAll, beforeAll, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import { constants, createHash, createPublicKey, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { getGlobalCapyDir, getLocalRootPath } from '../../src/config/globalConfig';
 import { ConversationApiError } from '../../src/conversation/api';
+import { FlowRuntimeError } from '../../src/errors/flowRuntimeError';
+import { CapyError, ERROR_CODES } from '../../src/types/index';
 import { conduct, type Saved } from '../../src/flow/conduct';
 import { parseConnector } from '../../src/flow/connector';
 import { heldValue } from '../../src/flow/heldValue';
 import { readPlan } from '../../src/flow/plan';
 import { createFlowFolder, FlowStatus, heldFolder, type FlowRecord } from '../../src/flow/record';
+import { settle, syncAround, type Choose, type Now } from '../../src/flow/settle';
+import { hashValue } from '../../src/sync/compareSecrets';
+import type { Snapshot } from '../../src/sync/commit';
+import type { FolderSync, GateOptions } from '../../src/sync/gate';
 
 // The real CLI engine and the real Keep page, joined by an in-memory relay. The provider is made up.
 // KEEP_APP=/path/to/keep-app bun test tests/flow
@@ -17,7 +24,7 @@ const keep = process.env.KEEP_APP;
 const base = 'https://api.example.com';
 const project = '34dbfba0-685c-4bd3-9c31-96e40f1a77f5';
 const instance = '6808e562-c962-4753-90d5-68983d09def9';
-const text = JSON.stringify({
+const webText = JSON.stringify({
   connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, addresses: [base],
   signIn: [
     { do: 'open', url: base + '/authorize', query: { redirect_uri: '{redirect}', state: '{oauth.state}', code_challenge: '{oauth.challenge}' },
@@ -27,11 +34,12 @@ const text = JSON.stringify({
   signOut: [{ do: 'send', method: 'POST', url: base + '/revoke', form: { token: '{access}' } }],
   headers: { Authorization: 'Bearer {access}' }, show: [{ method: 'GET', url: base + '/domains' }],
 });
-const hash = createHash('sha256').update(text).digest('hex');
-const plan = readPlan({ version: 2, action: 'add', connector: { id: 'examplemail', version: 1 }, save: ['MAIL_KEY', 'MAIL_FROM'],
+const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+const plan = readPlan({ version: 2, action: 'add', connector: { id: 'examplemail', version: 1 }, save: [{ name: 'MAIL_KEY', from: 'Sending key' }, { name: 'MAIL_FROM', from: null }],
   steps: [{ id: 'connect', title: 'Connect to Example Mail' }, { id: 'sender', title: 'Choose the sender' },
     { id: 'key', title: 'Create a key' }, { id: 'finish', title: 'Save to Quill' }] });
 const signInToken = 'signin-' + randomBytes(12).toString('hex');
+const pickedValue = 'picked-' + randomBytes(12).toString('hex');
 const newKey = 'newkey-' + randomBytes(12).toString('hex');
 const until = async (check: () => boolean | Promise<boolean>, left = 400): Promise<void> => {
   if (await check()) return;
@@ -44,7 +52,7 @@ const realFetch = globalThis.fetch;
 const owner = 'user-' + randomUUID();
 const organization = 'org-' + randomUUID();
 const localKey = getLocalRootPath(organization, owner);
-const folder = mkdtempSync('/private/tmp/flow-');
+const folder = mkdtempSync(realpathSync('/tmp') + '/flow-');
 /** Ends every flow id made here, so the folders can be found and removed. */
 const thisRun = randomBytes(6).toString('hex');
 beforeAll(() => {
@@ -55,7 +63,7 @@ afterAll(() => {
   globalThis.fetch = realFetch;
   const flows = join(getGlobalCapyDir(), 'flows');
   const made = readdirSync(flows).filter(id => id.endsWith(thisRun)).map(id => join(flows, id));
-  [localKey, folder, ...made].forEach(path => rmSync(path, { recursive: true, force: true }));
+  [localKey, folder, join(getGlobalCapyDir(), 'tools', sha256(archive)), ...made].forEach(path => rmSync(path, { recursive: true, force: true }));
 });
 const flowFolder = () => {
   const id = randomUUID().slice(0, -12) + thisRun;
@@ -63,18 +71,47 @@ const flowFolder = () => {
   return id;
 };
 
-async function open(branch: string, approved: boolean, { signsOut = true, saves = true } = {}) {
+// The same provider reached through a program of its own. It exits after a wrong code.
+writeFileSync(join(folder, 'board'), `#!/bin/sh
+token="$HOME/token"
+case "$1" in
+  enter) echo "Open https://api.example.com/cli?s=1 now"; read -r code; [ "$code" = "good/1" ] || exit 1; echo ${signInToken} > "$token"; exit 0;;
+esac
+[ -f "$token" ] || exit 1
+case "$1" in
+  domains) echo '{"data":[{"id":"d1","name":"quill.example"}]}';;
+  keys) echo '{"keys":[{"name":"old","value":"old-value"},{"name":"other","value":"other-value"}]}';;
+  create) [ "$2" = "quill" ] || exit 2; echo '{"token":"${newKey}"}';;
+esac
+`, { mode: 0o755 });
+execFileSync('/usr/bin/tar', ['-czf', join(folder, 'board.tgz'), '-C', folder, 'board']);
+const archive = readFileSync(join(folder, 'board.tgz'));
+const download = 'https://files.example.net/board.tgz';
+const toolText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1,
+  tool: { name: 'board', version: '1.0.0', environment: {}, signIn: { run: ['enter'], page: base + '/cli', paste: true }, signOut: [],
+    downloads: { [process.platform + '-' + process.arch]: { url: download, sha256: sha256(archive), file: 'board' } },
+    run: [{ command: ['domains'], options: ['--all'], words: false, creates: false }, { command: ['keys'], options: [], words: false, creates: false },
+      { command: ['create'], options: [], words: true, creates: true }] },
+  show: [['domains'], ['create', 'quill']] });
+
+async function open(branch: string, approved: boolean, { signsOut = true, saves = true, plan: chosen = plan, provider = true, text = webText, settles }: Partial<Readonly<{ signsOut: boolean; saves: boolean; plan: typeof plan; provider: boolean; text: string;
+  settles: (values: readonly Saved[], choose: Choose) => Promise<readonly string[]> }>> = {}) {
+  const hash = sha256(text);
   const { connect, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
   const { approvedSignIn } = await import(resolve(keep ?? '', 'src/lib/keepApp/approvedReview.ts'));
   const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
   const { conversation, api, page, organization: org } = await connect(project);
   const requested = mock((_: string) => {});
-  const save = mock(async (_: readonly Saved[]) => { if (!saves) throw Error('SYNC_FAILED'); });
+  const save = mock(async (values: readonly Saved[], choose: Choose) => {
+    if (!saves) throw new FlowRuntimeError('SYNC_FAILED');
+    return settles ? settles(values, choose) : values.map(({ name }) => name);
+  });
   const record = mock((_: Partial<FlowRecord>) => {});
   const last = () => record.mock.lastCall?.[0];
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   globalThis.fetch = (async (input: RequestInfo | URL, options?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
+    if (url === download) return new Response(new Uint8Array(archive));
     if (url.endsWith('/definition')) return answer({ id: instance, hash, version: 1 });
     if (url.endsWith('/review')) return answer(await approvedSignIn({ organization: org, project, id: instance, version: 1 },
       { org_id: org, id: instance, service_id: 'examplemail', bindings: [{ project_id: project }] },
@@ -90,20 +127,23 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
   const release = { text, hash, connector: parseConnector(text), ...(approved ? { instance } : {}) };
   const proposal = { id: instance, revision: 1, bindings: [{ project_id: project }], hash, artifact: text, specText: '' as const };
   const id = flowFolder();
-  const done = conduct({ id, plan, release, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
-    openBy: Date.now() + 60_000, deadline: Date.now() + 60_000, socket,
-    held: plan.save.map(name => ({ name, ...heldValue({ owner, organization }, id, name) })),
+  const readPick = mock(async (_: unknown) => pickedValue);
+  const done = conduct({ id, plan: chosen, ...(provider ? { release } : {}), readPick, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
+    openBy: Date.now() + 60_000, deadline: Date.now() + 60_000, socket, toolFolder: socket + '-tool',
+    held: chosen.save.map(({ name }) => ({ name, ...heldValue({ owner, organization }, id, name) })),
     propose: async () => proposal, isApproved: async () => true,
     save, record });
   const question = async (goal: string) => {
     await until(async () => { await page.poll(0); return page.openQuestion()?.goal === goal; });
     return page.openQuestion();
   };
-  const signIn = async (denied = false) => {
-    const { id, signIn: { session, modulus } } = await question('sign-in');
+  const signIn = async (typed = 'code1') => {
+    const { id, signIn } = await question('sign-in');
+    const { session, modulus } = signIn.reply ?? signIn;
     const key = createPublicKey({ format: 'jwk', key: { kty: 'RSA', e: 'AQAB', n: modulus } });
     await page.answer(id, { sealed: publicEncrypt({ key, oaepHash: 'sha256', padding: constants.RSA_PKCS1_OAEP_PADDING,
-      oaepLabel: Buffer.from(session + '/' + id + '/sealed') }, Buffer.from(denied ? '!denied' : 'code1')).toString('base64url') });
+      oaepLabel: Buffer.from(session + '/' + id + '/sealed') }, Buffer.from(typed)).toString('base64url') });
+    return id;
   };
   const ready = () => until(() => last()?.status === FlowStatus.Ready);
   const send = (command: unknown) => new Promise<any>((yes, no) => {
@@ -116,7 +156,7 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
     return keepConversationView({ title: 'Add', turns, answered, edits, draft: {}, sending: false, purpose: 'add',
       connectorBinding: { project, name: 'Quill' }, outcome: ended?.outcome, summary: ended?.summary });
   };
-  return { page, api, done, last,
+  return { page, api, done, last, readPick, socket,
     requests: () => requested.mock.calls.map(([r]) => r), saved: () => save.mock.calls.map(([v]) => v), records: () => record.mock.calls.map(([r]) => r),
     question, signIn, ready, send, view, holds: () => existsSync(join(heldFolder(id), 'MAIL_KEY')) };
 }
@@ -145,6 +185,13 @@ test.skipIf(!keep)('a person approves the connector, signs in and saves once, an
   const made = await f.send(create);
   expect(made).toEqual({ ok: true, status: 201, held: ['MAIL_KEY'], hidden: true });
   expect(f.records().filter(r => r.unconfirmed).at(-1)).toMatchObject({ status: FlowStatus.Working, held: [], unconfirmed: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  const note = (step: string, result: unknown) => f.send({ do: 'result', step, result });
+  expect(await note('sender', { Domain: 'quill.example' })).toEqual({ ok: true });
+  expect((await f.view()).goals.map((g: { value?: unknown }) => g.value)).toEqual([undefined, { name: 'Domain', text: 'quill.example' }, undefined, undefined]);
+  expect(await note('sender', { Key: newKey })).toEqual({ ok: false, code: 'SECRET_IN_VALUE' });
+  expect(await note('finish', { Domain: 'x' })).toEqual({ ok: false, code: 'STEP_NOT_DONE' });
+  for (const bad of [{}, { a: 'x', b: 'y' }, { a: 'two\nlines' }, { a: 1 }, { a: 'x'.repeat(201) }])
+    expect(await note('sender', bad)).toEqual({ ok: false, code: 'INVALID_FLOW_COMMAND' });
   expect(await f.send({ ...finish, values: {}, endings: {} })).toEqual({ ok: false, code: 'VALUES_INCOMPLETE' });
   expect(await f.send({ ...finish, code: 'x'.repeat(24_000) })).toEqual({ ok: false, code: 'CODE_TOO_LONG' });
   const saving = f.send(finish);
@@ -159,7 +206,7 @@ test.skipIf(!keep)('a person approves the connector, signs in and saves once, an
   expect(f.saved()[0].map(v => [v.name, v.value])).toEqual([['MAIL_KEY', newKey], ['MAIL_FROM', 'team@quill.example']]);
   expect(f.requests().filter(r => r === 'POST /keys')).toHaveLength(1);
   expect(f.requests().at(-1)).toBe('POST /revoke');
-  expect((await f.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', field: 'quill', status: 'Saved' },
+  expect((await f.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', field: 'Sending key', status: 'Saved' },
     { name: 'MAIL_FROM', publicInput: 'team@quill.example', status: 'Saved' }]);
   expect((await f.view()).goals.map((g: { state: string }) => g.state)).toEqual(['ok', 'ok', 'ok', 'ok']);
   expect(f.last()).toMatchObject({ status: FlowStatus.Saved, terminal: true, held: [] });
@@ -177,6 +224,7 @@ test.skipIf(!keep)('a key goes with the flow that made it, a new flow makes its 
   await first.signIn();
   await first.ready();
   expect((await first.send(create)).status).toBe(201);
+  expect(first.last()).toMatchObject({ held: ['MAIL_KEY'] });
   // The agent was interrupted and asks the same open flow again.
   expect(await first.send(create)).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
   // A brief service error refuses one command. It does not end the flow or lose the key.
@@ -209,7 +257,7 @@ test.skipIf(!keep)('a key goes with the flow that made it, a new flow makes its 
   await second.done;
   expect(second.saved()).toEqual([]);
   expect(second.last()).toMatchObject({ status: FlowStatus.Declined, held: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
-  expect((await second.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', field: 'quill', status: 'Not saved' },
+  expect((await second.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', field: 'Sending key', status: 'Not saved' },
     { name: 'MAIL_FROM', publicInput: 'hello@quill.example', status: 'Not saved' }]);
 }, 20_000);
 
@@ -258,6 +306,31 @@ test.skipIf(!keep)('a step whose last request failed is not ticked, and a failed
   expect(f.holds()).toBe(false);
 }, 20_000);
 
+test.skipIf(!keep)('a brief failure while the person decides on the save keeps the key and saves once', async () => {
+  const f = await open('brief', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).status).toBe(201);
+  const busy = () => new ConversationApiError('HTTP_503', 503);
+  const offline = () => new CapyError('offline', ERROR_CODES.NETWORK_ERROR);
+  // The update that shows the save step fails, and then its lease has lapsed.
+  const post = spyOn(f.api, 'post').mockRejectedValueOnce(busy()).mockRejectedValueOnce(offline())
+    .mockRejectedValueOnce(new ConversationApiError('CONVERSATION_LEASE_INVALID', 409));
+  const saving = f.send(finish);
+  const { id } = await f.question('save');
+  expect(post.mock.calls.length).toBeGreaterThan(3);
+  const read = spyOn(f.api, 'read').mockRejectedValueOnce(busy()).mockRejectedValueOnce(offline());
+  const before = read.mock.calls.length;
+  await until(() => read.mock.calls.length > before + 2);
+  expect(f.holds()).toBe(true);
+  await f.page.answer(id, true);
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  await f.done;
+  expect(f.saved()).toHaveLength(1);
+  expect(f.requests().filter(r => r === 'POST /keys')).toHaveLength(1);
+  expect(f.last()).toMatchObject({ status: FlowStatus.Saved, terminal: true });
+}, 20_000);
+
 test.skipIf(!keep)('removing the flow in Keep ends it at the next command and names the key that is left', async () => {
   const f = await open('removed', true);
   await f.signIn();
@@ -274,11 +347,81 @@ test.skipIf(!keep)('removing the flow in Keep ends it at the next command and na
 
 test.skipIf(!keep)('refusing the sign-in ends the flow without contacting the provider', async () => {
   const f = await open('denied', true);
-  await f.signIn(true);
+  await f.signIn('!denied');
   await f.done;
   expect(f.requests()).toEqual([]);
   expect(f.last()).toMatchObject({ terminal: true, code: 'SIGN_IN_NOT_COMPLETED' });
 }, 20_000);
+
+test.skipIf(!keep)('through the provider’s own program, the agent runs only listed commands and never sees a key or the sign-in', async () => {
+  const signedIn = async (f: Awaited<ReturnType<typeof open>>) => {
+    const wrong = await f.signIn('bad-1');
+    await until(async () => { await f.page.poll(0); return ![undefined, wrong].includes(f.page.openQuestion()?.id); });
+    expect((await f.view()).messages.find((m: { kind: string }) => m.kind === 'provider-auth')).toMatchObject({
+      authorizationUrl: base + '/cli?s=1', tool: { again: true } });
+    await f.signIn('good/1');
+    await f.ready();
+  };
+  const exec = (step: string, args: readonly string[], more = {}) => ({ do: 'exec', step, tool: 'board', args, save: {}, ...more });
+  const made = { save: { token: 'MAIL_KEY' }, made: 'quill' };
+
+  const first = await open('tool', false, { text: toolText });
+  await first.page.answer((await first.question('definition')).id, true);
+  await signedIn(first);
+  expect(await first.send(exec('sender', ['domains']))).toEqual({ ok: true, exit: 0, body: { data: [{ id: 'd1', name: 'quill.example' }] } });
+  expect(await first.send(exec('sender', ['domains', '--all']))).toEqual({ ok: true, exit: 0, hidden: true });
+  // The connector lists this command as safe to show, but its reply holds a new key.
+  expect(await first.send(exec('sender', ['create', 'quill']))).toEqual({ ok: true, exit: 0, hidden: true });
+  for (const [command, code] of [[exec('sender', ['enter']), 'COMMAND_NOT_ALLOWED'], [exec('sender', ['domains', 'delete']), 'COMMAND_NOT_ALLOWED'], [exec('sender', ['domains', '--to=x']), 'COMMAND_NOT_ALLOWED'],
+    [{ ...exec('sender', ['domains']), tool: 'sh' }, 'TOOL_NOT_ALLOWED'], [{ ...create, step: 'sender' }, 'USE_FLOW_EXEC']] as const)
+    expect((await first.send(command)).code).toBe(code);
+  expect((await first.send(exec('key', ['create', 'quill'], { save: made.save }))).code).toBe('CREDENTIAL_NAME_REQUIRED');
+  expect((await first.send(exec('key', ['keys'], { save: { 'keys.name:old.value': 'MAIL_KEY' }, made: 'old' }))).code).toBe('CREDENTIAL_NOT_NEW');
+  // A key that already existed is read again when the agent asks for another one.
+  const read = (name: string) => first.send(exec('key', ['keys'], { save: { ['keys.name:' + name + '.value']: 'MAIL_KEY' } }));
+  expect(await read('old')).toEqual({ ok: true, exit: 0, hidden: true, held: ['MAIL_KEY'] });
+  expect(await read('none')).toMatchObject({ ok: false, code: 'SAVED_FIELD_MISSING' });
+  expect(await read('other')).toEqual({ ok: true, exit: 0, hidden: true, held: ['MAIL_KEY'] });
+  // If the flow stopped here, its record must not name this key as one the flow made.
+  expect(first.last()).toMatchObject({ terminal: false, held: [] });
+  expect((await first.send({ ...finish, values: { ...finish.values, MAIL_KEY: 'mine' } })).code).toBe('SECRET_HAS_VALUE');
+  const saving = first.send({ ...finish, code: 'capy flow exec other-value' });
+  const asked = await first.question('save');
+  expect((await first.view()).connectorDetails.variables[0]).toMatchObject({ name: 'MAIL_KEY', field: 'Sending key' });
+  await first.page.answer(asked.id, true);
+  // The program could not end the sign-in at the provider, so the agent has to say so.
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'], signedOut: false });
+  await first.done;
+  expect(first.saved()[0].map(v => [v.name, v.value])).toEqual([['MAIL_KEY', 'other-value'], ['MAIL_FROM', 'hello@quill.example']]);
+
+  // A key that was only read is not left over, and the next flow starts without it.
+  const second = await open('tool', true, { text: toolText });
+  await signedIn(second);
+  expect((await second.send(exec('key', ['keys'], { save: { 'keys.name:old.value': 'MAIL_KEY' } }))).ok).toBe(true);
+  // Saying no must not list a key that already existed as one to delete.
+  const refusing = second.send({ ...finish, code: 'capy flow exec old-value' });
+  await second.page.answer((await second.question('save')).id, false);
+  expect(await refusing).toMatchObject({ code: 'DECLINED', saved: [], leftover: [] });
+  await second.done;
+  expect(second.last()).toMatchObject({ terminal: true, held: [] });
+  expect(second.last()).not.toHaveProperty('leftover');
+  const third = await open('tool', true, { text: toolText });
+  await signedIn(third);
+  expect((await third.send(finish)).code).toBe('VALUES_INCOMPLETE');
+  expect(await third.send(exec('key', ['create', 'wrong'], made))).toEqual({ ok: false, exit: 2, code: 'PROVIDER_REFUSED', hidden: true });
+  const again = third.send(exec('key', ['create', 'quill'], { ...made, again: true }));
+  await third.page.answer((await third.question('choose')).id, { choice: 'removed' });
+  expect(await again).toEqual({ ok: true, exit: 0, hidden: true, held: ['MAIL_KEY'] });
+  expect(await third.send(exec('key', ['keys'], { save: { 'keys.name:old.value': 'MAIL_KEY' } }))).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
+  const declining = third.send(finish);
+  await third.page.answer((await third.question('save')).id, false);
+  expect(await declining).toMatchObject({ code: 'DECLINED', saved: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await third.done;
+
+  const seen = JSON.stringify([first, second, third].map(f => [f.records(), f.page.state.turns, f.page.state.output]));
+  for (const secret of [signInToken, newKey, 'old-value', 'other-value', 'good/1']) expect(seen).not.toContain(secret);
+  for (const f of [first, second, third]) for (const left of ['home', 'work']) expect(existsSync(join(f.socket + '-tool', left))).toBe(false);
+}, 60_000);
 
 test('a request that may have worked is never repeated by itself', () => {
   const held = heldValue({ owner, organization }, flowFolder(), 'MAIL_KEY');
@@ -288,9 +431,339 @@ test('a request that may have worked is never repeated by itself', () => {
   expect(held.unconfirmed()).toBe('quill');
   expect(() => held.read()).toThrow('CREDENTIAL_UNCONFIRMED');
   expect(() => held.request('quill')).toThrow();
-  held.hold({ value: newKey, made: 'quill', source: 'token' });
+  held.hold({ value: newKey, created: true, made: 'quill', source: 'token' });
   expect(held.unconfirmed()).toBeNull();
-  expect(held.read()).toEqual({ value: newKey, made: 'quill', source: 'token' });
+  expect(held.read()).toEqual({ value: newKey, created: true, made: 'quill', source: 'token' });
   held.forget();
   expect(held.read()).toBeNull();
+});
+
+const onePlan = (connector: unknown) => readPlan({ version: 2, action: 'add', connector, save: [{ name: 'MAIL_KEY', from: null }],
+  steps: [{ id: 'connect', title: 'Connect to Example Mail' }, { id: 'finish', title: 'Save to Quill' }] });
+const typed = 'typed-' + randomBytes(12).toString('hex');
+const place = { project_id: project, branch: 'development', name: 'OTHER_KEY', value_hash: 'a'.repeat(64) };
+const finishOne = { ...finish, values: {}, endings: {} };
+
+const site = 'https://example.com/keys';
+const byHand = readPlan({ ...plan, find: { MAIL_KEY: { page: site, line: 'Open API keys' } } });
+
+test.skipIf(!keep)('a person can set everything manually before approving the connector, and nothing reaches the provider or the agent', async () => {
+  const f = await open('manual-first', false, { plan: byHand });
+  const review = await f.question('definition');
+  expect(review.manual).toBe(true);
+  expect(JSON.stringify(f.page.state.turns)).not.toContain(site);
+  await f.page.setManually(review.id);
+  const form = await f.question('enter');
+  expect(form.elicitation.fields).toMatchObject([{ name: 'MAIL_KEY', find: { url: site, line: 'Open API keys' } }]);
+  expect(form.manual).toBeUndefined();
+  f.readPick.mockRejectedValueOnce(new FlowRuntimeError('SECRET_VALUE_MOVED'));
+  await f.page.answerSecret(form.id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
+  const again = await nextRow(f, form.id);
+  expect(again).toMatchObject({ pickProblem: 'SECRET_VALUE_MOVED' });
+  await f.page.answerSecret(again.id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
+  const sender = await nextRow(f, again.id);
+  expect(sender.elicitation.fields).toMatchObject([{ name: 'MAIL_FROM' }]);
+  await f.page.answerSecret(sender.id, { MAIL_FROM: typed }, {}, {}, { MAIL_FROM: { how: 'typed' } });
+  await f.ready();
+  expect(f.last()).toMatchObject({ manual: true, entered: ['MAIL_KEY', 'MAIL_FROM'], held: [] });
+  expect((await f.send({ ...create, step: 'finish' })).code).toBe('NO_PROVIDER_SIGN_IN');
+  expect((await f.send(finish)).code).toBe('SECRET_HAS_VALUE');
+  const reply = f.send({ ...finish, values: {}, endings: {} });
+  await f.page.answer((await f.question('save')).id, true);
+  expect(await reply).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  await f.done;
+  expect(f.saved()).toMatchObject([[{ value: pickedValue, credential: { entered: 'existing' } }, { value: typed, credential: { entered: 'typed' } }]]);
+  expect(f.last()?.steps?.map(s => s.status)).toEqual(['skipped', 'skipped', 'skipped', 'succeeded']);
+  expect(f.requests()).toEqual([]);
+  [pickedValue, typed].forEach(value => expect(JSON.stringify([f.records(), f.page.state.turns])).not.toContain(value));
+}, 20_000);
+
+test.skipIf(!keep)('setting manually at the sign-in works, and closing the page there ends the flow', async () => {
+  const f = await open('manual-sign-in', true, { plan: onePlan({ id: 'examplemail', version: 1 }) });
+  await f.page.setManually((await f.question('sign-in')).id);
+  await f.question('enter');
+  await f.page.cancel();
+  await f.done;
+  expect(f.last()).toMatchObject({ status: FlowStatus.Declined, terminal: true, code: 'FLOW_ENDED' });
+  expect(f.requests()).toEqual([]);
+}, 20_000);
+
+test.skipIf(!keep)('setting manually at a tool’s sign-in stops the tool, takes its files away and goes on to the save', async () => {
+  const f = await open('manual-tool', true, { plan: onePlan({ id: 'examplemail', version: 1 }), text: toolText });
+  const asked = await f.question('sign-in');
+  expect(asked.manual).toBe(true);
+  await f.page.setManually(asked.id);
+  await f.page.answerSecret((await f.question('enter')).id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'typed' } });
+  await f.ready();
+  for (const left of ['home', 'work']) expect(existsSync(join(f.socket + '-tool', left))).toBe(false);
+  expect((await f.send({ do: 'exec', step: 'finish', tool: 'board', args: ['domains'], save: {} })).code).toBe('NO_PROVIDER_SIGN_IN');
+  const reply = f.send(finishOne);
+  await f.page.answer((await f.question('save')).id, true);
+  expect(await reply).toEqual({ ok: true, saved: ['MAIL_KEY'] });
+  await f.done;
+}, 20_000);
+
+test.skipIf(!keep)('setting manually at a question keeps the key already made, asks only for the rest, and gives a repeated question the same reply', async () => {
+  const f = await open('manual-later', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send({ ...create, step: 'sender' })).ok).toBe(true);
+  const question = { do: 'ask', step: 'sender', question: 'Which domain?', options: [{ value: 'd1', label: 'quill.example' }] };
+  const asking = f.send(question);
+  await f.page.setManually((await f.question('choose')).id);
+  const form = await f.question('enter');
+  expect(form.elicitation.fields).toMatchObject([{ name: 'MAIL_FROM' }]);
+  await f.page.answerSecret(form.id, { MAIL_FROM: typed }, {}, {}, { MAIL_FROM: { how: 'typed' } });
+  const reply = { ok: true, manual: true, entered: ['MAIL_FROM'] };
+  expect(await asking).toEqual(reply);
+  expect(await f.send(question)).toEqual(reply);
+  expect((await f.send(create)).code).toBe('STEP_ALREADY_PASSED');
+  const saving = f.send({ ...finish, values: {}, endings: {} });
+  await f.page.answer((await f.question('save')).id, true);
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  await f.done;
+  expect(f.saved()[0].map(v => v.value)).toEqual([newKey, typed]);
+  expect(f.last()?.steps?.map(s => s.status)).toEqual(['succeeded', 'skipped', 'skipped', 'succeeded']);
+  expect(f.requests().at(-1)).toBe('POST /revoke');
+}, 20_000);
+
+test.skipIf(!keep)('Enter Values Manually is not offered while a key may exist that Capy never received', async () => {
+  const f = await open('manual-doubt', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send({ ...create, step: 'sender', save: { key: 'MAIL_KEY' } })).code).toBe('SAVED_FIELD_MISSING');
+  const asking = f.send({ do: 'ask', step: 'sender', question: 'Which domain?', options: [{ value: 'd1', label: 'quill.example' }] });
+  const asked = await f.question('choose');
+  expect(asked.manual).toBeUndefined();
+  await expect(f.page.setManually(asked.id)).rejects.toThrow();
+  await f.page.answer(asked.id, { choice: 'd1' });
+  expect(await asking).toEqual({ ok: true, answer: 'd1' });
+  await f.page.cancel();
+  expect((await f.send(create)).code).toBe('FLOW_ENDED');
+  await f.done;
+}, 20_000);
+
+test.skipIf(!keep)('a flow without a provider asks for the value when the agent says so, and no leaves nothing behind', async () => {
+  const f = await open('no-provider', false, { plan: onePlan(null), provider: false });
+  await f.ready();
+  const enter = { do: 'enter', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', page: 'https://example.com/keys', line: 'Open API keys' };
+  expect((await f.send({ ...enter, variable: 'OTHER' })).code).toBe('VARIABLE_NOT_IN_PLAN');
+  expect((await f.send({ ...enter, page: 'http://example.com' })).code).toBe('INVALID_FLOW_COMMAND');
+  const entered = f.send(enter);
+  const form = await f.question('enter');
+  expect(form.elicitation.fields).toMatchObject([{ service: 'examplemail', find: { url: enter.page, line: enter.line } }]);
+  f.readPick.mockRejectedValueOnce(new FlowRuntimeError('VALUE_UNAVAILABLE'));
+  await f.page.answerSecret(form.id, {}, { MAIL_KEY: place }, {}, { MAIL_KEY: { how: 'existing' } });
+  const again = await f.question('enter');
+  expect(again).toMatchObject({ pickProblem: 'VALUE_UNAVAILABLE' });
+  // An agent in the person's own browser fills the form in the same way.
+  await f.page.answerSecret(again.id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'agent' } });
+  expect(await entered).toEqual({ ok: true, entered: ['MAIL_KEY'] });
+  expect(await f.send(enter)).toEqual({ ok: true, entered: ['MAIL_KEY'] });
+  const reply = f.send(finishOne);
+  const { id } = await f.question('save');
+  expect((await f.view()).connectorDetails.service).toBeUndefined();
+  await f.page.answer(id, false);
+  const answer = await reply;
+  expect(answer).toMatchObject({ ok: false, code: 'DECLINED' });
+  await f.done;
+  expect(answer.leftover ?? []).toEqual([]);
+  expect(f.saved()).toEqual([]);
+  expect(f.holds()).toBe(false);
+  expect(JSON.stringify([f.records(), answer])).not.toContain(typed);
+});
+
+test.skipIf(!keep)('without a provider, a first step nobody acted on is not ticked', async () => {
+  const steps = [{ id: 'look', title: 'Look' }, { id: 'enter', title: 'Enter' }, { id: 'finish', title: 'Save' }];
+  const f = await open('not-ticked', true, { plan: readPlan({ version: 2, action: 'add', connector: null, save: [{ name: 'MAIL_KEY', from: null }], steps }), provider: false });
+  await f.ready();
+  const entered = f.send({ do: 'enter', step: 'enter', variable: 'MAIL_KEY' });
+  await f.page.answerSecret((await f.question('enter')).id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'typed' } });
+  expect(await entered).toMatchObject({ ok: true });
+  expect(f.last()?.steps?.map(s => s.status)).toEqual(['skipped', 'started', 'pending']);
+  const reply = f.send(finishOne);
+  await f.page.answer((await f.question('save')).id, true);
+  expect(await reply).toMatchObject({ ok: true });
+  await f.done;
+});
+
+test.skipIf(!keep)('running out of time is a failure, not the person saying no, and names the key that still exists', async () => {
+  const f = await open('late', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).status).toBe(201);
+  const read = f.api.read.bind(f.api);
+  spyOn(f.api, 'read').mockImplementation(async (...args: Parameters<typeof read>) => ({ ...(await read(...args)), records: [], state: 'expired' }));
+  expect(await f.send(create)).toMatchObject({ ok: false, code: 'FLOW_EXPIRED', leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await f.done;
+  expect(f.last()).toMatchObject({ status: FlowStatus.Failed, code: 'FLOW_EXPIRED', terminal: true });
+}, 30_000);
+
+// What Capy holds each time the save looks, from made-up values. The upload is refused when the next look differs.
+const held = (values: Readonly<Record<string, string>>): Snapshot => ({ keep: undefined,
+  entries: Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { line: '', plaintext: value, hash: hashValue(value) }])) });
+const stale = () => new CapyError('stale', ERROR_CODES.SECRETS_STALE_BASE);
+const hashes = (values: Readonly<Record<string, string>>) => Object.fromEntries(Object.entries(values).map(([name, value]) => [name, hashValue(value)]));
+const capy = (looks: readonly Readonly<Record<string, string>>[], began: Readonly<Record<string, string>> = {}, action: 'add' | 'edit' = 'add', folder = began) => {
+  const read = mock(async (): Promise<Now> => ({ seen: held(looks[Math.min(read.mock.calls.length, looks.length) - 1]), folder: hashes(folder) }));
+  const write = mock(async (_: readonly Readonly<{ name: string; value: string }>[], __: Now) => {
+    if (read.mock.calls.length < looks.length) throw stale();
+  });
+  return { read, write, written: () => write.mock.calls.at(-1)?.[0].map(({ name, value }) => [name, value]) ?? [],
+    settles: (values: readonly Saved[], choose: Choose) => settle({ action, values, read, write, choose,
+      began: hashes(began) }) };
+};
+const toTheConflict = async (name: string, server: ReturnType<typeof capy>) => {
+  const f = await open(name, true, { settles: server.settles });
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).ok).toBe(true);
+  const saving = f.send(finish);
+  await f.page.answer((await f.question('save')).id, true);
+  return { f, saving, first: await f.question('sync') };
+};
+const nextRow = async (f: Awaited<ReturnType<typeof open>>, last: string) => {
+  await until(async () => { await f.page.poll(0); return ![undefined, last].includes(f.page.openQuestion()?.id); });
+  return f.page.openQuestion();
+};
+
+test.skipIf(!keep)('a value someone else saved is only replaced when the person says so, and a key they pass over is named', async () => {
+  const server = capy([{ MAIL_KEY: 'their-key', MAIL_FROM: 'their@quill.example', OTHER: 'x' }]);
+  const { f, saving, first } = await toTheConflict('conflict', server);
+  expect(server.write).not.toHaveBeenCalled();
+  expect(first.conflict).toMatchObject({ index: 0, projectName: 'Quill', branch: 'conflict', rows: [
+    { variable: 'MAIL_KEY', pinned: null, choices: ['local', 'remote'] }, { variable: 'MAIL_FROM', pinned: null, choices: ['local', 'remote'] }] });
+  const shown = (await f.view()).messages.at(-1);
+  expect(shown.control).toMatchObject({ kind: 'sync-conflict-resolver', cancellable: true });
+  await f.page.answer(first.id, { resolution: 'remote' });
+  await f.page.answer((await nextRow(f, first.id)).id, { resolution: 'local' });
+  const reply = await saving;
+  await f.done;
+  expect(reply).toEqual({ ok: true, saved: ['MAIL_FROM'], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  expect(server.written()).toEqual([['MAIL_FROM', 'hello@quill.example']]);
+  expect(f.last()).toMatchObject({ status: FlowStatus.Saved, saved: ['MAIL_FROM'], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  expect((await f.view()).connectorDetails.variables.map((v: { status: string }) => v.status)).toEqual(['Unchanged', 'Saved']);
+  expect(f.holds()).toBe(false);
+  // Keep and the agent only ever get four characters of a hash.
+  const seen = JSON.stringify([f.page.state.turns, f.records(), reply]);
+  [newKey, 'their-key', 'their@quill.example', hashValue(newKey), hashValue('their-key')].forEach(value => expect(seen).not.toContain(value));
+}, 20_000);
+
+test.skipIf(!keep)('going back from a conflict returns to the save card with every value, and saving asks again', async () => {
+  const server = capy([{ MAIL_KEY: 'their-key' }]);
+  const f = await open('conflict-back', true, { settles: server.settles });
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).ok).toBe(true);
+  const saving = f.send(finish);
+  const one = await f.question('save');
+  await f.page.answer(one.id, true, { MAIL_FROM: 'team@quill.example' });
+  const conflict = await f.question('sync');
+  await expect(f.page.answer(conflict.id, { resolution: 'cancel' })).rejects.toThrow();
+  await f.page.answer(conflict.id, { resolution: 'back' });
+  const two = await f.question('save');
+  expect(two.id).not.toBe(one.id);
+  // What the person typed the first time is still there.
+  expect(two.saving.values).toMatchObject([{ name: 'MAIL_KEY', type: 'secret' }, { name: 'MAIL_FROM', value: 'team@quill.example' }]);
+  expect(server.write).not.toHaveBeenCalled();
+  expect(f.holds()).toBe(true);
+  expect(f.last()).toMatchObject({ terminal: false, held: ['MAIL_KEY'] });
+  await f.page.answer(two.id, true);
+  await f.page.answer((await f.question('sync')).id, { resolution: 'local' });
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'], changed: ['MAIL_FROM'] });
+  await f.done;
+  expect(server.written()).toEqual([['MAIL_KEY', newKey], ['MAIL_FROM', 'team@quill.example']]);
+  expect(f.requests().filter(r => r === 'POST /keys')).toHaveLength(1);
+}, 20_000);
+
+test.skipIf(!keep)('a value changed back to the suggestion after a conflict is not reported as changed', async () => {
+  const server = capy([{ MAIL_FROM: 'their@quill.example' }]);
+  const f = await open('conflict-undo', true, { settles: server.settles });
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).ok).toBe(true);
+  const saving = f.send(finish);
+  await f.page.answer((await f.question('save')).id, true, { MAIL_FROM: 'team@quill.example' });
+  await f.page.answer((await f.question('sync')).id, { resolution: 'back' });
+  await f.page.answer((await f.question('save')).id, true, { MAIL_FROM: 'hello@quill.example' });
+  await f.page.answer((await f.question('sync')).id, { resolution: 'local' });
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  await f.done;
+  expect(server.written()).toContainEqual(['MAIL_FROM', 'hello@quill.example']);
+}, 20_000);
+
+test.skipIf(!keep)('Cancel on the save card after going back ends the flow, saves nothing and names the key that is left', async () => {
+  const server = capy([{ MAIL_KEY: 'their-key' }]);
+  const { f, saving, first } = await toTheConflict('conflict-cancel', server);
+  await f.page.answer(first.id, { resolution: 'back' });
+  await f.page.answer((await f.question('save')).id, false);
+  expect(await saving).toEqual({ ok: false, code: 'DECLINED', saved: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await f.done;
+  expect(server.write).not.toHaveBeenCalled();
+  expect(f.last()).toMatchObject({ status: FlowStatus.Declined, terminal: true, held: [] });
+  expect(f.holds()).toBe(false);
+}, 20_000);
+
+describe('the save compares with what Capy holds', () => {
+  const values = [{ name: 'A', value: 'new' }, { name: 'B', value: 'b' }];
+  const run = (server: ReturnType<typeof capy>, choose: Choose = async () => { throw Error('asked'); }) => server.settles(values, choose);
+  const pick = (version: string) => mock<Choose>(async rows => Object.fromEntries(rows.map(({ name }) => [name, version as never])));
+  const code = (work: Promise<unknown>) => work.then(() => 'saved', (error: { code: string }) => error.code);
+
+  test('nobody is asked when nothing they could lose is there', async () => {
+    expect(await run(capy([{}]))).toEqual(['A', 'B']);
+    expect(await run(capy([{ A: 'new', B: 'b' }]))).toEqual(['A', 'B']);
+    expect(await run(capy([{ A: 'old', B: 'b' }], { A: 'old', B: 'b' }, 'edit'))).toEqual(['A', 'B']);
+  });
+  test('an edit asks about what changed since the flow began, and never brings back what was deleted', async () => {
+    const theirs = pick('remote');
+    const server = capy([{ A: 'theirs', B: 'b' }], { A: 'old', B: 'b' }, 'edit');
+    expect(await run(server, theirs)).toEqual(['B']);
+    expect(theirs.mock.calls[0][0]).toEqual([{ name: 'A', pinned: hashValue('old'), local: hashValue('new'), remote: hashValue('theirs') }]);
+    const gone = capy([{ B: 'b' }], { A: 'old', B: 'b' }, 'edit');
+    expect(await code(run(gone))).toBe('VARIABLE_MISSING');
+    expect(gone.write).not.toHaveBeenCalled();
+  });
+  test('an edit made in the folder is never replaced: the save stops before it asks or writes', async () => {
+    const was = { A: 'old', B: 'b' };
+    for (const [server, folder] of [[was, { A: 'hand', B: 'b' }], [{ A: 'theirs', B: 'b' }, { A: 'hand', B: 'b' }], [was, { B: 'b' }]] as const) {
+      const edit = capy([server], was, 'edit', folder);
+      expect(await code(run(edit))).toBe('SECRETS_CONFLICT');
+      expect(edit.write).not.toHaveBeenCalled();
+    }
+    expect(await code(run(capy([{}], {}, 'add', { A: 'hand' })))).toBe('SECRETS_CONFLICT');
+    // The folder already holds what is saved, or what Capy has.
+    expect(await run(capy([was], was, 'edit', { A: 'new', B: 'b' }))).toEqual(['A', 'B']);
+    expect(await run(capy([{ A: 'theirs', B: 'b' }], was, 'edit', { A: 'theirs', B: 'b' }), pick('remote'))).toEqual(['B']);
+  });
+  test('a change while saving is looked at again, and asks again only about a version the person has not seen', async () => {
+    const unrelated = capy([{}, { OTHER: 'x' }]);
+    expect(await run(unrelated)).toEqual(['A', 'B']);
+    expect(unrelated.write).toHaveBeenCalledTimes(2);
+    const ours = pick('local');
+    expect(await run(capy([{ A: 'theirs' }, { A: 'theirs', OTHER: 'x' }]), ours)).toEqual(['A', 'B']);
+    expect(ours).toHaveBeenCalledTimes(1);
+    const again = pick('local');
+    expect(await run(capy([{ A: 'theirs' }, { A: 'newer' }]), again)).toEqual(['A', 'B']);
+    expect(again.mock.calls.map(([rows]) => rows[0].remote)).toEqual([hashValue('theirs'), hashValue('newer')]);
+  });
+  test('it stops when Capy keeps changing, and never repeats a save that may have worked', async () => {
+    expect(await code(run(capy([{}, { X: '1' }, { X: '2' }])))).toBe('SECRETS_STALE_BASE');
+    const server = capy([{}]);
+    server.write.mockRejectedValue(new CapyError('lost', ERROR_CODES.NETWORK_ERROR));
+    expect(await code(run(server))).toBe('NETWORK_ERROR');
+    expect(server.write).toHaveBeenCalledTimes(1);
+  });
+  test('the folder gives way only for the variables of this flow', async () => {
+    const row = { name: 'A', project: 'Quill', branch: 'development', type: 'changed' as const, pinned: 'a', local: 'a', remote: 'b' };
+    const refusal = (more: object): FolderSync => ({ ok: false, code: 'SECRETS_CONFLICT', message: '', conflict: { conflicts: [{ ...row, ...more }], conflict_id: 'c_1' } as never });
+    const sync = mock(async (more?: GateOptions): Promise<FolderSync> => more ? { ok: true } : refusal({}));
+    await syncAround(['A'], sync);
+    expect(sync.mock.calls.at(-1)?.[0]).toEqual({ conflictFlags: { resolve: ['A=remote'], conflict: 'c_1' } });
+    for (const other of [{ name: 'OTHER' }, { local: null }, { remote: null }, { local: 'hand' }, { pinned: null }, { pinned: undefined }]) {
+      const refused = mock(async (_?: GateOptions) => refusal(other));
+      expect(await code(syncAround(['A'], refused))).toBe('SECRETS_CONFLICT');
+      expect(refused).toHaveBeenCalledTimes(1);
+    }
+  });
 });

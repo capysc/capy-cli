@@ -1,36 +1,52 @@
 /** Sets a flow up on this computer, opens it in Keep and conducts it. This process lives exactly as long as the flow. */
 import { rmSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { location } from '../commands/connectorLocation';
 import { resolveContext, writeImportedAndSync } from '../commands/connectors/shared';
 import { variableExists } from '../commands/pipedWrite';
+import { createLocationDecryptor } from '../commands/secretsValueDecryptor';
 import { realConversationDeps } from '../commands/setupConversation';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { conversationUrl, openConversation } from '../conversation/engine';
+import type { SavedPick } from '../conversation/protocol';
 import { leasedFlow, waitForPage } from './leasedFlow';
-import { syncFolder } from '../sync/gate';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
+import { hashValue } from '../sync/compareSecrets';
+import { pinnedHashes, readSnapshot } from '../sync/commit';
+import { syncFolder, type GateOptions } from '../sync/gate';
+import { CapyError, ERROR_CODES } from '../types/index';
+import { codeOf } from './codeOf';
 import { conduct, type Saved } from './conduct';
 import { connectors } from './findConnector';
 import { heldValue } from './heldValue';
 import type { FlowPlan } from './plan';
-import { allRecords, createFlowFolder, FlowStatus, heldFolder, socketPath, writeRecord, type FlowRecord } from './record';
+import { readPick } from './readPick';
+import { savable, settle, syncAround, type Choose, type Now } from './settle';
+import { allRecords, createFlowFolder, FlowStatus, heldFolder, readRecord, socketPath, writeRecord, type FlowRecord } from './record';
 
-const fail = (code: string): never => { throw Error(code); };
+const fail = (code: string): never => { throw new FlowRuntimeError(code); };
+
+const toolFolder = (flow: string) => socketPath(flow) + '-tool';
 
 export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: string): Promise<void> {
   const api = activeConnectorDeployment().api;
   const { binding, auth } = await location(api, true);
   const { project, organization, owner, branch } = binding;
-  const synced = await syncFolder(process.cwd(), { devMode: true, json: true, nonTty: true });
-  if (!synced.ok) return fail(synced.code);
+  const names = plan.save.map(v => v.name);
+  const sync = (more: GateOptions = {}) => syncFolder(process.cwd(), { devMode: true, json: true, nonTty: true, ...more });
+  // Only the save settles conflicts. One it couldn't settle stops the flow here, before anything is made.
+  const synced = await sync();
+  if (!synced.ok && !savable(synced.conflict, names)) return fail(synced.code);
   const checkedContext = async () => {
     const ctx = await resolveContext({ apiUrl: api, devMode: true, interactive: false, json: true, refuse: code => fail(code) });
-    if (ctx.orgId !== organization || ctx.projectId !== project || ctx.userId !== owner || ctx.branch !== branch) return fail('PROJECT_CHANGED');
-    const wrong = plan.save.some(name => variableExists(ctx, name) !== (plan.action === 'edit'));
-    return wrong ? fail(plan.action === 'add' ? 'VARIABLE_EXISTS' : 'VARIABLE_MISSING') : ctx;
+    return ctx.orgId !== organization || ctx.projectId !== project || ctx.userId !== owner || ctx.branch !== branch ? fail('PROJECT_CHANGED') : ctx;
   };
-  const projectName = (await checkedContext()).keep.project_name;
+  const began = await checkedContext();
+  if (plan.action === 'edit' && names.some(name => !variableExists(began, name))) return fail('VARIABLE_MISSING');
+  const projectName = began.keep.project_name;
   const source = await connectors(auth, binding);
-  const release = await source.find(plan.connector, connectorFile);
+  const release = plan.connector ? await source.find(plan.connector, connectorFile) : undefined;
+  if (!plan.connector && connectorFile !== undefined) return fail('CONNECTOR_MISMATCH');
   const deps = await realConversationDeps({ apiUrl: api, devMode: true, setup: async () => fail('NOT_SIGNED_IN') });
   const identity = await deps.identity();
   if (!identity || identity.orgId !== organization || identity.userId !== owner) return fail('NOT_SIGNED_IN');
@@ -38,7 +54,8 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   // A flow whose process died can't be answered any more, so its Keep page is closed and this one takes over.
   const records = allRecords();
   // It could not discard what it held either.
-  records.filter(r => r.terminal).forEach(r => rmSync(heldFolder(r.flow), { recursive: true, force: true }));
+  // A tool's sign-in is removed when its flow ends, but not if the computer lost power.
+  records.filter(r => r.terminal).flatMap(r => [heldFolder(r.flow), toolFolder(r.flow)]).forEach(path => rmSync(path, { recursive: true, force: true }));
   const open = deps.engine.store.list(owner).filter(s => s.folder === deps.folder && s.orgId === organization);
   if (open.some(s => !records.some(r => r.conversation === s.id && r.terminal))) return fail('FLOW_ALREADY_OPEN');
   await Promise.all(open.map(async s => {
@@ -46,21 +63,51 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     deps.engine.store.erase(owner, s.id);
   }));
 
-  const { connector } = release;
-  const about = { title: (plan.action === 'add' ? 'Add ' : 'Replace ') + connector.label + ' credentials', // COPY-FLAG
-    description: 'Saves ' + plan.save.join(', ') + '.' }; // COPY-FLAG
+  const subject = names.length === 1 ? names[0] : names.length + ' variables'; // COPY-FLAG
+  const about = { title: (plan.action === 'add' ? 'Add ' : 'Replace ') + (release ? release.connector.label + ' credentials' : subject), // COPY-FLAG
+    description: 'Saves ' + names.join(', ') + '.' }; // COPY-FLAG
   const conversation = await openConversation(deps.engine, { ...identity, projectId: project, folder: deps.folder, purpose: plan.action,
-    about, listing: { ...about, branch, names: plan.save } });
+    about, listing: { ...about, branch, names } });
   const { id, openBy, endsAt } = conversation;
-  const save = async (values: readonly Saved[]) => {
+  const others = (ctx: typeof began) => Object.fromEntries(Object.entries(ctx.localPlaintext).filter(([name]) => !names.includes(name)));
+  const folder = (ctx: typeof began) => Object.fromEntries(Object.entries(ctx.localPlaintext).flatMap(([name, value]) =>
+    names.includes(name) ? [[name, hashValue(value)]] : []));
+  const look = async (ctx: typeof began): Promise<Now> =>
+    ({ seen: await readSnapshot(ctx.serviceClient, project, branch, ctx.projectKey), folder: folder(ctx) });
+  // Saving rewrites the folder from Capy, so an edit made there since the last sync goes to Capy first. The person has
+  // chosen by now. If Capy moved again they are asked again before that sync, so cancelling leaves the folder as it was.
+  const settled = async (compared: Now) => {
+    const latest = async (ctx: typeof began) => {
+      const { seen } = await look(ctx);
+      if (names.some(name => seen.entries[name]?.hash !== compared.seen.entries[name]?.hash)) throw new CapyError('Capy changed while saving.', ERROR_CODES.SECRETS_STALE_BASE); // COPY-FLAG
+      return { ctx, seen };
+    };
+    const ctx = await checkedContext();
+    // Edited in the folder while the person was choosing.
+    if (!isDeepStrictEqual(folder(ctx), compared.folder)) return fail('SECRETS_CONFLICT');
+    if (synced.ok && isDeepStrictEqual(others(ctx), others(began))) return { ctx, seen: compared.seen };
+    await latest(ctx);
+    await syncAround(names, sync);
+    return latest(await checkedContext());
+  };
+  const write = async (values: readonly Saved[], now: Now) => {
     const created_at = Math.floor(Date.now() / 1000);
-    await writeImportedAndSync(await checkedContext(), values.map(({ name, value, credential }) => ({ varName: name, value, entry: {
-      provider: connector.service, label: connector.label, source: credential?.source ?? 'chosen', mode: 'api', created_at,
-      fingerprint: 'hidden', definition_version: connector.version, definition_hash: release.hash } })), { push: true });
+    const { ctx, seen } = await settled(now);
+    await writeImportedAndSync(ctx, values.map(({ name, value, credential }) => ({ varName: name, value,
+      // A value the person gave in Keep did not come from the connector.
+      ...(release && !credential?.entered ? { entry: { provider: release.connector.service, label: release.connector.label,
+        source: credential?.source ?? 'chosen', mode: 'api' as const, created_at, fingerprint: 'hidden',
+        definition_version: release.connector.version, definition_hash: release.hash } } : {}) })), { push: true, seen });
+  };
+  const save = (values: readonly Saved[], choose: Choose) => settle({ action: plan.action, values, began: pinnedHashes(began.keep, branch), write, choose,
+    read: async () => look(await checkedContext()) });
+  const readPicked = async (pick: SavedPick) => {
+    const { orgId, userId, serviceClient } = await checkedContext();
+    return readPick(pick, createLocationDecryptor(orgId, userId, serviceClient), async () => (await serviceClient.getSecretIndex(orgId)).rows);
   };
   createFlowFolder(flow);
   const record = (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'>) => writeRecord({ flow, owner: process.pid,
-    connector: plan.connector.id + '@' + plan.connector.version, action: plan.action, folder: deps.folder, conversation: id, ...facts });
+    connector: plan.connector && plan.connector.id + '@' + plan.connector.version, action: plan.action, folder: deps.folder, conversation: id, ...facts });
   record({ revision: 0, status: FlowStatus.Person, steps: [], held: [], terminal: false });
   try {
     process.send?.({ code: 'CONVERSATION_OPEN', elicitation: { kind: 'link', open_by: openBy, ends_at: endsAt,
@@ -69,14 +116,19 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     await waitForPage(deps.engine, id, Date.parse(openBy));
     await conduct({ id: flow, plan, release, branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
       conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
-      held: plan.save.map(name => ({ name, ...heldValue(binding, flow, name) })),
-      propose: source.propose, isApproved: source.isApproved, save, record, socket: socketPath(flow) });
+      held: names.map(name => ({ name, ...heldValue(binding, flow, name) })),
+      propose: source.propose, isApproved: source.isApproved, readPick: readPicked, save, record, socket: socketPath(flow), toolFolder: toolFolder(flow) });
+  } catch (error) {
+    // Nobody is listening once the link is out, so the reason goes where status can show it.
+    const last = readRecord(flow);
+    if (!last.terminal) writeRecord({ ...last, revision: last.revision + 1, status: FlowStatus.Failed, terminal: true, code: codeOf(error) });
+    throw error;
   } finally {
     // Still there only when something failed before the flow could end itself.
     if (deps.engine.store.load(owner, id)) {
       await deps.engine.api.cancel(id).catch(() => undefined);
       deps.engine.store.erase(owner, id);
     }
-    rmSync(socketPath(flow), { force: true });
+    [socketPath(flow), toolFolder(flow)].forEach(path => rmSync(path, { recursive: true, force: true }));
   }
 }

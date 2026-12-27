@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { join } from 'node:path';
 import { getGlobalCapyDir } from '../config/globalConfig';
 import type { Goal } from '../conversation/protocol';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 
 export enum FlowStatus {
   /** Waiting for the person to open Keep, approve the connector or sign in. */
@@ -19,9 +20,14 @@ export enum FlowStatus {
 export type Leftover = Readonly<{ name: string; made: string }>;
 export type FlowRecord = Readonly<{
   flow: string; owner: number; revision: number; status: FlowStatus; terminal: boolean;
-  connector: string; action: string; folder: string; conversation: string; steps: readonly Goal[];
+  /** Null when no provider is involved. */
+  connector: string | null; action: string; folder: string; conversation: string; steps: readonly Goal[];
   /** Names whose new credential is held encrypted on this computer until the person answers. */
   held: readonly string[];
+  /** Names whose value the person gave in Keep. */
+  entered?: readonly string[];
+  /** The person left the automated steps to give the values themself. */
+  manual?: true;
   /** Credentials that may exist at the provider, though Capy never received them. */
   unconfirmed?: readonly Leftover[];
   /** Present only when the provider did not confirm the sign-out. */
@@ -31,7 +37,7 @@ export type FlowRecord = Readonly<{
   leftover?: readonly Leftover[];
   code?: string;
 }>;
-const fail = (code: string): never => { throw Error(code); };
+const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const root = () => join(getGlobalCapyDir(), 'flows');
 const folder = (flow: string) => uuid.test(flow) ? join(root(), flow) : fail('INVALID_FLOW');
@@ -61,7 +67,7 @@ export function readRecord(flow: string): FlowRecord {
   if (!existsSync(file(flow))) return fail('FLOW_NOT_FOUND');
   checked(folder(flow));
   const record = JSON.parse(readFileSync(file(flow), 'utf8')) as FlowRecord;
-  return record.terminal || alive(record.owner) ? record : { ...record, status: FlowStatus.Stopped, terminal: true };
+  return record.terminal || alive(record.owner) ? record : { ...record, status: FlowStatus.Stopped, terminal: true, code: 'FLOW_STOPPED' };
 }
 export const allRecords = (): readonly FlowRecord[] => existsSync(root())
   ? readdirSync(checked(root())).filter(name => uuid.test(name) && existsSync(file(name))).map(readRecord) : [];

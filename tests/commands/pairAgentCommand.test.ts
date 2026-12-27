@@ -876,7 +876,8 @@ describe('capy pair, agent mode', () => {
       expect(JSON.parse(pendingRaw()).mode).toBe('transport');
     });
 
-    test('capy --remote (CAP-1035): the link is Keep /pair, every answer is capy --remote, and no key is needed or moved', async () => {
+    test('capy --remote with keys here (CAP-1035): the link is Keep /pair, every answer is capy --remote, and no key is moved', async () => {
+      placeKeysFor(USER.id);
       stubFetch([PENDING]);
       const started = await run({ json: true, signIn: true });
       expect(started.json.code).toBe(ERROR_CODES.PAIR_APPROVAL_PENDING);
@@ -884,7 +885,6 @@ describe('capy pair, agent mode', () => {
       expect(started.json.elicitation.url).not.toContain('/transport/');
       expect(started.json.elicitation.answer).toEqual({ wait: `${BIN} --remote --wait --json` });
       expect(JSON.parse(pendingRaw()).mode).toBe('session');
-      // No keys on this machine at all, and the sign-in still goes through once the code is in.
       stubFetch([APPROVED]);
       const ran = await run({ wait: true, code: 'WXYZ', signIn: true }, fakeClock(Date.now() + 5000));
       expect(ran.exit).toBe(0);
@@ -893,8 +893,20 @@ describe('capy pair, agent mode', () => {
       expect(mockPickupDevicePairing).not.toHaveBeenCalled();
     });
 
+    test('capy --remote with no keys here asks for them in the one link, and never starts a sign-in alone', async () => {
+      const fetchMock = stubFetch([PENDING]);
+      const started = await run({ json: true, signIn: true, title: 'Set up the app' });
+      expect(started.json.code).toBe(ERROR_CODES.PAIR_APPROVAL_PENDING);
+      expect(started.json.elicitation.url).toContain('/transport/pair?code=ABCD-EFGH');
+      expect(started.json.elicitation.answer).toEqual({ wait: `${BIN} pair --wait --json` });
+      expect(callsTo(fetchMock, '/auth/device/authorize')).toHaveLength(1);
+      const body = JSON.parse(String((callsTo(fetchMock, '/auth/device/authorize')[0] as [unknown, RequestInit])[1].body));
+      expect(body).toMatchObject({ mode: 'transport', intent_title: 'Set up the app' });
+    });
+
     // Spec 3t invariant (Vincent 2026-12-08): the paste-back code is never skipped, sign-in included.
     test('capy --remote: approved without the code gets PAIR_CODE_REQUIRED, a capy --remote rerun, and nothing installed', async () => {
+      placeKeysFor(USER.id);
       stubFetch([PENDING]);
       await run({ json: true, signIn: true });
       stubFetch([CONFIRM_REQUIRED]);
@@ -931,6 +943,7 @@ describe('capy pair, agent mode', () => {
     });
 
     test('capy pair --wait does not finish a waiting sign-in, and capy --remote --wait does not finish a key handover', async () => {
+      placeKeysFor(USER.id);
       stubFetch([PENDING]);
       await run({ json: true, signIn: true });
       const fetchMock = stubFetch([APPROVED]);
