@@ -148,7 +148,7 @@ describe('capy run', () => {
     const result = await capy(['--', 'echo', 'should-not-reach']);
 
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toMatch(/keep\.lock/);
+    expect(result.stderr).toMatch(/not set up with Capy/);
   });
 
   test('.env with zero encrypted values needs no key', async () => {
@@ -161,6 +161,27 @@ describe('capy run', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout.trim()).toBe('localhost:5432');
+  });
+
+  test('fills ${NAME} references in .env values, the way a .env reader would', async () => {
+    writeFileSync(join(TEST_DIR, '.env'), 'APP_NAME=Acme\nMAIL_FROM_NAME="${APP_NAME}"\nURL=https://${HOST_NAME}/x\nHOST_NAME=example.test\n');
+
+    const result = await capy(['--', 'node', '-e', 'console.log(process.env.MAIL_FROM_NAME + "|" + process.env.URL)']);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe('Acme|https://example.test/x');
+  });
+
+  test('a reference resolves to the shell value when the shell overrides the name, and a shell value is never rewritten', async () => {
+    writeFileSync(join(TEST_DIR, '.env'), 'APP_NAME=Acme\nMAIL_FROM_NAME=${APP_NAME}\nUNSET_REF=${CAPY_TEST_NOT_SET}\n');
+
+    const result = await capy(
+      ['--', 'node', '-e', 'console.log([process.env.MAIL_FROM_NAME, process.env.FROM_SHELL, process.env.UNSET_REF].join("|"))'],
+      { env: { APP_NAME: 'FromShell', FROM_SHELL: '${APP_NAME}' } },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe('FromShell|${APP_NAME}|${CAPY_TEST_NOT_SET}');
   });
 });
 
@@ -318,6 +339,47 @@ describe('capy run (deployed mode)', () => {
     });
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/not found on .* different Capy service/);
+  });
+
+  test('fills ${NAME} references inside decrypted values', async () => {
+    const envVars = { APP_NAME: 'Acme', MAIL_FROM_NAME: '${APP_NAME}', VITE_APP_NAME: '${APP_NAME} web' };
+    const { pk, secretsBlob, serviceKeyHex } = buildDeployedFixture(envVars);
+    fake = await startFakeService(serviceKeyHex);
+
+    const result = await capy(['--', 'node', '-e', 'console.log(process.env.MAIL_FROM_NAME + "|" + process.env.VITE_APP_NAME)'], {
+      env: { SECRETS_BLOB: secretsBlob, PROJECT_KEY: pk.toString('hex'), CAPY_API_URL: fake.url },
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe('Acme|Acme web');
+  });
+
+  test('a reference to the runtime key or blob is never filled in', async () => {
+    const envVars = { PUBLIC_A: '${PROJECT_KEY}', PUBLIC_B: '${SECRETS_BLOB}', PUBLIC_C: '${_PROJECT_KEY}${_SECRETS_BLOB}' };
+    const { pk, secretsBlob, serviceKeyHex } = buildDeployedFixture(envVars);
+    fake = await startFakeService(serviceKeyHex);
+
+    const result = await capy(
+      ['--', 'node', '-e', 'console.log([process.env.PUBLIC_A, process.env.PUBLIC_B, process.env.PUBLIC_C].join("|"))'],
+      { env: { SECRETS_BLOB: secretsBlob, PROJECT_KEY: pk.toString('hex'), CAPY_API_URL: fake.url } },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe('${PROJECT_KEY}|${SECRETS_BLOB}|${_PROJECT_KEY}${_SECRETS_BLOB}');
+  });
+
+  test('with a per-deploy key, references are filled in and the key and blob still never are', async () => {
+    const envVars = { APP_NAME: 'Acme', FROM: '${APP_NAME}', PUBLIC_A: '${_DEPLOY_KEY}', PUBLIC_B: '${_SECRETS_BLOB}' };
+    const { pk, secretsBlob, serviceKeyHex } = buildDeployedFixture(envVars);
+    fake = await startFakeService(serviceKeyHex);
+
+    const result = await capy(
+      ['--', 'node', '-e', 'console.log([process.env.FROM, process.env.PUBLIC_A, process.env.PUBLIC_B].join("|"))'],
+      { env: { _SECRETS_BLOB: secretsBlob, _DEPLOY_KEY: pk.toString('hex'), CAPY_API_URL: fake.url, APP_NAME: 'Stale' } },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe('Acme|${_DEPLOY_KEY}|${_SECRETS_BLOB}');
   });
 
   test('shell-set env overrides decrypted value (dotenv precedence)', async () => {
