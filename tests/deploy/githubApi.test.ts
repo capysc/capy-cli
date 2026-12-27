@@ -4,6 +4,7 @@
  */
 import { describe, test, expect, mock } from 'bun:test';
 import {
+  commitMessageParts,
   createGhApi,
   isValidBranchName,
   parseGithubRemote,
@@ -85,15 +86,16 @@ describe('isValidBranchName (git ref rules)', () => {
 
 describe('createGhApi', () => {
   test('every call is an argv array to `gh api` on github.com and bodies go on stdin, never in argv', async () => {
-    const { run, calls } = recordingRunner(() => http(201, { sha: 'b1' }));
+    const { run, calls } = recordingRunner(() => http(200, { data: { createCommitOnBranch: { commit: { oid: 'c1' } } } }));
     const api = createGhApi(run);
-    await api.createBlob(REPO, 'SECRET-LOOKING-CONTENT');
+    await api.createCommitOnBranch(REPO, { branch: 'capy/x', expectedHead: 'h', message: 'm', files: [{ path: 'keep.lock', content: 'SECRET-LOOKING-CONTENT' }] });
     const [call] = calls();
     expect(call.args.slice(0, 3)).toEqual(['api', '--hostname', 'github.com']);
     expect(call.args).toContain('--input');
     expect(call.args.join(' ')).not.toContain('SECRET-LOOKING-CONTENT');
-    expect(JSON.parse(call.stdin ?? '')).toEqual({ content: 'SECRET-LOOKING-CONTENT', encoding: 'utf-8' });
-    expect(call.args[call.args.length - 1]).toBe('repos/acme/app/git/blobs');
+    expect(call.args.join(' ')).not.toContain(Buffer.from('SECRET-LOOKING-CONTENT').toString('base64'));
+    expect(call.stdin ?? '').toContain(Buffer.from('SECRET-LOOKING-CONTENT').toString('base64'));
+    expect(call.args[call.args.length - 1]).toBe('graphql');
   });
 
   test('getRepo reads default_branch', async () => {
@@ -172,20 +174,72 @@ describe('createGhApi', () => {
     expect(await createGhApi(() => http(500, {})).getFile(REPO, 'keep.lock', 'main')).toMatchObject({ ok: false });
   });
 
-  test('createTree sends one 100644 blob entry on the base tree', async () => {
-    const { run, calls } = recordingRunner(() => http(201, { sha: 't1' }));
-    await createGhApi(run).createTree(REPO, { baseTree: 'base', path: 'svc/keep.lock', blobSha: 'b1' });
-    expect(JSON.parse(calls()[0].stdin ?? '')).toEqual({
-      base_tree: 'base',
-      tree: [{ path: 'svc/keep.lock', mode: '100644', type: 'blob', sha: 'b1' }],
+  test('createCommitOnBranch: ONE GraphQL mutation that GitHub commits and signs; every file whole, names and contents as variables', async () => {
+    const { run, calls } = recordingRunner(() => http(200, { data: { createCommitOnBranch: { commit: { oid: 'c1' } } } }));
+    const result = await createGhApi(run).createCommitOnBranch(REPO, {
+      branch: 'capy/x',
+      expectedHead: 'head-sha',
+      message: 'chore(capy): update keep.lock\n\nCapy branch: dev\nVariables: A',
+      files: [
+        { path: 'svc/keep.lock', content: '{"a":1}\n' },
+        { path: 'web/keep.lock', content: 'ünïcode\n' },
+      ],
+    });
+    expect(result).toEqual({ ok: true, value: { sha: 'c1' } });
+    expect(calls()).toHaveLength(1);
+    const sent = JSON.parse(calls()[0].stdin ?? '') as { query: string; variables: { input: unknown } };
+    expect(sent.query).toContain('createCommitOnBranch(input:$input)');
+    // Nothing of the request is written into the query text.
+    expect(sent.query).not.toContain('capy/x');
+    expect(sent.query).not.toContain('keep.lock');
+    expect(sent.variables.input).toEqual({
+      branch: { repositoryNameWithOwner: 'acme/app', branchName: 'capy/x' },
+      expectedHeadOid: 'head-sha',
+      message: { headline: 'chore(capy): update keep.lock', body: 'Capy branch: dev\nVariables: A' },
+      fileChanges: {
+        additions: [
+          { path: 'svc/keep.lock', contents: Buffer.from('{"a":1}\n', 'utf-8').toString('base64') },
+          { path: 'web/keep.lock', contents: Buffer.from('ünïcode\n', 'utf-8').toString('base64') },
+        ],
+      },
     });
   });
 
-  test('createCommit has exactly one parent and createPull returns the html_url', async () => {
-    const commit = recordingRunner(() => http(201, { sha: 'c1' }));
-    await createGhApi(commit.run).createCommit(REPO, { message: 'm', tree: 't', parent: 'p' });
-    expect(JSON.parse(commit.calls()[0].stdin ?? '')).toEqual({ message: 'm', tree: 't', parents: ['p'] });
+  test('createCommitOnBranch: it never builds the commit from a blob, a tree and git/commits (those are unsigned)', async () => {
+    const { run, calls } = recordingRunner(() => http(200, { data: { createCommitOnBranch: { commit: { oid: 'c1' } } } }));
+    await createGhApi(run).createCommitOnBranch(REPO, { branch: 'b', expectedHead: 'h', message: 'm', files: [{ path: 'keep.lock', content: 'x' }] });
+    const endpoints = calls().map((c) => c.args[c.args.length - 1]);
+    expect(endpoints).toEqual(['graphql']);
+  });
 
+  test('createCommitOnBranch: a commit GitHub refused answers 200 with no commit node: a failed request, whatever the errors say', async () => {
+    const refused = (errors: unknown) => createGhApi(() => http(200, { data: { createCommitOnBranch: null }, errors }));
+    const params = { branch: 'b', expectedHead: 'h', message: 'm', files: [{ path: 'keep.lock', content: 'x' }] };
+    const a = await refused([{ type: 'STALE_DATA', message: 'Expected branch to point to "h"' }]).createCommitOnBranch(REPO, params);
+    const b = await refused([{ message: 'zzz' }]).createCommitOnBranch(REPO, params);
+    expect(a).toEqual({ ok: false, kind: 'REQUEST_FAILED' });
+    expect(b).toEqual(a);
+    expect(await createGhApi(() => http(200, {})).createCommitOnBranch(REPO, params)).toEqual({ ok: false, kind: 'REQUEST_FAILED' });
+    expect(await createGhApi(() => http(401, {})).createCommitOnBranch(REPO, params)).toEqual({ ok: false, kind: 'GH_UNAVAILABLE', status: 401 });
+  });
+
+  test('commitMessageParts: the first line, and the body after the blank line only when there is one', () => {
+    expect(commitMessageParts('title')).toEqual({ headline: 'title' });
+    expect(commitMessageParts('title\n\n')).toEqual({ headline: 'title' });
+    expect(commitMessageParts('title\n\nline one\nline two')).toEqual({ headline: 'title', body: 'line one\nline two' });
+  });
+
+  test('deleteRef removes refs/heads/<branch>, encoded per segment; a 204 with no body is success', async () => {
+    const { run, calls } = recordingRunner(() => ({ spawned: true, status: 0, stdout: 'HTTP/2.0 204 No Content\r\n\r\n' }));
+    expect(await createGhApi(run).deleteRef(REPO, 'capy/keep lock')).toEqual({ ok: true, value: { deleted: true } });
+    const [call] = calls();
+    expect(call.args[call.args.indexOf('--method') + 1]).toBe('DELETE');
+    expect(call.args[call.args.length - 1]).toBe('repos/acme/app/git/refs/heads/capy/keep%20lock');
+    expect(call.stdin).toBeUndefined();
+    expect(await createGhApi(() => http(422, {})).deleteRef(REPO, 'b')).toEqual({ ok: false, kind: 'REQUEST_FAILED', status: 422 });
+  });
+
+  test('createPull returns the html_url', async () => {
     const pull = recordingRunner(() => http(201, { html_url: 'https://github.com/acme/app/pull/7' }));
     expect(await createGhApi(pull.run).createPull(REPO, { title: 't', body: 'b', head: 'h', base: 'main' })).toEqual({
       ok: true,

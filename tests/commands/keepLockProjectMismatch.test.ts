@@ -29,10 +29,9 @@ function fakes(baseFile: string | null) {
     listBranches: mock(async () => ok(['main'])),
     getBranchHead: mock(async () => ok({ commitSha: 'head', treeSha: 'tree' })),
     getFile: mock(async () => ok(baseFile)),
-    createBlob: mock(async () => ok({ sha: 'blob' })),
-    createTree: mock(async () => ok({ sha: 'tree2' })),
-    createCommit: mock(async () => ok({ sha: 'commit' })),
     createRef: mock(async () => ok({ ref: 'refs/heads/x' })),
+    createCommitOnBranch: mock(async () => ok({ sha: 'commit' })),
+    deleteRef: mock(async () => ok({ deleted: true as const })),
     createPull: mock(async () => ok({ url: 'https://github.com/acme/app/pull/1' })),
   } satisfies Record<keyof GithubApi, unknown>;
   const deps: KeepLockPrDeps = {
@@ -64,9 +63,8 @@ describe('a base keep.lock that belongs to another project', () => {
     const out = await runKeepLockPrStep(request(command, 'proj-1'), f.deps);
 
     expect(out.keep_lock).toMatchObject({ changed: true, committed: false, error: { code: ERROR_CODES.KEEP_LOCK_PROJECT_MISMATCH } });
-    expect(f.api.createBlob.mock.calls).toHaveLength(0);
-    expect(f.api.createTree.mock.calls).toHaveLength(0);
     expect(f.api.createRef.mock.calls).toHaveLength(0);
+    expect(f.api.createCommitOnBranch.mock.calls).toHaveLength(0);
     expect(f.api.createPull.mock.calls).toHaveLength(0);
   });
 
@@ -102,6 +100,6 @@ describe('a base keep.lock that belongs to another project', () => {
     const out = await runKeepLockPrStep(request('add', 'proj-1'), f.deps);
 
     expect(out.keep_lock).toMatchObject({ changed: true, committed: true });
-    expect(f.api.createBlob.mock.calls).toHaveLength(1);
+    expect(f.api.createCommitOnBranch.mock.calls).toHaveLength(1);
   });
 });

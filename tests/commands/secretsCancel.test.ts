@@ -133,7 +133,7 @@ describe('stopping the pushes', () => {
     const result = await runSecretSet(TEN_REQUEST(), makeEnv(service as never, github), { stopPushes: stop.signal });
     expect(JSON.stringify(result)).not.toContain(SENTINEL);
     expect(renderSecretSetConfirmation(result)).not.toContain(SENTINEL);
-    expect(everythingSentTo(github.createBlob, github.createPull, github.createCommit)).not.toContain(SENTINEL);
+    expect(everythingSentTo(github.createCommitOnBranch, github.createPull)).not.toContain(SENTINEL);
   });
 });
 

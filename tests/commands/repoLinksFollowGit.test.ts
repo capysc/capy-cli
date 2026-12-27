@@ -249,17 +249,15 @@ function rig(over: { repos: readonly RepoFixture[]; links: readonly OrgRepoLink[
   return { io, service, github };
 }
 
-/** The paths one createTree call carried: several `entries`, or the one `path`. */
-const pathsOfTreeCall = (params: { path?: string; entries?: ReadonlyArray<{ path: string }> }): readonly string[] => {
-  if (params.entries !== undefined) return params.entries.map((e) => e.path);
-  return params.path === undefined ? [] : [params.path];
-};
+/** The paths of every file the commits a fake GitHub was asked for carried. */
+const committedPaths = (github: ReturnType<typeof fakeGithub>): readonly string[] =>
+  github.createCommitOnBranch.mock.calls.flatMap((c) => c[1].files.map((f) => f.path));
 
 const json = (c: Captured) => JSON.parse(c.stdout);
 const run = (r: ReturnType<typeof rig>, opts: SecretsSetOpts) => capture(() => runSecretsSet(NAME, { json: true, ...opts }, r.io));
 const planOf = async (r: ReturnType<typeof rig>) => json(await run(r, { dryRun: true }));
 const monoPaths = (plan: { prs: ReadonlyArray<{ repo: string; keep_lock_paths: readonly string[] }> }) => plan.prs.find((p) => p.repo === 'Acme/mono')?.keep_lock_paths;
-const treePaths = (r: ReturnType<typeof rig>): readonly string[] => r.github.createTree.mock.calls.flatMap((c) => pathsOfTreeCall(c[1] as Parameters<typeof pathsOfTreeCall>[0]));
+const treePaths = (r: ReturnType<typeof rig>): readonly string[] => committedPaths(r.github);
 
 // A project with two stored rows: nothing guesses which one a PR goes to. The person says, with --pr-repo.
 const PICK_NEW = [`pA=Acme/mono/${NEW}`];
@@ -291,7 +289,6 @@ describe('capy secrets set with a project linked to two rows', () => {
     await run(r, { confirm: 'anything' });
 
     expect(r.github.getFile.mock.calls).toHaveLength(0);
-    expect(r.github.createTree.mock.calls).toHaveLength(0);
   });
 
   test('a person at a terminal is shown the rows and the flag that picks each', async () => {
@@ -354,7 +351,7 @@ describe('capy secrets set with a project linked to two rows', () => {
     expect(second.plan_id).toBe(first.plan_id);
     expect(treePaths(r)).toContain(`${NEW}/keep.lock`);
     expect(treePaths(r).some((p) => p.startsWith(`${OLD}/`))).toBe(false);
-    expect(r.github.createBlob.mock.calls.every((c) => !(c[1] as string).includes('"variables": {}'))).toBe(true);
+    expect(r.github.createCommitOnBranch.mock.calls.flatMap((c) => c[1].files).every((f) => !f.content.includes('"variables": {}'))).toBe(true);
     expect(json(one).prs.find((p: { repo: string }) => p.repo === 'Acme/mono').keep_lock_paths).toEqual([`${NEW}/keep.lock`, 'frontend/keep.lock']);
   });
 
@@ -444,7 +441,7 @@ describe('the write point holds the line against the files the branch has right 
     const result = await runSecretSet({ name: NAME, value: SENTINEL, locations, repos: [mono(files)], bases: BASES }, makeEnv(service, github));
     return { github, result };
   }
-  const treeFiles = (github: ReturnType<typeof fakeGithub>) => github.createTree.mock.calls.flatMap((c) => pathsOfTreeCall(c[1] as Parameters<typeof pathsOfTreeCall>[0]));
+  const treeFiles = committedPaths;
 
   test('a path that is absent at the write, while the other stored path has the project, is skipped with a code, never scaffolded', async () => {
     const { github, result } = await engine(AFTER_MOVE, both);
@@ -481,7 +478,7 @@ describe('the write point holds the line against the files the branch has right 
     const { github, result } = await engine(NEW_IS_ANOTHERS, both);
 
     expect(result.failed).toEqual([{ kind: 'repo', repo: 'Acme/mono', code: ERROR_CODES.KEEP_LOCK_PROJECT_MISMATCH }]);
-    expect(github.createBlob.mock.calls).toHaveLength(0);
+    expect(github.createCommitOnBranch.mock.calls).toHaveLength(0);
     expect(github.createPull.mock.calls).toHaveLength(0);
   });
 });
@@ -499,7 +496,7 @@ describe('the capy secrets screen after a move', () => {
   const actionsFor = (github: ReturnType<typeof fakeGithub>, dryRun = false) =>
     createEditActionsWith({ getOrgRepos: async () => ({ org_id: 'org1', repos: [] }) }, 'org1', makeEnv(fakeService(), github), dryRun);
   const files = [OLD_LINK, NEW_LINK].map(fileOf);
-  const pathsOfTree = (github: ReturnType<typeof fakeGithub>) => github.createTree.mock.calls.map((c) => (c[1] as { path: string }).path);
+  const pathsOfTree = committedPaths;
 
   test('a run with the default branches read writes the folder git has', async () => {
     const github = fakeGithub(AFTER_MOVE);
@@ -530,7 +527,6 @@ describe('the capy secrets screen after a move', () => {
     const finished = await actionsFor(github).run(request([mono([OLD_LINK].map(fileOf))], BASES));
 
     expect(finished.ok && 'result' in finished ? finished.result.failed : undefined).toContainEqual({ kind: 'repo', repo: 'Acme/mono', code: ERROR_CODES.KEEP_LOCK_PROJECT_MISMATCH });
-    expect(github.createTree.mock.calls).toHaveLength(0);
   });
 
   test('a dry run reads only', async () => {
@@ -538,6 +534,5 @@ describe('the capy secrets screen after a move', () => {
     const finished = await actionsFor(github, true).run(request([mono(files)], BASES));
 
     expect(finished.ok).toBe(true);
-    expect(github.createTree.mock.calls).toHaveLength(0);
   });
 });

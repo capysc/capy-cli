@@ -26,7 +26,7 @@ import {
   type KeepLockPrDeps,
   type KeepLockPrRequest,
 } from '../../src/commands/keepLockPr';
-import type { ApiResult, GithubApi } from '../../src/deploy/githubApi';
+import type { ApiResult, CommitOnBranchParams, GithubApi } from '../../src/deploy/githubApi';
 import { isValidBranchName } from '../../src/deploy/githubApi';
 import type { EditSaveRecord } from '../../src/deploy/keepGate';
 import { serializeKeep } from '../../src/files/fileManager';
@@ -73,10 +73,9 @@ function makeFakes(over: { api?: Partial<GithubApi>; deps?: Partial<KeepLockPrDe
     listBranches: mock(async () => ok(['dev', 'main', 'release/1', 'dev'])),
     getBranchHead: mock(async () => ok({ commitSha: 'head-sha', treeSha: 'tree-sha' })),
     getFile: mock(async () => ok(baseFile)),
-    createBlob: mock(async () => ok({ sha: 'blob-sha' })),
-    createTree: mock(async () => ok({ sha: 'new-tree' })),
-    createCommit: mock(async () => ok({ sha: 'new-commit' })),
     createRef: mock(async () => ok({ ref: 'refs/heads/x' })),
+    createCommitOnBranch: mock(async () => ok({ sha: 'new-commit' })),
+    deleteRef: mock(async () => ok({ deleted: true as const })),
     createPull: mock(async () => ok({ url: 'https://github.com/acme/app/pull/42' })),
     ...over.api,
   };
@@ -111,13 +110,15 @@ const request = (over: Partial<KeepLockPrRequest> = {}): KeepLockPrRequest => ({
 
 const terminal = { hasTerminal: () => true };
 
-/** The JSON body of the keep.lock the blob call carried. */
-function blobKeep(f: Fakes): KeepFile {
-  const calls = (f.api.createBlob as ReturnType<typeof mock>).mock.calls;
-  return JSON.parse(String(calls[0][1])) as KeepFile;
-}
-
 const callsOf = (fn: unknown) => (fn as ReturnType<typeof mock>).mock.calls;
+
+/** What the one commit call carried: the branch, the head it expects, the message and every file. */
+const committed = (f: Fakes): CommitOnBranchParams => callsOf(f.api.createCommitOnBranch)[0][1] as CommitOnBranchParams;
+
+/** The JSON body of the keep.lock the commit carried. */
+function blobKeep(f: Fakes): KeepFile {
+  return JSON.parse(committed(f).files[0].content) as KeepFile;
+}
 
 // ── interactive ──────────────────────────────────────────────────────────
 
@@ -167,7 +168,7 @@ describe('interactive (a terminal, no --json)', () => {
     const out = await runKeepLockPrStep(request(), f.deps);
     expect(out.keep_lock).toEqual({ changed: true, committed: false });
     expect(out.declined).toBe(true);
-    for (const write of [f.api.createBlob, f.api.createTree, f.api.createCommit, f.api.createRef, f.api.createPull]) {
+    for (const write of [f.api.createRef, f.api.createCommitOnBranch, f.api.createPull]) {
       expect(callsOf(write)).toHaveLength(0);
     }
   });
@@ -349,7 +350,7 @@ describe('the remote commit', () => {
     expect(keep.variables.KEEP_ME).toEqual(BASE_KEEP.variables.KEEP_ME);
     expect(keep.variables.NEW_VAR).toEqual([entry('development', 'n1')]);
     // canonical serialisation
-    expect(String(callsOf(f.api.createBlob)[0][1])).toBe(serializeKeep(keep));
+    expect(committed(f).files[0].content).toBe(serializeKeep(keep));
   });
 
   test('remove: the entry is dropped from the target branch only; other branches keep theirs', async () => {
@@ -361,29 +362,34 @@ describe('the remote commit', () => {
     expect(keep.variables.KEEP_ME).toEqual([entry('production', 'k2')]);
   });
 
-  test('the tree has one entry at the keep.lock path: repo root', async () => {
+  test('the commit writes one file at the keep.lock path: repo root', async () => {
     const f = makeFakes();
     await runKeepLockPrStep(request({ flags: { pr: true, prBase: 'main' } }), f.deps);
-    expect(callsOf(f.api.createTree)[0][1]).toEqual({ baseTree: 'tree-sha', path: 'keep.lock', blobSha: 'blob-sha' });
+    expect(committed(f).files.map((file) => file.path)).toEqual(['keep.lock']);
   });
 
-  test('the tree path follows a nested keep.lock folder, and the base file is read from the same path', async () => {
+  test('the file path follows a nested keep.lock folder, and the base file is read from the same path', async () => {
     const f = makeFakes({ deps: { keepLockPath: () => 'services/api/keep.lock' } });
     await runKeepLockPrStep(request({ flags: { pr: true, prBase: 'main' } }), f.deps);
-    expect(callsOf(f.api.createTree)[0][1]).toMatchObject({ path: 'services/api/keep.lock' });
+    expect(committed(f).files.map((file) => file.path)).toEqual(['services/api/keep.lock']);
     expect(callsOf(f.api.getFile)[0][1]).toBe('services/api/keep.lock');
   });
 
-  test('commit has one parent (the base head), the new tree, and no attribution; ref then pull follow', async () => {
+  test('the branch is created at the base head, GitHub makes the one commit on it, then the pull; no attribution', async () => {
     const f = makeFakes();
     await runKeepLockPrStep(request({ flags: { pr: true, prBase: 'main' } }), f.deps);
-    const commit = callsOf(f.api.createCommit)[0][1] as { message: string; tree: string; parent: string };
-    expect(commit.parent).toBe('head-sha');
-    expect(commit.tree).toBe('new-tree');
+    const firstCallOf = (fn: unknown): number => (fn as ReturnType<typeof mock>).mock.invocationCallOrder[0];
+    expect(firstCallOf(f.api.createRef)).toBeLessThan(firstCallOf(f.api.createCommitOnBranch));
+    expect(firstCallOf(f.api.createCommitOnBranch)).toBeLessThan(firstCallOf(f.api.createPull));
+    // The branch starts at the base's own (already accepted) commit: no commit of ours is pushed to it.
+    expect(callsOf(f.api.createRef)[0].slice(1)).toEqual(['capy/keep-lock-20260101-000000-ab12', 'head-sha']);
+    const commit = committed(f);
+    expect(commit.branch).toBe('capy/keep-lock-20260101-000000-ab12');
+    expect(commit.expectedHead).toBe('head-sha');
     expect(commit.message.split('\n')[0]).toBe('chore(capy): update keep.lock');
     expect(commit.message).toContain('NEW_VAR');
     expect(commit.message).not.toMatch(/co-authored-by|generated/i);
-    expect(callsOf(f.api.createRef)[0].slice(1)).toEqual(['capy/keep-lock-20260101-000000-ab12', 'new-commit']);
+    expect(callsOf(f.api.deleteRef)).toHaveLength(0);
     const pull = callsOf(f.api.createPull)[0][1] as { title: string; body: string; head: string; base: string };
     expect(pull).toMatchObject({ title: 'chore(capy): update keep.lock', head: 'capy/keep-lock-20260101-000000-ab12', base: 'main' });
     expect(pull.body).toContain('capy add');
@@ -417,7 +423,7 @@ describe('the remote commit', () => {
     const f = makeFakes();
     const out = await runKeepLockPrStep(request({ records, flags: { pr: true, prBase: 'main' } }), f.deps);
     expect(out.keep_lock).toEqual({ changed: true, committed: false, reason: 'NO_DIFF_VS_BASE' });
-    for (const write of [f.api.createBlob, f.api.createTree, f.api.createCommit, f.api.createRef, f.api.createPull]) {
+    for (const write of [f.api.createRef, f.api.createCommitOnBranch, f.api.createPull]) {
       expect(callsOf(write)).toHaveLength(0);
     }
   });
@@ -440,10 +446,8 @@ describe('PR step failures are reported, never thrown', () => {
   const cases: ReadonlyArray<readonly [string, keyof GithubApi, string]> = [
     ['reading the base head', 'getBranchHead', 'KEEP_PR_READ_FAILED'],
     ['reading the base keep.lock', 'getFile', 'KEEP_PR_READ_FAILED'],
-    ['creating the blob', 'createBlob', 'KEEP_PR_COMMIT_FAILED'],
-    ['creating the tree', 'createTree', 'KEEP_PR_COMMIT_FAILED'],
-    ['creating the commit', 'createCommit', 'KEEP_PR_COMMIT_FAILED'],
     ['creating the branch ref', 'createRef', 'KEEP_PR_BRANCH_FAILED'],
+    ['creating the commit', 'createCommitOnBranch', 'KEEP_PR_COMMIT_FAILED'],
     ['opening the pull request', 'createPull', 'KEEP_PR_CREATE_FAILED'],
   ];
 
@@ -461,11 +465,32 @@ describe('PR step failures are reported, never thrown', () => {
   });
 
   test('a later step is never attempted after an earlier one fails', async () => {
-    const f = makeFakes({ api: { createTree: mock(async () => bad) } });
+    const f = makeFakes({ api: { createRef: mock(async () => bad) } });
     await runKeepLockPrStep(request({ flags }), f.deps);
-    expect(callsOf(f.api.createCommit)).toHaveLength(0);
-    expect(callsOf(f.api.createRef)).toHaveLength(0);
+    expect(callsOf(f.api.createCommitOnBranch)).toHaveLength(0);
     expect(callsOf(f.api.createPull)).toHaveLength(0);
+    // No branch was made, so there is none to remove.
+    expect(callsOf(f.api.deleteRef)).toHaveLength(0);
+  });
+
+  test('a commit GitHub refuses: no pull, and the empty branch is removed again', async () => {
+    const f = makeFakes({ api: { createCommitOnBranch: mock(async () => bad) } });
+    const out = await runKeepLockPrStep(request({ flags }), f.deps);
+    expect(out.keep_lock).toMatchObject({ committed: false, error: { code: 'KEEP_PR_COMMIT_FAILED' } });
+    expect(callsOf(f.api.createPull)).toHaveLength(0);
+    expect(callsOf(f.api.deleteRef).map((c) => c[1])).toEqual(['capy/keep-lock-20260101-000000-ab12']);
+  });
+
+  test('the branch that could not be removed either: the failure reported is still the commit', async () => {
+    const f = makeFakes({ api: { createCommitOnBranch: mock(async () => bad), deleteRef: mock(async () => bad) } });
+    const out = await runKeepLockPrStep(request({ flags }), f.deps);
+    expect(out.keep_lock).toMatchObject({ committed: false, error: { code: 'KEEP_PR_COMMIT_FAILED' } });
+  });
+
+  test('a pull request that could not be opened leaves the branch and its commit in place', async () => {
+    const f = makeFakes({ api: { createPull: mock(async () => bad) } });
+    await runKeepLockPrStep(request({ flags }), f.deps);
+    expect(callsOf(f.api.deleteRef)).toHaveLength(0);
   });
 
   test('not a git repository: KEEP_PR_NOT_GIT_REPO', async () => {
@@ -496,7 +521,8 @@ describe('PR step failures are reported, never thrown', () => {
     const f = makeFakes({ baseFile: '{ not json' });
     const out = await runKeepLockPrStep(request({ flags }), f.deps);
     expect(out.keep_lock).toMatchObject({ error: { code: 'KEEP_PR_READ_FAILED' } });
-    expect(callsOf(f.api.createBlob)).toHaveLength(0);
+    expect(callsOf(f.api.createRef)).toHaveLength(0);
+    expect(callsOf(f.api.createCommitOnBranch)).toHaveLength(0);
   });
 
   test('an unexpected throw inside the step is still a coded result, not an exception', async () => {

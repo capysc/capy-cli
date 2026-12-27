@@ -80,7 +80,7 @@ async function planned(r: ReturnType<typeof rig>): Promise<BatchPlan> {
 /** Nothing was delivered: no delivery call reached the adapter, no record, no PR. */
 const nothingWritten = (r: ReturnType<typeof rig>): void => {
   expect(r.service.pushSecrets.mock.calls).toHaveLength(0);
-  expect(r.github.createBlob.mock.calls).toHaveLength(0);
+  expect(r.github.createCommitOnBranch.mock.calls).toHaveLength(0);
   expect(r.github.createPull.mock.calls).toHaveLength(0);
   expect(r.adapter.deploy.mock.calls.every(([, ctx]) => ctx.dryRun === true)).toBe(true);
 };

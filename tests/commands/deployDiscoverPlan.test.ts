@@ -147,7 +147,7 @@ describe('plan: every lookup has its own coded error at a precise path', () => {
     const world = makeWorld({ files: { [PLAN]: planFile([{ ...ENTRY_SOLO, vars: ['NOPE'] }]) } });
     await check(planFile([{ ...ENTRY_SOLO, vars: ['NOPE'] }]), { world, dryRun: false, confirm: 'whatever' });
     expect(world.github.createPull).not.toHaveBeenCalled();
-    expect(world.github.createBlob).not.toHaveBeenCalled();
+    expect(world.github.createCommitOnBranch).not.toHaveBeenCalled();
   });
 });
 
@@ -211,9 +211,7 @@ describe('plan: a valid plan', () => {
   test('a dry run writes nothing, and reads only the services the plan names', async () => {
     const world = makeWorld({ files: { [PLAN]: planFile(ENTRIES) } });
     await check(planFile(ENTRIES), { world });
-    expect(world.github.createBlob).not.toHaveBeenCalled();
-    expect(world.github.createTree).not.toHaveBeenCalled();
-    expect(world.github.createCommit).not.toHaveBeenCalled();
+    expect(world.github.createCommitOnBranch).not.toHaveBeenCalled();
     expect(world.github.createRef).not.toHaveBeenCalled();
     expect(world.github.createPull).not.toHaveBeenCalled();
     expect(world.dokploy.getCompose.mock.calls.length + world.dokploy.getApplication.mock.calls.length).toBe(4);

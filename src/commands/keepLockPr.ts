@@ -3,8 +3,9 @@
  * and piped) and `capy remove` offer to turn a keep.lock change into a PR.
  *
  * It is built on the GitHub API through the user's own `gh` login
- * (deploy/githubApi.ts): the PR branch is created remotely — blob, tree,
- * commit, ref, pull — so nothing is cloned, checked out or committed locally.
+ * (deploy/githubApi.ts): the PR branch is created remotely — ref, commit,
+ * pull — so nothing is cloned, checked out or committed locally. GitHub makes
+ * and signs the commit, so it shows as Verified.
  * The records of what the command changed are folded into the BASE branch's
  * keep.lock (never the local file), so the PR carries exactly the change.
  *
@@ -414,7 +415,6 @@ export interface BaseKeep {
 interface Plan {
   readonly files: ReadonlyArray<{ readonly path: string; readonly content: string }>;
   readonly headCommit: string;
-  readonly baseTree: string;
   readonly bases: readonly BaseKeep[];
   /** Files left out of `files`, with the reason. */
   readonly skipped: readonly SkippedFile[];
@@ -496,7 +496,7 @@ async function planCommit(target: Target, base: string, specs: readonly KeepLock
   if (changed.length === 0) {
     return { ok: false, report: { changed: true, committed: false, reason: 'NO_DIFF_VS_BASE', ...(skipped.length > 0 ? { skipped } : {}) } };
   }
-  return ok({ files: changed, headCommit: head.value.commitSha, baseTree: head.value.treeSha, bases: bases.value, skipped });
+  return ok({ files: changed, headCommit: head.value.commitSha, bases: bases.value, skipped });
 }
 
 /** What a pull request that writes files says about itself. Names only: never a value. */
@@ -506,35 +506,32 @@ export interface PullWording {
   readonly body: string;
 }
 
-/** blob(s) -> tree -> commit -> ref -> pull. Each failing step is its own code. */
+/**
+ * ref -> commit -> pull. The branch is created at the base's head, then GitHub makes ONE commit on it
+ * (`createCommitOnBranch`) and signs it, so the commit passes a "require signed commits" rule.
+ * Each failing step is its own code. A branch whose commit could not be made is removed again.
+ */
 async function publishFiles(
   target: Target,
   base: string,
-  plan: Pick<Plan, 'files' | 'headCommit' | 'baseTree'>,
+  plan: Pick<Plan, 'files' | 'headCommit'>,
   branch: string,
   wording: PullWording,
 ): Promise<KeepLockReport> {
   const { github, repo } = target;
-  const blobs = await Promise.all(plan.files.map((f) => github.createBlob(repo, f.content)));
-  const blobShas = blobs.flatMap((b) => (b.ok ? [b.value.sha] : []));
-  const blobFailure = blobs.find((b) => !b.ok);
-  if (blobFailure && !blobFailure.ok) return failApi(blobFailure, ERROR_CODES.KEEP_PR_COMMIT_FAILED).report;
-  const entries = plan.files.map((f, i) => ({ path: f.path, blobSha: blobShas[i] }));
-  const tree = await github.createTree(
-    repo,
-    entries.length === 1
-      ? { baseTree: plan.baseTree, path: entries[0].path, blobSha: entries[0].blobSha }
-      : { baseTree: plan.baseTree, entries },
-  );
-  if (!tree.ok) return failApi(tree, ERROR_CODES.KEEP_PR_COMMIT_FAILED).report;
-  const commit = await github.createCommit(repo, {
-    message: wording.commitMessage,
-    tree: tree.value.sha,
-    parent: plan.headCommit,
-  });
-  if (!commit.ok) return failApi(commit, ERROR_CODES.KEEP_PR_COMMIT_FAILED).report;
-  const ref = await github.createRef(repo, branch, commit.value.sha);
+  const ref = await github.createRef(repo, branch, plan.headCommit);
   if (!ref.ok) return failApi(ref, ERROR_CODES.KEEP_PR_BRANCH_FAILED).report;
+  const commit = await github.createCommitOnBranch(repo, {
+    branch,
+    expectedHead: plan.headCommit,
+    message: wording.commitMessage,
+    files: plan.files,
+  });
+  if (!commit.ok) {
+    // Best effort: the failure reported is the commit's, whether or not the empty branch could be removed.
+    await github.deleteRef(repo, branch);
+    return failApi(commit, ERROR_CODES.KEEP_PR_COMMIT_FAILED).report;
+  }
   const pull = await github.createPull(repo, {
     title: wording.title,
     body: wording.body,
@@ -635,7 +632,7 @@ export async function readKeepLockBases(
 
 /**
  * Opens ONE pull request, on `base` (default: the repo's default branch), that
- * updates every file in `files`: one blob each, one tree, one commit. Never
+ * updates every file in `files` in one commit. Never
  * prompts, never throws, never reports a value (names only, see
  * `buildPrBody`). A failure is its own code.
  */
@@ -694,7 +691,7 @@ export type FilesPullRequestResult =
   | { readonly ok: false; readonly code: string };
 
 /**
- * Opens ONE pull request that writes every file in `files` (one blob each, one tree, one commit), on
+ * Opens ONE pull request that writes every file in `files` (in one commit), on
  * `base` (default: the repo's default branch). The same remote sequence as `openKeepLockPullRequest`
  * (`publishFiles`), for content that is not a keep.lock fold (`.capy/deploy.json`). Never prompts, never
  * throws; a failure is its own code.
@@ -720,7 +717,7 @@ export async function openFilesPullRequest(
     const report = await publishFiles(
       target,
       base.base,
-      { files: req.files, headCommit: head.value.commitSha, baseTree: head.value.treeSha },
+      { files: req.files, headCommit: head.value.commitSha },
       branch,
       { commitMessage: req.commitMessage, title: req.title, body: req.body },
     );

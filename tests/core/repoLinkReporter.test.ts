@@ -3,7 +3,7 @@
  * external injected: no git, no gh, no network, no home directory.
  */
 import { describe, test, expect, mock, spyOn } from 'bun:test';
-import { parseGithubRemote, parseRemote, treeEntriesOf, createGhApi, type GhRunner } from '../../src/deploy/githubApi';
+import { parseGithubRemote, parseRemote, createGhApi, type GhRunner } from '../../src/deploy/githubApi';
 import {
   buildReport,
   folderFromPrefix,
@@ -308,22 +308,27 @@ describe('what it prints', () => {
   });
 });
 
-describe('githubApi: several files in one tree', () => {
-  test('treeEntriesOf accepts both shapes; createGhApi posts every entry in one tree', async () => {
-    expect(treeEntriesOf({ baseTree: 't', path: 'a', blobSha: 'x' })).toEqual([{ path: 'a', blobSha: 'x' }]);
-    expect(treeEntriesOf({ baseTree: 't', entries: [{ path: 'a', blobSha: 'x' }, { path: 'b', blobSha: 'y' }] })).toHaveLength(2);
-
+describe('githubApi: several files in one commit', () => {
+  test('createGhApi sends every file in ONE createCommitOnBranch call', async () => {
     const seen = mock((_args: readonly string[], _stdin?: string) => ({
       spawned: true,
       status: 0,
-      stdout: `HTTP/2.0 201 Created\r\n\r\n${JSON.stringify({ sha: 'new-tree' })}`,
+      stdout: `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify({ data: { createCommitOnBranch: { commit: { oid: 'new-commit' } } } })}`,
     }));
     const api = createGhApi(seen as unknown as GhRunner);
-    const res = await api.createTree({ owner: 'o', name: 'n' }, { baseTree: 'base', entries: [{ path: 'a/keep.lock', blobSha: 'b1' }, { path: 'b/keep.lock', blobSha: 'b2' }] });
-    expect(res).toEqual({ ok: true, value: { sha: 'new-tree' } });
-    const body = JSON.parse(String(seen.mock.calls[0][1])) as { base_tree: string; tree: Array<{ path: string; sha: string; mode: string }> };
-    expect(body.base_tree).toBe('base');
-    expect(body.tree.map((t) => [t.path, t.sha, t.mode])).toEqual([['a/keep.lock', 'b1', '100644'], ['b/keep.lock', 'b2', '100644']]);
+    const res = await api.createCommitOnBranch(
+      { owner: 'o', name: 'n' },
+      { branch: 'capy/x', expectedHead: 'base', message: 'm', files: [{ path: 'a/keep.lock', content: 'A' }, { path: 'b/keep.lock', content: 'B' }] },
+    );
+    expect(res).toEqual({ ok: true, value: { sha: 'new-commit' } });
+    const body = JSON.parse(String(seen.mock.calls[0][1])) as {
+      variables: { input: { expectedHeadOid: string; fileChanges: { additions: Array<{ path: string; contents: string }> } } };
+    };
+    expect(body.variables.input.expectedHeadOid).toBe('base');
+    expect(body.variables.input.fileChanges.additions.map((f) => [f.path, Buffer.from(f.contents, 'base64').toString('utf-8')])).toEqual([
+      ['a/keep.lock', 'A'],
+      ['b/keep.lock', 'B'],
+    ]);
     expect(seen.mock.calls).toHaveLength(1);
   });
 });

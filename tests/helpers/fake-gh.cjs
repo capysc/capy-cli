@@ -8,7 +8,6 @@
 // gh-config.json: { "repos": { "owner/name": { "id": 42, "default_branch": "main", "files": { "path": "text" } } } }
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 
 const dir = process.env.FAKE_GH_DIR;
 const args = process.argv.slice(2);
@@ -26,7 +25,6 @@ const answer = (status, body) => {
   process.stdout.write(`HTTP/2.0 ${status} X\r\n\r\n${JSON.stringify(body)}`);
   process.exit(0);
 };
-const sha = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 10);
 
 if (args.includes('--jq')) {
   const endpoint = args.find((a) => a.startsWith('repos/')) || '';
@@ -39,9 +37,16 @@ if (args.includes('--jq')) {
 const method = args[args.indexOf('--method') + 1] || 'GET';
 const endpoint = args[args.length - 1].split('?')[0];
 
-// The batched default-branch read: one GraphQL query, an aliased repository(...) per repo.
+// GraphQL. A request carrying an `input` variable is the commit GitHub makes (and signs) on a PR branch
+// (`createCommitOnBranch`); anything else is the batched default-branch read: an aliased repository(...) per repo.
 if (method === 'POST' && endpoint === 'graphql') {
   const { variables } = JSON.parse(stdin);
+  if (variables.input !== undefined) {
+    const found = config.repos[String(variables.input.branch.repositoryNameWithOwner).toLowerCase()];
+    if (!found) answer(200, { data: { createCommitOnBranch: null }, errors: [{ type: 'NOT_FOUND' }] });
+    const name = String(variables.input.branch.repositoryNameWithOwner).split('/')[1];
+    answer(200, { data: { createCommitOnBranch: { commit: { oid: `commit-${name}` } } } });
+  }
   const count = Object.keys(variables).length / 2;
   const data = Object.fromEntries(
     Array.from({ length: count }, (_, i) => {
@@ -70,10 +75,11 @@ if (method === 'GET') {
   }
 }
 if (method === 'POST') {
-  if (rest === 'git/blobs') answer(201, { sha: `blob-${sha(body.content)}` });
-  if (rest === 'git/trees') answer(201, { sha: `tree-new-${m[2]}` });
-  if (rest === 'git/commits') answer(201, { sha: `commit-${m[2]}` });
   if (rest === 'git/refs') answer(201, { ref: body.ref });
   if (rest === 'pulls') answer(201, { html_url: `https://github.com/${m[1]}/${m[2]}/pull/7` });
+}
+if (method === 'DELETE' && rest.startsWith('git/refs/heads/')) {
+  process.stdout.write('HTTP/2.0 204 X\r\n\r\n');
+  process.exit(0);
 }
 answer(404, {});
