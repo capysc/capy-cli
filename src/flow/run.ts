@@ -2,7 +2,7 @@
 import { rmSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { location } from '../commands/connectorLocation';
-import { resolveContext, writeImportedAndSync } from '../commands/connectors/shared';
+import { resolveContext, SAVED_KEY_SOURCE, writeImportedAndSync } from '../commands/connectors/shared';
 import { variableExists } from '../commands/pipedWrite';
 import { createLocationDecryptor } from '../commands/secretsValueDecryptor';
 import { realConversationDeps } from '../commands/setupConversation';
@@ -14,13 +14,14 @@ import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { hashValue } from '../sync/compareSecrets';
 import { pinnedHashes, readSnapshot } from '../sync/commit';
 import { syncFolder, type GateOptions } from '../sync/gate';
-import { CapyError, ERROR_CODES } from '../types/index';
+import { CapyError, ERROR_CODES, type ConnectorMetadata } from '../types/index';
 import { codeOf } from './codeOf';
 import { conduct, type Saved } from './conduct';
-import { connectors } from './findConnector';
+import { checkKeyAllowed, connectors } from './findConnector';
 import { heldValue } from './heldValue';
 import type { FlowPlan } from './plan';
 import { readPick } from './readPick';
+import { organizationKeys } from './savedKeys';
 import { savable, settle, syncAround, type Choose, type Now } from './settle';
 import { allRecords, createFlowFolder, FlowStatus, heldFolder, readRecord, socketPath, writeRecord, type FlowRecord } from './record';
 
@@ -28,11 +29,26 @@ const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 
 const toolFolder = (flow: string) => socketPath(flow) + '-tool';
 
+const describe = ({ action, savedKey, save }: FlowPlan, provider?: string) => {
+  if (savedKey) return { title: (action === 'add' ? 'Save ' : 'Replace ') + savedKey.label + ' key', // COPY-FLAG
+    description: 'Saves a key that owners and admins can copy into projects.' }; // COPY-FLAG
+  const subject = save.length === 1 ? save[0].name : save.length + ' variables'; // COPY-FLAG
+  return { title: (action === 'add' ? 'Add ' : 'Replace ') + (provider ? provider + ' credentials' : subject), // COPY-FLAG
+    description: 'Saves ' + save.map(v => v.name).join(', ') + '.' }; // COPY-FLAG
+};
+
 export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: string): Promise<void> {
   const api = activeConnectorDeployment().api;
   const { binding, auth } = await location(api, true);
   const { project, organization, owner, branch } = binding;
   const names = plan.save.map(v => v.name);
+  const { savedKey } = plan;
+  const keys = organizationKeys(organization, api);
+  // Before anyone is asked for a value that could not be saved.
+  if (savedKey) {
+    await checkKeyAllowed(auth, savedKey);
+    await keys.check(savedKey, plan.action);
+  }
   const sync = (more: GateOptions = {}) => syncFolder(process.cwd(), { devMode: true, json: true, nonTty: true, ...more });
   // Only the save settles conflicts. One it couldn't settle stops the flow here, before anything is made.
   const synced = await sync();
@@ -42,7 +58,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     return ctx.orgId !== organization || ctx.projectId !== project || ctx.userId !== owner || ctx.branch !== branch ? fail('PROJECT_CHANGED') : ctx;
   };
   const began = await checkedContext();
-  if (plan.action === 'edit' && names.some(name => !variableExists(began, name))) return fail('VARIABLE_MISSING');
+  if (!savedKey && plan.action === 'edit' && names.some(name => !variableExists(began, name))) return fail('VARIABLE_MISSING');
   const projectName = began.keep.project_name;
   const source = await connectors(auth, binding);
   const release = plan.connector ? await source.find(plan.connector, connectorFile) : undefined;
@@ -63,9 +79,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     deps.engine.store.erase(owner, s.id);
   }));
 
-  const subject = names.length === 1 ? names[0] : names.length + ' variables'; // COPY-FLAG
-  const about = { title: (plan.action === 'add' ? 'Add ' : 'Replace ') + (release ? release.connector.label + ' credentials' : subject), // COPY-FLAG
-    description: 'Saves ' + names.join(', ') + '.' }; // COPY-FLAG
+  const about = describe(plan, release?.connector.label);
   const conversation = await openConversation(deps.engine, { ...identity, projectId: project, folder: deps.folder, purpose: plan.action,
     about, listing: { ...about, branch, names } });
   const { id, openBy, endsAt } = conversation;
@@ -93,14 +107,26 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   const write = async (values: readonly Saved[], now: Now) => {
     const created_at = Math.floor(Date.now() / 1000);
     const { ctx, seen } = await settled(now);
-    await writeImportedAndSync(ctx, values.map(({ name, value, credential }) => ({ varName: name, value,
+    const entryFor = (credential: Saved['credential']): { entry?: ConnectorMetadata } => {
+      const facts = { created_at, fingerprint: 'hidden' };
+      // Which saved key this branch uses.
+      if (credential?.savedKey) return { entry: { ...facts, provider: credential.savedKey.service, label: credential.savedKey.label,
+        source: SAVED_KEY_SOURCE, ...(credential.savedKey.environment ? { mode: credential.savedKey.environment } : {}) } };
       // A value the person gave in Keep did not come from the connector.
-      ...(release && !credential?.entered ? { entry: { provider: release.connector.service, label: release.connector.label,
-        source: credential?.source ?? 'chosen', mode: 'api' as const, created_at, fingerprint: 'hidden',
-        definition_version: release.connector.version, definition_hash: release.hash } } : {}) })), { push: true, seen });
+      if (!release || credential?.entered) return {};
+      return { entry: { ...facts, provider: release.connector.service, label: release.connector.label, source: credential?.source ?? 'chosen', mode: 'api',
+        definition_version: release.connector.version, definition_hash: release.hash } };
+    };
+    await writeImportedAndSync(ctx, values.map(({ name, value, credential }) => ({ varName: name, value, ...entryFor(credential) })), { push: true, seen });
   };
-  const save = (values: readonly Saved[], choose: Choose) => settle({ action: plan.action, values, began: pinnedHashes(began.keep, branch), write, choose,
+  const saveVariables = (values: readonly Saved[], choose: Choose) => settle({ action: plan.action, values, began: pinnedHashes(began.keep, branch), write, choose,
     read: async () => look(await checkedContext()) });
+  const save = async (values: readonly Saved[], choose: Choose) => {
+    if (!savedKey) return saveVariables(values, choose);
+    const [{ value }] = values;
+    await keys.save(savedKey, value, plan.action);
+    return names;
+  };
   const readPicked = async (pick: SavedPick) => {
     const { orgId, userId, serviceClient } = await checkedContext();
     return readPick(pick, createLocationDecryptor(orgId, userId, serviceClient), async () => (await serviceClient.getSecretIndex(orgId)).rows);
@@ -117,7 +143,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     await conduct({ id: flow, plan, release, branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
       conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
       held: names.map(name => ({ name, ...heldValue(binding, flow, name) })),
-      propose: source.propose, isApproved: source.isApproved, readPick: readPicked, save, record, socket: socketPath(flow), toolFolder: toolFolder(flow) });
+      propose: source.propose, isApproved: source.isApproved, readPick: readPicked, readKey: keys.read, save, record, socket: socketPath(flow), toolFolder: toolFolder(flow) });
   } catch (error) {
     // Nobody is listening once the link is out, so the reason goes where status can show it.
     const last = readRecord(flow);

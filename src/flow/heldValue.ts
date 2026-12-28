@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { readLocalRoot } from '../config/globalConfig';
 import { Encryptor } from '../crypto/encryptor';
 import { heldFolder } from './record';
+import { readSavedKey, type SavedKey } from './savedKey';
 
 /**
  * `created` says whether this flow made it. It is a fact of its own, so nothing else can make an existing key look new.
@@ -17,7 +18,9 @@ import { heldFolder } from './record';
  */
 export type HeldValue = Readonly<{ value: string; created: boolean; made?: string; source: string;
   /** Set when the person gave the value in Keep. Nothing was made at a provider. */
-  entered?: 'typed' | 'existing' }>;
+  entered?: 'typed' | 'existing';
+  /** Set when it was copied from a key the organization saved. */
+  savedKey?: SavedKey }>;
 export enum HoldRefusal {
   /** A credential may already exist at the provider, and Capy doesn't have it. */
   Unconfirmed = 'CREDENTIAL_UNCONFIRMED',
@@ -30,7 +33,8 @@ const refuse = (code: HoldRefusal): never => { throw new HoldRefused(code); };
 
 const isHeld = (x: unknown): x is HeldValue => !!x && typeof x === 'object' &&
   'value' in x && typeof x.value === 'string' && 'source' in x && typeof x.source === 'string' &&
-  'created' in x && typeof x.created === 'boolean' && (!('made' in x) || typeof x.made === 'string');
+  'created' in x && typeof x.created === 'boolean' && (!('made' in x) || typeof x.made === 'string') &&
+  (!('savedKey' in x) || readSavedKey(x.savedKey) !== null);
 
 export function heldValue({ owner, organization }: Readonly<{ owner: string; organization: string }>, flow: string, variable: string) {
   const root = readLocalRoot(organization, owner) ?? refuse(HoldRefusal.NoKey);

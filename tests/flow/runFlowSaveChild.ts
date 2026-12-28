@@ -5,7 +5,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Encryptor } from '../../src/crypto/encryptor';
 import { deriveResourceId } from '../../src/crypto/resourceId';
+import { ProjectManager } from '../../src/core/projectManager';
 import { FileManager } from '../../src/files/fileManager';
+import type { SavedKey } from '../../src/flow/savedKey';
 import type { Difference, Choose } from '../../src/flow/settle';
 import { hashValue } from '../../src/sync/compareSecrets';
 import { readLocalPlaintext } from '../../src/sync/commit';
@@ -17,7 +19,7 @@ import { BRANCH, ORG_ID, PROJECT_ID, USER_ID } from '../helpers/pipedHarness';
 type Values = Readonly<Record<string, string>>;
 type Edits = Readonly<{ hand?: Values; mate?: Values; race?: Values }>;
 /** What happens, in order: before the flow, while it runs, and while each question is open. */
-export type Case = Readonly<{ git: boolean; action: 'add' | 'edit'; save: readonly string[]; before?: Edits; during?: Edits;
+export type Case = Readonly<{ git: boolean; action: 'add' | 'edit'; save: readonly string[]; copied?: SavedKey; setup?: SavedKey; before?: Edits; during?: Edits;
   answers?: readonly (Edits & Readonly<{ pick: 'local' | 'remote' | 'cancel' }>)[] }>;
 
 const [root, key, input] = process.argv.slice(2);
@@ -54,7 +56,11 @@ const deployment = await import('../../src/config/connectorDeployment');
 mock.module('../../src/config/connectorDeployment', () => ({ ...deployment, activeConnectorDeployment: () => ({ api: process.env.CAPY_API_URL, keep: 'http://localhost' }) }));
 const leased = await import('../../src/flow/leasedFlow');
 mock.module('../../src/flow/leasedFlow', () => ({ ...leased, leasedFlow: () => ({}), waitForPage: async () => 0 }));
-mock.module('../../src/flow/findConnector', () => ({ connectors: async () => ({ find: async () => undefined }) }));
+mock.module('../../src/flow/findConnector', () => ({ checkKeyAllowed: async (_: unknown, { service }: SavedKey) => { if (service !== 'examplemail') throw Object.assign(Error(), { code: 'KEY_NOT_ALLOWED' }); },
+  connectors: async () => ({ find: async () => undefined }) }));
+mock.module('../../src/flow/savedKeys', () => ({ organizationKeys: () => ({ read: async () => undefined,
+  check: async (checked: SavedKey, action: string) => say({ checked: [checked, action] }),
+  save: async (stored: SavedKey, value: string, action: string) => say({ stored: [stored, value, action] }) }) }));
 const choose = mock<Choose>(async (rows: readonly Difference[]) => {
   say({ asked: rows.map(({ name, pinned, local, remote }) => [name, word(pinned), word(local), word(remote)]) });
   const answer = test.answers?.[choose.mock.calls.length - 1];
@@ -65,7 +71,7 @@ const choose = mock<Choose>(async (rows: readonly Difference[]) => {
 });
 mock.module('../../src/flow/conduct', () => ({ conduct: async (session: Readonly<{ save: (values: readonly object[], choose: Choose) => Promise<readonly string[]> }>) => {
   apply(test.during);
-  say({ saved: await session.save(test.save.map(name => ({ name, value: 'flow' })), choose) });
+  say({ saved: await session.save(test.save.map(name => ({ name, value: 'flow', ...(test.copied ? { credential: { value: 'flow', created: false, source: '', savedKey: test.copied } } : {}) })), choose) });
 } }));
 
 put('store.json', start);
@@ -78,7 +84,8 @@ if (!ready.ok) throw Error(ready.code);
 apply(test.before);
 const { runFlow } = await import('../../src/flow/run');
 const { readPlan } = await import('../../src/flow/plan');
-await runFlow(randomUUID(), readPlan({ version: 2, action: test.action, connector: null, save: test.save.map(name => ({ name, from: null })),
+await runFlow(randomUUID(), readPlan({ version: 2, action: test.action, connector: null, ...(test.setup ? { savedKey: test.setup } : {}), save: test.save.map(name => ({ name, from: null })),
   steps: [{ id: 'enter', title: 'Enter it' }, { id: 'finish', title: 'Save it' }] })).catch((error: { code?: string; message: string }) => say({ stopped: error.code ?? error.message }));
+if (test.copied) say({ entry: new ProjectManager().readKeepFile()?.variables[test.save[0]]?.find(e => e.branch === BRANCH)?.connector });
 say({ capy: server(), folder: readLocalPlaintext(files, key) });
 process.exit(0);

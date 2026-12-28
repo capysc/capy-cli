@@ -1,5 +1,6 @@
 import { scrub } from '../utils/scrub';
 import { readFind, type Find } from './commands';
+import { readSavedKey, type SavedKey } from './savedKey';
 
 export type FlowStep = Readonly<{ id: string; title: string }>;
 /** `from` is the agent's own word for what the provider calls the value. Null when no provider gave it. Capy can't check it. */
@@ -9,6 +10,8 @@ export type FlowPlan = Readonly<{
   action: 'add' | 'edit';
   /** The one connector this flow works with. Null when no provider is involved and the person gives every value. */
   connector: Readonly<{ id: string; version: number }> | null;
+  /** Set when the flow saves a provider key for the organization to copy from later, instead of a variable of this project. */
+  savedKey?: SavedKey;
   /** Every variable the flow may save. The person approves these names. */
   save: readonly SavePlan[];
   /** The agent's own steps. Capy never adds, rewords or interprets one. */
@@ -25,6 +28,7 @@ export enum PlanIssue {
   From = 'INVALID_SAVE_FROM',
   Steps = 'INVALID_STEPS',
   Find = 'INVALID_PLAN_FIND',
+  SavedKey = 'INVALID_SAVED_KEY',
 }
 export class PlanRefused extends Error {
   constructor(readonly code: PlanIssue) { super(code); this.name = 'PlanRefused'; }
@@ -70,8 +74,8 @@ function readPages(raw: unknown, save: readonly string[]): NonNullable<FlowPlan[
 }
 
 export function readPlan(raw: unknown): FlowPlan {
-  if (!row(raw) || !only(raw, ['version', 'action', 'connector', 'save', 'steps', 'find'])) return refuse(PlanIssue.Shape);
-  const { version, action, connector, save, steps, find } = raw;
+  if (!row(raw) || !only(raw, ['version', 'action', 'connector', 'savedKey', 'save', 'steps', 'find'])) return refuse(PlanIssue.Shape);
+  const { version, action, connector, savedKey, save, steps, find } = raw;
   if (version !== 2) return refuse(PlanIssue.Version);
   if (action !== 'add' && action !== 'edit') return refuse(PlanIssue.Shape);
   const named = connector === null ? null : readName(connector);
@@ -79,9 +83,11 @@ export function readPlan(raw: unknown): FlowPlan {
   const saved = save.map(readSaved);
   const names = saved.map(v => v.name);
   if (!distinct(names)) return refuse(PlanIssue.Variables);
+  const key = savedKey === undefined ? undefined : readSavedKey(savedKey) ?? refuse(PlanIssue.SavedKey);
+  if (key && (named || saved.length !== 1)) return refuse(PlanIssue.SavedKey);
   if (!Array.isArray(steps) || !steps.length || steps.length > 32 || !steps.every(isStep) || !distinct(steps.map(s => s.id)))
     return refuse(PlanIssue.Steps);
-  return Object.freeze({ version, action, connector: named, save: Object.freeze(saved),
+  return Object.freeze({ version, action, connector: named, ...(key ? { savedKey: key } : {}), save: Object.freeze(saved),
     steps: Object.freeze(steps.map(({ id, title }) => Object.freeze({ id, title }))),
     ...(find === undefined ? {} : { find: readPages(find, names) }) });
 }

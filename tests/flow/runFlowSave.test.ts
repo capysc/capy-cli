@@ -3,10 +3,12 @@ import { describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
+import { SAVED_KEY_SOURCE } from '../../src/commands/connectors/shared';
+import { KeyEnvironment } from '../../src/flow/connector';
 import { createHarness, trackFixtureKeep } from '../helpers/pipedHarness';
 import type { Case } from './runFlowSaveChild';
 
-type Facts = Readonly<{ asked: readonly unknown[]; saved?: readonly string[]; stopped?: string; capy: object; folder: object }>;
+type Facts = Readonly<{ asked: readonly unknown[]; saved?: readonly string[]; stopped?: string; entry?: object; checked?: unknown; stored?: unknown; capy: object; folder: object }>;
 const run = async (input: Case): Promise<Facts> => {
   const h = await createHarness();
   if (input.git) trackFixtureKeep(h.project);
@@ -64,6 +66,22 @@ describe.each([['a plain folder', false], ['a Git-shared folder', true]] as cons
       .toEqual({ asked: [row('mate'), row('mate2')], stopped: 'DECLINED', capy: { A: 'mate2', OTHER: 'o' }, folder: { A: 'old', OTHER: 'hand' } });
   }, 60_000);
 });
+
+const mailKey = { service: 'examplemail', label: 'Mail sandbox', environment: KeyEnvironment.Sandbox };
+
+test('a copied key is saved in the project with a record of which saved key it is', async () => {
+  const added = await run({ git: false, action: 'add', save: ['N'], copied: mailKey });
+  expect(added).toMatchObject({ saved: ['N'], capy: { ...both, N: 'flow' }, folder: { ...both, N: 'flow' },
+    entry: { provider: 'examplemail', label: 'Mail sandbox', source: SAVED_KEY_SOURCE, mode: 'sandbox', fingerprint: 'hidden' } });
+}, 60_000);
+
+test('saving a key for the organization is checked first, and changes nothing in the project', async () => {
+  for (const action of ['add', 'edit'] as const)
+    expect(await run({ git: false, action, save: ['N'], setup: mailKey })).toEqual({ asked: [], saved: ['N'],
+      checked: [mailKey, action], stored: [mailKey, 'flow', action], capy: both, folder: both });
+  expect(await run({ git: false, action: 'add', save: ['N'], setup: { ...mailKey, service: 'boards' } }))
+    .toEqual({ asked: [], stopped: 'KEY_NOT_ALLOWED', capy: both, folder: both });
+}, 60_000);
 
 test('in a plain folder an edit of another variable is saved with the flow, even when someone else saves too', async () => {
   const edit = (race?: Readonly<Record<string, string>>) => run({ git: false, action: 'edit', save: ['A'], during: { hand: { OTHER: 'hand' }, ...(race ? { race } : {}) } });

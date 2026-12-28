@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import type { AuthService } from '../auth/authService';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { createIntent, registry, type Draft } from './draftRegistry';
-import { parseConnector, type Connector } from './connector';
+import { parseConnector, type Connector, type SignInConnector } from './connector';
+import type { SavedKey } from './savedKey';
 
 type Project = Readonly<{ owner: string; organization: string; project: string }>;
 
@@ -12,17 +13,25 @@ export enum ConnectorIssue {
   /** The plan names a different connector or version from the one found. */
   Mismatch = 'CONNECTOR_MISMATCH',
   Unavailable = 'CONNECTORS_UNAVAILABLE',
+  /** Capy's catalog doesn't allow the organization to keep this provider's key. */
+  KeyNotAllowed = 'KEY_NOT_ALLOWED',
 }
 export class ConnectorMissing extends Error {
   constructor(readonly code: ConnectorIssue) { super(code); this.name = 'ConnectorMissing'; }
 }
 const refuse = (code: ConnectorIssue): never => { throw new ConnectorMissing(code); };
 
-export type Found = Readonly<{ text: string; hash: string; connector: Connector }>;
+type Published = Readonly<{ text: string; hash: string; connector: Connector }>;
+export type Found = Published & Readonly<{ connector: SignInConnector }>;
 export type Proposal = Readonly<{ id: string; revision: number; bindings: Draft['bindings']; hash: string; artifact: string; specText: '' }>;
 
-const found = (text: string): Found =>
+const published = (text: string): Published =>
   ({ text, hash: createHash('sha256').update(text).digest('hex'), connector: parseConnector(text) });
+/** One with a sign-in, which is what a plan's connector must be. */
+const found = (text: string): Found => {
+  const { connector, ...rest } = published(text);
+  return connector.key ? refuse(ConnectorIssue.NotFound) : { ...rest, connector };
+};
 type Name = Readonly<{ id: string; version: number }>;
 const isNamed = (connector: Connector, name: Name) => connector.id === name.id && connector.version === name.version;
 
@@ -33,11 +42,18 @@ async function get(auth: AuthService, path: string): Promise<Response> {
     redirect: 'error', signal: AbortSignal.timeout(15_000) }).catch(() => refuse(ConnectorIssue.Unavailable));
 }
 /** The newest connector Capy ships for this provider, or null. */
-export async function fromCatalog(auth: AuthService, id: string): Promise<Found | null> {
+export async function fromCatalog(auth: AuthService, id: string): Promise<Published | null> {
   if (!/^[a-z][a-z0-9_-]{0,62}$/.test(id)) return refuse(ConnectorIssue.NotFound);
   const response = await get(auth, '/connector-releases/' + id);
   if (response.status === 404) return null;
-  return response.ok ? found(await response.text()) : refuse(ConnectorIssue.Unavailable);
+  return response.ok ? published(await response.text()) : refuse(ConnectorIssue.Unavailable);
+}
+/** Only Capy's reviewed catalog can say that an organization may keep a provider's key. An agent's own connector can't. */
+export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey): Promise<void> {
+  const connector = (await fromCatalog(auth, service))?.connector;
+  if (!connector?.key || connector.service !== service) return refuse(ConnectorIssue.KeyNotAllowed);
+  const { environments } = connector.key;
+  if (environment === null ? environments.length > 0 : !environments.includes(environment)) return refuse(ConnectorIssue.KeyNotAllowed);
 }
 
 export async function connectors(auth: AuthService, { owner, organization, project }: Project) {
@@ -70,7 +86,7 @@ export async function connectors(auth: AuthService, { owner, organization, proje
     const texts = await Promise.all(candidates.map(async row => ({ row, release: await approvedText(row) })));
     const approved = texts.flatMap(({ row, release }) => release && isNamed(release.connector, name) ? [{ ...release, instance: row.id }] : [])[0];
     if (approved) return approved;
-    const release = own ?? await fromCatalog(auth, name.id) ?? refuse(ConnectorIssue.NotFound);
+    const release = own ?? found((await fromCatalog(auth, name.id) ?? refuse(ConnectorIssue.NotFound)).text);
     return isNamed(release.connector, name) ? release : refuse(ConnectorIssue.Mismatch);
   };
   /** What Keep shows for review. An unfinished or older entry for the same provider is reused, so declining leaves no pile. */

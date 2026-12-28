@@ -66,6 +66,20 @@ function send(flow: string, command: Row, patience: number): Promise<Row> {
       });
   });
 }
+/** The keys this project's organization saved for a provider, without their values. The guide is still useful when they can't be read. */
+async function savedFor(service: string): Promise<Row> {
+  try {
+    const { location } = await import('./connectorLocation');
+    const { organizationKeys } = await import('../flow/savedKeys');
+    const { api } = activeConnectorDeployment();
+    const { binding } = await location(api, true);
+    const keys = await organizationKeys(binding.organization, api).list();
+    return { savedKeys: keys.filter(key => key.service === service) };
+  } catch (error) {
+    const code = codeOf(error);
+    return { savedKeys: null, savedKeysCode: code, savedKeysNext: nextStep(code) };
+  }
+}
 async function guide(service?: string): Promise<Row> {
   const { flowGuide, connectorExample } = await import('../flow/guide');
   if (!service) return { ok: true, guide: flowGuide, connectorExample };
@@ -79,7 +93,8 @@ async function guide(service?: string): Promise<Row> {
     return fail('NOT_SIGNED_IN');
   }
   const release = await fromCatalog(auth, service);
-  return { ok: true, guide: flowGuide, connector: release?.connector ?? null, ...(release ? {} : { connectorExample }) };
+  const saved = await savedFor(service);
+  return { ok: true, guide: flowGuide, connector: release?.connector ?? null, ...(release ? {} : { connectorExample }), ...saved };
 }
 async function runProcess(planFile: string, connector?: string) {
   try {
@@ -157,6 +172,11 @@ export function registerFlowCommands(program: Command) {
     .description('Ask the person to type a value in Keep, or pick one already in Capy. You never see it.')
     .action((flow: string, { step, variable, service, page, line, seconds: limit }: Readonly<{ step: string; variable: string; service?: string; page?: string; line?: string; seconds: string }>) =>
       output(() => send(flow, { do: 'enter', step, variable, service, page, line }, seconds(limit, 600))));
+  group.command('copy <flow>').requiredOption('--step <id>').requiredOption('--variable <VARIABLE>', 'One variable from the plan')
+    .requiredOption('--service <id>', 'The provider').requiredOption('--key <label>', 'The label of a key in savedKeys').option('--json')
+    .description('Copy a key the organization saved into this flow. You never see it.')
+    .action((flow: string, { step, variable, service, key }: Readonly<{ step: string; variable: string; service: string; key: string }>) =>
+      output(() => send(flow, { do: 'copy', step, variable, service, label: key }, Number(patience))));
   group.command('result <flow>').requiredOption('--step <id>').requiredOption('--value <NAME=value>', 'What the step found. Never a secret.').option('--json')
     .description('Show the person what a step found, beside that step in Keep')
     .action((flow: string, opts: Readonly<{ step: string; value: string }>) =>

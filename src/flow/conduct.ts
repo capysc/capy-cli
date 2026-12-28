@@ -9,11 +9,12 @@ import type { Goal, SavedPick } from '../conversation/protocol';
 import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { passes, type leasedFlow } from './leasedFlow';
 import { scrub } from '../utils/scrub';
-import { fitsEnding, MAX_COMMAND_BYTES, readCommand, type Ask, type Enter, type Exec, type Fetch, type FlowCommand, type Result, type Save } from './commands';
+import { fitsEnding, MAX_COMMAND_BYTES, readCommand, type Ask, type Copy, type Enter, type Exec, type Fetch, type FlowCommand, type Result, type Save } from './commands';
 import { codeOf } from './codeOf';
 import type { Found, Proposal } from './findConnector';
 import { HoldRefusal, type heldValue, type HeldValue } from './heldValue';
 import type { FlowPlan } from './plan';
+import type { SavedKeys } from './savedKeys';
 import { close, enter, found, pending, type Left } from './progress';
 import { askEdited, askSecret, askText, askVersions, askYes, BackToSave, FlowEnd, FlowStopped, pagePerson, PickRefusal, SetManually, signInPerson } from './question';
 import { FlowStatus, type FlowRecord, type Leftover } from './record';
@@ -54,6 +55,8 @@ export type Session = Readonly<{
   isApproved: (id: string, release: Found) => Promise<boolean>;
   /** Reads a value the person picked from another place in Capy. */
   readPick: (pick: SavedPick) => Promise<string>;
+  /** Reads a key the organization saved. */
+  readKey: SavedKeys['read'];
   /** Returns the names it saved. For any other name the person kept the value Capy already had. */
   save: (values: readonly Saved[], choose: Choose) => Promise<readonly string[]>;
   record: (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'> & Partial<FlowRecord>) => void;
@@ -157,6 +160,21 @@ export async function conduct(session: Session): Promise<void> {
     return { status: FlowStatus.Person, act: async () => { await take(step, variable, how); return { reply }; } };
   };
 
+  const copying = ({ variable, service, label }: Copy): Work => {
+    // It would put the key straight back where it came from.
+    if (plan.savedKey) return fail('SAVED_KEY_NOT_ALLOWED');
+    const target = held.find(h => h.name === variable) ?? fail(RequestRefusal.Variable);
+    const before = target.read();
+    const reply = { ok: true, copied: [variable] };
+    if (before?.savedKey?.service === service && before.savedKey.label === label) return { status: FlowStatus.Ready, act: async () => ({ reply }) };
+    if (before) return fail('CREDENTIAL_ALREADY_HELD');
+    return { status: FlowStatus.Working, act: async () => {
+      const { key, value } = await session.readKey(service, label);
+      target.hold({ value, created: false, source: '', savedKey: key });
+      return { reply };
+    } };
+  };
+
   type Got = Readonly<{ reply: Row; held: Readonly<Record<string, string>>; ok: boolean; refused: boolean; reach?: Reach }>;
   /** Asks the provider for something. With `made`, whatever is asked for is new, and is never asked for twice by accident. */
   const getting = ({ step, save, made, again }: Pick<Fetch, 'step' | 'save' | 'made' | 'again'>, get: () => Promise<Got>): Work => {
@@ -165,9 +183,9 @@ export async function conduct(session: Session): Promise<void> {
     const doubtful = unconfirmed().filter(({ name }) => names.includes(name));
     if (doubtful.length && !again) return fail(HoldRefusal.Unconfirmed);
     // A value it only read can be read again.
-    const already = wanted.filter(h => { const value = h.unconfirmed() === null ? h.read() : null; return value?.created || value?.entered; });
+    const already = wanted.filter(h => { const value = h.unconfirmed() === null ? h.read() : null; return value?.created || value?.entered || value?.savedKey; });
     // This flow already made this credential. Asking again would make a second one.
-    if (names.length && already.length === names.length && !already.some(h => h.read()?.entered))
+    if (names.length && already.length === names.length && already.every(h => h.read()?.created))
       return { status: FlowStatus.Ready, act: async () => ({ reply: { ok: true, reused: true, held: names } }) };
     if (already.length) return fail('CREDENTIAL_ALREADY_HELD');
     return { status: doubtful.length ? FlowStatus.Person : FlowStatus.Working, act: async state => {
@@ -239,6 +257,8 @@ export async function conduct(session: Session): Promise<void> {
   const saving = ({ step, values, endings, code }: Save): Work => {
     const secrets = held.flatMap(h => { const value = h.read(); return value ? [{ name: h.name, ...value }] : []; });
     const given = Object.entries(values);
+    // Only the person may give a key that the organization keeps.
+    if (plan.savedKey && given.length) return fail('SAVED_KEY_NOT_ALLOWED');
     if (given.some(([name]) => secrets.some(s => s.name === name))) return fail('SECRET_HAS_VALUE');
     if (given.some(([name]) => !planned.includes(name)) ||
         planned.some(name => !Object.hasOwn(values, name) && !secrets.some(s => s.name === name))) return fail('VALUES_INCOMPLETE');
@@ -249,10 +269,10 @@ export async function conduct(session: Session): Promise<void> {
     if (Buffer.byteLength(JSON.stringify(used)) > MAX_CODE_BYTES) return fail('CODE_TOO_LONG');
     /** Asks again, with what the person had changed, when they go back from a conflict. */
     const review = async (before: Readonly<Record<string, string>>): ReturnType<Work['act']> => {
-      const edits = await askEdited(keep, deadline, step, { kind: 'save', id: 'save-' + keep.nextNumber, ...(connector ? { service: connector.service, label: connector.label } : {}), branch, values: plan.save.map(({ name, from }) => {
+      const edits = await askEdited(keep, deadline, step, { kind: 'save', id: 'save-' + keep.nextNumber, ...(connector ? { service: connector.service, label: connector.label } : {}), ...(plan.savedKey ? { savedKey: plan.savedKey } : {}), branch, values: plan.save.map(({ name, from }) => {
         const secret = secrets.find(s => s.name === name);
         // What Keep shows follows from the type, and only holding the value here makes it a secret.
-        if (secret) return { name, type: 'secret', from, ...(secret.entered ? { entered: secret.entered } : {}) };
+        if (secret) return { name, type: 'secret', from, ...(secret.entered ? { entered: secret.entered } : {}), ...(secret.savedKey ? { savedKey: secret.savedKey } : {}) };
         return { name, type: 'value', from, value: before[name] ?? values[name], ...(endings[name] ? { ending: endings[name] } : {}) };
       }), code: used });
       if (!edits) {
@@ -285,7 +305,7 @@ export async function conduct(session: Session): Promise<void> {
     held.forEach(h => h.forget());
     // One try each. The flow is over and recorded, so the agent's answer never waits for Keep to be back.
     if (goals.some(g => g.status !== 'pending')) await leased(run => run.send('turn', progress(goals))).catch(() => undefined);
-    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, project: { name: projectName }, branch: { name: branch } }, outcome.code)).catch(() => false);
+    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, ...(plan.savedKey ? {} : { project: { name: projectName }, branch: { name: branch } }) }, outcome.code)).catch(() => false);
     return left;
   };
   const failed = (error: unknown): Outcome => {
@@ -358,6 +378,7 @@ export async function conduct(session: Session): Promise<void> {
       if (command.do === 'fetch') return fetching(command, reach);
       if (command.do === 'exec') return running(command, reach);
       if (command.do === 'enter') return entering(command);
+      if (command.do === 'copy') return copying(command);
       return command.do === 'ask' ? asking(state, command) : saving(command);
     };
     const { status, act, last } = work();

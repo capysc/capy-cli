@@ -402,8 +402,7 @@ export function findManagedConnector(
   const entries = keep.variables[varName];
   if (!entries) return undefined;
   const connector = entries.find((e) => e.branch === branch)?.connector;
-  // CAP-981: a service discovery recorded is not a managed credential.
-  return connector === undefined || isDiscoveryConnector(connector) ? undefined : connector;
+  return connector && isManaged(connector) ? connector : undefined;
 }
 
 /** All variables on `branch` that a connector manages (CAP-981: not the services discovery recorded). */
@@ -413,7 +412,7 @@ export function listManagedKeys(
 ): Array<{ varName: string; connector: ConnectorMetadata }> {
   return Object.entries(keep.variables).flatMap(([varName, entries]) => {
     const connector = entries.find((e) => e.branch === branch)?.connector;
-    return connector && !isDiscoveryConnector(connector) ? [{ varName, connector }] : [];
+    return connector && isManaged(connector) ? [{ varName, connector }] : [];
   });
 }
 
@@ -511,6 +510,11 @@ export function printExpiryWarnings(): void {
 
 /** CAP-981: the `source` of a connector that discovery recorded: the variable's service, with no credential behind it. */
 export const DISCOVERY_SOURCE = 'discovery';
+/** The `source` of a variable copied from a key the organization saved. Only a person can replace that key, so capy rotate leaves it alone. */
+export const SAVED_KEY_SOURCE = 'saved-key';
+
+/** A credential this command line can rotate. A service that discovery recorded and a copied key are not. */
+const isManaged = (connector: ConnectorMetadata) => !isDiscoveryConnector(connector) && connector.source !== SAVED_KEY_SOURCE;
 
 export function isDiscoveryConnector(connector: Pick<ConnectorMetadata, 'source'>): boolean {
   return connector.source === DISCOVERY_SOURCE;

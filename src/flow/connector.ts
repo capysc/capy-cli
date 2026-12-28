@@ -20,6 +20,7 @@ type Named = Readonly<{ connector: 3; id: string; service: string; label: string
 /** A provider reached with requests. */
 export type WebConnector = Named & Readonly<{
   tool?: undefined;
+  key?: undefined;
   addresses: readonly string[];
   signIn: readonly (SendStep | OpenStep)[];
   signOut: readonly SendStep[];
@@ -45,11 +46,25 @@ export type Tool = Readonly<{
   run: readonly Readonly<{ command: readonly string[]; options: readonly string[]; words: boolean; creates: boolean }>[];
 }>;
 export type ToolConnector = Named & Readonly<{
+  key?: undefined;
   tool: Tool;
   /** Commands whose output the agent may read, word for word. */
   show: readonly (readonly string[])[];
 }>;
-export type Connector = WebConnector | ToolConnector;
+/** What kind of credential a person may save once for the whole organization. A sign-in or a grant that belongs to one person must never be listed here. */
+export const KeyKind = { SharedApp: 'shared-app-key' } as const;
+export type KeyKind = (typeof KeyKind)[keyof typeof KeyKind];
+export const KeyEnvironment = { Live: 'live', Sandbox: 'sandbox' } as const;
+export type KeyEnvironment = (typeof KeyEnvironment)[keyof typeof KeyEnvironment];
+/** A provider whose key a person copies from its website. Being published is what allows the organization to keep that key. */
+export type KeyConnector = Named & Readonly<{
+  tool?: undefined;
+  /** `environments` is empty for a provider that has only one. */
+  key: Readonly<{ kind: KeyKind; environments: readonly KeyEnvironment[] }>;
+}>;
+/** One with a sign-in, which a person approves for a project. */
+export type SignInConnector = WebConnector | ToolConnector;
+export type Connector = SignInConnector | KeyConnector;
 /** Values Capy makes fresh for each sign-in. */
 export const oneTimeNames = ['redirect', 'oauth.verifier', 'oauth.challenge', 'oauth.state'] as const;
 
@@ -127,7 +142,16 @@ function readToolConnector(raw: Row): ToolConnector {
     signOut: list(t.signOut, 24).length ? wordList(t.signOut) : [], run } };
 }
 
+function readKeyConnector(raw: Row): KeyConnector {
+  const c = only(raw, ['connector', 'id', 'service', 'label', 'version', 'key']);
+  const k = only(c.key, ['kind', 'environments']);
+  const environments = list(k.environments, 2).map(x => Object.values(KeyEnvironment).find(e => e === x) ?? refuse());
+  return new Set(environments).size === environments.length
+    ? { ...named(c), key: { kind: Object.values(KeyKind).find(kind => kind === k.kind) ?? refuse(), environments } } : refuse();
+}
+
 export function readConnector(raw: unknown): Connector {
+  if (row(raw).key !== undefined) return readKeyConnector(row(raw));
   if (row(raw).tool !== undefined) return readToolConnector(row(raw));
   const c = only(raw, ['connector', 'id', 'service', 'label', 'version', 'addresses', 'signIn', 'signOut', 'headers', 'show']);
   const name = named(c);
@@ -178,6 +202,12 @@ export function readConnector(raw: unknown): Connector {
       return { method: method(s.method), url: url(s.url) };
     }),
   };
+}
+
+/** Refuses one without a sign-in, because nobody is ever asked to approve that kind. */
+export function parseSignInConnector(source: string): SignInConnector {
+  const connector = parseConnector(source);
+  return connector.key ? refuse() : connector;
 }
 
 /** The exact text a person approves is what gets hashed, stored and run. */
