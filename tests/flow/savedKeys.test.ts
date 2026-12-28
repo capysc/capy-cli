@@ -47,7 +47,7 @@ test('a key keeps who saved it and when, and one from before that says nobody', 
   expect(Math.abs(Date.parse(saved.at) - Date.now())).toBeLessThan(5_000);
   expect((await keys.read('examplemail', 'Mail sandbox')).saved).toEqual(saved);
   expect(await keys.check(sandbox, 'edit')).toEqual(saved);
-  for (const old of [undefined, null, { by: 'user-1' }, { by: '', at: saved.at }, { by: 'user-1', at: 'yesterday' }]) {
+  for (const old of [undefined, null, { by: 'user-1' }, { by: '', at: saved.at }, { by: 'user 1', at: saved.at }, { by: 'user-1', at: 'yesterday' }]) {
     entries.set('_CONNECTOR_EXAMPLEMAIL_KEY_MAIL_SANDBOX', JSON.stringify({ savedKey: 1, key: sandbox, value: 'one', saved: old }));
     expect((await keys.read('examplemail', 'Mail sandbox')).saved).toBeNull();
   }

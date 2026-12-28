@@ -13,10 +13,11 @@ export type KeyCard = Readonly<{ artifact: string; hash: string; saved: KeySaved
 type Row = Readonly<Record<string, unknown>>;
 const row = (x: unknown): x is Row => !!x && typeof x === 'object' && !Array.isArray(x);
 
+/** The same check as Keep's, which would refuse the whole flow over a record it can't read. */
 export function readKeySaved(raw: unknown): KeySaved | null {
   if (!row(raw)) return null;
   const { by, at } = raw;
-  return typeof by === 'string' && by.length > 0 && typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? { by, at } : null;
+  return typeof by === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(by) && typeof at === 'string' && at.length <= 40 && !Number.isNaN(Date.parse(at)) ? { by, at } : null;
 }
 
 /** Null when it isn't one. The label is limited to what makes a distinct entry name. */

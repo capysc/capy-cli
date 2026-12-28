@@ -132,3 +132,10 @@ test('a code comes only from an error that carries one, and every code has a nex
   expect(nextStep('NETWORK_ERROR', true)).not.toContain('again');
   expect(nextStep('CONNECTOR_NOT_APPROVED', true)).toContain('approve');
 });
+
+test('the name of a page needs its page, and is short and plain', () => {
+  const asked = { do: 'enter', step: 'key', variable: 'MAIL_KEY', page: 'https://mail.example/keys' };
+  expect(readCommand({ ...asked, pageName: 'x'.repeat(60) })).toMatchObject({ find: { name: 'x'.repeat(60) } });
+  for (const bad of [{ pageName: 'x'.repeat(61) }, { pageName: '' }, { pageName: 'a\nb' }, { page: undefined, pageName: 'Keys page' }])
+    expect(() => readCommand({ ...asked, ...bad })).toThrow();
+});
