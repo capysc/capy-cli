@@ -173,10 +173,10 @@ export function registerFlowCommands(program: Command) {
       output(() => send(flow, { do: 'sign-in', step: opts.step }, seconds(opts.seconds, 600))));
   group.command('enter <flow>').requiredOption('--step <id>').requiredOption('--variable <VARIABLE>', 'One variable from the plan')
     .option('--service <id>', 'Whose value it is, if it comes from a provider').option('--page <url>', 'The provider’s page where a person finds it')
-    .option('--line <text>', 'Where to go from that page').option('--seconds <n>', 'At most 600', patience).option('--json')
+    .option('--line <text>', 'Where to go from that page').option('--page-name <text>', 'A short description of that page, needed for an organization’s key').option('--seconds <n>', 'At most 600', patience).option('--json')
     .description('Ask the person to type a value in Keep, or pick one already in Capy. You never see it.')
-    .action((flow: string, { step, variable, service, page, line, seconds: limit }: Readonly<{ step: string; variable: string; service?: string; page?: string; line?: string; seconds: string }>) =>
-      output(() => send(flow, { do: 'enter', step, variable, service, page, line }, seconds(limit, 600))));
+    .action((flow: string, { step, variable, service, page, line, pageName, seconds: limit }: Readonly<{ step: string; variable: string; service?: string; page?: string; line?: string; pageName?: string; seconds: string }>) =>
+      output(() => send(flow, { do: 'enter', step, variable, service, page, line, pageName }, seconds(limit, 600))));
   group.command('copy <flow>').requiredOption('--step <id>').requiredOption('--variable <VARIABLE>', 'One variable from the plan')
     .requiredOption('--service <id>', 'The provider').requiredOption('--key <label>', 'The label of a key in savedKeys').option('--json')
     .description('Copy a key the organization saved into this flow. You never see it.')

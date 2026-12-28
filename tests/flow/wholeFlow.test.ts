@@ -918,7 +918,7 @@ describe('the save compares with what Capy holds', () => {
 });
 
 const mailKey = { service: 'examplemail', label: 'Mail sandbox', environment: KeyEnvironment.Sandbox };
-const keyText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, key: { kind: 'shared-app-key', environments: ['live', 'sandbox'] } });
+const keyText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, auth: 'org_key', key: { from: 'Restricted key', environments: ['live', 'sandbox'] } });
 /** As runFlow reads one: with the connector that allows it. */
 const reading = (keys: ReturnType<typeof keyStore>): Session['readKey'] => async (service, label) => {
   const { saved, ...found } = await keys.read(service, label);
@@ -937,17 +937,19 @@ test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, 
   await setup.ready();
   expect((await setup.send({ do: 'copy', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' })).code).toBe('SAVED_KEY_NOT_ALLOWED');
   expect((await setup.send({ ...finishOne, values: { MAIL_KEY: 'from the agent' } })).code).toBe('SAVED_KEY_NOT_ALLOWED');
-  const entering = setup.send({ do: 'enter', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail' });
+  const pasting = { do: 'enter', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', page: 'https://example.com/keys' };
+  expect((await setup.send(pasting)).code).toBe('PAGE_NAME_REQUIRED');
+  expect((await setup.view()).connectorDetails).toMatchObject({ service: 'examplemail', keyCard: { key: mailKey, held: false, saved: null } });
+  const entering = setup.send({ ...pasting, pageName: 'Mail keys page' });
   await setup.page.answerSecret((await setup.question('enter')).id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'typed' } });
   expect(await entering).toEqual({ ok: true, entered: ['MAIL_KEY'] });
   const keeping = setup.send(finishOne);
   await setup.page.answer((await setup.question('save')).id, true);
   expect(await keeping).toEqual({ ok: true, saved: ['MAIL_KEY'] });
   await setup.done;
-  expect((await setup.view()).connectorDetails).toEqual({ service: 'examplemail', connector: 'Mail sandbox', environment: 'sandbox' });
+  expect((await setup.view()).connectorDetails).toMatchObject({ service: 'examplemail', keyCard: { key: mailKey, held: true, saved: { by: owner } } });
   expect((await setup.view()).messages.some((m: { id: string }) => m.id === 'summary')).toBe(false);
 
-  const [opening] = setup.page.state.turns as readonly { card?: KeyCard }[];
   const ended = setup.page.state.ended as { summary: { keySaved: KeySaved } };
   expect(ended.summary.keySaved.by).toBe(owner);
 
@@ -965,7 +967,7 @@ test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, 
   expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY'] });
   await add.done;
   expect(add.saved()[0]).toMatchObject([{ name: 'MAIL_KEY', value: typed, credential: { savedKey: mailKey, created: false } }]);
-  expect((await add.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', savedKey: mailKey, status: 'Saved' }]);
+  expect((await add.view()).connectorDetails.variables).toMatchObject([{ name: 'MAIL_KEY', keyCard: { key: mailKey, held: true, saved: { by: owner } }, status: 'Saved' }]);
   expect(JSON.stringify([copied, setup.records(), add.records(), setup.page.state.turns, add.page.state.turns])).not.toContain(typed);
 }, 20_000);
 

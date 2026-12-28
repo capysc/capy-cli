@@ -12,7 +12,9 @@ export type Save = Readonly<{ do: 'save'; step: string; values: Readonly<Record<
   /** Text a value has to keep at its end if the person changes it. */
   endings: Readonly<Record<string, string>>; code: string }>;
 /** Where a person would get a value. */
-export type Find = Readonly<{ url: string; line?: string }>;
+export type Find = Readonly<{ url: string; line?: string;
+  /** Roughly what the page is called. */
+  name?: string }>;
 /** Asks the person to type a value, or pick one already in Capy. */
 export type Enter = Readonly<{ do: 'enter'; step: string; variable: string; service?: string; find?: Find }>;
 /** Copies a key the organization saved. The agent names it and never sees it. */
@@ -37,18 +39,19 @@ export const fitsEnding = (value: string, ending = ''): boolean => {
   try { return plain(value, 500).endsWith(ending) && value.length > ending.length; } catch { return false; }
 };
 /** Shown to the person beside a link to the page, so it is held to what Keep accepts. */
-export function readFind(url: unknown, line: unknown): Find {
+export function readFind(url: unknown, line: unknown, name?: unknown): Find {
   const page = plain(url, 2048);
   const parsed = (() => { try { return new URL(page); } catch { return fail(); } })();
   const where = line === undefined ? undefined : plain(line, 300);
-  if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password || scrub(page) !== page || (where && scrub(where) !== where)) return fail();
-  return { url: page, ...(where === undefined ? {} : { line: where }) };
+  const called = name === undefined ? undefined : plain(name, 60);
+  if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password || scrub(page) !== page || (where && scrub(where) !== where) || (called && scrub(called) !== called)) return fail();
+  return { url: page, ...(where === undefined ? {} : { line: where }), ...(called === undefined ? {} : { name: called }) };
 }
-function readEnter(step: string, { variable, service, page, line }: Row): Enter {
+function readEnter(step: string, { variable, service, page, line, pageName }: Row): Enter {
   if (service !== undefined && (typeof service !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(service))) return fail();
-  if (page === undefined && line !== undefined) return fail();
+  if (page === undefined && (line !== undefined || pageName !== undefined)) return fail();
   return { do: 'enter', step, variable: text(variable, 128), ...(service === undefined ? {} : { service }),
-    ...(page === undefined ? {} : { find: readFind(page, line) }) };
+    ...(page === undefined ? {} : { find: readFind(page, line, pageName) }) };
 }
 export const MAX_COMMAND_BYTES = 256 * 1024;
 

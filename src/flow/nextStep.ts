@@ -22,6 +22,7 @@ const steps: Readonly<Record<string, string>> = {
   KEY_NOT_ALLOWED: 'Only a provider whose connector.auth is org_key in capy flow guide SERVICE, with this environment in connector.key.environments, can have its key saved for the organization or copied from it. Use a listed environment. If connector.auth is anything else, or connector is null, leave savedKey out and save the value in the project.',
   SAVED_KEY_EXISTS: 'The organization already has a saved key with this label. Use it with capy flow copy, choose another label, or replace it with action edit if the person asks for that.',
   SAVED_KEY_NOT_FOUND: 'Use a service, label and environment exactly as savedKeys in capy flow guide SERVICE lists them.',
+  PAGE_NAME_REQUIRED: 'Run it again with --page-name and a short description of the page where the person finds the key.',
   SAVED_KEY_NOT_ALLOWED: 'This flow saves a key for the organization. Get the key from the person with capy flow enter.',
   SYSTEM_STORE_ADMIN_ONLY: 'Only an organization owner or admin can use saved keys. Tell the person to ask one of them to do this.',
   INVALID_CONNECTOR: connector,

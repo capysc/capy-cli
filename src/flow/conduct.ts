@@ -179,6 +179,8 @@ export async function conduct(session: Session): Promise<void> {
     const reply = { ok: true, entered: [variable] };
     if (before?.entered) return { status: FlowStatus.Ready, act: async () => ({ reply }) };
     if (before) return fail('CREDENTIAL_ALREADY_HELD');
+    // Keep lists the page by its name, because there is no variable to name it after.
+    if (plan.savedKey && how.find && !how.find.name) return fail('PAGE_NAME_REQUIRED');
     return { status: FlowStatus.Person, act: async () => { await take(step, variable, how); return { reply }; } };
   };
 
