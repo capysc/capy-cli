@@ -402,9 +402,11 @@ describe('a session the service did not hand out (SESSION_NOT_RECOGNIZED)', () =
     stale.sessions[ORG_ID].expires_at = Date.now() - 1000;
     writeFileSync(sessionFile, JSON.stringify(stale));
     const auth = new AuthService(API_URL, false, USER_ID);
-    // The new session is for the same user, with no cached token for this org yet.
-    writeFileSync(sessionFile, JSON.stringify({ ...stale, refresh_token: 'rt-other', sessions: {} }));
-    installFakeService({ accepts: [], onRefresh: notRecognized });
+    // Stored while the refresh is on its way. It is for the same user, with no cached token for this org yet.
+    installFakeService({ accepts: [], onRefresh: () => {
+      writeFileSync(sessionFile, JSON.stringify({ ...stale, refresh_token: 'rt-other', sessions: {} }));
+      return notRecognized();
+    } });
 
     const result = await auth.authenticateSilent(ORG_ID);
 

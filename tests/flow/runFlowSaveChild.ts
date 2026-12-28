@@ -62,7 +62,7 @@ mock.module('../../src/config/connectorDeployment', () => ({ ...deployment, acti
 const leased = await import('../../src/flow/leasedFlow');
 mock.module('../../src/flow/leasedFlow', () => ({ ...leased, leasedFlow: () => ({}), waitForPage: async () => 0 }));
 mock.module('../../src/flow/findConnector', () => ({ checkKeyAllowed: async (_: unknown, { service }: SavedKey) => { if (service !== 'examplemail') throw Object.assign(Error(), { code: 'KEY_NOT_ALLOWED' }); return { text: 'connector', hash: 'h' }; },
-  connectors: async () => ({ find: async () => undefined }) }));
+  connectors: () => ({ find: async () => undefined }) }));
 mock.module('../../src/flow/savedKeys', () => ({ organizationKeys: () => ({ read: async () => ({ key: test.read, value: 'flow', saved: test.saved ?? null }),
   check: async (checked: SavedKey, action: string) => { say({ checked: [checked, action] }); return test.saved ?? null; },
   save: async (stored: SavedKey, value: string, action: string) => { if (test.storeFails) throw Object.assign(Error(), { code: 'NETWORK_ERROR' }); say({ stored: [stored, value, action], project: server(), ...(test.keyVariable ? { noteThen: note() ?? null, heldThen: withoutNotes() } : {}) }); apply({ mate: test.between }); return { by: USER_ID, at: '2026-12-28T00:00:00.000Z' }; } }) }));

@@ -1,4 +1,4 @@
-import { renewalOutage } from '../../src/commands/setupConversation';
+import { renewalOutage } from '../../src/auth/authService';
 import { expect, mock, test } from 'bun:test';
 import { ConversationApiError, conversationApi, type ConversationApi } from '../../src/conversation/api';
 import { waitForAnswer, waitForPage } from '../../src/flow/leasedFlow';

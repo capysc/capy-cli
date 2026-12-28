@@ -67,7 +67,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   const began = await checkedContext();
   if (inProject && plan.action === 'edit' && names.some(name => !variableExists(began, name))) return fail('VARIABLE_MISSING');
   const projectName = began.keep.project_name;
-  const source = await connectors(auth, binding);
+  const source = connectors(auth, binding);
   const release = plan.connector ? await source.find(plan.connector, connectorFile) : undefined;
   if (!plan.connector && connectorFile !== undefined) return fail('CONNECTOR_MISMATCH');
   const deps = await realConversationDeps({ apiUrl: api, devMode: true, setup: async () => fail('NOT_SIGNED_IN') });

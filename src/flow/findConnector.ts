@@ -1,8 +1,8 @@
 /** Finds the connector a plan names: one this project already approved, the agent's own file, or Capy's catalog. */
 import { createHash } from 'node:crypto';
-import type { AuthService } from '../auth/authService';
+import { renewalOutage, type AuthService } from '../auth/authService';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
-import { createIntent, registry, type Draft } from './draftRegistry';
+import { createIntent, registry, reject, type Draft, type Signed } from './draftRegistry';
 import { Auth, ConnectorRefused, parseConnector, type Connector, type SignInConnector } from './connector';
 import type { SavedKey } from './savedKey';
 
@@ -46,12 +46,19 @@ function fromCapy<T>(text: string, read: (text: string) => T): T {
 type Name = Readonly<{ id: string; version: number }>;
 const isNamed = (connector: Connector, name: Name) => connector.id === name.id && connector.version === name.version;
 
-async function get(auth: AuthService, path: string): Promise<Response> {
-  const token = await auth.getValidToken();
-  if (!token) return refuse(ConnectorIssue.Unavailable);
-  return fetch(activeConnectorDeployment().api + path, { headers: { Authorization: 'Bearer ' + token.access_token },
-    redirect: 'error', signal: AbortSignal.timeout(15_000) }).catch(() => refuse(ConnectorIssue.Unavailable));
-}
+/** A sign-in lasts minutes and a flow's link an hour, so each request asks for the sign-in as it is now. */
+const signed = (auth: AuthService): Signed => async (url, init) => {
+  const token = async (rejected?: string): Promise<string> => (await auth.getValidToken(rejected))?.access_token
+    ?? (renewalOutage(auth.getLastRefreshFailure()) ? refuse(ConnectorIssue.Unavailable) : reject('NOT_SIGNED_IN'));
+  const send = (held: string) => fetch(url, { ...init, headers: { ...init.headers, Authorization: 'Bearer ' + held } })
+    .catch(() => refuse(ConnectorIssue.Unavailable));
+  const held = await token();
+  const response = await send(held);
+  // It ran out on the way, or this computer's clock is behind.
+  return response.status === 401 ? send(await token(held)) : response;
+};
+const get = (auth: AuthService, path: string) =>
+  signed(auth)(activeConnectorDeployment().api + path, { redirect: 'error', signal: AbortSignal.timeout(15_000) });
 /** The newest connector Capy ships for this provider, or null. */
 export async function fromCatalog(auth: AuthService, id: string): Promise<Published | null> {
   if (!/^[a-z][a-z0-9_-]{0,62}$/.test(id)) return refuse(ConnectorIssue.NotFound);
@@ -69,10 +76,8 @@ export async function checkKeyAllowed(auth: AuthService, { service, environment 
   return release;
 }
 
-export async function connectors(auth: AuthService, { owner, organization, project }: Project) {
-  const token = await auth.getValidToken();
-  if (!token) return refuse(ConnectorIssue.Unavailable);
-  const drafts = registry(activeConnectorDeployment(), { org: organization, owner }, token.access_token);
+export function connectors(auth: AuthService, { owner, organization, project }: Project) {
+  const drafts = registry(activeConnectorDeployment(), { org: organization, owner }, signed(auth));
   const definitions = '/orgs/' + encodeURIComponent(organization) + '/connector-definitions';
   type Listed = Readonly<{ id: string; version: number; hash: string }>;
   const mine = async () => {

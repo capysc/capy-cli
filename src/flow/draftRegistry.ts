@@ -69,8 +69,11 @@ export function createIntent(service: string, other: string | undefined, pairs: 
     : { service_id: service, bindings };
 }
 
-export function registry(deployment: Deployment, scope: Scope, token: string, request: typeof fetch = fetch) {
-  if (!validId(scope.org) || !validId(scope.owner) || !token) return reject('NOT_SIGNED_IN');
+/** Sends one request signed in as the person now, or refuses. */
+export type Signed = (url: string, init: RequestInit) => Promise<Response>;
+
+export function registry(deployment: Deployment, scope: Scope, request: Signed) {
+  if (!validId(scope.org) || !validId(scope.owner)) return reject('NOT_SIGNED_IN');
   if (protectedPair(deployment.api, deployment.keep) !== deployment) return reject('DEPLOYMENT_REQUIRED');
   const root = deployment.api + '/orgs/' + encodeURIComponent(scope.org) + '/connector-drafts';
   const call = async (path: string, body?: Create, key?: string): Promise<unknown> => {
@@ -79,12 +82,8 @@ export function registry(deployment: Deployment, scope: Scope, token: string, re
       method: body ? 'POST' : 'GET',
       redirect: 'error',
       signal: AbortSignal.timeout(15000),
-      headers: {
-        Authorization: 'Bearer ' + token,
-        ...(body ? { 'Content-Type': 'application/json', 'Idempotency-Key': key! } : {}),
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    }).catch(() => reject('DRAFT_UNAVAILABLE'));
+      ...(body ? { headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key! }, body: JSON.stringify(body) } : {}),
+    });
     if (response.status === 401) return reject('NOT_SIGNED_IN');
     if (response.status === 403) return reject('DRAFT_FORBIDDEN');
     if (response.status === 409 || response.status === 412) return reject('DRAFT_STALE');
