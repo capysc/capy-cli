@@ -115,7 +115,7 @@ test('only the catalog can allow a key, for the environments it lists', async ()
     signIn: [{ do: 'open', url: 'https://boards.example/a', query: { state: '{oauth.state}' }, expect: { state: '{oauth.state}' }, hold: { code: 'code' } },
       { do: 'send', method: 'POST', url: 'https://boards.example/t', form: { code: '{code}' }, hold: { key: 'key' } }] };
   const single = { ...keyConnector, id: 'single', service: 'single', key: { ...keyConnector.key, environments: [] } };
-  const served: readonly { id: string }[] = [keyConnector, web, single];
+  const served: readonly { id: string }[] = [keyConnector, web, single, { ...keyConnector, id: 'newer', service: 'newer', auth: 'not_yet_known' } as { id: string }];
   const real = globalThis.fetch;
   const before = { CAPY_API_URL: process.env.CAPY_API_URL, CAPY_KEEP_ORIGIN: process.env.CAPY_KEEP_ORIGIN };
   const answer = (async (url: string) => {
@@ -129,6 +129,7 @@ test('only the catalog can allow a key, for the environments it lists', async ()
     expect((await fromCatalog(auth, 'examplemail'))?.connector.key).toEqual(keyConnector.key as never);
     expect(await check('examplemail', 'sandbox')).toBe('accepted');
     expect(await check('single', null)).toBe('accepted');
+    expect(await check('newer', 'live')).toBe('CLI_UPDATE_REQUIRED');
     for (const [service, environment] of [['examplemail', null], ['single', 'live'], ['boards', null], ['unknown', 'live']] as const)
       expect(await check(service, environment)).toBe('KEY_NOT_ALLOWED');
   } finally {
