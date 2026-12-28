@@ -32,7 +32,7 @@ beforeEach(() => {
   promptMock.mockClear();
 });
 
-describe('Dokploy discovery — "Which project should this folder use?"', () => {
+describe('Dokploy discovery — "Which project do you want to use?"', () => {
   const existing = [
     { id: 'p1', name: 'billing-api' },
     { id: 'p2', name: 'web-frontend' },
@@ -45,7 +45,7 @@ describe('Dokploy discovery — "Which project should this folder use?"', () => 
     expect(questions).toHaveLength(1);
     const q = questions[0];
     expect(q.type).toBe('search');
-    expect(q.message).toBe('Which project should this folder use?');
+    expect(q.message).toBe('Which project do you want to use?');
     expect(q.source('').map((c: any) => c.value)).toEqual([DISCOVERY_NEW_PROJECT, 'p1', 'p2']);
     expect(q.source('')[0].name).toBe('New project (my-app)');
   });

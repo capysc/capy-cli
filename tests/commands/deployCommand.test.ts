@@ -97,10 +97,10 @@ function writeDeployConfig(cwd: string, targets: any[]): void {
 // ── Refusals ────────────────────────────────────────────────────────────────
 
 describe('capy deploy — refusals', () => {
-  test('no keep.lock → exit 1 with helpful message', () => {
+  test('a folder not set up with Capy → exit 1 and says how to set it up', () => {
     const r = capy(['deploy', 'whatever']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('keep.lock');
+    expect(r.stderr).toContain('is not set up with Capy yet.');
   });
 
   test('unknown adapter id → lists known ones', async () => {

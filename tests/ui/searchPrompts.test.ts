@@ -100,10 +100,10 @@ describe('capy org project picker — "Select project:"', () => {
   });
 });
 
-describe('Dokploy discovery project picker — "Which project should this folder use?"', () => {
+describe('Dokploy discovery project picker — "Which project do you want to use?"', () => {
   test('keeps its message and the "New project (<name>)" row first and pre-selected', async () => {
     const q = discoveryProjectQuestion(PROJECTS, 'my-app', NEW);
-    expect(q.message).toBe('Which project should this folder use?');
+    expect(q.message).toBe('Which project do you want to use?');
     expect(q.source('')[0]).toEqual({ name: 'New project (my-app)', value: NEW });
     const { answers } = await run(q, KEYS.enter);
     expect(answers.projectChoice).toBe(NEW);

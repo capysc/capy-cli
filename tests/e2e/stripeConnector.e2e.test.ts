@@ -14,13 +14,17 @@
  * prompts) and the manual runbook covers the same ground against the real
  * stack with higher fidelity.
  */
-import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
 import { mkdirSync, writeFileSync, rmSync, existsSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { ProjectManager } from '../../src/core/projectManager';
 import { ConnectorMetadata, KeepFile } from '../../src/types/index';
 import { validateRestrictedKey } from '../../src/commands/connectors/stripe';
+import { gateRan, stubbedGate } from '../helpers/gateMock';
+
+// Bare `capy` runs first in every folder write and needs the service. These tests are about what rotate refuses after it.
+mock.module('../../src/sync/gate', () => stubbedGate());
 
 const TEST_DIR = join(tmpdir(), `capy-stripe-e2e-${process.pid}`);
 const ORIGINAL_CWD = process.cwd();
@@ -74,6 +78,7 @@ function writeFixture(opts: {
 }
 
 beforeEach(() => {
+  gateRan.mockClear();
   if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
   mkdirSync(TEST_DIR, { recursive: true });
   process.chdir(TEST_DIR);
@@ -86,9 +91,7 @@ afterEach(() => {
 
 describe('live-mode firewall (capy-dev)', () => {
   test('ConnectCommand(devMode=true) with --live exits before any auth or precheck', async () => {
-    let exitCode: number | undefined;
     const exitSpy = spyOn(process, 'exit').mockImplementation((code) => {
-      exitCode = code as number;
       throw new Error(`__exit_${code}__`);
     });
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
@@ -101,9 +104,11 @@ describe('live-mode firewall (capy-dev)', () => {
       if (!String(err.message).startsWith('__exit_')) throw err;
     }
 
-    expect(exitCode).toBe(1);
+    expect(exitSpy.mock.calls[0]?.[0]).toBe(1);
     const errorOutput = errorSpy.mock.calls.map((c) => c.join(' ')).join('\n');
     expect(errorOutput).toContain('Live mode is not allowed in dev mode');
+    // Refused before the folder sync, so before any sign-in.
+    expect(gateRan).not.toHaveBeenCalled();
 
     exitSpy.mockRestore();
     errorSpy.mockRestore();
@@ -112,9 +117,7 @@ describe('live-mode firewall (capy-dev)', () => {
   test('RotateCommand(devMode=true) on a single live var exits before precheck', async () => {
     writeFixture({ liveConnector: true });
 
-    let exitCode: number | undefined;
     const exitSpy = spyOn(process, 'exit').mockImplementation((code) => {
-      exitCode = code as number;
       throw new Error(`__exit_${code}__`);
     });
     // Both streams. The firewall refusal is a typed `DEV_LIVE_FIREWALL` now,
@@ -131,7 +134,7 @@ describe('live-mode firewall (capy-dev)', () => {
       if (!String(err.message).startsWith('__exit_')) throw err;
     }
 
-    expect(exitCode).toBe(1);
+    expect(exitSpy.mock.calls[0]?.[0]).toBe(1);
     const output = [...logSpy.mock.calls, ...errorSpy.mock.calls]
       .map((c) => c.join(' '))
       .join('\n')
@@ -148,9 +151,7 @@ describe('live-mode firewall (capy-dev)', () => {
   test('RotateCommand(devMode=true) --all skips live entries when only live keys exist', async () => {
     writeFixture({ liveConnector: true });
 
-    let exitCode: number | undefined;
     const exitSpy = spyOn(process, 'exit').mockImplementation((code) => {
-      exitCode = code as number;
       throw new Error(`__exit_${code}__`);
     });
     const logSpy = spyOn(console, 'log').mockImplementation(() => {});
@@ -173,7 +174,7 @@ describe('live-mode firewall (capy-dev)', () => {
     expect(logOutput).toContain('live mode');
     expect(output).toContain('Nothing to rotate');
     expect(output).toContain('All managed keys on this branch are live-mode.');
-    expect(exitCode).toBe(1);
+    expect(exitSpy.mock.calls[0]?.[0]).toBe(1);
 
     exitSpy.mockRestore();
     logSpy.mockRestore();

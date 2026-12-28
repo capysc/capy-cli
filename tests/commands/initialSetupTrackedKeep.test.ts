@@ -17,6 +17,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import * as realKeyResolver from '../../src/crypto/keyResolver';
 import * as realGlobalConfig from '../../src/config/globalConfig';
+import * as realFolderTree from '../../src/ui/folderTree';
 
 const confirmEncryptAnswer = mock(() => true);
 const folderAnswer = mock(() => process.cwd());
@@ -30,11 +31,11 @@ mock.module('../../src/config/globalConfig', () => ({
   ...realGlobalConfig,
   writeKeepCache: () => undefined,
 }));
+mock.module('../../src/ui/folderTree', () => ({ ...realFolderTree, folderTree: async () => folderAnswer() }));
 mock.module('inquirer', () => ({
   default: {
     prompt: mock((questions: unknown) => {
       const name = Array.isArray(questions) ? questions[0]?.name : (questions as { name?: string })?.name;
-      if (name === 'selected') return Promise.resolve({ selected: folderAnswer() });
       if (name === 'share') return Promise.resolve({ share: false });
       if (name === 'orgId') return Promise.resolve({ orgId: 'org-1' });
       if (name === 'initialBranchChoice') return Promise.resolve({ initialBranchChoice: 'development' });

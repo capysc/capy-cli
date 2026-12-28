@@ -154,7 +154,7 @@ describe('the mismatch warning', () => {
       expect(out.stdout).toBe(expected.stdout);
       const extra = out.stderr.replace(expected.stderr, '');
       expect(extra.trim().split('\n')).toHaveLength(1);
-      expect(extra).toContain('keep.lock project is also linked to other repos: someone-else/copied-from');
+      expect(extra).toContain("This folder's Capy project is also linked to other repos: someone-else/copied-from");
     });
   });
 
