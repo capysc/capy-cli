@@ -69,6 +69,10 @@ mock.module('../../src/crypto/keyResolver', () => ({
 mock.module('../../src/config/globalConfig', () => ({
   writeKeepCache: mock(() => undefined),
   fetchSecretsWithCache: mock(async () => null),
+  isRecoveryActive: () => false,
+}));
+mock.module('../../src/sync/gate', () => ({
+  gateFirst: mock(async () => undefined),
 }));
 mock.module('inquirer', () => ({
   default: {
@@ -117,14 +121,14 @@ const hash = (v: string) => createHash('sha256').update(v).digest('hex').slice(0
 function makeKeep(
   vars: Record<string, { branch: string; value: string }[]>,
 ): KeepFile {
-  const variables: Record<string, any[]> = {};
-  for (const [key, entries] of Object.entries(vars)) {
-    variables[key] = entries.map(e => ({
-      branch: e.branch,
-      resource_id: `${e.branch}:${key.toLowerCase()}`,
-      value_hash: hash(e.value),
-    }));
-  }
+  const variables = Object.fromEntries(Object.entries(vars).map(([key, entries]) => [
+    key,
+    entries.map((entry) => ({
+      branch: entry.branch,
+      resource_id: `${entry.branch}:${key.toLowerCase()}`,
+      value_hash: hash(entry.value),
+    })),
+  ]));
   return {
     version: '3.0',
     org_id: 'org-123',
@@ -165,8 +169,11 @@ function createCheckoutMocks(overrides: {
 
   const mockFileManager = {
     writeKeepFile: mock(() => undefined),
+    writeSyncState: mock(() => undefined),
     writeEncryptedEnvFile: mock(() => undefined),
-    parseEnvContent: mock(() => ({})),
+    parseEnvContent: mock((content: string) =>
+      Object.fromEntries(content.split('\n').filter(Boolean).map((line) => line.split('='))),
+    ),
     decryptValue: mock((v: string) => v),
     readEncryptedEnvFile: mock(() => overrides.localPlaintext ?? {
       API_KEY: 'dev-key-123',
@@ -205,11 +212,19 @@ function createCheckoutMocks(overrides: {
       { name: 'development', is_protected: false },
       { name: 'staging', is_protected: false },
     ])),
-    getDecryptData: mock(() => Promise.resolve({
-      env_content: 'API_KEY=enc-key\nDB_URL=enc-url',
-      keep_hash: 'a'.repeat(64),
-      keep_file: JSON.stringify(keep),
-    })),
+    getDecryptData: mock(async (_projectId: string, branch: string) => {
+      const values = branch === 'development'
+        ? { API_KEY: 'dev-key-123', DB_URL: 'postgres://dev' }
+        : { API_KEY: 'staging-key-456', DB_URL: 'postgres://staging' };
+      return {
+        env_content: Object.entries(values).map(([name, value]) => `${name}=${value}`).join('\n'),
+        keep_hash: 'a'.repeat(64),
+        keep_file: JSON.stringify(makeKeep(Object.fromEntries(
+          Object.entries(values).map(([name, value]) => [name, [{ branch, value }]]),
+        ))),
+      };
+    }),
+    createBranch: mock(async () => ({ id: 'br-new', name: 'new-feature', project_id: 'proj-123', is_protected: false })),
     coDecrypt: mock(() => Promise.resolve({ plaintext: '' })),
     wrapOuterLayer: mock(() => Promise.resolve({ ciphertext: '' })),
   };
@@ -218,155 +233,54 @@ function createCheckoutMocks(overrides: {
 }
 
 // ---------------------------------------------------------------------------
-// Issue 1: Checkout blocks on uncommitted changes
-// ---------------------------------------------------------------------------
-describe('Checkout — blocks on uncommitted changes', () => {
-  let exitSpy: any;
+// Model changes that appear after the conflict gate and before checkout writes.
+function installCheckoutMocks(mocks: ReturnType<typeof createCheckoutMocks>) {
+  MockProjectManager.mockImplementation(() => mocks.mockProjectManager);
+  MockFileManager.mockImplementation(() => mocks.mockFileManager);
+  MockAuthService.mockImplementation(() => mocks.mockAuthService);
+  MockServiceClient.mockImplementation(() => mocks.mockServiceClient);
+}
 
-  beforeEach(() => {
-    exitSpy = spyOn(process, 'exit').mockImplementation(() => undefined as never);
+describe('Checkout final check uses live Keep', () => {
+  test.each([
+    { API_KEY: 'CHANGED-key', DB_URL: 'postgres://dev' },
+    { DB_URL: 'postgres://dev' },
+    { API_KEY: 'dev-key-123', DB_URL: 'postgres://dev', NEW_VAR: 'new-value' },
+  ])('preserves a change after the conflict gate: %o', async (localPlaintext) => {
+    const mocks = createCheckoutMocks({ localPlaintext });
+    installCheckoutMocks(mocks);
+    const stderr = spyOn(console, 'error').mockImplementation(() => {});
+    const exit = spyOn(process, 'exit').mockImplementation(() => { throw new Error('exited'); });
+    try {
+      await expect(new CheckoutCommand().execute('staging')).rejects.toThrow('exited');
+      expect(stderr.mock.calls.some(([line]) => String(line).includes('changed on "development" after sync'))).toBe(true);
+      expect(mocks.mockFileManager.writeEncryptedEnvFile).not.toHaveBeenCalled();
+      expect(mocks.mockProjectManager.writeActiveBranch).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      exit.mockRestore();
+    }
   });
 
-  test('blocks when .env has an edited variable', async () => {
+  test('a stale pin and stale sync hash cannot veto an agreed live snapshot', async () => {
     const mocks = createCheckoutMocks({
-      localPlaintext: {
-        API_KEY: 'CHANGED-key',  // differs from keep.lock hash
-        DB_URL: 'postgres://dev',
-      },
+      keep: makeKeep({ API_KEY: [{ branch: 'development', value: 'stale-pin' }] }),
+      syncState: { keep_hash: { development: 'old-stale-hash' } },
     });
-    MockProjectManager.mockImplementation(() => mocks.mockProjectManager);
-    MockFileManager.mockImplementation(() => mocks.mockFileManager);
-    MockAuthService.mockImplementation(() => mocks.mockAuthService);
-    MockServiceClient.mockImplementation(() => mocks.mockServiceClient);
+    installCheckoutMocks(mocks);
 
-    const consoleSpy = spyOn(console, 'error').mockImplementation(() => {});
-    const cmd = new CheckoutCommand();
-    await cmd.execute('staging');
+    await new CheckoutCommand().execute('staging');
 
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(consoleSpy.mock.calls.some((c: any) =>
-      c[0]?.includes('uncommitted changes')
-    )).toBe(true);
-
-    consoleSpy.mockRestore();
-  });
-
-  test('blocks when .env has a deleted variable', async () => {
-    const mocks = createCheckoutMocks({
-      localPlaintext: {
-        // API_KEY missing — deleted from .env
-        DB_URL: 'postgres://dev',
-      },
-    });
-    MockProjectManager.mockImplementation(() => mocks.mockProjectManager);
-    MockFileManager.mockImplementation(() => mocks.mockFileManager);
-    MockAuthService.mockImplementation(() => mocks.mockAuthService);
-    MockServiceClient.mockImplementation(() => mocks.mockServiceClient);
-
-    const consoleSpy = spyOn(console, 'error').mockImplementation(() => {});
-    const cmd = new CheckoutCommand();
-    await cmd.execute('staging');
-
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(consoleSpy.mock.calls.some((c: any) =>
-      c[0]?.includes('uncommitted changes')
-    )).toBe(true);
-
-    consoleSpy.mockRestore();
-  });
-
-  test('blocks when .env has an added variable', async () => {
-    const mocks = createCheckoutMocks({
-      localPlaintext: {
-        API_KEY: 'dev-key-123',
-        DB_URL: 'postgres://dev',
-        NEW_VAR: 'new-value',  // not in keep.lock
-      },
-    });
-    MockProjectManager.mockImplementation(() => mocks.mockProjectManager);
-    MockFileManager.mockImplementation(() => mocks.mockFileManager);
-    MockAuthService.mockImplementation(() => mocks.mockAuthService);
-    MockServiceClient.mockImplementation(() => mocks.mockServiceClient);
-
-    const consoleSpy = spyOn(console, 'error').mockImplementation(() => {});
-    const cmd = new CheckoutCommand();
-    await cmd.execute('staging');
-
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(consoleSpy.mock.calls.some((c: any) =>
-      c[0]?.includes('uncommitted changes')
-    )).toBe(true);
-
-    consoleSpy.mockRestore();
+    expect(mocks.mockServiceClient.getDecryptData).toHaveBeenCalledWith('proj-123', 'development', undefined, true);
+    expect(mocks.mockFileManager.writeEncryptedEnvFile.mock.calls.at(-1)?.[0])
+      .toEqual({ API_KEY: 'staging-key-456', DB_URL: 'postgres://staging' });
+    expect(mocks.mockProjectManager.writeActiveBranch).toHaveBeenCalledWith('staging');
   });
 });
 
-// ---------------------------------------------------------------------------
-// Issue 2: Checkout blocks on unpushed changes
-// ---------------------------------------------------------------------------
-describe('Checkout — blocks on unpushed changes', () => {
-  let exitSpy: any;
-
+describe('Checkout creates new branches', () => {
   beforeEach(() => {
-    exitSpy = spyOn(process, 'exit').mockImplementation(() => undefined as never);
-  });
-
-  test('blocks when keep.lock hash differs from sync-state', async () => {
-    const mocks = createCheckoutMocks({
-      syncState: {
-        keep_hash: { development: 'old-stale-hash' },  // doesn't match current keep.lock
-      },
-    });
-    MockProjectManager.mockImplementation(() => mocks.mockProjectManager);
-    MockFileManager.mockImplementation(() => mocks.mockFileManager);
-    MockAuthService.mockImplementation(() => mocks.mockAuthService);
-    MockServiceClient.mockImplementation(() => mocks.mockServiceClient);
-
-    const consoleSpy = spyOn(console, 'error').mockImplementation(() => {});
-    const cmd = new CheckoutCommand();
-    await cmd.execute('staging');
-
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(consoleSpy.mock.calls.some((c: any) =>
-      c[0]?.includes('unpushed changes')
-    )).toBe(true);
-
-    consoleSpy.mockRestore();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Clean checkout proceeds normally
-// ---------------------------------------------------------------------------
-describe('Checkout — proceeds when clean', () => {
-  let exitSpy: any;
-
-  beforeEach(() => {
-    exitSpy = spyOn(process, 'exit').mockImplementation(() => undefined as never);
-  });
-
-  test('checkout succeeds with no uncommitted or unpushed changes', async () => {
-    const mocks = createCheckoutMocks({});
-    MockProjectManager.mockImplementation(() => mocks.mockProjectManager);
-    MockFileManager.mockImplementation(() => mocks.mockFileManager);
-    MockAuthService.mockImplementation(() => mocks.mockAuthService);
-    MockServiceClient.mockImplementation(() => mocks.mockServiceClient);
-
-    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
-    const consoleSpy = spyOn(console, 'log').mockImplementation(() => {});
-    const cmd = new CheckoutCommand();
-    await cmd.execute('staging');
-
-    // Should not have printed uncommitted/unpushed error
-    expect(errorSpy.mock.calls.some((c: any) =>
-      c[0]?.includes?.('uncommitted changes') || c[0]?.includes?.('unpushed changes')
-    )).toBe(false);
-
-    // Should have written the .env for the new branch
-    expect(mocks.mockFileManager.writeEncryptedEnvFile).toHaveBeenCalled();
-
-    errorSpy.mockRestore();
-    consoleSpy.mockRestore();
+    spyOn(process, 'exit').mockImplementation(() => undefined as never);
   });
 
   test('checkout -b skips dirty check even with uncommitted changes', async () => {
@@ -380,7 +294,7 @@ describe('Checkout — proceeds when clean', () => {
     MockFileManager.mockImplementation(() => mocks.mockFileManager);
     MockAuthService.mockImplementation(() => mocks.mockAuthService);
     MockServiceClient.mockImplementation(() => mocks.mockServiceClient);
-    mocks.mockServiceClient.listBranches = mock(() => Promise.resolve([]));
+    mocks.mockServiceClient.listBranches.mockResolvedValue([]);
 
     const consoleSpy = spyOn(console, 'log').mockImplementation(() => {});
     const cmd = new CheckoutCommand();
@@ -388,7 +302,6 @@ describe('Checkout — proceeds when clean', () => {
     await cmd.execute('new-feature', { create: true, protected: false });
 
     // Should not have exited with error about uncommitted changes
-    const errorCalls = exitSpy.mock.calls;
     // The create path doesn't exit(1) for dirty state
     expect(consoleSpy.mock.calls.some((c: any) =>
       c[0]?.includes?.('uncommitted changes')
@@ -404,14 +317,11 @@ describe('Checkout — proceeds when clean', () => {
     };
     const mocks = createCheckoutMocks({ localPlaintext: currentPlaintext });
     // Remote returns empty env_content (the new-branch case after the server fix).
-    mocks.mockServiceClient.getDecryptData = mock(() => Promise.resolve({
+    mocks.mockServiceClient.getDecryptData.mockResolvedValue({
       env_content: '',
       keep_hash: 'a'.repeat(64),
-      keep_file: undefined,
-    }));
-    mocks.mockServiceClient.createBranch = mock(() => Promise.resolve({
-      id: 'br-new', name: 'new-feature', project_id: 'proj-123', is_protected: false,
-    }));
+      keep_file: JSON.stringify(makeKeep({})),
+    });
 
     MockProjectManager.mockImplementation(() => mocks.mockProjectManager);
     MockFileManager.mockImplementation(() => mocks.mockFileManager);

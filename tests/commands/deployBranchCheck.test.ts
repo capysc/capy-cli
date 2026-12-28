@@ -19,10 +19,10 @@ import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
+import { trackFixtureKeep, withHarness, seedBranchSnapshot, ORG_ID, PROJECT_ID, type Harness } from '../helpers/pipedHarness';
 import { Encryptor } from '../../src/crypto/encryptor';
-import { SyncEngine } from '../../src/sync/syncEngine';
-import { trackFixtureKeep, withHarness, ORG_ID, PROJECT_ID, type Harness } from '../helpers/pipedHarness';
 import { hashValue } from '../../src/sync/compareSecrets';
+import type { KeepVariableEntry } from '../../src/types/index';
 
 const CLI = join(__dirname, '../../dist/index.js');
 const ROOT = join(tmpdir(), `capy-deploy-branch-${process.pid}-${Date.now()}`);
@@ -127,21 +127,27 @@ function syncedProject(h: Harness, opts: { header?: string; branches?: string[];
   };
   const keep = { version: '3.0', org_id: ORG_ID, project_id: PROJECT_ID, project_name: 'test', variables };
   writeFileSync(join(h.project, 'keep.lock'), JSON.stringify(keep, null, 2));
-  if (opts.folderOnly) {
-    writeFileSync(join(h.project, '.gitignore'), '/keep.lock\n');
-    for (const entry of variables.DATABASE_URL) {
-      h.setBranchData(PROJECT_ID, entry.branch, {
-        keep_file: JSON.stringify(keep), keep_hash: SyncEngine.computeKeepHash(keep, entry.branch),
-        env_file: `DATABASE_URL=capy:${entry.resource_id}:${Encryptor.encrypt('x', h.projectKey)}`, permissions: ['*'],
-      });
-    }
-  } else {
-    trackFixtureKeep(h.project);
-  }
+  if (opts.folderOnly) writeFileSync(join(h.project, '.gitignore'), '/keep.lock\n');
+  else trackFixtureKeep(h.project);
+  for (const branch of branches) seedBranchSnapshot(h, keep, branch, { DATABASE_URL: 'x' });
   writeDeployConfig(h.project, [dokployTarget('production')]);
   writeFileSync(join(h.project, '.env'), `${opts.header === undefined ? '' : `${opts.header}\n`}DATABASE_URL=x\n`);
   if (opts.branchFile === null) rmSync(join(h.project, '.capy', 'branch'), { force: true });
   else if (opts.branchFile !== undefined) writeFileSync(join(h.project, '.capy', 'branch'), opts.branchFile);
+}
+
+/** Bare capy may send the folder deploy.json; no upload may touch another branch, a value or a deploy record. */
+function expectOnlyDeployConfigUploads(h: Harness, activeBranch: string): void {
+  const uploads = h.requests()
+    .filter((request) => request.method === 'POST' && request.path.startsWith('/secrets/'))
+    .map((request) => JSON.parse(request.body) as { branch: string; keep_file: string; env_blob: string; deploy_config?: string });
+  const { variables } = JSON.parse(h.keepLockText()) as { variables: unknown };
+  for (const upload of uploads) {
+    expect(upload.deploy_config).toBeDefined();
+    expect(upload.branch).toBe(activeBranch);
+    expect(Encryptor.decrypt(upload.env_blob.split(':').at(-1) ?? '', h.projectKey)).toBe('x');
+    expect((JSON.parse(upload.keep_file) as { variables: unknown }).variables).toEqual(variables);
+  }
 }
 
 describe('capy deploy — branch check (CAP-679)', () => {
@@ -162,7 +168,7 @@ describe('capy deploy — branch check (CAP-679)', () => {
       const result = await h.run(['deploy', '--target', 'dokploy', '--yes']);
       expect(result.code).toBe(1);
       expect(result.stderr).toContain('Choose a saved target');
-      expect(h.pushCount()).toBe(0);
+      expectOnlyDeployConfigUploads(h, 'production');
     });
   });
 
@@ -214,7 +220,7 @@ const TWO_BRANCHES = [
  * A project in `h` for `capy deploy targets-remove`: every branch pins the hash of `x` (what `.env` holds, so bare capy,
  * which runs first, finds the folder in sync) and `production`'s entry carries the deploy record of `dokploy-target`.
  */
-function targetsProject(h: Harness, opts: { header?: string; branchFile?: string | null; branches?: readonly string[]; targetsEl: Record<string, unknown> }): void {
+function targetsProject(h: Harness, opts: { header?: string; branchFile?: string | null; branches?: readonly string[]; targetsEl: NonNullable<KeepVariableEntry['targets']>[number] }): void {
   const branches = opts.branches ?? ['development', 'production'];
   const variables = {
     DATABASE_URL: branches.map((b) => ({
@@ -224,8 +230,10 @@ function targetsProject(h: Harness, opts: { header?: string; branchFile?: string
       ...(b === 'production' ? { targets: [opts.targetsEl] } : {}),
     })),
   };
-  writeFileSync(join(h.project, 'keep.lock'), JSON.stringify({ version: '3.0', org_id: ORG_ID, project_id: PROJECT_ID, project_name: 'test', variables }, null, 2));
+  const keep = { version: '3.0', org_id: ORG_ID, project_id: PROJECT_ID, project_name: 'test', variables };
+  writeFileSync(join(h.project, 'keep.lock'), JSON.stringify(keep, null, 2));
   trackFixtureKeep(h.project);
+  for (const branch of branches) seedBranchSnapshot(h, keep, branch, { DATABASE_URL: 'x' });
   writeDeployConfig(h.project, [dokployTarget('production')]);
   writeFileSync(join(h.project, '.env'), `${opts.header === undefined ? '' : `${opts.header}\n`}DATABASE_URL=x\n`);
   if (opts.branchFile === null) rmSync(join(h.project, '.capy', 'branch'), { force: true });
@@ -237,7 +245,7 @@ const DOKPLOY_RECORD = {
   target: 'dokploy-target',
   deployed_value_hash: 'hhh',
   deployed_at: '2026-09-01T00:00:00.000Z',
-};
+} as const;
 
 describe('capy deploy targets-remove — bare capy runs first, then never pushes a wrong-branch env blob (CAP-679)', () => {
   test('active branch differs from target.branch → refuses the keep.lock push, leaves targets untouched', async () => {
@@ -252,7 +260,7 @@ describe('capy deploy targets-remove — bare capy runs first, then never pushes
       const after = h.keepLockText();
       expect(after).toBe(before); // the push never happened — targets record untouched
       expect(JSON.parse(after).variables.DATABASE_URL.find((e: { branch: string }) => e.branch === 'production').targets).toHaveLength(1);
-      expect(h.pushCount()).toBe(0);
+      expectOnlyDeployConfigUploads(h, 'development');
     });
   });
 

@@ -196,7 +196,7 @@ describe('status from a git hook (terse)', () => {
     const report = JSON.parse(run.stdout);
     expect(report.remoteFailure).toBe('network_error');
     expect(report.remoteHasChanges).toBe(false);
-    expect(report.inSync).toBe(true);
+    expect(report.inSync).toBe(false); // nothing differs, but Capy could not confirm it
     removeFolder(w.folder);
   });
 });
