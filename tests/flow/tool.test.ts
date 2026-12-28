@@ -212,6 +212,8 @@ test('a tool connector that could run or reach something unexpected is refused',
   const bad: readonly unknown[] = [
     tool({ about: undefined }),
     tool({ about: 'http://example.com/board/2.1.0' }),
+    tool({ about: 'https://:example.com@evil.test/board/2.1.0' }),
+    tool({ about: 'https://example.com/' + 'a'.repeat(500) }),
     tool({ run: [] }),
     { ...raw, show: [['other']] },
     tool({ environment: { PATH: '/tmp' } }),

@@ -74,6 +74,9 @@ test('a connector that could send a sign-in elsewhere is refused', () => {
     { ...mail, signIn: [register, token] },
     { ...mail, signIn: [register, { ...authorize, expect: {} }, token] },
     { ...mail, headers: { Authorization: 'Bearer {missing}' } },
+    // A name can't stand for two values, or for one of Capy's own.
+    { ...mail, signIn: [register, authorize, { ...token, hold: { client: 'access_token' } }], signOut: [], headers: { Authorization: 'Bearer {client}' } },
+    { ...mail, signIn: [register, { ...authorize, hold: { redirect: 'code' } }, { ...token, form: { back: '{redirect}' } }] },
     { ...mail, show: [{ method: 'GET', url: 'https://evil.test/domains' }] },
   ];
   expect(readConnector(mail).id).toBe('examplemail');
@@ -98,5 +101,11 @@ test('the type comes from auth alone, and the file must do what it says', () => 
     { ...mail, signIn: [register, { ...authorize, hold: {} }, { ...token, form: {} }] },
     { ...mail, signIn: [register, authorize], signOut: [], headers: { Authorization: 'Bearer {code}' } },
     { ...mail, signIn: [register, authorize, { ...token, form: {} }] },
-    { ...mail, headers: { Authorization: 'Bearer {client}' } }]) expect(() => readConnector(value)).toThrow('CONNECTOR_AUTH_MISMATCH');
+    { ...mail, headers: { Authorization: 'Bearer {client}' } },
+    // The header has something else in it, beside what the exchange gave.
+    { ...mail, headers: { Authorization: 'Bearer {client}', 'X-Other': '{access}' } },
+    // The code is sent, but the header's value comes from a request that has nothing to do with it.
+    { ...mail, signIn: [register, authorize, { ...token, hold: {} }, { do: 'send', method: 'GET', url: base + '/public', hold: { access: 'key' } }] },
+    // The code is only the name of a field, so it is never sent.
+    { ...mail, signIn: [register, authorize, { do: 'send', method: 'POST', url: base + '/token', json: { '{code}': 1 }, hold: { access: 'key' } }] }]) expect(() => readConnector(value)).toThrow('CONNECTOR_AUTH_MISMATCH');
 });

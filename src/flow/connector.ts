@@ -114,8 +114,11 @@ const texts = (x: unknown): Texts => Object.fromEntries(Object.entries(row(x)).m
   [k, typeof v === 'string' && v.length <= 500 ? v : refuse()]));
 const heldName = /^[a-z][a-z0-9_]{0,63}$/;
 const placeholder = /\{([a-z][a-z0-9_.]*)\}/g;
-/** Every {name} used anywhere inside a value. */
-const uses = (x: unknown): readonly string[] => Array.from(JSON.stringify(x ?? null).matchAll(placeholder), m => m[1]);
+/** Every {name} used in a value. A field's own name is never filled in, so it doesn't count. */
+const uses = (x: unknown): readonly string[] => {
+  if (typeof x === 'string') return Array.from(x.matchAll(placeholder), m => m[1]);
+  return x && typeof x === 'object' ? Object.values(x).flatMap(uses) : [];
+};
 
 const shortText = /^[^\p{C}\p{Zl}\p{Zp}]{1,80}$/u;
 const about = ['connector', 'id', 'service', 'label', 'version', 'auth'] as const;
@@ -133,8 +136,8 @@ const named = (c: Row): Named => ({
   version: typeof c.version === 'number' && Number.isSafeInteger(c.version) && c.version >= 1 ? c.version : refuse(),
 });
 const page = (x: unknown): string => {
-  const value = text(x, /^https:\/\/[^\s{}?#]+$/);
-  return URL.canParse(value) && new URL(value).href === value && !new URL(value).username ? value : refuse();
+  const value = text(x, /^https:\/\/[^\s{}?#]{1,500}$/);
+  return URL.canParse(value) && new URL(value).href === value && !new URL(value).username && !new URL(value).password ? value : refuse();
 };
 /** Whether a link a program printed is at or below the page the connector names. */
 export const opensPage = (link: string, start: string): boolean => {
@@ -212,14 +215,15 @@ function readKeyConnector(c: Row): KeyConnector {
     ? { ...named(c), auth: Auth.OrgKey, key: { from: text(k.from, shortText), environments } } : refuse();
 }
 
-/** The page gives a code, a later request exchanges it, and what comes back is what reaches the provider. */
+/** The page gives a code, a later request exchanges it, and only what came of that reaches the provider. */
 function isOAuth(signIn: readonly (SendStep | OpenStep)[], headers: Texts): boolean {
   const opened = signIn.findIndex(s => s.do === 'open');
   const codes = Object.keys(signIn[opened]?.hold ?? {});
-  const later = signIn.slice(opened + 1);
-  const exchanged = later.findIndex(s => uses(s).some(name => codes.includes(name)));
-  const granted = exchanged < 0 ? [] : later.slice(exchanged).flatMap(s => Object.keys(s.hold ?? {}));
-  return uses(headers).some(name => granted.includes(name));
+  // What a request returns counts only when that request used the code, or something the code led to.
+  const reached = signIn.slice(opened + 1).reduce<readonly string[]>((names, s) =>
+    uses(s).some(name => names.includes(name)) ? [...names, ...Object.keys(s.hold ?? {})] : names, codes);
+  const used = uses(headers);
+  return used.length > 0 && used.every(name => reached.includes(name) && !codes.includes(name));
 }
 
 function readWebConnector(c: Row): WebConnector {
@@ -257,9 +261,11 @@ function readWebConnector(c: Row): WebConnector {
   const signOut = list(c.signOut, 4).map(sendStep);
   const headers = texts(c.headers);
   const checkUses = (known: readonly string[], x: unknown) => uses(x).every(name => known.includes(name)) ? known : refuse();
-  // Each step may use only what an earlier step holds, so nothing is ever sent half filled.
-  const known = signIn.reduce<readonly string[]>((names, step) =>
-    [...checkUses(names, step), ...Object.keys(step.hold ?? {})], oneTimeNames);
+  // Each step may use only what an earlier step holds, so nothing is ever sent half filled. A name is held once, so it always means the same value.
+  const known = signIn.reduce<readonly string[]>((names, step) => {
+    const held = Object.keys(step.hold ?? {});
+    return held.some(name => names.includes(name)) ? refuse() : [...checkUses(names, step), ...held];
+  }, oneTimeNames);
   if (!addresses.length || !signIn.length || !Object.keys(headers).length || signIn.filter(s => s.do === 'open').length !== 1) return refuse();
   checkUses(known, headers);
   checkUses(known, signOut);
