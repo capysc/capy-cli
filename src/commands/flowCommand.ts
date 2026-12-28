@@ -73,7 +73,7 @@ async function savedFor(service: string): Promise<Row> {
     const { organizationKeys } = await import('../flow/savedKeys');
     const { api } = activeConnectorDeployment();
     const { binding } = await location(api, true);
-    const keys = await organizationKeys(binding.organization, api).list();
+    const keys = await organizationKeys(binding, api).list();
     return { savedKeys: keys.filter(key => key.service === service) };
   } catch (error) {
     const code = codeOf(error);
@@ -93,7 +93,7 @@ async function guide(service?: string): Promise<Row> {
     return fail('NOT_SIGNED_IN');
   }
   const release = await fromCatalog(auth, service);
-  const saved = await savedFor(service);
+  const saved = release?.connector.key ? await savedFor(service) : { savedKeys: [] };
   return { ok: true, guide: flowGuide, connector: release?.connector ?? null, ...(release ? {} : { connectorExample }), ...saved };
 }
 async function runProcess(planFile: string, connector?: string) {

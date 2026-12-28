@@ -13,6 +13,8 @@ export enum ConnectorIssue {
   /** The plan names a different connector or version from the one found. */
   Mismatch = 'CONNECTOR_MISMATCH',
   Unavailable = 'CONNECTORS_UNAVAILABLE',
+  /** The plan names a connector that only allows saving a key, so nobody can sign in with it. */
+  KeyOnly = 'CONNECTOR_KEY_ONLY',
   /** Capy's catalog doesn't allow the organization to keep this provider's key. */
   KeyNotAllowed = 'KEY_NOT_ALLOWED',
 }
@@ -30,7 +32,7 @@ const published = (text: string): Published =>
 /** One with a sign-in, which is what a plan's connector must be. */
 const found = (text: string): Found => {
   const { connector, ...rest } = published(text);
-  return connector.key ? refuse(ConnectorIssue.NotFound) : { ...rest, connector };
+  return connector.key ? refuse(ConnectorIssue.KeyOnly) : { ...rest, connector };
 };
 type Name = Readonly<{ id: string; version: number }>;
 const isNamed = (connector: Connector, name: Name) => connector.id === name.id && connector.version === name.version;

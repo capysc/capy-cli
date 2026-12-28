@@ -33,8 +33,8 @@ function open(text: string | null): Readonly<{ key: SavedKey; value: string }> |
 export function savedKeys(store: () => Promise<Store>): SavedKeys {
   const at = (from: Store, key: Pick<SavedKey, 'service' | 'label'>) => {
     const found = open(from.get(entryName(key)));
-    // Two service ids can share an entry name.
-    return found?.key.service === key.service ? found : null;
+    // Two service ids, or two labels that differ only in capitals, can share an entry name.
+    return found?.key.service === key.service && found.key.label === key.label ? found : null;
   };
   const allowed = (from: Store, key: SavedKey, action: 'add' | 'edit') => {
     if (action === 'add') return from.get(entryName(key)) === null || fail('SAVED_KEY_EXISTS');
@@ -58,4 +58,8 @@ export function savedKeys(store: () => Promise<Store>): SavedKeys {
 }
 
 /** Opens the store afresh each time, so another admin's change is seen. */
-export const organizationKeys = (orgId: string, apiUrl: string): SavedKeys => savedKeys(() => openSystemStore({ orgId, apiUrl, devMode: true }));
+export const organizationKeys = ({ organization, owner }: Readonly<{ organization: string; owner: string }>, apiUrl: string): SavedKeys => savedKeys(async () => {
+  const store = await openSystemStore({ orgId: organization, apiUrl, devMode: true });
+  // Another person may be signed in on this computer too.
+  return store.userId === owner ? store : fail('PROJECT_CHANGED');
+});

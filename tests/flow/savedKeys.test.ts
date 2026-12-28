@@ -45,6 +45,9 @@ test('adding never replaces a key, and replacing needs the same key in the same 
   for (const label of ['Mail sandbox', 'MAIL SANDBOX']) expect(await refused(keys.save({ ...sandbox, label }, 'two', 'add'))).toBe('SAVED_KEY_EXISTS');
   expect(await refused(keys.save({ ...sandbox, environment: KeyEnvironment.Live }, 'two', 'edit'))).toBe('SAVED_KEY_NOT_FOUND');
   expect((await keys.read('examplemail', 'Mail sandbox')).value).toBe('one');
+  // The same entry under another spelling is not the key that was named.
+  expect(await refused(keys.read('examplemail', 'MAIL SANDBOX'))).toBe('SAVED_KEY_NOT_FOUND');
+  expect(await refused(keys.save({ ...sandbox, label: 'MAIL SANDBOX' }, 'two', 'edit'))).toBe('SAVED_KEY_NOT_FOUND');
   await keys.save(sandbox, 'two', 'edit');
   expect((await keys.read('examplemail', 'Mail sandbox')).value).toBe('two');
 });

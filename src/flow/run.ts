@@ -43,7 +43,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   const { project, organization, owner, branch } = binding;
   const names = plan.save.map(v => v.name);
   const { savedKey } = plan;
-  const keys = organizationKeys(organization, api);
+  const keys = organizationKeys({ organization, owner }, api);
   // Before anyone is asked for a value that could not be saved.
   if (savedKey) {
     await checkKeyAllowed(auth, savedKey);
@@ -143,7 +143,12 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     await conduct({ id: flow, plan, release, branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
       conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
       held: names.map(name => ({ name, ...heldValue(binding, flow, name) })),
-      propose: source.propose, isApproved: source.isApproved, readPick: readPicked, readKey: keys.read, save, record, socket: socketPath(flow), toolFolder: toolFolder(flow) });
+      propose: source.propose, isApproved: source.isApproved, readPick: readPicked, readKey: async (service, label) => {
+        const found = await keys.read(service, label);
+        // The catalog may have stopped allowing it since it was saved, or it was never saved through a flow.
+        await checkKeyAllowed(auth, found.key);
+        return found;
+      }, save, record, socket: socketPath(flow), toolFolder: toolFolder(flow) });
   } catch (error) {
     // Nobody is listening once the link is out, so the reason goes where status can show it.
     const last = readRecord(flow);

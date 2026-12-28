@@ -8,7 +8,7 @@ import { KeyEnvironment } from '../../src/flow/connector';
 import { createHarness, trackFixtureKeep } from '../helpers/pipedHarness';
 import type { Case } from './runFlowSaveChild';
 
-type Facts = Readonly<{ asked: readonly unknown[]; saved?: readonly string[]; stopped?: string; entry?: object; checked?: unknown; stored?: unknown; capy: object; folder: object }>;
+type Facts = Readonly<{ asked: readonly unknown[]; saved?: readonly string[]; stopped?: string; entry?: object; read?: unknown; checked?: unknown; stored?: unknown; capy: object; folder: object }>;
 const run = async (input: Case): Promise<Facts> => {
   const h = await createHarness();
   if (input.git) trackFixtureKeep(h.project);
@@ -73,6 +73,12 @@ test('a copied key is saved in the project with a record of which saved key it i
   const added = await run({ git: false, action: 'add', save: ['N'], copied: mailKey });
   expect(added).toMatchObject({ saved: ['N'], capy: { ...both, N: 'flow' }, folder: { ...both, N: 'flow' },
     entry: { provider: 'examplemail', label: 'Mail sandbox', source: SAVED_KEY_SOURCE, mode: 'sandbox', fingerprint: 'hidden' } });
+}, 60_000);
+
+test('a saved key is copied only while the catalog still allows it', async () => {
+  const copy = (read: typeof mailKey) => run({ git: false, action: 'add', save: ['N'], read, copied: read });
+  expect(await copy(mailKey)).toMatchObject({ read: mailKey, saved: ['N'] });
+  expect(await copy({ ...mailKey, service: 'boards' })).toMatchObject({ stopped: 'KEY_NOT_ALLOWED', capy: both, folder: both });
 }, 60_000);
 
 test('saving a key for the organization is checked first, and changes nothing in the project', async () => {
