@@ -1,6 +1,6 @@
 /**
  * A connector: where one provider's sign-in, addresses and safe lookups are written down. Data only, never code.
- * capy-cli, capy/service and keep-app each hold this file unchanged, so all three refuse the same connectors.
+ * capy-cli, capy/service, keep-app and capy-connectors each hold this file unchanged, so all four refuse the same connectors.
  */
 
 type Texts = Readonly<Record<string, string>>;
@@ -16,11 +16,20 @@ export type OpenStep = Readonly<{
   expect: Texts;
   hold: Texts;
 }>;
+/** How Capy gets access to the provider. Every connector says so, and nothing may work it out from anything else in the file. */
+export const Auth = {
+  /** The person approves Capy on the provider's own page. */
+  OAuth: 'oauth',
+  /** The person signs in through the provider's own command line program. */
+  ProviderCli: 'provider_cli',
+  /** An owner or admin pastes a key once, and the organization keeps it. */
+  OrgKey: 'org_key',
+} as const;
+export type Auth = (typeof Auth)[keyof typeof Auth];
 type Named = Readonly<{ connector: 3; id: string; service: string; label: string; version: number }>;
 /** A provider reached with requests. */
 export type WebConnector = Named & Readonly<{
-  tool?: undefined;
-  key?: undefined;
+  auth: typeof Auth.OAuth;
   addresses: readonly string[];
   signIn: readonly (SendStep | OpenStep)[];
   signOut: readonly SendStep[];
@@ -30,6 +39,8 @@ export type WebConnector = Named & Readonly<{
 /** The provider's own command line program. Capy downloads this exact copy into its own folder. */
 export type Tool = Readonly<{
   name: string; version: string;
+  /** The page about this exact version, where a person can see what the program is. */
+  about: string;
   /** One gzipped tar archive for each system, by Node's platform and processor names. */
   downloads: Readonly<Record<string, Readonly<{ url: string; sha256: string; file: string }>>>;
   /** {folder} is a private folder that exists only while a command runs. The sign-in must be kept inside it. */
@@ -56,22 +67,20 @@ export type ToolApi = Readonly<{
   requests: readonly Readonly<{ method: string; url: string; creates: boolean }>[];
 }>;
 export type ToolConnector = Named & Readonly<{
-  key?: undefined;
+  auth: typeof Auth.ProviderCli;
   tool: Tool;
   api?: ToolApi;
   /** Commands whose output the agent may read, word for word. */
   show: readonly (readonly string[])[];
 }>;
-/** What kind of credential a person may save once for the whole organization. A sign-in or a grant that belongs to one person must never be listed here. */
-export const KeyKind = { SharedApp: 'shared-app-key' } as const;
-export type KeyKind = (typeof KeyKind)[keyof typeof KeyKind];
 export const KeyEnvironment = { Live: 'live', Sandbox: 'sandbox' } as const;
 export type KeyEnvironment = (typeof KeyEnvironment)[keyof typeof KeyEnvironment];
-/** A provider whose key a person copies from its website. Being published is what allows the organization to keep that key. */
+/** A provider whose key a person copies from its website. Being published is what allows the organization to keep that key.
+ * A sign-in or a grant that belongs to one person must never be one of these. */
 export type KeyConnector = Named & Readonly<{
-  tool?: undefined;
-  /** `environments` is empty for a provider that has only one. */
-  key: Readonly<{ kind: KeyKind; environments: readonly KeyEnvironment[] }>;
+  auth: typeof Auth.OrgKey;
+  /** `from` tells a person what the key is and where it comes from. `environments` is empty for a provider that has only one. */
+  key: Readonly<{ from: string; environments: readonly KeyEnvironment[] }>;
 }>;
 /** One with a sign-in, which a person approves for a project. */
 export type SignInConnector = WebConnector | ToolConnector;
@@ -79,11 +88,19 @@ export type Connector = SignInConnector | KeyConnector;
 /** Values Capy makes fresh for each sign-in. */
 export const oneTimeNames = ['redirect', 'oauth.verifier', 'oauth.challenge', 'oauth.state'] as const;
 
+export const ConnectorIssue = {
+  Invalid: 'INVALID_CONNECTOR',
+  /** `auth` is missing, or isn't one of the types. */
+  Auth: 'CONNECTOR_AUTH_INVALID',
+  /** The rest of the file doesn't do what `auth` says. */
+  AuthMismatch: 'CONNECTOR_AUTH_MISMATCH',
+} as const;
+export type ConnectorIssue = (typeof ConnectorIssue)[keyof typeof ConnectorIssue];
 export class ConnectorRefused extends Error {
-  readonly code = 'INVALID_CONNECTOR';
-  constructor() { super('INVALID_CONNECTOR'); this.name = 'ConnectorRefused'; }
+  readonly code: ConnectorIssue;
+  constructor(code: ConnectorIssue) { super(code); this.name = 'ConnectorRefused'; this.code = code; }
 }
-const refuse = (): never => { throw new ConnectorRefused(); };
+const refuse = (issue: ConnectorIssue = ConnectorIssue.Invalid): never => { throw new ConnectorRefused(issue); };
 
 type Row = Readonly<Record<string, unknown>>;
 const row = (x: unknown): Row => x && typeof x === 'object' && !Array.isArray(x) ? x as Row : refuse();
@@ -100,9 +117,19 @@ const placeholder = /\{([a-z][a-z0-9_.]*)\}/g;
 /** Every {name} used anywhere inside a value. */
 const uses = (x: unknown): readonly string[] => Array.from(JSON.stringify(x ?? null).matchAll(placeholder), m => m[1]);
 
+const shortText = /^[^\p{C}\p{Zl}\p{Zp}]{1,80}$/u;
+const about = ['connector', 'id', 'service', 'label', 'version', 'auth'] as const;
+/** What each type is made of. A section that belongs to another type is refused. */
+const sections: Readonly<Record<Auth, Readonly<{ required: readonly string[]; optional: readonly string[] }>>> = {
+  [Auth.OAuth]: { required: ['addresses', 'signIn', 'signOut', 'headers', 'show'], optional: [] },
+  [Auth.ProviderCli]: { required: ['tool', 'show'], optional: ['api'] },
+  [Auth.OrgKey]: { required: ['key'], optional: [] },
+};
+const sectionNames = Object.values(sections).flatMap(({ required, optional }) => [...required, ...optional]);
+
 const named = (c: Row): Named => ({
   connector: c.connector === 3 ? 3 : refuse(), id: text(c.id, /^[a-z][a-z0-9_-]{0,62}$/), service: text(c.service, /^[a-z][a-z0-9_-]{0,62}$/),
-  label: text(c.label, /^[^\p{C}\p{Zl}\p{Zp}]{1,80}$/u),
+  label: text(c.label, shortText),
   version: typeof c.version === 'number' && Number.isSafeInteger(c.version) && c.version >= 1 ? c.version : refuse(),
 });
 const page = (x: unknown): string => {
@@ -150,9 +177,8 @@ const wordList = (x: unknown): readonly string[] => {
   const all = list(x, 24).map(word => text(word, /^[A-Za-z0-9_@%+=:,./-]{1,200}$/));
   return all.length ? all : refuse();
 };
-function readToolConnector(raw: Row): ToolConnector {
-  const c = only(raw, ['connector', 'id', 'service', 'label', 'version', 'tool', 'api', 'show']);
-  const t = only(c.tool, ['name', 'version', 'downloads', 'environment', 'signIn', 'signOut', 'run']);
+function readToolConnector(c: Row): ToolConnector {
+  const t = only(c.tool, ['name', 'version', 'about', 'downloads', 'environment', 'signIn', 'signOut', 'run']);
   const login = only(t.signIn, ['run', 'page', 'paste', 'code']);
   const downloads = Object.fromEntries(Object.entries(row(t.downloads)).map(([system, value]) => {
     const d = only(value, ['url', 'sha256', 'file']);
@@ -172,25 +198,31 @@ function readToolConnector(raw: Row): ToolConnector {
   });
   const show = list(c.show, 32).map(wordList);
   if (!run.length || !show.every(args => mayRun(args, run))) return refuse();
-  return { ...named(c), show, ...(c.api === undefined ? {} : { api: readToolApi(c.api) }), tool: {
-    name: text(t.name, /^[a-z][a-z0-9_-]{0,62}$/), version: text(t.version, /^[0-9][A-Za-z0-9.+-]{0,40}$/), downloads, environment,
+  return { ...named(c), auth: Auth.ProviderCli, show, ...(c.api === undefined ? {} : { api: readToolApi(c.api) }), tool: {
+    name: text(t.name, /^[a-z][a-z0-9_-]{0,62}$/), version: text(t.version, /^[0-9][A-Za-z0-9.+-]{0,40}$/), about: page(t.about), downloads, environment,
     signIn: { run: wordList(login.run), page: page(login.page), paste: typeof login.paste === 'boolean' ? login.paste : refuse(),
       ...(login.code === undefined ? {} : { code: text(login.code, /^[!-~](?:[ -~]{0,78}[!-~])?$/) }) },
     signOut: list(t.signOut, 24).length ? wordList(t.signOut) : [], run } };
 }
 
-function readKeyConnector(raw: Row): KeyConnector {
-  const c = only(raw, ['connector', 'id', 'service', 'label', 'version', 'key']);
-  const k = only(c.key, ['kind', 'environments']);
+function readKeyConnector(c: Row): KeyConnector {
+  const k = only(c.key, ['from', 'environments']);
   const environments = list(k.environments, 2).map(x => Object.values(KeyEnvironment).find(e => e === x) ?? refuse());
   return new Set(environments).size === environments.length
-    ? { ...named(c), key: { kind: Object.values(KeyKind).find(kind => kind === k.kind) ?? refuse(), environments } } : refuse();
+    ? { ...named(c), auth: Auth.OrgKey, key: { from: text(k.from, shortText), environments } } : refuse();
 }
 
-export function readConnector(raw: unknown): Connector {
-  if (row(raw).key !== undefined) return readKeyConnector(row(raw));
-  if (row(raw).tool !== undefined) return readToolConnector(row(raw));
-  const c = only(raw, ['connector', 'id', 'service', 'label', 'version', 'addresses', 'signIn', 'signOut', 'headers', 'show']);
+/** The page gives a code, a later request exchanges it, and what comes back is what reaches the provider. */
+function isOAuth(signIn: readonly (SendStep | OpenStep)[], headers: Texts): boolean {
+  const opened = signIn.findIndex(s => s.do === 'open');
+  const codes = Object.keys(signIn[opened]?.hold ?? {});
+  const later = signIn.slice(opened + 1);
+  const exchanged = later.findIndex(s => uses(s).some(name => codes.includes(name)));
+  const granted = exchanged < 0 ? [] : later.slice(exchanged).flatMap(s => Object.keys(s.hold ?? {}));
+  return uses(headers).some(name => granted.includes(name));
+}
+
+function readWebConnector(c: Row): WebConnector {
   const name = named(c);
   const addresses = list(c.addresses, 16).map(a => {
     const origin = text(a, /^https:\/\/[a-z0-9.-]+(:\d+)?$/);
@@ -231,8 +263,9 @@ export function readConnector(raw: unknown): Connector {
   if (!addresses.length || !signIn.length || !Object.keys(headers).length || signIn.filter(s => s.do === 'open').length !== 1) return refuse();
   checkUses(known, headers);
   checkUses(known, signOut);
+  if (!isOAuth(signIn, headers)) return refuse(ConnectorIssue.AuthMismatch);
   return {
-    ...name, addresses, signIn, signOut, headers,
+    ...name, auth: Auth.OAuth, addresses, signIn, signOut, headers,
     show: list(c.show, 32).map(x => {
       const s = only(x, ['method', 'url']);
       return { method: readMethod(s.method), url: url(s.url) };
@@ -240,10 +273,25 @@ export function readConnector(raw: unknown): Connector {
   };
 }
 
-/** Refuses one without a sign-in, because nobody is ever asked to approve that kind. */
+const readers: Readonly<Record<Auth, (c: Row) => Connector>> = {
+  [Auth.OAuth]: readWebConnector,
+  [Auth.ProviderCli]: readToolConnector,
+  [Auth.OrgKey]: readKeyConnector,
+};
+
+export function readConnector(raw: unknown): Connector {
+  const c = row(raw);
+  const auth = Object.values(Auth).find(a => a === c.auth) ?? refuse(ConnectorIssue.Auth);
+  const { required, optional } = sections[auth];
+  const allowed = [...required, ...optional];
+  if (required.some(name => c[name] === undefined) || sectionNames.some(name => c[name] !== undefined && !allowed.includes(name))) return refuse(ConnectorIssue.AuthMismatch);
+  return readers[auth](only(c, [...about, ...allowed]));
+}
+
+/** Refuses a key kept by the organization, because nobody is ever asked to approve that type. */
 export function parseSignInConnector(source: string): SignInConnector {
   const connector = parseConnector(source);
-  return connector.key ? refuse() : connector;
+  return connector.auth === Auth.OrgKey ? refuse(ConnectorIssue.AuthMismatch) : connector;
 }
 
 /** The exact text a person approves is what gets hashed, stored and run. */

@@ -55,13 +55,13 @@ afterAll(() => [work, installed].forEach(path => rmSync(path, { recursive: true,
 const system = process.platform + '-' + process.arch;
 const download = { url: 'https://files.example.com/board.tgz', sha256, file: 'bin/board' };
 const described = {
-  name: 'board', version: '2.1.0', downloads: { [system]: download }, environment: { BOARD_HOME: '{folder}/state' },
+  name: 'board', version: '2.1.0', about: 'https://example.com/board/2.1.0', downloads: { [system]: download }, environment: { BOARD_HOME: '{folder}/state' },
   signIn: { run: ['enter'], page: 'https://console.example.com/device', paste: true }, signOut: ['leave'],
   run: [{ command: ['items'], options: ['--json', '-o'], words: false, creates: false }, { command: ['hold'], options: [], words: false, creates: false },
     { command: ['flood'], options: [], words: false, creates: false }, { command: ['linger'], options: [], words: false, creates: false },
     { command: ['where'], options: [], words: true, creates: false }],
 };
-const raw = { connector: 3, id: 'boards', service: 'boards', label: 'Boards', version: 1, tool: described, show: [['items', '--json']] };
+const raw = { connector: 3, id: 'boards', service: 'boards', label: 'Boards', version: 1, auth: 'provider_cli', tool: described, show: [['items', '--json']] };
 const connector = readConnector(raw) as ToolConnector;
 const deliver = (bytes: Buffer) => async () => new Response(new Uint8Array(bytes));
 
@@ -210,7 +210,8 @@ test('a tool connector that could run or reach something unexpected is refused',
   const tool = (change: unknown) => ({ ...raw, tool: { ...described, ...(change as object) } });
   const from = (change: unknown) => tool({ downloads: { [system]: { ...download, ...(change as object) } } });
   const bad: readonly unknown[] = [
-    { ...raw, addresses: ['https://api.example.com'] },
+    tool({ about: undefined }),
+    tool({ about: 'http://example.com/board/2.1.0' }),
     tool({ run: [] }),
     { ...raw, show: [['other']] },
     tool({ environment: { PATH: '/tmp' } }),

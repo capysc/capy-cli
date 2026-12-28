@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { AuthService } from '../auth/authService';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { createIntent, registry, type Draft } from './draftRegistry';
-import { parseConnector, type Connector, type SignInConnector } from './connector';
+import { Auth, parseConnector, type Connector, type SignInConnector } from './connector';
 import type { SavedKey } from './savedKey';
 
 type Project = Readonly<{ owner: string; organization: string; project: string }>;
@@ -32,7 +32,7 @@ const published = (text: string): Published =>
 /** One with a sign-in, which is what a plan's connector must be. */
 const found = (text: string): Found => {
   const { connector, ...rest } = published(text);
-  return connector.key ? refuse(ConnectorIssue.KeyOnly) : { ...rest, connector };
+  return connector.auth === Auth.OrgKey ? refuse(ConnectorIssue.KeyOnly) : { ...rest, connector };
 };
 type Name = Readonly<{ id: string; version: number }>;
 const isNamed = (connector: Connector, name: Name) => connector.id === name.id && connector.version === name.version;
@@ -53,7 +53,7 @@ export async function fromCatalog(auth: AuthService, id: string): Promise<Publis
 /** Only Capy's reviewed catalog can say that an organization may keep a provider's key. An agent's own connector can't. */
 export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey): Promise<void> {
   const connector = (await fromCatalog(auth, service))?.connector;
-  if (!connector?.key || connector.service !== service) return refuse(ConnectorIssue.KeyNotAllowed);
+  if (connector?.auth !== Auth.OrgKey || connector.service !== service) return refuse(ConnectorIssue.KeyNotAllowed);
   const { environments } = connector.key;
   if (environment === null ? environments.length > 0 : !environments.includes(environment)) return refuse(ConnectorIssue.KeyNotAllowed);
 }

@@ -23,7 +23,7 @@ import { FlowStatus, type FlowRecord, type Leftover } from './record';
 import { checkRequest, readOutput, RequestRefusal, sendRequest, takeValues, type Access } from './request';
 import type { Choose } from './settle';
 import { signIn } from './signIn';
-import { mayRequest, mayRun } from './connector';
+import { Auth, mayRequest, mayRun } from './connector';
 import { isShown, signInTool, type SignedInTool } from './tool';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -41,7 +41,7 @@ type Outcome = Readonly<{ status: FlowStatus.Saved | FlowStatus.Declined | FlowS
 type Work = Readonly<{ status: FlowStatus; act: (state: State) => Promise<Done>; last?: true }>;
 type Done = Readonly<{ reply: Row; answer?: string; outcome?: Outcome; reach?: Reach; account?: 'changed' | 'kept' }>;
 /** How a signed-in flow reaches the provider: with requests, or through the provider's own tool. */
-type Reach = (Readonly<{ web: Access; tool?: undefined }> | Readonly<{ tool: SignedInTool }>) & Readonly<{
+type Reach = (Readonly<{ auth: typeof Auth.OAuth; web: Access }> | Readonly<{ auth: typeof Auth.ProviderCli; tool: SignedInTool }>) & Readonly<{
   /** The approved connector this sign-in used. */
   instance: string; signOut: () => Promise<boolean>;
   /** An earlier account's sign-out was not confirmed. */
@@ -225,7 +225,7 @@ export async function conduct(session: Session): Promise<void> {
 
   const fetching = (command: Fetch, reach: Reach | null): Work => {
     if (!reach) return fail('NO_PROVIDER_SIGN_IN');
-    const web = reach.tool ? (reach.tool.web ?? fail('USE_FLOW_EXEC'))() : reach.web;
+    const web = reach.auth === Auth.ProviderCli ? (reach.tool.web ?? fail('USE_FLOW_EXEC'))() : reach.web;
     const { step, made, again, ...request } = command;
     const url = checkRequest(request, web, planned);
     // When several listed requests match, the one that creates counts.
@@ -251,7 +251,7 @@ export async function conduct(session: Session): Promise<void> {
 
   const running = (command: Exec, reach: Reach | null): Work => {
     if (!reach) return fail('NO_PROVIDER_SIGN_IN');
-    if (!reach.tool || !connector?.tool) return fail('USE_FLOW_FETCH');
+    if (reach.auth !== Auth.ProviderCli || connector?.auth !== Auth.ProviderCli) return fail('USE_FLOW_FETCH');
     const { tool } = reach;
     const renewed = (next: SignedInTool): Reach => ({ ...reach, tool: next, signOut: next.signOut });
     const { args, save } = command;
@@ -360,12 +360,12 @@ export async function conduct(session: Session): Promise<void> {
     const instance = before?.instance ?? await approve(step, release);
     const approved = { connector: instance, version: provider.version, hash };
     const signed = { instance, leftSignedIn: false };
-    if (provider.tool) {
+    if (provider.auth === Auth.ProviderCli) {
       const tool = await signInTool(provider, before ? join(toolFolder, randomUUID()) : toolFolder, pagePerson(keep, deadline, step, approved, provider.tool.signIn.paste));
-      return { ...signed, tool, signOut: tool.signOut };
+      return { ...signed, auth: provider.auth, tool, signOut: tool.signOut };
     }
     const { access, signOut } = await signIn(provider, redirect, signInPerson(keep, deadline, step, approved));
-    return { ...signed, web: access, signOut };
+    return { ...signed, auth: provider.auth, web: access, signOut };
   };
 
   /** Offers another account at the provider. The first one stays signed in until the new one works. */

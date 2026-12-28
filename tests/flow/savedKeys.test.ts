@@ -85,19 +85,20 @@ test('capy rotate leaves a copied key alone', () => {
   expect(listManagedKeys(keep('cli'), 'main')).toHaveLength(1);
 });
 
-const keyConnector = { connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, key: { kind: 'shared-app-key', environments: ['live', 'sandbox'] } };
+const keyConnector = { connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, auth: 'org_key', key: { from: 'Restricted key', environments: ['live', 'sandbox'] } };
 
-test('a connector for a key names a kind Capy allows, and never comes with a sign-in', () => {
+test('a connector for a key says where the key comes from, and never comes with a sign-in', () => {
   expect(readConnector(keyConnector)).toEqual(keyConnector as never);
-  expect(() => parseSignInConnector(JSON.stringify(keyConnector))).toThrow('INVALID_CONNECTOR');
-  for (const bad of [{ key: { ...keyConnector.key, kind: 'oauth-grant' } }, { key: { kind: 'shared-app-key' } }, { key: { ...keyConnector.key, environments: ['test'] } },
-    { key: { ...keyConnector.key, environments: ['live', 'live'] } }, { signIn: [] }]) expect(() => readConnector({ ...keyConnector, ...bad })).toThrow('INVALID_CONNECTOR');
+  expect(() => parseSignInConnector(JSON.stringify(keyConnector))).toThrow('CONNECTOR_AUTH_MISMATCH');
+  for (const bad of [{ key: { ...keyConnector.key, kind: 'shared-app-key' } }, { key: { environments: [] } }, { key: { ...keyConnector.key, environments: ['test'] } },
+    { key: { ...keyConnector.key, environments: ['live', 'live'] } }]) expect(() => readConnector({ ...keyConnector, ...bad })).toThrow('INVALID_CONNECTOR');
 });
 
 test('only the catalog can allow a key, for the environments it lists', async () => {
   const auth = { getValidToken: async () => ({ access_token: 't' }) } as never;
-  const web = { connector: 3, id: 'boards', service: 'boards', label: 'Boards', version: 1, addresses: ['https://boards.example'], signOut: [], show: [], headers: { A: '{code}' },
-    signIn: [{ do: 'open', url: 'https://boards.example/a', query: { state: '{oauth.state}' }, expect: { state: '{oauth.state}' }, hold: { code: 'code' } }] };
+  const web = { connector: 3, id: 'boards', service: 'boards', label: 'Boards', version: 1, auth: 'oauth', addresses: ['https://boards.example'], signOut: [], show: [], headers: { A: '{key}' },
+    signIn: [{ do: 'open', url: 'https://boards.example/a', query: { state: '{oauth.state}' }, expect: { state: '{oauth.state}' }, hold: { code: 'code' } },
+      { do: 'send', method: 'POST', url: 'https://boards.example/t', form: { code: '{code}' }, hold: { key: 'key' } }] };
   const single = { ...keyConnector, id: 'single', service: 'single', key: { ...keyConnector.key, environments: [] } };
   const served: readonly { id: string }[] = [keyConnector, web, single];
   const real = globalThis.fetch;

@@ -92,8 +92,9 @@ async function guide(service?: string): Promise<Row> {
     startAgentSignInInstead(true, ERROR_CODES.AUTH_FAILED, signedIn.error_code);
     return fail('NOT_SIGNED_IN');
   }
+  const { Auth } = await import('../flow/connector');
   const release = await fromCatalog(auth, service);
-  const saved = release?.connector.key ? await savedFor(service) : { savedKeys: [] };
+  const saved = release?.connector.auth === Auth.OrgKey ? await savedFor(service) : { savedKeys: [] };
   return { ok: true, guide: flowGuide, connector: release?.connector ?? null, ...(release ? {} : { connectorExample }), ...saved };
 }
 async function runProcess(planFile: string, connector?: string) {

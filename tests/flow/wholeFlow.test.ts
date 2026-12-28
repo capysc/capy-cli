@@ -27,7 +27,7 @@ const base = 'https://api.example.com';
 const project = '34dbfba0-685c-4bd3-9c31-96e40f1a77f5';
 const instance = '6808e562-c962-4753-90d5-68983d09def9';
 const webText = JSON.stringify({
-  connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, addresses: [base],
+  connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, auth: 'oauth', addresses: [base],
   signIn: [
     { do: 'open', url: base + '/authorize', query: { redirect_uri: '{redirect}', state: '{oauth.state}', code_challenge: '{oauth.challenge}' },
       expect: { state: '{oauth.state}' }, hold: { code: 'code' } },
@@ -89,8 +89,8 @@ esac
 execFileSync('/usr/bin/tar', ['-czf', join(folder, 'board.tgz'), '-C', folder, 'board']);
 const archive = readFileSync(join(folder, 'board.tgz'));
 const download = 'https://files.example.net/board.tgz';
-const toolText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1,
-  tool: { name: 'board', version: '1.0.0', environment: {}, signIn: { run: ['enter'], page: base + '/cli', paste: true }, signOut: [],
+const toolText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, auth: 'provider_cli',
+  tool: { name: 'board', version: '1.0.0', about: 'https://example.net/board/1.0.0', environment: {}, signIn: { run: ['enter'], page: base + '/cli', paste: true }, signOut: [],
     downloads: { [process.platform + '-' + process.arch]: { url: download, sha256: sha256(archive), file: 'board' } },
     run: [{ command: ['domains'], options: ['--all'], words: false, creates: false }, { command: ['keys'], options: [], words: false, creates: false },
       { command: ['create'], options: [], words: true, creates: true }] },

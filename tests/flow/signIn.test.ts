@@ -5,7 +5,7 @@ import { signIn, SignInRefusal } from '../../src/flow/signIn';
 // Two made-up providers with different fields, encodings and headers. Nothing in src/flow names either of them.
 const base = 'https://api.example.com';
 const mail = {
-  connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, addresses: [base],
+  connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, auth: 'oauth', addresses: [base],
   signIn: [
     { do: 'send', method: 'POST', url: base + '/register', json: { name: 'Capy', back: ['{redirect}'] }, hold: { client: 'client_id' } },
     { do: 'open', url: base + '/authorize', query: { client_id: '{client}', state: '{oauth.state}', code_challenge: '{oauth.challenge}' },
@@ -16,7 +16,7 @@ const mail = {
   headers: { Authorization: 'Bearer {access}' }, show: [{ method: 'GET', url: base + '/domains' }],
 } as const;
 const boards = {
-  connector: 3, id: 'boards', service: 'boards', label: 'Boards', version: 2, addresses: ['https://boards.example.net', 'https://id.example.net'],
+  connector: 3, id: 'boards', service: 'boards', label: 'Boards', version: 2, auth: 'oauth', addresses: ['https://boards.example.net', 'https://id.example.net'],
   signIn: [
     { do: 'open', url: 'https://id.example.net/consent', query: { app: 'public', s: '{oauth.state}', c: '{oauth.challenge}', to: '{redirect}' },
       expect: { state: '{oauth.state}' }, hold: { grant: 'code' } },
@@ -80,4 +80,23 @@ test('a connector that could send a sign-in elsewhere is refused', () => {
   bad.forEach(value => expect(() => readConnector(value)).toThrow('INVALID_CONNECTOR'));
   expect(() => parseConnector('{')).toThrow('INVALID_CONNECTOR');
   expect(parseConnector(JSON.stringify(mail))).toEqual(readConnector(mail));
+});
+
+test('the type comes from auth alone, and the file must do what it says', () => {
+  const { auth, ...unsaid } = mail;
+  const about = { connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1 };
+  const key = { from: 'Restricted key', environments: [] };
+  expect(auth).toBe('oauth');
+  // No type is worked out from the sections, and a name or a label never changes one.
+  for (const value of [unsaid, { ...about, key }, { ...mail, auth: 'OAuth' }, { ...mail, auth: 'service_key' }, { ...mail, auth: null }])
+    expect(() => readConnector(value)).toThrow('CONNECTOR_AUTH_INVALID');
+  expect(readConnector({ ...about, label: 'OAuth CLI', auth: 'org_key', key }).auth).toBe('org_key');
+  const [register, authorize, token] = mail.signIn;
+  for (const value of [{ ...mail, key }, { ...mail, tool: {} }, { ...mail, api: {} }, { ...mail, auth: 'org_key' }, { ...mail, auth: 'provider_cli' }, { ...mail, signOut: undefined },
+    { ...mail, auth: 'org_key', key }, { ...about, auth: 'oauth', key },
+    // The page gives no code, nothing exchanges it, or what came back is never used.
+    { ...mail, signIn: [register, { ...authorize, hold: {} }, { ...token, form: {} }] },
+    { ...mail, signIn: [register, authorize], signOut: [], headers: { Authorization: 'Bearer {code}' } },
+    { ...mail, signIn: [register, authorize, { ...token, form: {} }] },
+    { ...mail, headers: { Authorization: 'Bearer {client}' } }]) expect(() => readConnector(value)).toThrow('CONNECTOR_AUTH_MISMATCH');
 });
