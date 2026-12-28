@@ -70,8 +70,11 @@ export type Session = Readonly<{
   card?: KeyCard;
   /** Reads a key the organization saved. */
   readKey: (service: string, label: string) => Promise<Readonly<{ key: SavedKey; value: string; card: KeyCard }>>;
-  /** Returns the names it saved. For any other name the person kept the value Capy already had. `keySaved` is set when the organization now has the key. */
-  save: (values: readonly Saved[], choose: Choose) => Promise<Readonly<{ names: readonly string[]; keySaved?: KeySaved }>>;
+  /**
+   * Returns the names it saved. For any other name the person kept the value Capy already had. `keySaved` is set when the
+   * organization now has the key, and `keyFailed` says why it doesn't although the project was saved.
+   */
+  save: (values: readonly Saved[], choose: Choose) => Promise<Readonly<{ names: readonly string[]; keySaved?: KeySaved; keyFailed?: string }>>;
   record: (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'> & Partial<FlowRecord>) => void;
   /** Where the agent's commands arrive. */
   socket: string;
@@ -118,6 +121,8 @@ export async function conduct(session: Session): Promise<void> {
   const { flow: keep, leased } = conversation;
   const kept = held.map(h => ({ name: h.name, value: () => { try { return h.read(); } catch { return null; } } }));
   const planned = plan.save.map(v => v.name);
+  /** The variable that holds the key this flow saves for the organization. */
+  const keyName = plan.savedKey ? plan.keyVariable ?? planned[0] : undefined;
   /** What this flow made at the provider. A value it only read, or one the person gave, leaves nothing behind. */
   const holding = (): readonly Leftover[] => kept.flatMap(({ name, value }) => {
     const credential = value();
@@ -180,7 +185,7 @@ export async function conduct(session: Session): Promise<void> {
     if (before?.entered) return { status: FlowStatus.Ready, act: async () => ({ reply }) };
     if (before) return fail('CREDENTIAL_ALREADY_HELD');
     // Keep lists the page by its name, because there is no variable to name it after.
-    if (plan.savedKey && how.find && !how.find.name) return fail('PAGE_NAME_REQUIRED');
+    if (plan.savedKey && variable === keyName && how.find && !how.find.name) return fail('PAGE_NAME_REQUIRED');
     return { status: FlowStatus.Person, act: async () => { await take(step, variable, how); return { reply }; } };
   };
 
@@ -294,7 +299,7 @@ export async function conduct(session: Session): Promise<void> {
     const secrets = held.flatMap(h => { const value = h.read(); return value ? [{ name: h.name, ...value }] : []; });
     const given = Object.entries(values);
     // Only the person may give a key that the organization keeps.
-    if (plan.savedKey && given.length) return fail('SAVED_KEY_NOT_ALLOWED');
+    if (given.some(([name]) => name === keyName)) return fail('SAVED_KEY_NOT_ALLOWED');
     if (given.some(([name]) => secrets.some(s => s.name === name))) return fail('SECRET_HAS_VALUE');
     if (given.some(([name]) => !planned.includes(name)) ||
         planned.some(name => !Object.hasOwn(values, name) && !secrets.some(s => s.name === name))) return fail('VALUES_INCOMPLETE');
@@ -323,11 +328,14 @@ export async function conduct(session: Session): Promise<void> {
       }), askVersions(keep, deadline, step, { projectName, branch }))
         .catch((error: unknown) => error instanceof BackToSave ? null : Promise.reject(error));
       if (!done) return review(now);
-      const { names: saved, keySaved } = done;
+      const { names: saved, keySaved, keyFailed } = done;
+      const leftover = holding().filter(({ name }) => !saved.includes(name));
+      if (keyFailed) return { reply: { ok: false, code: 'SAVED_KEY_FAILED', reason: keyFailed, saved },
+        outcome: { status: FlowStatus.Failed, code: 'SAVED_KEY_FAILED', saved, leftover } as const };
       // The agent learns which values the person changed, not what they typed.
       const edited = Object.keys(now).filter(name => now[name] !== values[name] && saved.includes(name));
       return { reply: { ok: true, saved, ...(edited.length ? { changed: edited } : {}) },
-        outcome: { status: FlowStatus.Saved, saved, ...(keySaved ? { keySaved } : {}), leftover: holding().filter(({ name }) => !saved.includes(name)) } as const };
+        outcome: { status: FlowStatus.Saved, saved, ...(keySaved ? { keySaved } : {}), leftover } as const };
     };
     return { status: FlowStatus.Person, act: () => review({}), last: true };
   };
@@ -343,7 +351,7 @@ export async function conduct(session: Session): Promise<void> {
     held.forEach(h => h.forget());
     // One try each. The flow is over and recorded, so the agent's answer never waits for Keep to be back.
     if (goals.some(g => g.status !== 'pending')) await leased(run => run.send('turn', progress(goals))).catch(() => undefined);
-    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, ...(outcome.keySaved ? { keySaved: outcome.keySaved } : {}), ...(plan.savedKey ? {} : { project: { name: projectName }, branch: { name: branch } }) }, outcome.code)).catch(() => false);
+    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, ...(outcome.keySaved ? { keySaved: outcome.keySaved } : {}), ...(plan.savedKey && plan.keyVariable === undefined ? {} : { project: { name: projectName }, branch: { name: branch } }) }, outcome.code)).catch(() => false);
     return left;
   };
   const failed = (error: unknown): Outcome => {

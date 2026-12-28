@@ -30,9 +30,9 @@ const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 
 const toolFolder = (flow: string) => socketPath(flow) + '-tool';
 
-const describe = ({ action, savedKey, save }: FlowPlan, provider?: string) => {
+const describe = ({ action, savedKey, keyVariable, save }: FlowPlan, provider?: string) => {
   if (savedKey) return { title: (action === 'add' ? 'Save ' : 'Replace ') + savedKey.label + ' key', // COPY-FLAG
-    description: 'Saves a key that owners and admins can copy into projects.' }; // COPY-FLAG
+    description: 'Saves a key that owners and admins can copy into projects' + (keyVariable === undefined ? '.' : ', and ' + save.map(v => v.name).join(', ') + ' in this project.') }; // COPY-FLAG
   const subject = save.length === 1 ? save[0].name : save.length + ' variables'; // COPY-FLAG
   return { title: (action === 'add' ? 'Add ' : 'Replace ') + (provider ? provider + ' credentials' : subject), // COPY-FLAG
     description: 'Saves ' + save.map(v => v.name).join(', ') + '.' }; // COPY-FLAG
@@ -43,7 +43,8 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   const { binding, auth } = await location(api, true);
   const { project, organization, owner, branch } = binding;
   const names = plan.save.map(v => v.name);
-  const { savedKey } = plan;
+  const { savedKey, keyVariable } = plan;
+  const inProject = !savedKey || keyVariable !== undefined;
   const keys = organizationKeys({ organization, owner }, api);
   // Before anyone is asked for a value that could not be saved.
   const checked = async (key: SavedKey): Promise<KeyCard> => {
@@ -60,7 +61,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     return ctx.orgId !== organization || ctx.projectId !== project || ctx.userId !== owner || ctx.branch !== branch ? fail('PROJECT_CHANGED') : ctx;
   };
   const began = await checkedContext();
-  if (!savedKey && plan.action === 'edit' && names.some(name => !variableExists(began, name))) return fail('VARIABLE_MISSING');
+  if (inProject && plan.action === 'edit' && names.some(name => !variableExists(began, name))) return fail('VARIABLE_MISSING');
   const projectName = began.keep.project_name;
   const source = await connectors(auth, binding);
   const release = plan.connector ? await source.find(plan.connector, connectorFile) : undefined;
@@ -109,24 +110,29 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   const write = async (values: readonly Saved[], now: Now) => {
     const created_at = Math.floor(Date.now() / 1000);
     const { ctx, seen } = await settled(now);
-    const entryFor = (credential: Saved['credential']): { entry?: ConnectorMetadata } => {
+    const entryFor = ({ name, credential }: Saved): { entry?: ConnectorMetadata } => {
       const facts = { created_at, fingerprint: 'hidden' };
       // Which saved key this branch uses.
-      if (credential?.savedKey) return { entry: { ...facts, provider: credential.savedKey.service, label: credential.savedKey.label,
-        source: SAVED_KEY_SOURCE, ...(credential.savedKey.environment ? { mode: credential.savedKey.environment } : {}) } };
+      const copied = name === keyVariable ? savedKey : credential?.savedKey;
+      if (copied) return { entry: { ...facts, provider: copied.service, label: copied.label,
+        source: SAVED_KEY_SOURCE, ...(copied.environment ? { mode: copied.environment } : {}) } };
       // A value the person gave in Keep did not come from the connector.
       if (!release || credential?.entered) return {};
       return { entry: { ...facts, provider: release.connector.service, label: release.connector.label, source: credential?.source ?? 'chosen', mode: 'api',
         definition_version: release.connector.version, definition_hash: release.hash } };
     };
-    await writeImportedAndSync(ctx, values.map(({ name, value, credential }) => ({ varName: name, value, ...entryFor(credential) })), { push: true, seen });
+    await writeImportedAndSync(ctx, values.map(value => ({ varName: value.name, value: value.value, ...entryFor(value) })), { push: true, seen });
   };
   const saveVariables = (values: readonly Saved[], choose: Choose) => settle({ action: plan.action, values, began: pinnedHashes(began.keep, branch), write, choose,
     read: async () => look(await checkedContext()) });
   const save = async (values: readonly Saved[], choose: Choose) => {
     if (!savedKey) return { names: await saveVariables(values, choose) };
-    const [{ value }] = values;
-    return { names, keySaved: await keys.save(savedKey, value, plan.action) };
+    const { value } = values.find(({ name }) => name === (keyVariable ?? names[0])) ?? fail('VALUES_INCOMPLETE');
+    if (!inProject) return { names, keySaved: await keys.save(savedKey, value, plan.action) };
+    // The project goes first, because its save can ask about a conflict and the person can still say no to both.
+    await keys.check(savedKey, plan.action);
+    const saved = await saveVariables(values, choose);
+    return keys.save(savedKey, value, plan.action).then(keySaved => ({ names: saved, keySaved }), (error: unknown) => ({ names: saved, keyFailed: codeOf(error) }));
   };
   const readPicked = async (pick: SavedPick) => {
     const { orgId, userId, serviceClient } = await checkedContext();

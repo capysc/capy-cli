@@ -86,9 +86,22 @@ test('saving a key for the organization is checked first, and changes nothing in
   for (const action of ['add', 'edit'] as const)
     expect(await run({ git: false, action, save: ['N'], setup: mailKey, saved: before })).toEqual({ asked: [], saved: ['N'],
       card: { artifact: 'connector', hash: 'h', saved: before }, keySaved: { by: USER_ID, at: '2026-12-28T00:00:00.000Z' },
-      checked: [mailKey, action], stored: [mailKey, 'flow', action], capy: both, folder: both });
+      checked: [mailKey, action], stored: [mailKey, 'flow', action], project: both, capy: both, folder: both });
   expect(await run({ git: false, action: 'add', save: ['N'], setup: { ...mailKey, service: 'boards' } }))
     .toEqual({ asked: [], stopped: 'KEY_NOT_ALLOWED', capy: both, folder: both });
+}, 60_000);
+
+test('one flow saves the key in the project and then for the organization, and cancelling saves it in neither', async () => {
+  const flow = { git: false, action: 'add', save: ['N', 'P'], setup: mailKey, keyVariable: 'N' } as const;
+  const after = { ...both, N: 'flow', P: 'flow' };
+  expect(await run(flow)).toMatchObject({ saved: ['N', 'P'], keySaved: { by: USER_ID }, stored: [mailKey, 'flow', 'add'], project: after, capy: after, folder: after,
+    entry: { provider: 'examplemail', label: 'Mail sandbox', source: 'saved-key', mode: 'sandbox' } });
+  const cancelled = await run({ ...flow, during: { mate: { N: 'mate' } }, answers: [{ pick: 'cancel' }] });
+  expect(cancelled).toMatchObject({ asked: [['N', null, 'flow', 'mate']], stopped: 'DECLINED', capy: { N: 'mate' } });
+  expect(cancelled.stored).toBeUndefined();
+  // The project has it, so the flow says what was saved and why the rest wasn't.
+  expect(await run({ ...flow, storeFails: true })).toMatchObject({ saved: ['N', 'P'], keyFailed: 'NETWORK_ERROR', capy: after });
+  expect(await run({ ...flow, action: 'edit' })).toMatchObject({ stopped: 'VARIABLE_MISSING', capy: both });
 }, 60_000);
 
 test('in a plain folder an edit of another variable is saved with the flow, even when someone else saves too', async () => {

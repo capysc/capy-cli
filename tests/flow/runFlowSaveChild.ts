@@ -20,7 +20,7 @@ import { BRANCH, ORG_ID, PROJECT_ID, USER_ID } from '../helpers/pipedHarness';
 type Values = Readonly<Record<string, string>>;
 type Edits = Readonly<{ hand?: Values; mate?: Values; race?: Values }>;
 /** What happens, in order: before the flow, while it runs, and while each question is open. */
-export type Case = Readonly<{ git: boolean; action: 'add' | 'edit'; save: readonly string[]; copied?: SavedKey; saved?: KeySaved; read?: SavedKey; setup?: SavedKey; before?: Edits; during?: Edits;
+export type Case = Readonly<{ git: boolean; action: 'add' | 'edit'; save: readonly string[]; copied?: SavedKey; saved?: KeySaved; read?: SavedKey; setup?: SavedKey; keyVariable?: string; storeFails?: true; before?: Edits; during?: Edits;
   answers?: readonly (Edits & Readonly<{ pick: 'local' | 'remote' | 'cancel' }>)[] }>;
 
 const [root, key, input] = process.argv.slice(2);
@@ -61,7 +61,7 @@ mock.module('../../src/flow/findConnector', () => ({ checkKeyAllowed: async (_: 
   connectors: async () => ({ find: async () => undefined }) }));
 mock.module('../../src/flow/savedKeys', () => ({ organizationKeys: () => ({ read: async () => ({ key: test.read, value: 'flow', saved: test.saved ?? null }),
   check: async (checked: SavedKey, action: string) => { say({ checked: [checked, action] }); return test.saved ?? null; },
-  save: async (stored: SavedKey, value: string, action: string) => { say({ stored: [stored, value, action] }); return { by: USER_ID, at: '2026-12-28T00:00:00.000Z' }; } }) }));
+  save: async (stored: SavedKey, value: string, action: string) => { if (test.storeFails) throw Object.assign(Error(), { code: 'NETWORK_ERROR' }); say({ stored: [stored, value, action], project: server() }); return { by: USER_ID, at: '2026-12-28T00:00:00.000Z' }; } }) }));
 const choose = mock<Choose>(async (rows: readonly Difference[]) => {
   say({ asked: rows.map(({ name, pinned, local, remote }) => [name, word(pinned), word(local), word(remote)]) });
   const answer = test.answers?.[choose.mock.calls.length - 1];
@@ -91,8 +91,8 @@ if (!ready.ok) throw Error(ready.code);
 apply(test.before);
 const { runFlow } = await import('../../src/flow/run');
 const { readPlan } = await import('../../src/flow/plan');
-await runFlow(randomUUID(), readPlan({ version: 2, action: test.action, connector: null, ...(test.setup ? { savedKey: test.setup } : {}), save: test.save.map(name => ({ name, from: null })),
+await runFlow(randomUUID(), readPlan({ version: 2, action: test.action, connector: null, ...(test.setup ? { savedKey: test.setup } : {}), ...(test.keyVariable ? { keyVariable: test.keyVariable } : {}), save: test.save.map(name => ({ name, from: null })),
   steps: [{ id: 'enter', title: 'Enter it' }, { id: 'finish', title: 'Save it' }] })).catch((error: { code?: string; message: string }) => say({ stopped: error.code ?? error.message }));
-if (test.copied) say({ entry: new ProjectManager().readKeepFile()?.variables[test.save[0]]?.find(e => e.branch === BRANCH)?.connector });
+if (test.copied || test.keyVariable) say({ entry: new ProjectManager().readKeepFile()?.variables[test.save[0]]?.find(e => e.branch === BRANCH)?.connector });
 say({ capy: server(), folder: readLocalPlaintext(files, key) });
 process.exit(0);
