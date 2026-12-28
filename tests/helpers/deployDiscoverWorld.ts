@@ -10,10 +10,9 @@
  * No mutation: the fakes are static data plus `mock()` functions, whose
  * recorded calls the tests read.
  */
-import { createHash } from 'node:crypto';
 import { mock } from 'bun:test';
 import type { OrgRepoLink, SecretIndexRow } from '../../src/service/serviceClient';
-import type { ApiResult, GithubApi, RepoRef } from '../../src/deploy/githubApi';
+import type { ApiResult, CommitOnBranchParams, GithubApi, RepoRef } from '../../src/deploy/githubApi';
 import type { DiscoveryDokployClient } from '../../src/commands/connectors/dokployDiscovery';
 import type { DeployDiscoverIo } from '../../src/commands/deployDiscover/command';
 
@@ -158,33 +157,30 @@ export function githubFake(repos: Readonly<Record<string, FakeRepo>>) {
   const getFile = mock(async (r: RepoRef, path: string, _ref: string) =>
     fails(r, 'getFile') ? failure() : okResult((spec(r)?.files?.[path] ?? null) as string | null),
   );
-  const createBlob = mock(async (r: RepoRef, content: string) =>
-    fails(r, 'createBlob') ? failure() : okResult({ sha: `blob-${createHash('sha1').update(content).digest('hex')}` }),
-  );
-  const createTree = mock(async (r: RepoRef, _params: unknown) => (fails(r, 'createTree') ? failure() : okResult({ sha: `newtree-${keyOf(r)}` })));
-  const createCommit = mock(async (r: RepoRef, _params: unknown) => (fails(r, 'createCommit') ? failure() : okResult({ sha: `newcommit-${keyOf(r)}` })));
   const createRef = mock(async (r: RepoRef, branch: string, _sha: string) => (fails(r, 'createRef') ? failure() : okResult({ ref: `refs/heads/${branch}` })));
+  const createCommitOnBranch = mock(async (r: RepoRef, _params: CommitOnBranchParams) =>
+    fails(r, 'createCommitOnBranch') ? failure() : okResult({ sha: `newcommit-${keyOf(r)}` }),
+  );
+  const deleteRef = mock(async (r: RepoRef, _branch: string) => (fails(r, 'deleteRef') ? failure() : okResult({ deleted: true as const })));
   const createPull = mock(async (r: RepoRef, _params: unknown) =>
     fails(r, 'createPull') ? failure() : okResult({ url: `https://github.com/${r.owner}/${r.name}/pull/1` }),
   );
-  const api = { getRepo, getDefaultBranches, listBranches, getBranchHead, getFile, createBlob, createTree, createCommit, createRef, createPull } as unknown as GithubApi;
-  return { api, getRepo, getDefaultBranches, listBranches, getBranchHead, getFile, createBlob, createTree, createCommit, createRef, createPull };
+  const api = { getRepo, getDefaultBranches, listBranches, getBranchHead, getFile, createRef, createCommitOnBranch, deleteRef, createPull } satisfies Record<keyof GithubApi, unknown>;
+  return { api: api as unknown as GithubApi, ...api };
 }
 
 export type GithubMocks = ReturnType<typeof githubFake>;
 
 /** What a fake GitHub was asked to write: per repo, the PR's commit (paths + parsed contents), its title and body. */
 export function writtenBy(gh: GithubMocks) {
-  const contentBySha = new Map(gh.createBlob.mock.calls.map(([, content]) => [`blob-${createHash('sha1').update(content as string).digest('hex')}`, content as string] as const));
-  const treeCalls = gh.createTree.mock.calls.map(([repo, params]) => {
-    const p = params as { entries?: ReadonlyArray<{ path: string; blobSha: string }>; path?: string; blobSha?: string };
-    const entries = p.entries ?? [{ path: p.path as string, blobSha: p.blobSha as string }];
-    return { repo: keyOf(repo as RepoRef), files: Object.fromEntries(entries.map((e) => [e.path, contentBySha.get(e.blobSha) as string])) as Record<string, string> };
-  });
+  const commits = gh.createCommitOnBranch.mock.calls.map(([repo, params]) => ({
+    repo: keyOf(repo),
+    files: Object.fromEntries(params.files.map((f) => [f.path, f.content])) as Record<string, string>,
+  }));
   return {
-    commits: treeCalls,
+    commits,
     pulls: gh.createPull.mock.calls.map(([repo, params]) => ({ repo: keyOf(repo as RepoRef), ...(params as { title: string; body: string; head: string; base: string }) })),
-    commitMessages: gh.createCommit.mock.calls.map(([, params]) => (params as { message: string }).message),
+    commitMessages: gh.createCommitOnBranch.mock.calls.map(([, params]) => params.message),
   };
 }
 

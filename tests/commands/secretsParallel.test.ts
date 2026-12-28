@@ -154,7 +154,7 @@ describe('location pushes: bounded concurrency', () => {
 function gaugedGithub(repos: ReturnType<typeof manyRepos>, delayOf: (repo: string) => number = () => 4) {
   const inner = fakeGithub(repos.fixtures);
   const log = mock((_e: string) => undefined);
-  const methods = ['getBranchHead', 'getFile', 'createBlob', 'createTree', 'createCommit', 'createRef', 'createPull'] as const;
+  const methods = ['getBranchHead', 'getFile', 'createRef', 'createCommitOnBranch', 'deleteRef', 'createPull'] as const;
   const wrapped = Object.fromEntries(
     methods.map((m) => [
       m,

@@ -175,11 +175,10 @@ describe('opening PRs', () => {
     expect(pr.repo).toBe('Acme/mono');
     expect(pr.base).toBe('main');
     expect([...pr.keep_lock_paths].sort()).toEqual(['backend/keep.lock', 'frontend/keep.lock']);
-    expect(github.createCommit.mock.calls).toHaveLength(1);
+    expect(github.createCommitOnBranch.mock.calls).toHaveLength(1);
     expect(github.createPull.mock.calls).toHaveLength(1);
-    expect(github.createBlob.mock.calls).toHaveLength(2);
-    const treeParams = github.createTree.mock.calls[0][1] as { entries: ReadonlyArray<{ path: string }> };
-    expect(treeParams.entries.map((e) => e.path).sort()).toEqual(['backend/keep.lock', 'frontend/keep.lock']);
+    const committed = github.createCommitOnBranch.mock.calls[0][1];
+    expect(committed.files.map((f) => f.path).toSorted()).toEqual(['backend/keep.lock', 'frontend/keep.lock']);
     expect(pr.locations).toEqual([
       { project: PROJECT_NAMES.pA, branch: 'production', protected: true },
       { project: PROJECT_NAMES.pA, branch: 'staging', protected: false },
@@ -191,7 +190,7 @@ describe('opening PRs', () => {
     const { github, env } = world();
     await runSecretSet({ name: NAME, value: SENTINEL, locations: ALL, repos: [MONO] }, env);
 
-    const blobs = github.createBlob.mock.calls.map((c) => JSON.parse(String(c[1])) as KeepFile);
+    const blobs = github.createCommitOnBranch.mock.calls.flatMap((c) => c[1].files.map((f) => JSON.parse(f.content) as KeepFile));
     const backend = blobs.find((k) => k.project_id === 'pA') as KeepFile;
     const before = JSON.parse(githubKeep('pA')) as KeepFile;
     expect(backend.variables[NAME].map((e) => e.branch).sort()).toEqual(['production', 'staging']);
@@ -242,7 +241,7 @@ describe('opening PRs', () => {
     // Pre-fold GitHub's keep.lock with what the push will produce.
     const first = fakeGithub(standardRepos());
     const run1 = await runSecretSet({ name: NAME, value: SENTINEL, locations: [loc('pC', 'development')], repos: [SOLO] }, makeEnv(service, first));
-    const folded = String(first.createBlob.mock.calls[0][1]);
+    const folded = first.createCommitOnBranch.mock.calls[0][1].files[0].content;
     const second = fakeGithub([{ owner: 'Acme', name: 'solo', defaultBranch: 'trunk', files: { 'keep.lock': folded } }]);
     const run2 = await runSecretSet({ name: NAME, value: SENTINEL, locations: [loc('pC', 'development')], repos: [SOLO] }, makeEnv(fakeService(), second));
     // run2 pushes again (the fake server still has the old value) and finds GitHub already equal.
@@ -256,7 +255,7 @@ describe('opening PRs', () => {
     const { github, env } = world();
     await runSecretSet({ name: NAME, value: SENTINEL, locations: ALL, repos: [MONO] }, env);
     const pull = github.createPull.mock.calls[0][1] as { title: string; body: string };
-    const commit = github.createCommit.mock.calls[0][1] as { message: string };
+    const commit = github.createCommitOnBranch.mock.calls[0][1];
     expect(pull.body).toContain(`\`${NAME}\``);
     expect(pull.body).toContain('`backend/keep.lock`');
     expect(pull.title + pull.body + commit.message).not.toContain(SENTINEL);
@@ -274,8 +273,8 @@ describe('keep_lock_diverged', () => {
     expect(result.prs.find((p) => p.repo === 'Acme/solo')?.keep_lock_diverged).toBe(true);
     expect(result.prs.find((p) => p.repo === 'Acme/mono')?.keep_lock_diverged).toBe(false);
     // Only NAME moved: GitHub's own (different) OTHER_VAR pin is carried as it was.
-    const solo = github.createBlob.mock.calls
-      .map((c) => JSON.parse(String(c[1])) as KeepFile)
+    const solo = github.createCommitOnBranch.mock.calls
+      .flatMap((c) => c[1].files.map((f) => JSON.parse(f.content) as KeepFile))
       .find((k) => k.project_id === 'pC') as KeepFile;
     expect(solo.variables[OTHER_NAME][0].value_hash).toBe('ffffffffffffffff');
   });
@@ -332,7 +331,7 @@ describe('the value never leaks', () => {
     const result = await runSecretSet({ name: NAME, value: SENTINEL, locations: ALL, repos: [MONO, SOLO] }, env);
 
     expect(JSON.stringify(result)).not.toContain(SENTINEL);
-    expect(everythingSentTo(github.getRepo, github.getFile, github.createBlob, github.createTree, github.createCommit, github.createRef, github.createPull)).not.toContain(SENTINEL);
+    expect(everythingSentTo(github.getRepo, github.getFile, github.createCommitOnBranch, github.createRef, github.createPull)).not.toContain(SENTINEL);
     expect(everythingSentTo(service.pushSecrets)).not.toContain(SENTINEL);
     expect(everythingSentTo(env.writeCache)).not.toContain(SENTINEL);
     // …and it did arrive, encrypted: decrypting what was pushed gives it back.

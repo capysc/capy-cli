@@ -173,10 +173,9 @@ function fakeApi(over: Partial<GithubApi>): GithubApi {
     listBranches: mock(async () => ({ ok: true as const, value: [] })),
     getBranchHead: mock(async () => ({ ok: false as const, kind: 'REQUEST_FAILED' as const })),
     getFile: mock(async () => ({ ok: true as const, value: null })),
-    createBlob: mock(async () => ({ ok: false as const, kind: 'REQUEST_FAILED' as const })),
-    createTree: mock(async () => ({ ok: false as const, kind: 'REQUEST_FAILED' as const })),
-    createCommit: mock(async () => ({ ok: false as const, kind: 'REQUEST_FAILED' as const })),
     createRef: mock(async () => ({ ok: false as const, kind: 'REQUEST_FAILED' as const })),
+    createCommitOnBranch: mock(async () => ({ ok: false as const, kind: 'REQUEST_FAILED' as const })),
+    deleteRef: mock(async () => ({ ok: false as const, kind: 'REQUEST_FAILED' as const })),
     createPull: mock(async () => ({ ok: false as const, kind: 'REQUEST_FAILED' as const })),
     ...over,
   };

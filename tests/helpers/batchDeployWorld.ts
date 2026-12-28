@@ -13,7 +13,7 @@ import { Encryptor } from '../../src/crypto/encryptor';
 import { deriveResourceId } from '../../src/crypto/resourceId';
 import { serializeKeep } from '../../src/files/fileManager';
 import { CapyError, KeepFile } from '../../src/types/index';
-import type { ApiResult, GithubApi } from '../../src/deploy/githubApi';
+import type { ApiResult, CommitOnBranchParams, GithubApi } from '../../src/deploy/githubApi';
 import type { DeployAdapter, DeployContext, DeployResult, PreflightResult, TargetConfig } from '../../src/deploy/adapter';
 import type { BatchEnv, BatchTarget } from '../../src/deploy/batchDeploy';
 import type { OrgRepoLink, SecretIndexRow } from '../../src/service/serviceClient';
@@ -138,7 +138,6 @@ export function fakeGithub(repos: readonly RepoFixture[]) {
     repos.find((x) => x.owner.toLowerCase() === r.owner.toLowerCase() && x.name.toLowerCase() === r.name.toLowerCase());
   const guard = <T>(r: { owner: string; name: string }, call: string, value: () => T): ApiResult<T> =>
     find(r)?.fail?.includes(call) ? failed() : ok(value());
-  const sha = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 10);
   const api = {
     getRepo: mock(async (r) => {
       const repo = find(r);
@@ -152,10 +151,10 @@ export function fakeGithub(repos: readonly RepoFixture[]) {
       return guard(r, 'getBranchHead', () => ({ commitSha: `head-${branch}`, treeSha: `tree-${branch}` }));
     }),
     getFile: mock(async (r, path: string, ref: string) => guard(r, 'getFile', () => find(r)?.files[ref]?.[path] ?? null)),
-    createBlob: mock(async (r, content: string) => guard(r, 'createBlob', () => ({ sha: `blob-${sha(content)}` }))),
-    createTree: mock(async (r) => guard(r, 'createTree', () => ({ sha: `tree-new-${r.name}` }))),
-    createCommit: mock(async (r) => guard(r, 'createCommit', () => ({ sha: `commit-${r.name}` }))),
     createRef: mock(async (r, branch: string) => guard(r, 'createRef', () => ({ ref: `refs/heads/${branch}` }))),
+    // ONE commit GitHub makes on the new branch: every file's path and whole content.
+    createCommitOnBranch: mock(async (r, _params: CommitOnBranchParams) => guard(r, 'createCommitOnBranch', () => ({ sha: `commit-${r.name}` }))),
+    deleteRef: mock(async (r, _branch: string) => guard(r, 'deleteRef', () => ({ deleted: true as const }))),
     createPull: mock(async (r, params: { head: string }) =>
       guard(r, 'createPull', () => ({ url: `https://github.com/${r.owner}/${r.name}/pull/${params.head.length}` })),
     ),
