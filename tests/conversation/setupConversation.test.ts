@@ -741,13 +741,13 @@ describe('the recovery file', () => {
         v: 1, id, userId: USER, orgId: ORG, projectId: '', purpose: 'setup', transportId: TRANSPORT, k: w.b64u(w.pinFor(id, pair.publicKey)),
         cliPrivate: w.b64u(pair.privateKey), cliPub: w.b64u(pair.publicKey), pagePub: null, unlock: null, protection: null,
         openBy: new Date().toISOString(), endsAt: new Date().toISOString(), folder: '/repo', sent: 0, received: 0, peerAck: 0, outbox: [],
-        goals: [], pending: null, answers: { folder: 'api' }, secretSince: null,
+        goals: [], pending: null, answers: { folder: 'an-answer-too-long-to-appear-by-chance' }, secretSince: null,
       };
       files.save(state);
       const dir = join(home, 'conversations', USER);
       const raw = readFileSync(join(dir, `${id}.json`), 'utf8');
       expect(raw).not.toContain(state.cliPrivate);
-      expect(raw).not.toContain('api');
+      expect(raw).not.toContain(state.answers.folder);
       expect(statSync(join(dir, `${id}.json`)).mode & 0o777).toBe(0o600);
       expect(files.load(USER, id)).toEqual(state);
       expect(fileRecoveryStore(() => randomBytes(32), root).load(USER, id)).toBeNull();
