@@ -207,7 +207,7 @@ test.skipIf(!keep)('a person approves the connector, signs in and saves once, an
   expect(f.requests().filter(r => r === 'POST /keys')).toHaveLength(1);
   expect(f.requests().at(-1)).toBe('POST /revoke');
   expect((await f.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', field: 'Sending key', status: 'Saved' },
-    { name: 'MAIL_FROM', publicInput: 'team@quill.example', status: 'Saved' }]);
+    { name: 'MAIL_FROM', entered: 'typed', status: 'Saved' }]);
   expect((await f.view()).goals.map((g: { state: string }) => g.state)).toEqual(['ok', 'ok', 'ok', 'ok']);
   expect(f.last()).toMatchObject({ status: FlowStatus.Saved, terminal: true, held: [] });
   expect(f.holds()).toBe(false);
@@ -258,7 +258,7 @@ test.skipIf(!keep)('a key goes with the flow that made it, a new flow makes its 
   expect(second.saved()).toEqual([]);
   expect(second.last()).toMatchObject({ status: FlowStatus.Declined, held: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
   expect((await second.view()).connectorDetails.variables).toEqual([{ name: 'MAIL_KEY', field: 'Sending key', status: 'Not saved' },
-    { name: 'MAIL_FROM', publicInput: 'hello@quill.example', status: 'Not saved' }]);
+    { name: 'MAIL_FROM', entered: 'typed', status: 'Not saved' }]);
 }, 20_000);
 
 test.skipIf(!keep)('only the person can clear a key that may exist, and a held key is never dropped', async () => {
