@@ -73,7 +73,7 @@ test('a plan that saves a key has no connector and exactly one value', () => {
     expect(code(() => readPlan({ ...plan, ...bad }))).toBe(PlanIssue.SavedKey);
   expect(readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' })).toMatchObject({ do: 'copy' });
   expect(code(() => readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY' }))).toBe('INVALID_FLOW_COMMAND');
-  for (const c of [PlanIssue.SavedKey, 'KEY_NOT_ALLOWED', 'SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SAVED_KEY_NOT_ALLOWED', 'SYSTEM_STORE_ADMIN_ONLY']) expect(nextStep(c)).not.toBe(nextStep('unknown'));
+  for (const c of [PlanIssue.SavedKey, 'KEY_NOT_ALLOWED', 'SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SAVED_KEY_NOT_ALLOWED', 'SYSTEM_STORE_ADMIN_ONLY', 'ORG_KEYS_MISSING', 'CONNECTOR_KEY_ONLY']) expect(nextStep(c)).not.toBe(nextStep('unknown'));
 });
 
 test('capy rotate leaves a copied key alone', () => {

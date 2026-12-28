@@ -33,7 +33,7 @@ const steps: Readonly<Record<string, string>> = {
   CONNECTOR_NOT_APPROVED: 'An organization owner or admin has to approve the connector in Keep. Tell the person, then start again.',
   CONNECTORS_UNAVAILABLE: later, DRAFT_UNAVAILABLE: later, NETWORK_ERROR: later, CONVERSATION_UNAVAILABLE: later,
   CONVERSATION_RATE_LIMITED: later, CONVERSATION_LEASE_INVALID: later, CONVERSATION_READ_FAILED: later,
-  NOT_SIGNED_IN: signIn, AUTH_FAILED: signIn,
+  NOT_SIGNED_IN: signIn, ORG_KEYS_MISSING: signIn, AUTH_FAILED: signIn,
   PROJECT_REQUIRED: project, PROJECT_CHANGED: project,
   SECRETS_CONFLICT: 'This folder and Capy disagree about a variable this flow can’t settle. Ask the person to run capy in the project’s folder and choose, then start again.',
   VARIABLE_MISSING: 'Use action add in the plan for a variable that doesn’t exist yet, then start again.',
