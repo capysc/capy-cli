@@ -51,9 +51,7 @@ async function approvedId(text: string, world?: VercelWorld): Promise<string> {
 }
 
 const nothingWritten = (world: VercelWorld): void => {
-  expect(world.github.createBlob).not.toHaveBeenCalled();
-  expect(world.github.createTree).not.toHaveBeenCalled();
-  expect(world.github.createCommit).not.toHaveBeenCalled();
+  expect(world.github.createCommitOnBranch).not.toHaveBeenCalled();
   expect(world.github.createRef).not.toHaveBeenCalled();
   expect(world.github.createPull).not.toHaveBeenCalled();
 };
@@ -104,7 +102,7 @@ describe('confirm: deploy.json is written, one PR per repo', () => {
 
     const written = writtenBy(world.github);
     expect(world.github.createPull).toHaveBeenCalledTimes(4);
-    expect(world.github.createCommit).toHaveBeenCalledTimes(4);
+    expect(world.github.createCommitOnBranch).toHaveBeenCalledTimes(4);
     expect(Object.keys(written.commits.find((c) => c.repo === 'acme/mono')?.files ?? {})).toEqual(['apps/admin/.capy/deploy.json', 'apps/web/.capy/deploy.json']);
     expect(written.pulls.map((p) => [p.repo, p.base])).toEqual([['acme/duo', 'main'], ['acme/mono', 'main'], ['acme/personal', 'trunk'], ['acme/shop', 'main']]);
   });
@@ -274,17 +272,16 @@ describe('confirm: no value is read, printed, written or sent', () => {
     const everything = [
       JSON.stringify(body),
       world.progress.mock.calls.map(([l]) => String(l)).join('\n'),
-      world.github.createBlob.mock.calls.map(([, content]) => String(content)).join('\n'),
       written.commitMessages.join('\n'),
       written.pulls.map((p) => `${p.title}\n${p.body}`).join('\n'),
-      world.github.createCommit.mock.calls.map(([, params]) => JSON.stringify(params)).join('\n'),
+      world.github.createCommitOnBranch.mock.calls.map(([, params]) => JSON.stringify(params)).join('\n'),
     ].join('\n');
     expect(everything).not.toContain(SENTINEL_VERCEL);
     expect(everything).not.toContain(SENTINEL_CAPY);
     expect(everything).not.toContain(VERCEL_TOKEN);
     // The check bites: names ARE written, so an empty capture cannot pass this.
     expect(everything).toContain('STRIPE_KEY');
-    expect(world.github.createBlob.mock.calls.length).toBeGreaterThan(0);
+    expect(world.github.createCommitOnBranch.mock.calls.length).toBeGreaterThan(0);
   });
 
   test('the env lists are read without decrypt and the per-id value route is never called, across a whole confirm run', async () => {

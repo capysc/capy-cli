@@ -148,7 +148,7 @@ describe('the plan: which targets would be deployed', () => {
     expect(service.getDecryptData.mock.calls).toHaveLength(0);
     expect(service.pushSecrets.mock.calls).toHaveLength(0);
     expect(adapter.deploy.mock.calls).toHaveLength(0);
-    expect(github.createBlob.mock.calls).toHaveLength(0);
+    expect(github.createCommitOnBranch.mock.calls).toHaveLength(0);
     expect(github.createPull.mock.calls).toHaveLength(0);
   });
 });
@@ -264,7 +264,7 @@ describe('a run: values, preflight, record and PR', () => {
     expect(site?.base).toBe('staging'); // gitBaseBranch, not the repo's default branch `trunk`
     expect(site?.body).toBe(buildDeployPrBody(dokployTarget('site', { branch: 'staging', gitBaseBranch: 'staging', vars: ['API_KEY'] })));
     // The keep.lock each PR carries is the base's own with this delivery folded in.
-    const blobs = github.createBlob.mock.calls.map((c) => JSON.parse(String(c[1])) as KeepFile);
+    const blobs = github.createCommitOnBranch.mock.calls.flatMap((c) => c[1].files.map((f) => JSON.parse(f.content) as KeepFile));
     const apiBlob = blobs.find((k) => k.variables.API_KEY[0].targets?.some((t) => t.target === 'api')) as KeepFile;
     expect(apiBlob.variables.API_KEY[0].targets?.map((t) => t.target)).toEqual(['api']);
     expect(apiBlob.variables.API_KEY[0].targets?.[0].deployed_value_hash).toBe(hashOf('API_KEY'));
@@ -506,7 +506,7 @@ describe('no secret ever appears in anything the run reports or writes', () => {
       JSON.stringify(result),
       renderBatchResult(result),
       JSON.stringify(resultJsonOf(result)),
-      everythingSentTo(w.github.createBlob, w.github.createTree, w.github.createCommit, w.github.createRef, w.github.createPull),
+      everythingSentTo(w.github.createCommitOnBranch, w.github.createRef, w.github.createPull),
       // The server record carries the keep and the server's own (encrypted) blob.
       everythingSentTo(w.service.pushSecrets),
     ].join('\n');

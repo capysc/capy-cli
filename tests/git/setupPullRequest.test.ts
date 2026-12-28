@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addedIgnoreLines, agentGitAction, ignoreForBase, openSetupPullRequest, originDefaultBranch } from '../../src/git/setupPullRequest';
-import type { GithubApi } from '../../src/deploy/githubApi';
+import type { CommitOnBranchParams, GithubApi } from '../../src/deploy/githubApi';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' }).trim();
 
@@ -34,9 +34,7 @@ function fakeGithub(headSha: string, baseFiles: Record<string, string | null>) {
     getRepo: async () => ({ ok: true, value: { defaultBranch: 'main' } }),
     getBranchHead: async () => ({ ok: true, value: { commitSha: headSha, treeSha: 'tree0' } }),
     getFile: async (_r: unknown, path: string) => ({ ok: true, value: baseFiles[path] ?? null }),
-    createBlob: async (_r: unknown, content: string) => { calls.push(`blob ${content.trim().split('\n').pop()}`); return { ok: true, value: { sha: `b${calls.length}` } }; },
-    createTree: async () => { calls.push('tree'); return { ok: true, value: { sha: 'tree1' } }; },
-    createCommit: async () => { calls.push('commit'); return { ok: true, value: { sha: 'c1' } }; },
+    createCommitOnBranch: async (_r: unknown, p: CommitOnBranchParams) => { calls.push(...p.files.map((f) => `file ${f.content.trim().split('\n').pop()}`), 'commit'); return { ok: true, value: { sha: 'c1' } }; },
     createRef: async (_r: unknown, branch: string) => { calls.push(`ref ${branch}`); return { ok: true, value: { ref: branch } }; },
     createPull: async (_r: unknown, p: { head: string; base: string; title: string }) => { calls.push(`pull ${p.head}->${p.base} ${p.title}`); return { ok: true, value: { url: 'https://github.com/acme/web/pull/7' } }; },
   } as unknown as GithubApi;
@@ -70,7 +68,7 @@ describe('the setup pull request', () => {
     expect(pr.kind).toBe('opened');
     expect(pushed).toEqual([]);
     expect(calls).toContain('ref capy/setup-y');
-    expect(calls).toContain('blob !/keep.lock');
+    expect(calls).toContain('file !/keep.lock');
     expect(calls.at(-1)).toBe('pull capy/setup-y->main Set up Capy for this project');
   });
 

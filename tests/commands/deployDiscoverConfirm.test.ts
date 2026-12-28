@@ -43,9 +43,7 @@ async function approvedId(text: string): Promise<string> {
 }
 
 const nothingWritten = (world: ReturnType<typeof makeWorld>): void => {
-  expect(world.github.createBlob).not.toHaveBeenCalled();
-  expect(world.github.createTree).not.toHaveBeenCalled();
-  expect(world.github.createCommit).not.toHaveBeenCalled();
+  expect(world.github.createCommitOnBranch).not.toHaveBeenCalled();
   expect(world.github.createRef).not.toHaveBeenCalled();
   expect(world.github.createPull).not.toHaveBeenCalled();
 };
@@ -94,8 +92,7 @@ describe('confirm: deploy.json is written, one PR per repo', () => {
 
     const written = writtenBy(world.github);
     expect(world.github.createPull).toHaveBeenCalledTimes(2);
-    expect(world.github.createCommit).toHaveBeenCalledTimes(2);
-    expect(world.github.createTree).toHaveBeenCalledTimes(2);
+    expect(world.github.createCommitOnBranch).toHaveBeenCalledTimes(2);
     expect(written.commits.find((c) => c.repo === 'acme/backend')?.files).toBeDefined();
     expect(Object.keys(written.commits.find((c) => c.repo === 'acme/backend')?.files ?? {})).toEqual(['api/.capy/deploy.json', 'web/.capy/deploy.json']);
     expect(Object.keys(written.commits.find((c) => c.repo === 'acme/solo')?.files ?? {})).toEqual(['.capy/deploy.json']);
@@ -199,7 +196,7 @@ describe('confirm: repos fail independently', () => {
   });
 
   test('the first repo failing does not stop the second', async () => {
-    const repos = { ...GITHUB_REPOS, 'acme/backend': { ...GITHUB_REPOS['acme/backend'], failing: ['createCommit' as const] } };
+    const repos = { ...GITHUB_REPOS, 'acme/backend': { ...GITHUB_REPOS['acme/backend'], failing: ['createCommitOnBranch' as const] } };
     const text = planFile(ENTRIES);
     const world = makeWorld({ files: { [PLAN]: text }, repos });
     const approved = (await run(text, { dryRun: true }, world)).body.plan_id;
@@ -248,22 +245,21 @@ describe('confirm: no value is read, printed, written or sent', () => {
     const everything = [
       JSON.stringify(body),
       world.progress.mock.calls.map(([l]) => String(l)).join('\n'),
-      world.github.createBlob.mock.calls.map(([, content]) => String(content)).join('\n'),
       written.commitMessages.join('\n'),
       written.pulls.map((p) => `${p.title}\n${p.body}`).join('\n'),
-      world.github.createCommit.mock.calls.map(([, params]) => JSON.stringify(params)).join('\n'),
+      world.github.createCommitOnBranch.mock.calls.map(([, params]) => JSON.stringify(params)).join('\n'),
     ].join('\n');
     expect(everything).not.toContain(SENTINEL_DOKPLOY);
     expect(everything).not.toContain(SENTINEL_CAPY);
     // The check bites: names ARE written, so an empty capture cannot pass this.
     expect(everything).toContain('SESSION_SECRET');
-    expect(world.github.createBlob.mock.calls.length).toBeGreaterThan(0);
+    expect(world.github.createCommitOnBranch.mock.calls.length).toBeGreaterThan(0);
   });
 
   test('GitHub is read through the existing GithubApi only: a fake whose every method is a mock sees exactly the reads and the writes of one run', async () => {
     const gh = githubFake(GITHUB_REPOS);
     expect(new Set(Object.keys(gh.api))).toEqual(
-      new Set(['createBlob', 'createCommit', 'createPull', 'createRef', 'createTree', 'getBranchHead', 'getDefaultBranches', 'getFile', 'getRepo', 'listBranches']),
+      new Set(['createCommitOnBranch', 'createPull', 'createRef', 'deleteRef', 'getBranchHead', 'getDefaultBranches', 'getFile', 'getRepo', 'listBranches']),
     );
   });
 });
