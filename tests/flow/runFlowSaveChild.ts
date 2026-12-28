@@ -7,8 +7,8 @@ import { Encryptor } from '../../src/crypto/encryptor';
 import { deriveResourceId } from '../../src/crypto/resourceId';
 import { ProjectManager } from '../../src/core/projectManager';
 import { FileManager } from '../../src/files/fileManager';
-import type { SavedKey } from '../../src/flow/savedKey';
-import type { SavedKeys } from '../../src/flow/savedKeys';
+import type { Session } from '../../src/flow/conduct';
+import type { KeySaved, SavedKey } from '../../src/flow/savedKey';
 import type { Difference, Choose } from '../../src/flow/settle';
 import { hashValue } from '../../src/sync/compareSecrets';
 import { readLocalPlaintext } from '../../src/sync/commit';
@@ -20,7 +20,7 @@ import { BRANCH, ORG_ID, PROJECT_ID, USER_ID } from '../helpers/pipedHarness';
 type Values = Readonly<Record<string, string>>;
 type Edits = Readonly<{ hand?: Values; mate?: Values; race?: Values }>;
 /** What happens, in order: before the flow, while it runs, and while each question is open. */
-export type Case = Readonly<{ git: boolean; action: 'add' | 'edit'; save: readonly string[]; copied?: SavedKey; read?: SavedKey; setup?: SavedKey; before?: Edits; during?: Edits;
+export type Case = Readonly<{ git: boolean; action: 'add' | 'edit'; save: readonly string[]; copied?: SavedKey; saved?: KeySaved; read?: SavedKey; setup?: SavedKey; before?: Edits; during?: Edits;
   answers?: readonly (Edits & Readonly<{ pick: 'local' | 'remote' | 'cancel' }>)[] }>;
 
 const [root, key, input] = process.argv.slice(2);
@@ -57,11 +57,11 @@ const deployment = await import('../../src/config/connectorDeployment');
 mock.module('../../src/config/connectorDeployment', () => ({ ...deployment, activeConnectorDeployment: () => ({ api: process.env.CAPY_API_URL, keep: 'http://localhost' }) }));
 const leased = await import('../../src/flow/leasedFlow');
 mock.module('../../src/flow/leasedFlow', () => ({ ...leased, leasedFlow: () => ({}), waitForPage: async () => 0 }));
-mock.module('../../src/flow/findConnector', () => ({ checkKeyAllowed: async (_: unknown, { service }: SavedKey) => { if (service !== 'examplemail') throw Object.assign(Error(), { code: 'KEY_NOT_ALLOWED' }); },
+mock.module('../../src/flow/findConnector', () => ({ checkKeyAllowed: async (_: unknown, { service }: SavedKey) => { if (service !== 'examplemail') throw Object.assign(Error(), { code: 'KEY_NOT_ALLOWED' }); return { text: 'connector', hash: 'h' }; },
   connectors: async () => ({ find: async () => undefined }) }));
-mock.module('../../src/flow/savedKeys', () => ({ organizationKeys: () => ({ read: async () => ({ key: test.read, value: 'flow' }),
-  check: async (checked: SavedKey, action: string) => say({ checked: [checked, action] }),
-  save: async (stored: SavedKey, value: string, action: string) => say({ stored: [stored, value, action] }) }) }));
+mock.module('../../src/flow/savedKeys', () => ({ organizationKeys: () => ({ read: async () => ({ key: test.read, value: 'flow', saved: test.saved ?? null }),
+  check: async (checked: SavedKey, action: string) => { say({ checked: [checked, action] }); return test.saved ?? null; },
+  save: async (stored: SavedKey, value: string, action: string) => { say({ stored: [stored, value, action] }); return { by: USER_ID, at: '2026-12-28T00:00:00.000Z' }; } }) }));
 const choose = mock<Choose>(async (rows: readonly Difference[]) => {
   say({ asked: rows.map(({ name, pinned, local, remote }) => [name, word(pinned), word(local), word(remote)]) });
   const answer = test.answers?.[choose.mock.calls.length - 1];
@@ -70,10 +70,15 @@ const choose = mock<Choose>(async (rows: readonly Difference[]) => {
   if (answer.pick === 'cancel') throw Object.assign(Error('cancelled'), { code: 'DECLINED' });
   return Object.fromEntries(rows.map(({ name }) => [name, answer.pick as never]));
 });
-mock.module('../../src/flow/conduct', () => ({ conduct: async (session: Readonly<{ readKey: SavedKeys['read']; save: (values: readonly object[], choose: Choose) => Promise<readonly string[]> }>) => {
+mock.module('../../src/flow/conduct', () => ({ conduct: async (session: Pick<Session, 'readKey' | 'card'> & Readonly<{ save: (values: readonly object[], choose: Choose) => ReturnType<Session['save']> }>) => {
+  if (session.card) say({ card: session.card });
   apply(test.during);
-  if (test.read) say({ read: (await session.readKey(test.read.service, test.read.label)).key });
-  say({ saved: await session.save(test.save.map(name => ({ name, value: 'flow', ...(test.copied ? { credential: { value: 'flow', created: false, source: '', savedKey: test.copied } } : {}) })), choose) });
+  if (test.read) {
+    const { key, card } = await session.readKey(test.read.service, test.read.label);
+    say({ read: key, card });
+  }
+  const { names, ...rest } = await session.save(test.save.map(name => ({ name, value: 'flow', ...(test.copied ? { credential: { value: 'flow', created: false, source: '', savedKey: test.copied } } : {}) })), choose);
+  say({ saved: names, ...rest });
 } }));
 
 put('store.json', start);

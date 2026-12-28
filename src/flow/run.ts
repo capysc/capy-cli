@@ -21,6 +21,7 @@ import { checkKeyAllowed, connectors } from './findConnector';
 import { heldValue } from './heldValue';
 import type { FlowPlan } from './plan';
 import { readPick } from './readPick';
+import { type KeyCard, type SavedKey } from './savedKey';
 import { organizationKeys } from './savedKeys';
 import { savable, settle, syncAround, type Choose, type Now } from './settle';
 import { allRecords, createFlowFolder, FlowStatus, heldFolder, readRecord, socketPath, writeRecord, type FlowRecord } from './record';
@@ -45,10 +46,11 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   const { savedKey } = plan;
   const keys = organizationKeys({ organization, owner }, api);
   // Before anyone is asked for a value that could not be saved.
-  if (savedKey) {
-    await checkKeyAllowed(auth, savedKey);
-    await keys.check(savedKey, plan.action);
-  }
+  const checked = async (key: SavedKey): Promise<KeyCard> => {
+    const { text, hash } = await checkKeyAllowed(auth, key);
+    return { artifact: text, hash, saved: await keys.check(key, plan.action) };
+  };
+  const card = savedKey && await checked(savedKey);
   const sync = (more: GateOptions = {}) => syncFolder(process.cwd(), { devMode: true, json: true, nonTty: true, ...more });
   // Only the save settles conflicts. One it couldn't settle stops the flow here, before anything is made.
   const synced = await sync();
@@ -122,10 +124,9 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   const saveVariables = (values: readonly Saved[], choose: Choose) => settle({ action: plan.action, values, began: pinnedHashes(began.keep, branch), write, choose,
     read: async () => look(await checkedContext()) });
   const save = async (values: readonly Saved[], choose: Choose) => {
-    if (!savedKey) return saveVariables(values, choose);
+    if (!savedKey) return { names: await saveVariables(values, choose) };
     const [{ value }] = values;
-    await keys.save(savedKey, value, plan.action);
-    return names;
+    return { names, keySaved: await keys.save(savedKey, value, plan.action) };
   };
   const readPicked = async (pick: SavedPick) => {
     const { orgId, userId, serviceClient } = await checkedContext();
@@ -140,14 +141,14 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
       url: conversationUrl(deps.keepOrigin, conversation, deps.engine.localRoot) } });
     // Waiting here keeps the lease free until the page is really there. conduct() reports a page that never opened.
     await waitForPage(deps.engine, id, Date.parse(openBy));
-    await conduct({ id: flow, plan, release, branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
+    await conduct({ id: flow, plan, release, ...(card ? { card } : {}), branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
       conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
       held: names.map(name => ({ name, ...heldValue(binding, flow, name) })),
       propose: source.propose, isApproved: source.isApproved, readPick: readPicked, readKey: async (service, label) => {
         const found = await keys.read(service, label);
         // The catalog may have stopped allowing it since it was saved, or it was never saved through a flow.
-        await checkKeyAllowed(auth, found.key);
-        return found;
+        const { text, hash } = await checkKeyAllowed(auth, found.key);
+        return { ...found, card: { artifact: text, hash, saved: found.saved } };
       }, save, record, socket: socketPath(flow), toolFolder: toolFolder(flow) });
   } catch (error) {
     // Nobody is listening once the link is out, so the reason goes where status can show it.

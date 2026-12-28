@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { AuthService } from '../auth/authService';
 import { activeConnectorDeployment } from '../config/connectorDeployment';
 import { createIntent, registry, type Draft } from './draftRegistry';
-import { parseConnector, type Connector, type SignInConnector } from './connector';
+import { Auth, ConnectorRefused, parseConnector, type Connector, type SignInConnector } from './connector';
 import type { SavedKey } from './savedKey';
 
 type Project = Readonly<{ owner: string; organization: string; project: string }>;
@@ -17,6 +17,8 @@ export enum ConnectorIssue {
   KeyOnly = 'CONNECTOR_KEY_ONLY',
   /** Capy's catalog doesn't allow the organization to keep this provider's key. */
   KeyNotAllowed = 'KEY_NOT_ALLOWED',
+  /** Capy sent a connector this version can't read. */
+  UpdateRequired = 'CLI_UPDATE_REQUIRED',
 }
 export class ConnectorMissing extends Error {
   constructor(readonly code: ConnectorIssue) { super(code); this.name = 'ConnectorMissing'; }
@@ -32,8 +34,15 @@ const published = (text: string): Published =>
 /** One with a sign-in, which is what a plan's connector must be. */
 const found = (text: string): Found => {
   const { connector, ...rest } = published(text);
-  return connector.key ? refuse(ConnectorIssue.KeyOnly) : { ...rest, connector };
+  return connector.auth === Auth.OrgKey ? refuse(ConnectorIssue.KeyOnly) : { ...rest, connector };
 };
+/** Capy's service reads every connector before it sends one, its catalog when it starts, so a refusal here means this CLI is older than the format. */
+function fromCapy<T>(text: string, read: (text: string) => T): T {
+  try { return read(text); } catch (error) {
+    if (error instanceof ConnectorRefused) return refuse(ConnectorIssue.UpdateRequired);
+    throw error;
+  }
+}
 type Name = Readonly<{ id: string; version: number }>;
 const isNamed = (connector: Connector, name: Name) => connector.id === name.id && connector.version === name.version;
 
@@ -48,14 +57,16 @@ export async function fromCatalog(auth: AuthService, id: string): Promise<Publis
   if (!/^[a-z][a-z0-9_-]{0,62}$/.test(id)) return refuse(ConnectorIssue.NotFound);
   const response = await get(auth, '/connector-releases/' + id);
   if (response.status === 404) return null;
-  return response.ok ? published(await response.text()) : refuse(ConnectorIssue.Unavailable);
+  return response.ok ? fromCapy(await response.text(), published) : refuse(ConnectorIssue.Unavailable);
 }
-/** Only Capy's reviewed catalog can say that an organization may keep a provider's key. An agent's own connector can't. */
-export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey): Promise<void> {
-  const connector = (await fromCatalog(auth, service))?.connector;
-  if (!connector?.key || connector.service !== service) return refuse(ConnectorIssue.KeyNotAllowed);
+/** Only Capy's reviewed catalog can say that an organization may keep a provider's key. An agent's own connector can't. Answers that connector. */
+export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey): Promise<Published> {
+  const release = await fromCatalog(auth, service) ?? refuse(ConnectorIssue.KeyNotAllowed);
+  const { connector } = release;
+  if (connector.auth !== Auth.OrgKey || connector.service !== service) return refuse(ConnectorIssue.KeyNotAllowed);
   const { environments } = connector.key;
   if (environment === null ? environments.length > 0 : !environments.includes(environment)) return refuse(ConnectorIssue.KeyNotAllowed);
+  return release;
 }
 
 export async function connectors(auth: AuthService, { owner, organization, project }: Project) {
@@ -78,7 +89,7 @@ export async function connectors(auth: AuthService, { owner, organization, proje
     const { artifact, specText } = await response.json() as Readonly<{ artifact: string; specText: string }>;
     // Only this format is stored without a separate spec.
     if (specText !== '') return null;
-    const release = found(artifact);
+    const release = fromCapy(artifact, found);
     return release.hash === hash ? release : refuse(ConnectorIssue.Mismatch);
   };
   const find = async (name: Name, file?: string): Promise<Found & Readonly<{ instance?: string }>> => {

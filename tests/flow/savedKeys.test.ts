@@ -20,7 +20,7 @@ const refused = (work: Promise<unknown>) => work.then(() => 'accepted', codeOf);
 /** The organization store, with the names it really accepts. */
 const store = (start: Readonly<Record<string, string>> = {}) => {
   const entries = new Map(Object.entries(start));
-  return { entries, open: async () => ({
+  return { entries, open: async () => ({ userId: 'user-1',
     listNames: () => [...entries.keys()].map(name => ({ name })),
     get: (name: string) => { assertValidConnectorName(name); return entries.get(name) ?? null; },
     set: async (name: string, value: string) => { assertValidConnectorName(name); entries.set(name, value); },
@@ -34,8 +34,23 @@ test('a key is saved once, listed without its value, and copied exactly', async 
   await keys.save(live, 'live-value', 'add');
   expect(await keys.list()).toEqual([sandbox, live]);
   expect(JSON.stringify(await keys.list())).not.toContain('value');
-  expect(await keys.read('examplemail', 'Mail sandbox')).toEqual({ key: sandbox, value: 'sandbox-value' });
+  expect(await keys.read('examplemail', 'Mail sandbox')).toMatchObject({ key: sandbox, value: 'sandbox-value' });
   expect(await refused(keys.read('examplemail', 'Mail'))).toBe('SAVED_KEY_NOT_FOUND');
+});
+
+test('a key keeps who saved it and when, and one from before that says nobody', async () => {
+  const { open, entries } = store();
+  const keys = savedKeys(open);
+  expect(await keys.check(sandbox, 'add')).toBeNull();
+  const saved = await keys.save(sandbox, 'one', 'add');
+  expect(saved.by).toBe('user-1');
+  expect(Math.abs(Date.parse(saved.at) - Date.now())).toBeLessThan(5_000);
+  expect((await keys.read('examplemail', 'Mail sandbox')).saved).toEqual(saved);
+  expect(await keys.check(sandbox, 'edit')).toEqual(saved);
+  for (const old of [undefined, null, { by: 'user-1' }, { by: '', at: saved.at }, { by: 'user 1', at: saved.at }, { by: 'user-1', at: 'yesterday' }]) {
+    entries.set('_CONNECTOR_EXAMPLEMAIL_KEY_MAIL_SANDBOX', JSON.stringify({ savedKey: 1, key: sandbox, value: 'one', saved: old }));
+    expect((await keys.read('examplemail', 'Mail sandbox')).saved).toBeNull();
+  }
 });
 
 test('adding never replaces a key, and replacing needs the same key in the same environment', async () => {
@@ -73,7 +88,7 @@ test('a plan that saves a key has no connector and exactly one value', () => {
     expect(code(() => readPlan({ ...plan, ...bad }))).toBe(PlanIssue.SavedKey);
   expect(readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' })).toMatchObject({ do: 'copy' });
   expect(code(() => readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY' }))).toBe('INVALID_FLOW_COMMAND');
-  for (const c of [PlanIssue.SavedKey, 'KEY_NOT_ALLOWED', 'SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SAVED_KEY_NOT_ALLOWED', 'SYSTEM_STORE_ADMIN_ONLY']) expect(nextStep(c)).not.toBe(nextStep('unknown'));
+  for (const c of [PlanIssue.SavedKey, 'KEY_NOT_ALLOWED', 'SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SAVED_KEY_NOT_ALLOWED', 'SYSTEM_STORE_ADMIN_ONLY', 'ORG_KEYS_MISSING', 'CONNECTOR_KEY_ONLY']) expect(nextStep(c)).not.toBe(nextStep('unknown'));
 });
 
 test('capy rotate leaves a copied key alone', () => {
@@ -85,21 +100,22 @@ test('capy rotate leaves a copied key alone', () => {
   expect(listManagedKeys(keep('cli'), 'main')).toHaveLength(1);
 });
 
-const keyConnector = { connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, key: { kind: 'shared-app-key', environments: ['live', 'sandbox'] } };
+const keyConnector = { connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, auth: 'org_key', key: { from: 'Restricted key', environments: ['live', 'sandbox'] } };
 
-test('a connector for a key names a kind Capy allows, and never comes with a sign-in', () => {
+test('a connector for a key says where the key comes from, and never comes with a sign-in', () => {
   expect(readConnector(keyConnector)).toEqual(keyConnector as never);
-  expect(() => parseSignInConnector(JSON.stringify(keyConnector))).toThrow('INVALID_CONNECTOR');
-  for (const bad of [{ key: { ...keyConnector.key, kind: 'oauth-grant' } }, { key: { kind: 'shared-app-key' } }, { key: { ...keyConnector.key, environments: ['test'] } },
-    { key: { ...keyConnector.key, environments: ['live', 'live'] } }, { signIn: [] }]) expect(() => readConnector({ ...keyConnector, ...bad })).toThrow('INVALID_CONNECTOR');
+  expect(() => parseSignInConnector(JSON.stringify(keyConnector))).toThrow('CONNECTOR_AUTH_MISMATCH');
+  for (const bad of [{ key: { ...keyConnector.key, kind: 'shared-app-key' } }, { key: { environments: [] } }, { key: { ...keyConnector.key, environments: ['test'] } },
+    { key: { ...keyConnector.key, environments: ['live', 'live'] } }]) expect(() => readConnector({ ...keyConnector, ...bad })).toThrow('INVALID_CONNECTOR');
 });
 
 test('only the catalog can allow a key, for the environments it lists', async () => {
   const auth = { getValidToken: async () => ({ access_token: 't' }) } as never;
-  const web = { connector: 3, id: 'boards', service: 'boards', label: 'Boards', version: 1, addresses: ['https://boards.example'], signOut: [], show: [], headers: { A: '{code}' },
-    signIn: [{ do: 'open', url: 'https://boards.example/a', query: { state: '{oauth.state}' }, expect: { state: '{oauth.state}' }, hold: { code: 'code' } }] };
+  const web = { connector: 3, id: 'boards', service: 'boards', label: 'Boards', version: 1, auth: 'oauth', addresses: ['https://boards.example'], signOut: [], show: [], headers: { A: '{key}' },
+    signIn: [{ do: 'open', url: 'https://boards.example/a', query: { state: '{oauth.state}' }, expect: { state: '{oauth.state}' }, hold: { code: 'code' } },
+      { do: 'send', method: 'POST', url: 'https://boards.example/t', form: { code: '{code}' }, hold: { key: 'key' } }] };
   const single = { ...keyConnector, id: 'single', service: 'single', key: { ...keyConnector.key, environments: [] } };
-  const served: readonly { id: string }[] = [keyConnector, web, single];
+  const served: readonly { id: string }[] = [keyConnector, web, single, { ...keyConnector, id: 'newer', service: 'newer', auth: 'not_yet_known' } as { id: string }];
   const real = globalThis.fetch;
   const before = { CAPY_API_URL: process.env.CAPY_API_URL, CAPY_KEEP_ORIGIN: process.env.CAPY_KEEP_ORIGIN };
   const answer = (async (url: string) => {
@@ -113,6 +129,7 @@ test('only the catalog can allow a key, for the environments it lists', async ()
     expect((await fromCatalog(auth, 'examplemail'))?.connector.key).toEqual(keyConnector.key as never);
     expect(await check('examplemail', 'sandbox')).toBe('accepted');
     expect(await check('single', null)).toBe('accepted');
+    expect(await check('newer', 'live')).toBe('CLI_UPDATE_REQUIRED');
     for (const [service, environment] of [['examplemail', null], ['single', 'live'], ['boards', null], ['unknown', 'live']] as const)
       expect(await check(service, environment)).toBe('KEY_NOT_ALLOWED');
   } finally {

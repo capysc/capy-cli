@@ -651,6 +651,7 @@ capy flow enter <flow> [options]
 | `--service <id>` | Whose value it is, if it comes from a provider |  |
 | `--page <url>` | The provider’s page where a person finds it |  |
 | `--line <text>` | Where to go from that page |  |
+| `--page-name <text>` | A short description of that page, needed for an organization’s key |  |
 | `--seconds <n>` | At most 600 | `"100"` |
 | `--json` |  |  |
 
