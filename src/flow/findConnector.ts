@@ -36,7 +36,7 @@ const found = (text: string): Found => {
   const { connector, ...rest } = published(text);
   return connector.auth === Auth.OrgKey ? refuse(ConnectorIssue.KeyOnly) : { ...rest, connector };
 };
-/** Capy's service reads every connector before it sends one, so a refusal here means this CLI is older than the format. */
+/** Capy's service reads every connector before it sends one, its catalog when it starts, so a refusal here means this CLI is older than the format. */
 function fromCapy<T>(text: string, read: (text: string) => T): T {
   try { return read(text); } catch (error) {
     if (error instanceof ConnectorRefused) return refuse(ConnectorIssue.UpdateRequired);

@@ -28,7 +28,7 @@ const steps: Readonly<Record<string, string>> = {
   INVALID_CONNECTOR: connector,
   CLI_UPDATE_REQUIRED: 'This version of Capy is too old for the connector that Capy has for this provider. Ask the person to update Capy, then start again.',
   CONNECTOR_AUTH_INVALID: 'Set auth in the connector file to oauth, provider_cli or org_key, then start again.',
-  CONNECTOR_AUTH_MISMATCH: 'The connector file has to do what its auth says. oauth needs addresses, signIn, signOut, headers and show: signIn opens the provider’s page and holds a code, a later request sends that code, and headers use what it returned. provider_cli needs tool and show, and may have api. org_key needs only key. Remove what belongs to another type, then start again.',
+  CONNECTOR_AUTH_MISMATCH: 'The connector file has to do what its auth says. oauth needs addresses, signIn, signOut, headers and show: signIn opens the provider’s page and holds a code, a later request sends that code, and every {name} in headers comes from that request or a later one. provider_cli needs tool and show, and may have api. org_key needs only key. Remove what belongs to another type, then start again.',
   CONNECTOR_MISMATCH: 'Make the connector’s id and version in the plan match the connector, then start again.',
   CONNECTOR_KEY_ONLY: 'Nobody signs in with this connector. Put "connector":null in the plan, and use a saved key or save one as capy flow guide describes.',
   CONNECTOR_NOT_FOUND: 'Write a connector as capy flow guide describes and pass it with --connector.',
