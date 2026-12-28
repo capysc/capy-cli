@@ -50,12 +50,14 @@ export async function fromCatalog(auth: AuthService, id: string): Promise<Publis
   if (response.status === 404) return null;
   return response.ok ? published(await response.text()) : refuse(ConnectorIssue.Unavailable);
 }
-/** Only Capy's reviewed catalog can say that an organization may keep a provider's key. An agent's own connector can't. */
-export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey): Promise<void> {
-  const connector = (await fromCatalog(auth, service))?.connector;
-  if (connector?.auth !== Auth.OrgKey || connector.service !== service) return refuse(ConnectorIssue.KeyNotAllowed);
+/** Only Capy's reviewed catalog can say that an organization may keep a provider's key. An agent's own connector can't. Answers that connector. */
+export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey): Promise<Published> {
+  const release = await fromCatalog(auth, service) ?? refuse(ConnectorIssue.KeyNotAllowed);
+  const { connector } = release;
+  if (connector.auth !== Auth.OrgKey || connector.service !== service) return refuse(ConnectorIssue.KeyNotAllowed);
   const { environments } = connector.key;
   if (environment === null ? environments.length > 0 : !environments.includes(environment)) return refuse(ConnectorIssue.KeyNotAllowed);
+  return release;
 }
 
 export async function connectors(auth: AuthService, { owner, organization, project }: Project) {

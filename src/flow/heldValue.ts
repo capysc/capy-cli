@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { readLocalRoot } from '../config/globalConfig';
 import { Encryptor } from '../crypto/encryptor';
 import { heldFolder } from './record';
-import { readSavedKey, type SavedKey } from './savedKey';
+import { readSavedKey, type KeyCard, type SavedKey } from './savedKey';
 
 /**
  * `created` says whether this flow made it. It is a fact of its own, so nothing else can make an existing key look new.
@@ -20,7 +20,7 @@ export type HeldValue = Readonly<{ value: string; created: boolean; made?: strin
   /** Set when the person gave the value in Keep. Nothing was made at a provider. */
   entered?: 'typed' | 'existing';
   /** Set when it was copied from a key the organization saved. */
-  savedKey?: SavedKey }>;
+  savedKey?: SavedKey; card?: KeyCard }>;
 export enum HoldRefusal {
   /** A credential may already exist at the provider, and Capy doesn't have it. */
   Unconfirmed = 'CREDENTIAL_UNCONFIRMED',

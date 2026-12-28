@@ -4,16 +4,17 @@
  */
 import { openSystemStore, type SystemStoreHandle } from '../system/systemStore';
 import { FlowRuntimeError } from '../errors/flowRuntimeError';
-import { readSavedKey, type SavedKey } from './savedKey';
+import { readKeySaved, readSavedKey, type KeySaved, type SavedKey } from './savedKey';
 
+type Entry = Readonly<{ key: SavedKey; value: string; saved: KeySaved | null }>;
 export type SavedKeys = Readonly<{
   list: () => Promise<readonly SavedKey[]>;
-  read: (service: string, label: string) => Promise<Readonly<{ key: SavedKey; value: string }>>;
-  /** Refuses to add a key that exists, or replace one that doesn't. */
-  check: (key: SavedKey, action: 'add' | 'edit') => Promise<void>;
-  save: (key: SavedKey, value: string, action: 'add' | 'edit') => Promise<void>;
+  read: (service: string, label: string) => Promise<Entry>;
+  /** Refuses to add a key that exists, or replace one that doesn't. Answers who saved the one being replaced. */
+  check: (key: SavedKey, action: 'add' | 'edit') => Promise<KeySaved | null>;
+  save: (key: SavedKey, value: string, action: 'add' | 'edit') => Promise<KeySaved>;
 }>;
-type Store = Pick<SystemStoreHandle, 'listNames' | 'get' | 'set'>;
+type Store = Pick<SystemStoreHandle, 'listNames' | 'get' | 'set' | 'userId'>;
 
 type Row = Readonly<Record<string, unknown>>;
 const row = (x: unknown): x is Row => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -23,11 +24,11 @@ const entryName = ({ service, label }: Pick<SavedKey, 'service' | 'label'>) =>
   '_CONNECTOR_' + service.replace(/[^a-z0-9]/g, '').toUpperCase() + '_KEY_' + label.replaceAll(' ', '_').toUpperCase();
 
 /** Null for anything else the store holds, such as a credential of capy connect. */
-function open(text: string | null): Readonly<{ key: SavedKey; value: string }> | null {
+function open(text: string | null): Entry | null {
   const entry: unknown = (() => { try { return JSON.parse(text ?? ''); } catch { return null; } })();
   if (!row(entry) || entry.savedKey !== 1 || typeof entry.value !== 'string') return null;
   const key = readSavedKey(entry.key);
-  return key && { key, value: entry.value };
+  return key && { key, value: entry.value, saved: readKeySaved(entry.saved) };
 }
 
 export function savedKeys(store: () => Promise<Store>): SavedKeys {
@@ -48,11 +49,17 @@ export function savedKeys(store: () => Promise<Store>): SavedKeys {
       return from.listNames().filter(({ referencesName }) => !referencesName).flatMap(({ name }) => open(from.get(name))?.key ?? []);
     },
     read: async (service, label) => at(await store(), { service, label }) ?? fail('SAVED_KEY_NOT_FOUND'),
-    check: async (key, action) => { allowed(await store(), key, action); },
+    check: async (key, action) => {
+      const from = await store();
+      allowed(from, key, action);
+      return at(from, key)?.saved ?? null;
+    },
     save: async (key, value, action) => {
       const into = await store();
       allowed(into, key, action);
-      await into.set(entryName(key), JSON.stringify({ savedKey: 1, key, value }));
+      const saved = { by: into.userId, at: new Date().toISOString() };
+      await into.set(entryName(key), JSON.stringify({ savedKey: 1, key, value, saved }));
+      return saved;
     },
   };
 }

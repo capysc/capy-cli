@@ -20,7 +20,7 @@ const refused = (work: Promise<unknown>) => work.then(() => 'accepted', codeOf);
 /** The organization store, with the names it really accepts. */
 const store = (start: Readonly<Record<string, string>> = {}) => {
   const entries = new Map(Object.entries(start));
-  return { entries, open: async () => ({
+  return { entries, open: async () => ({ userId: 'user-1',
     listNames: () => [...entries.keys()].map(name => ({ name })),
     get: (name: string) => { assertValidConnectorName(name); return entries.get(name) ?? null; },
     set: async (name: string, value: string) => { assertValidConnectorName(name); entries.set(name, value); },
@@ -34,8 +34,23 @@ test('a key is saved once, listed without its value, and copied exactly', async 
   await keys.save(live, 'live-value', 'add');
   expect(await keys.list()).toEqual([sandbox, live]);
   expect(JSON.stringify(await keys.list())).not.toContain('value');
-  expect(await keys.read('examplemail', 'Mail sandbox')).toEqual({ key: sandbox, value: 'sandbox-value' });
+  expect(await keys.read('examplemail', 'Mail sandbox')).toMatchObject({ key: sandbox, value: 'sandbox-value' });
   expect(await refused(keys.read('examplemail', 'Mail'))).toBe('SAVED_KEY_NOT_FOUND');
+});
+
+test('a key keeps who saved it and when, and one from before that says nobody', async () => {
+  const { open, entries } = store();
+  const keys = savedKeys(open);
+  expect(await keys.check(sandbox, 'add')).toBeNull();
+  const saved = await keys.save(sandbox, 'one', 'add');
+  expect(saved.by).toBe('user-1');
+  expect(Math.abs(Date.parse(saved.at) - Date.now())).toBeLessThan(5_000);
+  expect((await keys.read('examplemail', 'Mail sandbox')).saved).toEqual(saved);
+  expect(await keys.check(sandbox, 'edit')).toEqual(saved);
+  for (const old of [undefined, null, { by: 'user-1' }, { by: '', at: saved.at }, { by: 'user-1', at: 'yesterday' }]) {
+    entries.set('_CONNECTOR_EXAMPLEMAIL_KEY_MAIL_SANDBOX', JSON.stringify({ savedKey: 1, key: sandbox, value: 'one', saved: old }));
+    expect((await keys.read('examplemail', 'Mail sandbox')).saved).toBeNull();
+  }
 });
 
 test('adding never replaces a key, and replacing needs the same key in the same environment', async () => {

@@ -16,6 +16,7 @@ import { codeOf } from './codeOf';
 import type { Found, Proposal } from './findConnector';
 import { HoldRefusal, type heldValue, type HeldValue } from './heldValue';
 import type { FlowPlan } from './plan';
+import type { KeyCard, KeySaved, SavedKey } from './savedKey';
 import type { SavedKeys } from './savedKeys';
 import { close, enter, found, pending, tried, type Left } from './progress';
 import { askEdited, askSecret, askText, askVersions, askYes, BackToSave, FlowEnd, FlowStopped, pagePerson, PickRefusal, SetManually, signInPerson } from './question';
@@ -36,7 +37,7 @@ type State = Readonly<{ goals: readonly Goal[]; revision: number; answers: Reado
   stays?: true;
   /** How many times the person signed in with another account. */
   switched?: number }>;
-type Outcome = Readonly<{ status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
+type Outcome = Readonly<{ keySaved?: KeySaved; status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
 /** What a checked command will do. `act` runs once the step has moved, so an error in it never loses the step. */
 type Work = Readonly<{ status: FlowStatus; act: (state: State) => Promise<Done>; last?: true }>;
 type Done = Readonly<{ reply: Row; answer?: string; outcome?: Outcome; reach?: Reach; account?: 'changed' | 'kept' }>;
@@ -65,10 +66,12 @@ export type Session = Readonly<{
   isApproved: (id: string, release: Found) => Promise<boolean>;
   /** Reads a value the person picked from another place in Capy. */
   readPick: (pick: SavedPick) => Promise<string>;
+  /** What Keep shows about the key this flow saves for the organization. */
+  card?: KeyCard;
   /** Reads a key the organization saved. */
-  readKey: SavedKeys['read'];
-  /** Returns the names it saved. For any other name the person kept the value Capy already had. */
-  save: (values: readonly Saved[], choose: Choose) => Promise<readonly string[]>;
+  readKey: (service: string, label: string) => Promise<Readonly<{ key: SavedKey; value: string; card: KeyCard }>>;
+  /** Returns the names it saved. For any other name the person kept the value Capy already had. `keySaved` is set when the organization now has the key. */
+  save: (values: readonly Saved[], choose: Choose) => Promise<Readonly<{ names: readonly string[]; keySaved?: KeySaved }>>;
   record: (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'> & Partial<FlowRecord>) => void;
   /** Where the agent's commands arrive. */
   socket: string;
@@ -188,8 +191,8 @@ export async function conduct(session: Session): Promise<void> {
     if (before?.savedKey?.service === service && before.savedKey.label === label) return { status: FlowStatus.Ready, act: async () => ({ reply }) };
     if (before) return fail('CREDENTIAL_ALREADY_HELD');
     return { status: FlowStatus.Working, act: async () => {
-      const { key, value } = await session.readKey(service, label);
-      target.hold({ value, created: false, source: '', savedKey: key });
+      const { key, value, card } = await session.readKey(service, label);
+      target.hold({ value, created: false, source: '', savedKey: key, card });
       return { reply };
     } };
   };
@@ -303,7 +306,7 @@ export async function conduct(session: Session): Promise<void> {
       const edits = await askEdited(keep, deadline, step, { kind: 'save', id: 'save-' + keep.nextNumber, ...(connector ? { service: connector.service, label: connector.label } : {}), ...(plan.savedKey ? { savedKey: plan.savedKey } : {}), branch, values: plan.save.map(({ name, from }) => {
         const secret = secrets.find(s => s.name === name);
         // What Keep shows follows from the type, and only holding the value here makes it a secret.
-        if (secret) return { name, type: 'secret', from, ...(secret.entered ? { entered: secret.entered } : {}), ...(secret.savedKey ? { savedKey: secret.savedKey } : {}) };
+        if (secret) return { name, type: 'secret', from, ...(secret.entered ? { entered: secret.entered } : {}), ...(secret.savedKey ? { savedKey: secret.savedKey, card: secret.card } : {}) };
         return { name, type: 'value', from, value: before[name] ?? values[name], ...(endings[name] ? { ending: endings[name] } : {}) };
       }), code: used });
       if (!edits) {
@@ -312,16 +315,17 @@ export async function conduct(session: Session): Promise<void> {
       }
       if (Object.keys(edits).some(name => !Object.hasOwn(values, name) || !fitsEnding(edits[name], endings[name]))) return fail('INVALID_ANSWER');
       const now = { ...before, ...edits };
-      const saved = await session.save(planned.map(name => {
+      const done = await session.save(planned.map(name => {
         const credential = secrets.find(s => s.name === name);
         return { name, value: credential?.value ?? now[name] ?? values[name], ...(credential ? { credential } : {}) };
       }), askVersions(keep, deadline, step, { projectName, branch }))
         .catch((error: unknown) => error instanceof BackToSave ? null : Promise.reject(error));
-      if (!saved) return review(now);
+      if (!done) return review(now);
+      const { names: saved, keySaved } = done;
       // The agent learns which values the person changed, not what they typed.
       const edited = Object.keys(now).filter(name => now[name] !== values[name] && saved.includes(name));
       return { reply: { ok: true, saved, ...(edited.length ? { changed: edited } : {}) },
-        outcome: { status: FlowStatus.Saved, saved, leftover: holding().filter(({ name }) => !saved.includes(name)) } as const };
+        outcome: { status: FlowStatus.Saved, saved, ...(keySaved ? { keySaved } : {}), leftover: holding().filter(({ name }) => !saved.includes(name)) } as const };
     };
     return { status: FlowStatus.Person, act: () => review({}), last: true };
   };
@@ -337,7 +341,7 @@ export async function conduct(session: Session): Promise<void> {
     held.forEach(h => h.forget());
     // One try each. The flow is over and recorded, so the agent's answer never waits for Keep to be back.
     if (goals.some(g => g.status !== 'pending')) await leased(run => run.send('turn', progress(goals))).catch(() => undefined);
-    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, ...(plan.savedKey ? {} : { project: { name: projectName }, branch: { name: branch } }) }, outcome.code)).catch(() => false);
+    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, ...(outcome.keySaved ? { keySaved: outcome.keySaved } : {}), ...(plan.savedKey ? {} : { project: { name: projectName }, branch: { name: branch } }) }, outcome.code)).catch(() => false);
     return left;
   };
   const failed = (error: unknown): Outcome => {
@@ -497,7 +501,7 @@ export async function conduct(session: Session): Promise<void> {
     const [{ id: step }] = plan.steps;
     const started: State = { ...first, goals: enter(first.goals, step), revision: 2 };
     const { find: _pages, ...flowPlan } = plan;
-    await show(started.goals, { flowPlan });
+    await show(started.goals, { flowPlan, ...(session.card ? { card: session.card } : {}) });
     record(started, FlowStatus.Person);
     try {
       const opened = release ? await signedIn(step, release).catch((error: unknown) => error instanceof SetManually ? error : Promise.reject(error)) : null;

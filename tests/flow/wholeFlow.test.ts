@@ -8,12 +8,13 @@ import { getGlobalCapyDir, getLocalRootPath } from '../../src/config/globalConfi
 import { ConversationApiError } from '../../src/conversation/api';
 import { FlowRuntimeError } from '../../src/errors/flowRuntimeError';
 import { CapyError, ERROR_CODES } from '../../src/types/index';
-import { conduct, type Saved } from '../../src/flow/conduct';
+import { conduct, type Saved, type Session } from '../../src/flow/conduct';
 import { parseConnector } from '../../src/flow/connector';
 import { heldValue } from '../../src/flow/heldValue';
 import { readPlan } from '../../src/flow/plan';
 import { KeyEnvironment } from '../../src/flow/connector';
-import { savedKeys, type SavedKeys } from '../../src/flow/savedKeys';
+import type { KeyCard, KeySaved } from '../../src/flow/savedKey';
+import { savedKeys } from '../../src/flow/savedKeys';
 import { createFlowFolder, FlowStatus, heldFolder, type FlowRecord } from '../../src/flow/record';
 import { settle, syncAround, type Choose, type Now } from '../../src/flow/settle';
 import { hashValue } from '../../src/sync/compareSecrets';
@@ -96,7 +97,7 @@ const toolText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'exa
       { command: ['create'], options: [], words: true, creates: true }] },
   show: [['domains'], ['create', 'quill']] });
 
-async function open(branch: string, approved: boolean, { signsOut = true, saves = true, plan: chosen = plan, provider = true, text = webText, settles, readKey = async () => { throw Error('No saved keys'); } }: Partial<Readonly<{ readKey: SavedKeys['read']; signsOut: boolean; saves: boolean; plan: typeof plan; provider: boolean; text: string;
+async function open(branch: string, approved: boolean, { signsOut = true, saves = true, plan: chosen = plan, provider = true, text = webText, settles, card, savesKey, readKey = async () => { throw Error('No saved keys'); } }: Partial<Readonly<{ readKey: Session['readKey']; card: KeyCard; savesKey: (value: string) => Promise<KeySaved>; signsOut: boolean; saves: boolean; plan: typeof plan; provider: boolean; text: string;
   settles: (values: readonly Saved[], choose: Choose) => Promise<readonly string[]> }>> = {}) {
   const hash = sha256(text);
   const { connect, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
@@ -106,7 +107,8 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
   const requested = mock((_: string) => {});
   const save = mock(async (values: readonly Saved[], choose: Choose) => {
     if (!saves) throw new FlowRuntimeError('SYNC_FAILED');
-    return settles ? settles(values, choose) : values.map(({ name }) => name);
+    if (savesKey) return { names: values.map(({ name }) => name), keySaved: await savesKey(values[0].value) };
+    return { names: settles ? await settles(values, choose) : values.map(({ name }) => name) };
   });
   const record = mock((_: Partial<FlowRecord>) => {});
   const last = () => record.mock.lastCall?.[0];
@@ -131,7 +133,7 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
   const proposal = { id: instance, revision: 1, bindings: [{ project_id: project }], hash, artifact: text, specText: '' as const };
   const id = flowFolder();
   const readPick = mock(async (_: unknown) => pickedValue);
-  const done = conduct({ id, plan: chosen, ...(provider ? { release } : {}), readPick, readKey, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
+  const done = conduct({ id, plan: chosen, ...(provider ? { release } : {}), ...(card ? { card } : {}), readPick, readKey, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
     openBy: Date.now() + 60_000, deadline: Date.now() + 60_000, socket, toolFolder: socket + '-tool',
     held: chosen.save.map(({ name }) => ({ name, ...heldValue({ owner, organization }, id, name) })),
     propose: async () => proposal, isApproved: async () => true,
@@ -916,16 +918,22 @@ describe('the save compares with what Capy holds', () => {
 });
 
 const mailKey = { service: 'examplemail', label: 'Mail sandbox', environment: KeyEnvironment.Sandbox };
+const keyText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, key: { kind: 'shared-app-key', environments: ['live', 'sandbox'] } });
+/** As runFlow reads one: with the connector that allows it. */
+const reading = (keys: ReturnType<typeof keyStore>): Session['readKey'] => async (service, label) => {
+  const { saved, ...found } = await keys.read(service, label);
+  return { ...found, card: { artifact: keyText, hash: sha256(keyText), saved } };
+};
 const keyStore = () => {
   const entries = new Map<string, string>();
-  return savedKeys(async () => ({ listNames: () => [...entries.keys()].map(name => ({ name })), get: name => entries.get(name) ?? null,
+  return savedKeys(async () => ({ userId: owner, listNames: () => [...entries.keys()].map(name => ({ name })), get: name => entries.get(name) ?? null,
     set: async (name, value) => { entries.set(name, value); } }));
 };
 
 test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, and no reply, record or page holds it', async () => {
   const keys = keyStore();
   const setup = await open('key-setup', false, { plan: { ...onePlan(null), savedKey: mailKey }, provider: false,
-    settles: async ([{ value }]) => { await keys.save(mailKey, value, 'add'); return ['MAIL_KEY']; } });
+    card: { artifact: keyText, hash: sha256(keyText), saved: null }, savesKey: value => keys.save(mailKey, value, 'add') });
   await setup.ready();
   expect((await setup.send({ do: 'copy', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' })).code).toBe('SAVED_KEY_NOT_ALLOWED');
   expect((await setup.send({ ...finishOne, values: { MAIL_KEY: 'from the agent' } })).code).toBe('SAVED_KEY_NOT_ALLOWED');
@@ -939,7 +947,11 @@ test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, 
   expect((await setup.view()).connectorDetails).toEqual({ service: 'examplemail', connector: 'Mail sandbox', environment: 'sandbox' });
   expect((await setup.view()).messages.some((m: { id: string }) => m.id === 'summary')).toBe(false);
 
-  const add = await open('key-copy', false, { plan: onePlan(null), provider: false, readKey: keys.read });
+  const [opening] = setup.page.state.turns as readonly { card?: KeyCard }[];
+  const ended = setup.page.state.ended as { summary: { keySaved: KeySaved } };
+  expect(ended.summary.keySaved.by).toBe(owner);
+
+  const add = await open('key-copy', false, { plan: onePlan(null), provider: false, readKey: reading(keys) });
   await add.ready();
   const copy = { do: 'copy', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' };
   expect((await add.send({ ...copy, label: 'Mail live' })).code).toBe('SAVED_KEY_NOT_FOUND');
@@ -960,7 +972,7 @@ test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, 
 test.skipIf(!keep)('declining a copied key saves nothing and leaves nothing to clean up at the provider', async () => {
   const keys = keyStore();
   await keys.save(mailKey, typed, 'add');
-  const f = await open('key-no', false, { plan: onePlan(null), provider: false, readKey: keys.read });
+  const f = await open('key-no', false, { plan: onePlan(null), provider: false, readKey: reading(keys) });
   await f.ready();
   await f.send({ do: 'copy', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' });
   const saving = f.send(finishOne);

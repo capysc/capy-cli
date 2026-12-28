@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { SAVED_KEY_SOURCE } from '../../src/commands/connectors/shared';
 import { KeyEnvironment } from '../../src/flow/connector';
-import { createHarness, trackFixtureKeep } from '../helpers/pipedHarness';
+import { createHarness, trackFixtureKeep, USER_ID } from '../helpers/pipedHarness';
 import type { Case } from './runFlowSaveChild';
 
-type Facts = Readonly<{ asked: readonly unknown[]; saved?: readonly string[]; stopped?: string; entry?: object; read?: unknown; checked?: unknown; stored?: unknown; capy: object; folder: object }>;
+type Facts = Readonly<{ asked: readonly unknown[]; saved?: readonly string[]; stopped?: string; entry?: object; card?: unknown; keySaved?: unknown; read?: unknown; checked?: unknown; stored?: unknown; capy: object; folder: object }>;
 const run = async (input: Case): Promise<Facts> => {
   const h = await createHarness();
   if (input.git) trackFixtureKeep(h.project);
@@ -77,13 +77,15 @@ test('a copied key is saved in the project with a record of which saved key it i
 
 test('a saved key is copied only while the catalog still allows it', async () => {
   const copy = (read: typeof mailKey) => run({ git: false, action: 'add', save: ['N'], read, copied: read });
-  expect(await copy(mailKey)).toMatchObject({ read: mailKey, saved: ['N'] });
+  expect(await copy(mailKey)).toMatchObject({ read: mailKey, card: { artifact: 'connector', hash: 'h', saved: null }, saved: ['N'] });
   expect(await copy({ ...mailKey, service: 'boards' })).toMatchObject({ stopped: 'KEY_NOT_ALLOWED', capy: both, folder: both });
 }, 60_000);
 
 test('saving a key for the organization is checked first, and changes nothing in the project', async () => {
+  const before = { by: 'someone', at: '2026-12-01T00:00:00.000Z' };
   for (const action of ['add', 'edit'] as const)
-    expect(await run({ git: false, action, save: ['N'], setup: mailKey })).toEqual({ asked: [], saved: ['N'],
+    expect(await run({ git: false, action, save: ['N'], setup: mailKey, saved: before })).toEqual({ asked: [], saved: ['N'],
+      card: { artifact: 'connector', hash: 'h', saved: before }, keySaved: { by: USER_ID, at: '2026-12-28T00:00:00.000Z' },
       checked: [mailKey, action], stored: [mailKey, 'flow', action], capy: both, folder: both });
   expect(await run({ git: false, action: 'add', save: ['N'], setup: { ...mailKey, service: 'boards' } }))
     .toEqual({ asked: [], stopped: 'KEY_NOT_ALLOWED', capy: both, folder: both });
