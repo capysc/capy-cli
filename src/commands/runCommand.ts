@@ -4,10 +4,11 @@ import { join } from 'path';
 import { FileManager } from '../files/fileManager';
 import { debug } from '../ui/debug';
 import { getShellPinnedEnv } from '../config/prodPins';
+import { expandEnvReferences } from '../core/envReferences';
 import { resolveActiveUrl } from '../config/profileConfig';
 import type { ParsedSecretsBlob } from '../crypto/deployRuntime';
 import { ERROR_CODES } from '../types/index';
-import { DEPLOY_KEY_RUNTIME_PAIR, RUNTIME_PAIR, OLD_RUNTIME_PAIR } from '../deploy/dokployApi';
+import { DEPLOY_KEY_RUNTIME_PAIR, RUNTIME_PAIR, OLD_RUNTIME_PAIR, RESERVED_RUNTIME_NAMES } from '../deploy/dokployApi';
 import { planComposeForwardDetailed, OVERRIDE_FD, type ComposePlan } from './composeForward';
 import { planSpawnHere } from './windowsSpawn';
 import { PROJECT_FILE_COPY } from '../core/projectFileCopy';
@@ -509,10 +510,12 @@ export async function runCommand(args: string[], devMode: boolean = false): Prom
     // is a different program and may well want them — capy-mcp reads
     // CAPY_API_URL by design. The runtime pair vars themselves stay in
     // process.env either way, so they reach the child exactly as today.
-    const childEnv = pair.decryptedWins
-      ? { ...process.env, ...getShellPinnedEnv(), ...envMap }
-      : { ...envMap, ...process.env, ...getShellPinnedEnv() };
-    return spawnChild(args, childEnv);
+    const shellEnv = { ...process.env, ...getShellPinnedEnv() };
+    const childEnv = pair.decryptedWins ? { ...shellEnv, ...envMap } : { ...envMap, ...shellEnv };
+    // `${NAME}` references are filled in only inside the values the blob supplied (see envReferences.ts). A reference
+    // to Capy's own runtime variables is never filled in: no app variable may be made to carry the key or the blob.
+    const fromBlob = Object.keys(envMap).filter((name) => pair.decryptedWins || !(name in shellEnv));
+    return spawnChild(args, expandEnvReferences(childEnv, { rewritableNames: fromBlob, protectedNames: RESERVED_RUNTIME_NAMES }));
   }
 
   // Local mode: read .env from CWD, then resolve the project key via the
@@ -532,15 +535,14 @@ export async function runCommand(args: string[], devMode: boolean = false): Prom
   // Merge plaintext keys with dotenv precedence (shell wins). Encrypted keys
   // are re-applied after decryption below, so they always win regardless of
   // what process.env contains.
-  const env: Record<string, string | undefined> = {
-    ...envFromFile,
-    ...process.env,
-    ...getShellPinnedEnv(),
-  };
+  const shellEnv: Record<string, string | undefined> = { ...process.env, ...getShellPinnedEnv() };
+  const env: Record<string, string | undefined> = { ...envFromFile, ...shellEnv };
+  // The plaintext `.env` names the shell did not override: their values are the file's own.
+  const plaintextFromFile = Object.keys(envFromFile).filter((name) => !(name in shellEnv));
 
   if (toDecrypt.length === 0) {
     // Pure plaintext .env — no key required.
-    return spawnChild(args, env);
+    return spawnChild(args, expandEnvReferences(env, { rewritableNames: plaintextFromFile }));
   }
 
   const keepPath = join(process.cwd(), 'keep.lock');
@@ -603,7 +605,9 @@ export async function runCommand(args: string[], devMode: boolean = false): Prom
   }
   if (compose) debug(`capy run: compose override → ${compose.args.join(' ')}`);
   try {
-    return await runChildThenSettle(compose?.args ?? args, { ...env, ...decryptedEnv }, projectKeyResult.reported, compose?.pipe);
+    // `${NAME}` references are filled in inside the `.env`'s own values, decrypted ones included (see envReferences.ts).
+    const childEnv = expandEnvReferences({ ...env, ...decryptedEnv }, { rewritableNames: [...plaintextFromFile, ...Object.keys(decryptedEnv)] });
+    return await runChildThenSettle(compose?.args ?? args, childEnv, projectKeyResult.reported, compose?.pipe);
   } finally {
     compose?.cleanup();
   }
