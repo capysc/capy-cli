@@ -109,7 +109,7 @@ async function runProcess(planFile: string, connector?: string) {
 async function output(work: () => Promise<Row> | Row) {
   try {
     const result = await work();
-    console.log(JSON.stringify(typeof result.code === 'string' ? { ...result, next: nextStep(result.code, result.terminal === true) } : result));
+    console.log(JSON.stringify(typeof result.code === 'string' ? { ...result, next: nextStep(result.code, result.terminal === true, result) } : result));
     if (result.ok === false) process.exit(1);
   } catch (error) {
     const code = codeOf(error);

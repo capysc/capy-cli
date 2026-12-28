@@ -4,6 +4,7 @@ import { sealedOrigins } from '../../src/config/installation';
 import { codeOf } from '../../src/flow/codeOf';
 import { readCommand } from '../../src/flow/commands';
 import { nextStep } from '../../src/flow/nextStep';
+import { OrganizationKey } from '../../src/flow/record';
 import { PlanIssue, readPlan } from '../../src/flow/plan';
 import { KeyEnvironment, parseSignInConnector, readConnector } from '../../src/flow/connector';
 import { checkKeyAllowed, fromCatalog } from '../../src/flow/findConnector';
@@ -93,6 +94,11 @@ test('a plan that saves a key has no connector, and one value unless it names th
   expect(readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' })).toMatchObject({ do: 'copy' });
   expect(code(() => readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY' }))).toBe('INVALID_FLOW_COMMAND');
   for (const c of [PlanIssue.SavedKey, 'KEY_NOT_ALLOWED', 'SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SAVED_KEY_NOT_ALLOWED', 'SAVED_KEY_FAILED', 'SYSTEM_STORE_ADMIN_ONLY', 'ORG_KEYS_MISSING', 'CONNECTOR_KEY_ONLY']) expect(nextStep(c)).not.toBe(nextStep('unknown'));
+  const failed = (organizationKey: OrganizationKey, reason: string) => nextStep('SAVED_KEY_FAILED', true, { organizationKey, reason });
+  expect(failed(OrganizationKey.NotSaved, 'NETWORK_ERROR')).toContain('the same savedKey');
+  expect(failed(OrganizationKey.NotReplaced, 'NETWORK_ERROR')).toContain('didn’t get the new key');
+  // The same flow would be refused again.
+  for (const reason of ['SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SYSTEM_STORE_ADMIN_ONLY']) expect(failed(OrganizationKey.NotSaved, reason)).not.toContain('the same savedKey');
 });
 
 test('capy rotate leaves a copied key alone', () => {

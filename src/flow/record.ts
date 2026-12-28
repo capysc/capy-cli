@@ -17,6 +17,14 @@ export enum FlowStatus {
   /** The process that ran the flow is gone. */
   Stopped = 'stopped',
 }
+/** What happened to the organization's own copy of a key that the flow was to save there. */
+export enum OrganizationKey {
+  Saved = 'saved', Replaced = 'replaced',
+  /** The project was saved, and the organization has no key from this flow. */
+  NotSaved = 'not_saved',
+  /** The project was saved, and the organization still has what it had. */
+  NotReplaced = 'not_replaced',
+}
 export type Leftover = Readonly<{ name: string; made: string }>;
 export type FlowRecord = Readonly<{
   flow: string; owner: number; revision: number; status: FlowStatus; terminal: boolean;
@@ -37,7 +45,12 @@ export type FlowRecord = Readonly<{
   saved?: readonly string[];
   /** Credentials that exist at the provider and that Capy did not save. */
   leftover?: readonly Leftover[];
+  /** Names whose value in Capy the person kept, in a flow that saves a key for the organization. */
+  kept?: readonly string[];
+  organizationKey?: OrganizationKey;
   code?: string;
+  /** Why the organization didn't get the key. */
+  reason?: string;
 }>;
 const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;

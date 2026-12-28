@@ -8,7 +8,7 @@ import { KeyEnvironment } from '../../src/flow/connector';
 import { createHarness, trackFixtureKeep, USER_ID } from '../helpers/pipedHarness';
 import type { Case } from './runFlowSaveChild';
 
-type Facts = Readonly<{ asked: readonly unknown[]; saved?: readonly string[]; stopped?: string; entry?: object; card?: unknown; keySaved?: unknown; read?: unknown; checked?: unknown; stored?: unknown; capy: object; folder: object }>;
+type Facts = Readonly<{ note?: unknown; noteThen?: unknown; held?: string; heldThen?: string; asked: readonly unknown[]; saved?: readonly string[]; stopped?: string; entry?: object; card?: unknown; keySaved?: unknown; read?: unknown; checked?: unknown; stored?: unknown; capy: object; folder: object }>;
 const run = async (input: Case): Promise<Facts> => {
   const h = await createHarness();
   if (input.git) trackFixtureKeep(h.project);
@@ -94,13 +94,33 @@ test('saving a key for the organization is checked first, and changes nothing in
 test('one flow saves the key in the project and then for the organization, and cancelling saves it in neither', async () => {
   const flow = { git: false, action: 'add', save: ['N', 'P'], setup: mailKey, keyVariable: 'N' } as const;
   const after = { ...both, N: 'flow', P: 'flow' };
-  expect(await run(flow)).toMatchObject({ saved: ['N', 'P'], keySaved: { by: USER_ID }, stored: [mailKey, 'flow', 'add'], project: after, capy: after, folder: after,
-    entry: { provider: 'examplemail', label: 'Mail sandbox', source: 'saved-key', mode: 'sandbox' } });
+  const note = { provider: 'examplemail', label: 'Mail sandbox', source: 'saved-key', mode: 'sandbox' };
+  expect(await run(flow)).toMatchObject({ saved: ['N', 'P'], keySaved: { by: USER_ID }, stored: [mailKey, 'flow', 'add'], project: after, noteThen: null, capy: after, folder: after,
+    note, entry: note });
   const cancelled = await run({ ...flow, during: { mate: { N: 'mate' } }, answers: [{ pick: 'cancel' }] });
   expect(cancelled).toMatchObject({ asked: [['N', null, 'flow', 'mate']], stopped: 'DECLINED', capy: { N: 'mate' } });
   expect(cancelled.stored).toBeUndefined();
   // The project has it, so the flow says what was saved and why the rest wasn't.
-  expect(await run({ ...flow, storeFails: true })).toMatchObject({ saved: ['N', 'P'], keyFailed: 'NETWORK_ERROR', capy: after });
+  expect(await run({ ...flow, storeFails: true })).toMatchObject({ saved: ['N', 'P'], keyFailed: 'NETWORK_ERROR', capy: after, note: null });
+  // The note changes nothing else, and is left out when someone changed the variable in the meantime.
+  const noted = await run(flow);
+  expect(noted.heldThen).toBeString();
+  expect(noted.held).toBe(noted.heldThen);
+  expect(await run({ ...flow, between: { N: 'mate' } })).toMatchObject({ saved: ['N', 'P'], capy: { ...after, N: 'mate' }, note: null });
+  // Replacing it: the old note goes with the old value, and comes back only once the organization has the new one.
+  const replace = { ...flow, action: 'edit', save: ['A'], keyVariable: 'A', noted: mailKey } as const;
+  expect(await run(replace)).toMatchObject({ saved: ['A'], noteThen: null, note, capy: { A: 'flow' } });
+  expect(await run({ ...replace, storeFails: true })).toMatchObject({ saved: ['A'], keyFailed: 'NETWORK_ERROR', note: null, capy: { A: 'flow' } });
+  // The person keeps someone else's value: the organization gets the pasted key, and the project doesn't say it uses it.
+  expect(await run({ ...flow, during: { mate: { N: 'mate' } }, answers: [{ pick: 'remote' }] }))
+    .toMatchObject({ saved: ['P'], stored: [mailKey, 'flow', 'add'], capy: { N: 'mate', P: 'flow' }, note: null });
+  const alone = { ...flow, save: ['N'] } as const;
+  expect(await run({ ...alone, during: { mate: { N: 'mate' } }, answers: [{ pick: 'remote' }] }))
+    .toMatchObject({ saved: [], stored: [mailKey, 'flow', 'add'], capy: { N: 'mate' }, note: null });
+  expect(await run({ ...replace, during: { mate: { A: 'mate' } }, answers: [{ pick: 'remote' }] }))
+    .toMatchObject({ saved: [], stored: [mailKey, 'flow', 'edit'], capy: { A: 'mate' }, note: null });
+  expect(await run({ ...replace, save: ['A', 'OTHER'], during: { mate: { A: 'mate' } }, answers: [{ pick: 'remote' }] }))
+    .toMatchObject({ saved: ['OTHER'], stored: [mailKey, 'flow', 'edit'], capy: { A: 'mate', OTHER: 'flow' }, note: null });
   expect(await run({ ...flow, action: 'edit' })).toMatchObject({ stopped: 'VARIABLE_MISSING', capy: both });
 }, 60_000);
 

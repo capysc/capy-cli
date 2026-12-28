@@ -945,7 +945,7 @@ test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, 
   expect(await entering).toEqual({ ok: true, entered: ['MAIL_KEY'] });
   const keeping = setup.send(finishOne);
   await setup.page.answer((await setup.question('save')).id, true);
-  expect(await keeping).toEqual({ ok: true, saved: ['MAIL_KEY'] });
+  expect(await keeping).toEqual({ ok: true, saved: ['MAIL_KEY'], organizationKey: 'saved' });
   await setup.done;
   expect((await setup.view()).connectorDetails).toMatchObject({ service: 'examplemail', keyCard: { key: mailKey, held: true, saved: { by: owner } } });
   expect((await setup.view()).messages.some((m: { id: string }) => m.id === 'summary')).toBe(false);
@@ -974,7 +974,7 @@ test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, 
 test.skipIf(!keep)('one flow takes a pasted key to the organization and the project, with a value the agent gives', async () => {
   const both = { ...plan, connector: null, savedKey: mailKey, keyVariable: 'MAIL_KEY' };
   const card = { artifact: keyText, hash: sha256(keyText), saved: null };
-  const paste = async (f: Awaited<ReturnType<typeof open>>) => {
+  const paste = async (f: Awaited<ReturnType<typeof open>>, question = 'Save this key for your organization, and add it to this project?') => {
     await f.ready();
     expect((await f.view()).connectorDetails).toMatchObject({ auth: 'org_key', keyCard: { key: mailKey, held: false } });
     const entering = f.send({ do: 'enter', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', page: 'https://example.com/keys', pageName: 'Mail keys page' });
@@ -983,7 +983,7 @@ test.skipIf(!keep)('one flow takes a pasted key to the organization and the proj
     expect((await f.send({ ...finishOne, values: { MAIL_KEY: 'from the agent', MAIL_FROM: 'a@quill.example' } })).code).toBe('SAVED_KEY_NOT_ALLOWED');
     const saving = f.send({ ...finishOne, values: { MAIL_FROM: 'a@quill.example' } });
     const asked = await f.question('save');
-    expect(asked.elicitation.question).toBe('Save this key for your organization, and add it to this project?');
+    expect(asked.elicitation.question).toBe(question);
     expect((await f.view()).connectorDetails).toMatchObject({ destination: { project: { id: project } }, variables: [{ name: 'MAIL_KEY', keyCard: { key: mailKey, held: false } }] });
     await f.page.answer(asked.id, true);
     const reply = await saving;
@@ -993,13 +993,20 @@ test.skipIf(!keep)('one flow takes a pasted key to the organization and the proj
   };
   const keys = keyStore();
   const done = await open('key-both', false, { plan: both, provider: false, card, savesKey: async value => ({ keySaved: await keys.save(mailKey, value, 'add') }) });
-  expect(await paste(done)).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  expect(await paste(done)).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'], organizationKey: 'saved' });
   expect((await keys.read('examplemail', 'Mail sandbox')).value).toBe(typed);
   expect((await done.view()).connectorDetails.variables).toMatchObject([{ name: 'MAIL_KEY', keyCard: { held: true, saved: { by: owner } }, status: 'Saved' }, { name: 'MAIL_FROM', status: 'Saved' }]);
 
   const half = await open('key-half', false, { plan: both, provider: false, card, savesKey: async () => ({ keyFailed: 'NETWORK_ERROR' }) });
-  expect(await paste(half)).toEqual({ ok: false, code: 'SAVED_KEY_FAILED', reason: 'NETWORK_ERROR', saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  expect(await paste(half)).toEqual({ ok: false, code: 'SAVED_KEY_FAILED', reason: 'NETWORK_ERROR', saved: ['MAIL_KEY', 'MAIL_FROM'], organizationKey: 'not_saved' });
+  expect(half.records().at(-1)).toMatchObject({ code: 'SAVED_KEY_FAILED', reason: 'NETWORK_ERROR', organizationKey: 'not_saved' });
   expect((await half.view()).connectorDetails.variables).toMatchObject([{ name: 'MAIL_KEY', keyCard: { held: false }, status: 'Saved' }, { name: 'MAIL_FROM', status: 'Saved' }]);
+
+  // The project keeps someone else's value for the key. The organization still gets the pasted one, and both the agent and the person are told.
+  const kept = await open('key-kept', false, { plan: both, provider: false, card, savesKey: async () => ({ names: ['MAIL_FROM'], keySaved: { by: owner, at: '2026-12-28T00:00:00.000Z' } }) });
+  expect(await paste(kept)).toEqual({ ok: true, saved: ['MAIL_FROM'], kept: ['MAIL_KEY'], organizationKey: 'saved' });
+  expect((await kept.view()).connectorDetails.variables).toMatchObject([{ name: 'MAIL_KEY', keyCard: { held: true }, status: 'Unchanged' }, { name: 'MAIL_FROM', status: 'Saved' }]);
+  expect((kept.page.state.ended as { summary: object }).summary).toMatchObject({ saved: ['MAIL_FROM'], kept: ['MAIL_KEY'], organizationKey: 'saved' });
 }, 20_000);
 
 test.skipIf(!keep)('declining a copied key saves nothing and leaves nothing to clean up at the provider', async () => {

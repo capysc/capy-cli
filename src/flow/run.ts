@@ -2,7 +2,7 @@
 import { rmSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { location } from '../commands/connectorLocation';
-import { resolveContext, SAVED_KEY_SOURCE, writeImportedAndSync } from '../commands/connectors/shared';
+import { resolveContext, SAVED_KEY_SOURCE, writeAndSync, writeImportedAndSync } from '../commands/connectors/shared';
 import { variableExists } from '../commands/pipedWrite';
 import { createLocationDecryptor } from '../commands/secretsValueDecryptor';
 import { realConversationDeps } from '../commands/setupConversation';
@@ -21,12 +21,16 @@ import { checkKeyAllowed, connectors } from './findConnector';
 import { heldValue } from './heldValue';
 import type { FlowPlan } from './plan';
 import { readPick } from './readPick';
-import { type KeyCard, type SavedKey } from './savedKey';
+import { type KeyCard, type KeySaved, type SavedKey } from './savedKey';
 import { organizationKeys } from './savedKeys';
 import { savable, settle, syncAround, type Choose, type Now } from './settle';
 import { allRecords, createFlowFolder, FlowStatus, heldFolder, readRecord, socketPath, writeRecord, type FlowRecord } from './record';
 
 const fail = (code: string): never => { throw new FlowRuntimeError(code); };
+
+/** Says which saved key a branch uses. Only for a key the organization has. */
+const usesKey = ({ service, label, environment }: SavedKey): ConnectorMetadata => ({ created_at: Math.floor(Date.now() / 1000), fingerprint: 'hidden',
+  provider: service, label, source: SAVED_KEY_SOURCE, ...(environment ? { mode: environment } : {}) });
 
 const toolFolder = (flow: string) => socketPath(flow) + '-tool';
 
@@ -110,12 +114,11 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   const write = async (values: readonly Saved[], now: Now) => {
     const created_at = Math.floor(Date.now() / 1000);
     const { ctx, seen } = await settled(now);
-    const entryFor = ({ name, credential }: Saved): { entry?: ConnectorMetadata } => {
+    const entryFor = ({ name, credential }: Saved): { entry?: ConnectorMetadata | null } => {
       const facts = { created_at, fingerprint: 'hidden' };
-      // Which saved key this branch uses.
-      const copied = name === keyVariable ? savedKey : credential?.savedKey;
-      if (copied) return { entry: { ...facts, provider: copied.service, label: copied.label,
-        source: SAVED_KEY_SOURCE, ...(copied.environment ? { mode: copied.environment } : {}) } };
+      // The organization doesn't have this one yet, so nothing may say it does.
+      if (name === keyVariable) return { entry: null };
+      if (credential?.savedKey) return { entry: usesKey(credential.savedKey) };
       // A value the person gave in Keep did not come from the connector.
       if (!release || credential?.entered) return {};
       return { entry: { ...facts, provider: release.connector.service, label: release.connector.label, source: credential?.source ?? 'chosen', mode: 'api',
@@ -125,6 +128,12 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   };
   const saveVariables = (values: readonly Saved[], choose: Choose) => settle({ action: plan.action, values, began: pinnedHashes(began.keep, branch), write, choose,
     read: async () => look(await checkedContext()) });
+  /** The variable may have changed since. Then the branch no longer uses the key, and nothing is noted. */
+  const noteKey = async (name: string, value: string, key: SavedKey) => {
+    const ctx = await checkedContext();
+    const { seen } = await look(ctx);
+    if (seen.entries[name]?.hash === hashValue(value)) await writeAndSync(ctx, name, undefined, { push: true, seen, connector: usesKey(key) });
+  };
   const save = async (values: readonly Saved[], choose: Choose) => {
     if (!savedKey) return { names: await saveVariables(values, choose) };
     const { value } = values.find(({ name }) => name === (keyVariable ?? names[0])) ?? fail('VALUES_INCOMPLETE');
@@ -132,7 +141,10 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     // The project goes first, because its save can ask about a conflict and the person can still say no to both.
     await keys.check(savedKey, plan.action);
     const saved = await saveVariables(values, choose);
-    return keys.save(savedKey, value, plan.action).then(keySaved => ({ names: saved, keySaved }), (error: unknown) => ({ names: saved, keyFailed: codeOf(error) }));
+    const kept = await keys.save(savedKey, value, plan.action).then((keySaved): Readonly<{ keySaved: KeySaved }> => ({ keySaved }), (error: unknown) => ({ keyFailed: codeOf(error) }));
+    // shortcut: a failed note leaves a branch that doesn't say which key it uses, and nothing reports it. Repair it once something lists the projects that use a key.
+    if ('keySaved' in kept && keyVariable !== undefined && saved.includes(keyVariable)) await noteKey(keyVariable, value, savedKey).catch(() => undefined);
+    return { names: saved, ...kept };
   };
   const readPicked = async (pick: SavedPick) => {
     const { orgId, userId, serviceClient } = await checkedContext();

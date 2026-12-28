@@ -20,7 +20,7 @@ import type { KeyCard, KeySaved, SavedKey } from './savedKey';
 import type { SavedKeys } from './savedKeys';
 import { close, enter, found, pending, tried, type Left } from './progress';
 import { askEdited, askSecret, askText, askVersions, askYes, BackToSave, FlowEnd, FlowStopped, pagePerson, PickRefusal, SetManually, signInPerson } from './question';
-import { FlowStatus, type FlowRecord, type Leftover } from './record';
+import { FlowStatus, type FlowRecord, type Leftover, OrganizationKey } from './record';
 import { checkRequest, readOutput, RequestRefusal, sendRequest, takeValues, type Access } from './request';
 import type { Choose } from './settle';
 import { signIn } from './signIn';
@@ -37,7 +37,7 @@ type State = Readonly<{ goals: readonly Goal[]; revision: number; answers: Reado
   stays?: true;
   /** How many times the person signed in with another account. */
   switched?: number }>;
-type Outcome = Readonly<{ keySaved?: KeySaved; status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
+type Outcome = Readonly<{ keySaved?: KeySaved; kept?: readonly string[]; organizationKey?: OrganizationKey; reason?: string; status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
 /** What a checked command will do. `act` runs once the step has moved, so an error in it never loses the step. */
 type Work = Readonly<{ status: FlowStatus; act: (state: State) => Promise<Done>; last?: true }>;
 type Done = Readonly<{ reply: Row; answer?: string; outcome?: Outcome; reach?: Reach; account?: 'changed' | 'kept' }>;
@@ -82,6 +82,10 @@ export type Session = Readonly<{
   toolFolder: string;
 }>;
 
+const organizationKey = {
+  add: { done: OrganizationKey.Saved, failed: OrganizationKey.NotSaved },
+  edit: { done: OrganizationKey.Replaced, failed: OrganizationKey.NotReplaced },
+} as const;
 const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 /** The approval is one sealed record, and the service takes at most 64 KB a record. */
 const MAX_CODE_BYTES = 24_000;
@@ -330,12 +334,14 @@ export async function conduct(session: Session): Promise<void> {
       if (!done) return review(now);
       const { names: saved, keySaved, keyFailed } = done;
       const leftover = holding().filter(({ name }) => !saved.includes(name));
-      if (keyFailed) return { reply: { ok: false, code: 'SAVED_KEY_FAILED', reason: keyFailed, saved },
-        outcome: { status: FlowStatus.Failed, code: 'SAVED_KEY_FAILED', saved, leftover } as const };
+      const kept = planned.filter(name => !saved.includes(name));
+      const both = plan.savedKey ? { ...(kept.length ? { kept } : {}), organizationKey: organizationKey[plan.action][keyFailed ? 'failed' : 'done'] } : {};
+      if (keyFailed) return { reply: { ok: false, code: 'SAVED_KEY_FAILED', reason: keyFailed, saved, ...both },
+        outcome: { status: FlowStatus.Failed, code: 'SAVED_KEY_FAILED', reason: keyFailed, saved, ...both, leftover } as const };
       // The agent learns which values the person changed, not what they typed.
       const edited = Object.keys(now).filter(name => now[name] !== values[name] && saved.includes(name));
-      return { reply: { ok: true, saved, ...(edited.length ? { changed: edited } : {}) },
-        outcome: { status: FlowStatus.Saved, saved, ...(keySaved ? { keySaved } : {}), leftover } as const };
+      return { reply: { ok: true, saved, ...both, ...(edited.length ? { changed: edited } : {}) },
+        outcome: { status: FlowStatus.Saved, saved, ...both, ...(keySaved ? { keySaved } : {}), leftover } as const };
     };
     return { status: FlowStatus.Person, act: () => review({}), last: true };
   };
@@ -346,12 +352,13 @@ export async function conduct(session: Session): Promise<void> {
     const left = { ...(outcome.leftover.length ? { leftover: outcome.leftover } : {}), ...(signedOut ? {} : { signedOut: false } as const) };
     const result = { [FlowStatus.Saved]: 'succeeded', [FlowStatus.Declined]: 'cancelled', [FlowStatus.Failed]: 'failed' } as const;
     const goals = close(state.goals, result[outcome.status]);
-    record({ ...state, goals, revision: state.revision + 1 }, outcome.status, { terminal: true, held: [], saved: outcome.saved,
-      ...(outcome.code ? { code: outcome.code } : {}), ...left });
+    const organization = { ...(outcome.kept ? { kept: outcome.kept } : {}), ...(outcome.organizationKey ? { organizationKey: outcome.organizationKey } : {}) };
+    record({ ...state, goals, revision: state.revision + 1 }, outcome.status, { terminal: true, held: [], saved: outcome.saved, ...organization,
+      ...(outcome.code ? { code: outcome.code } : {}), ...(outcome.reason ? { reason: outcome.reason } : {}), ...left });
     held.forEach(h => h.forget());
     // One try each. The flow is over and recorded, so the agent's answer never waits for Keep to be back.
     if (goals.some(g => g.status !== 'pending')) await leased(run => run.send('turn', progress(goals))).catch(() => undefined);
-    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, ...(outcome.keySaved ? { keySaved: outcome.keySaved } : {}), ...(plan.savedKey && plan.keyVariable === undefined ? {} : { project: { name: projectName }, branch: { name: branch } }) }, outcome.code)).catch(() => false);
+    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, ...organization, ...(outcome.keySaved ? { keySaved: outcome.keySaved } : {}), ...(plan.savedKey && plan.keyVariable === undefined ? {} : { project: { name: projectName }, branch: { name: branch } }) }, outcome.code)).catch(() => false);
     return left;
   };
   const failed = (error: unknown): Outcome => {

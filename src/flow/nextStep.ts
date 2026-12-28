@@ -1,3 +1,5 @@
+import { OrganizationKey } from './record';
+
 /** What an agent can do about each code a flow command prints. The code is the contract and this text is only help. */
 const guide = 'Read capy flow guide, correct the command and run it again.';
 const plan = 'Correct the plan file as capy flow guide describes, then start again.';
@@ -24,7 +26,7 @@ const steps: Readonly<Record<string, string>> = {
   SAVED_KEY_NOT_FOUND: 'Use a service, label and environment exactly as savedKeys in capy flow guide SERVICE lists them.',
   PAGE_NAME_REQUIRED: 'Run it again with --page-name and a short description of the page where the person finds the key.',
   SAVED_KEY_NOT_ALLOWED: 'This flow saves a key for the organization. Get the key from the person with capy flow enter.',
-  SAVED_KEY_FAILED: 'The project has every variable in saved, but the organization doesn’t have the key. reason says why. Tell the person. If they still want it kept for other projects, start a flow with the same savedKey and without keyVariable.',
+  SAVED_KEY_FAILED: 'The project has every variable in saved, but the key wasn’t saved for the organization. Tell the person. organizationKey and reason say what happened.',
   SYSTEM_STORE_ADMIN_ONLY: 'Only an organization owner or admin can use saved keys. Tell the person to ask one of them to do this.',
   INVALID_CONNECTOR: connector,
   CLI_UPDATE_REQUIRED: 'This version of Capy is too old for the connector that Capy has for this provider. Ask the person to update Capy, then start again.',
@@ -75,8 +77,25 @@ const steps: Readonly<Record<string, string>> = {
 };
 const otherwise = 'Run capy flow status. If the flow is still open, carry on with it. If it has ended, check what was saved and tell the person about every name in leftover, held or unconfirmed before you start a new one.';
 
+const again = 'If they still want it kept for other projects, start a flow with only the key: the same savedKey and action, one entry in save, and no keyVariable.';
+const organizationHas: Readonly<Record<OrganizationKey, string>> = {
+  [OrganizationKey.Saved]: '', [OrganizationKey.Replaced]: '',
+  [OrganizationKey.NotSaved]: 'The project has every variable in saved, but the organization didn’t get this key. Tell the person.',
+  [OrganizationKey.NotReplaced]: 'The project has every variable in saved, but the organization didn’t get the new key. Tell the person.',
+};
+/** What to do about the organization's key, by why it wasn't saved. For any other reason, the same flow can be tried again. */
+const keyReasons: Readonly<Record<string, string>> = {
+  SAVED_KEY_EXISTS: 'Someone saved another key with this label during the flow. Ask the person whether to keep that one, replace it with action edit, or save this one under another label with action add. For either save, put only the key in the flow: one entry in save, and no keyVariable.',
+  SAVED_KEY_NOT_FOUND: 'The organization no longer has a saved key with this label and environment. Run capy flow guide SERVICE to see savedKeys. If the person still wants it kept, start a flow with only the key: action add, a label that isn’t in savedKeys, one entry in save, and no keyVariable.',
+  SYSTEM_STORE_ADMIN_ONLY: steps.SYSTEM_STORE_ADMIN_ONLY,
+};
+const keyStep = (organizationKey: OrganizationKey, reason: unknown) =>
+  organizationHas[organizationKey] + ' ' + (typeof reason === 'string' && Object.hasOwn(keyReasons, reason) ? keyReasons[reason] : again);
+
 /** `ended` comes from the flow's own record. An ended flow takes no more commands, so nothing may say to repeat one. */
-export const nextStep = (code: string, ended = false): string => {
+/** `failedKey` is there when the project was saved and the organization didn't get the key, so everything else about the flow is done. */
+export const nextStep = (code: string, ended = false, failedKey?: Readonly<{ organizationKey?: OrganizationKey; reason?: unknown }>): string => {
+  if (code === 'SAVED_KEY_FAILED' && failedKey?.organizationKey) return keyStep(failedKey.organizationKey, failedKey.reason);
   const step = Object.hasOwn(steps, code) ? steps[code] : otherwise;
   if (!ended) return step;
   return [later, over, otherwise, unsure].includes(step) ? over : step + ' ' + over;
