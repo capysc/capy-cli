@@ -41,6 +41,8 @@ const steps: Readonly<Record<string, string>> = {
   CODE_TOO_LONG: 'Shorten the file given with --code and save again.',
   NO_PROVIDER_SIGN_IN: 'Nobody signed in to a provider in this flow. If entered or copied names the variable, go on to capy flow save. Otherwise get the value with capy flow enter, or capy flow copy for a saved key.',
   ADDRESS_NOT_ALLOWED: 'Use only the addresses listed in the connector.',
+  REQUEST_NOT_ALLOWED: 'Send only the requests listed in connector.api.requests, each with exactly that method, path and query. A * stands for one part of the path.',
+  TOOL_SIGN_IN_NOT_FOUND: 'connector.api.token does not name the place where this tool keeps its sign-in. Nothing was sent. ' + connector,
   USE_FLOW_EXEC: 'This provider is reached through its own tool. Use capy flow exec.',
   USE_FLOW_FETCH: 'This provider is reached with requests. Use capy flow fetch.',
   TOOL_NOT_ALLOWED: 'Use the tool named in connector.tool.',

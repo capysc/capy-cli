@@ -45,9 +45,20 @@ export type Tool = Readonly<{
    * credential, so Capy never makes one twice. */
   run: readonly Readonly<{ command: readonly string[]; options: readonly string[]; words: boolean; creates: boolean }>[];
 }>;
+/** Requests an agent may send with the program's sign-in, for what the program itself can't do. */
+export type ToolApi = Readonly<{
+  /** The file inside {folder} that holds the sign-in, and the field when the file is JSON or TOML. Without one it is the whole text. */
+  token: Readonly<{ file: string; field?: string }>;
+  /** Headers that carry it, as {token}. */
+  headers: Texts;
+  /** Nothing else is sent, because this sign-in can often do everything the person can. A * stands for one part of the path, such as an ID.
+   * `creates` is true when it makes a new credential, so Capy never makes one twice or without a name. */
+  requests: readonly Readonly<{ method: string; url: string; creates: boolean }>[];
+}>;
 export type ToolConnector = Named & Readonly<{
   key?: undefined;
   tool: Tool;
+  api?: ToolApi;
   /** Commands whose output the agent may read, word for word. */
   show: readonly (readonly string[])[];
 }>;
@@ -109,12 +120,38 @@ export const opensPage = (link: string, start: string): boolean => {
 export const mayRun = (args: readonly string[], run: Tool['run']): boolean =>
   run.some(({ command, options, words }) => command.every((word, i) => word === args[i]) &&
     args.slice(command.length).every(arg => arg.startsWith('-') ? options.includes(arg.split('=', 1)[0]) : words));
+/** Whether a request is one of those listed. Only a * may differ, and never in the address or the query. */
+export const mayRequest = (method: string, { origin, pathname, search, hash }: URL, requests: ToolApi['requests']): boolean =>
+  requests.some(rule => {
+    const to = new URL(rule.url);
+    const [wanted, given] = [to.pathname.split('/'), pathname.split('/')];
+    return rule.method === method && to.origin === origin && to.search === search && !hash && wanted.length === given.length &&
+      wanted.every((part, i) => part === '*' ? /^[A-Za-z0-9_-]+$/.test(given[i]) : part === given[i]);
+  });
+const readMethod = (x: unknown) => text(x, /^(GET|POST|PUT|PATCH|DELETE)$/);
+function readToolApi(raw: unknown): ToolApi {
+  const a = only(raw, ['token', 'headers', 'requests']);
+  const headers = texts(a.headers);
+  const token = only(a.token, ['file', 'field']);
+  if (Object.entries(headers).some(([name, value]) => !/^[A-Za-z0-9-]{1,64}$/.test(name) || !/^[ -~]+$/.test(value))) return refuse();
+  const requests = list(a.requests, 32).map(x => {
+    const r = only(x, ['method', 'url', 'creates']);
+    const url = text(r.url, /^https:\/\/[a-z0-9.-]+(:\d+)?\/[^\s{}#]{0,500}$/);
+    if (typeof r.creates !== 'boolean' || !URL.canParse(url) || new URL(url).href !== url || new URL(url).search.includes('*') ||
+      new URL(url).pathname.split('/').some(part => part.includes('*') && part !== '*')) return refuse();
+    return { method: readMethod(r.method), url, creates: r.creates };
+  });
+  const used = uses(headers);
+  if (!requests.length || !used.length || used.some(name => name !== 'token')) return refuse();
+  return { headers, requests, token: { file: text(token.file, /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/),
+    ...(token.field === undefined ? {} : { field: text(token.field, /^[\w-]+(\.[\w-]+)*$/) }) } };
+}
 const wordList = (x: unknown): readonly string[] => {
   const all = list(x, 24).map(word => text(word, /^[A-Za-z0-9_@%+=:,./-]{1,200}$/));
   return all.length ? all : refuse();
 };
 function readToolConnector(raw: Row): ToolConnector {
-  const c = only(raw, ['connector', 'id', 'service', 'label', 'version', 'tool', 'show']);
+  const c = only(raw, ['connector', 'id', 'service', 'label', 'version', 'tool', 'api', 'show']);
   const t = only(c.tool, ['name', 'version', 'downloads', 'environment', 'signIn', 'signOut', 'run']);
   const login = only(t.signIn, ['run', 'page', 'paste', 'code']);
   const downloads = Object.fromEntries(Object.entries(row(t.downloads)).map(([system, value]) => {
@@ -135,7 +172,7 @@ function readToolConnector(raw: Row): ToolConnector {
   });
   const show = list(c.show, 32).map(wordList);
   if (!run.length || !show.every(args => mayRun(args, run))) return refuse();
-  return { ...named(c), show, tool: {
+  return { ...named(c), show, ...(c.api === undefined ? {} : { api: readToolApi(c.api) }), tool: {
     name: text(t.name, /^[a-z][a-z0-9_-]{0,62}$/), version: text(t.version, /^[0-9][A-Za-z0-9.+-]{0,40}$/), downloads, environment,
     signIn: { run: wordList(login.run), page: page(login.page), paste: typeof login.paste === 'boolean' ? login.paste : refuse(),
       ...(login.code === undefined ? {} : { code: text(login.code, /^[!-~](?:[ -~]{0,78}[!-~])?$/) }) },
@@ -164,7 +201,6 @@ export function readConnector(raw: unknown): Connector {
     const value = text(x, /^https:\/\/[^\s{}?#]+$/);
     return URL.canParse(value) && new URL(value).href === value && addresses.includes(new URL(value).origin) ? value : refuse();
   };
-  const method = (x: unknown) => text(x, /^(GET|POST|PUT|PATCH|DELETE)$/);
   const hold = (x: unknown) => {
     const names = texts(x);
     return Object.entries(names).every(([name, path]) => heldName.test(name) && /^[\w-]+(\.[\w-]+)*$/.test(path)) ? names : refuse();
@@ -172,7 +208,7 @@ export function readConnector(raw: unknown): Connector {
   const sendStep = (x: unknown): SendStep => {
     const s = only(x, ['do', 'method', 'url', 'json', 'form', 'headers', 'hold']);
     if (s.do !== 'send' || (s.json !== undefined && s.form !== undefined)) return refuse();
-    return { do: 'send', method: method(s.method), url: url(s.url),
+    return { do: 'send', method: readMethod(s.method), url: url(s.url),
       ...(s.json === undefined ? {} : { json: row(s.json) }), ...(s.form === undefined ? {} : { form: texts(s.form) }),
       ...(s.headers === undefined ? {} : { headers: texts(s.headers) }), ...(s.hold === undefined ? {} : { hold: hold(s.hold) }) };
   };
@@ -199,7 +235,7 @@ export function readConnector(raw: unknown): Connector {
     ...name, addresses, signIn, signOut, headers,
     show: list(c.show, 32).map(x => {
       const s = only(x, ['method', 'url']);
-      return { method: method(s.method), url: url(s.url) };
+      return { method: readMethod(s.method), url: url(s.url) };
     }),
   };
 }

@@ -1,9 +1,12 @@
 /** Sends the agent's own request with the person's sign-in. A thin wrapper on the built-in fetch(). */
 import { scrub } from '../utils/scrub';
+import { mayRequest, type ToolApi } from './connector';
 
 export type Access = Readonly<{
   /** Origins the approved connector lists. Nothing else is contacted. */
   addresses: readonly string[];
+  /** When present, the only requests that are sent. */
+  requests?: ToolApi['requests'];
   /** Headers that carry the sign-in, already filled in. */
   headers: Readonly<Record<string, string>>;
   /** Lookups whose replies the agent may read. The whole address must match, since a query can change what comes back. */
@@ -27,6 +30,8 @@ export type FlowReply = Readonly<{
 }>;
 export enum RequestRefusal {
   Address = 'ADDRESS_NOT_ALLOWED',
+  /** The connector lists exact requests, and this isn't one. */
+  Listed = 'REQUEST_NOT_ALLOWED',
   Method = 'INVALID_METHOD',
   Body = 'INVALID_BODY',
   Variable = 'VARIABLE_NOT_IN_PLAN',
@@ -83,6 +88,7 @@ export function checkRequest(request: FlowRequest, access: Access, allowed: read
   const url = address(request.url, access);
   if (!methods.includes(request.method)) return refuse(RequestRefusal.Method);
   if (request.body !== undefined && (request.method === 'GET' || json(request.body) === undefined)) return refuse(RequestRefusal.Body);
+  if (access.requests && !mayRequest(request.method, url, access.requests)) return refuse(RequestRefusal.Listed);
   const names = Object.values(request.save);
   if (names.some(name => !allowed.includes(name)) || new Set(names).size !== names.length) return refuse(RequestRefusal.Variable);
   return url;

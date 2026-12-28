@@ -425,6 +425,33 @@ test.skipIf(!keep)('through the provider’s own program, the agent runs only li
   for (const f of [first, second, third]) for (const left of ['home', 'work']) expect(existsSync(join(f.socket + '-tool', left))).toBe(false);
 }, 60_000);
 
+test.skipIf(!keep)('with a program’s sign-in, Capy sends only the listed requests and the key it makes stays hidden', async () => {
+  const text = JSON.stringify({ ...JSON.parse(toolText), api: { token: { file: 'token' }, headers: { Authorization: 'Bearer {token}' },
+    requests: [{ method: 'POST', url: base + '/keys', creates: false }, { method: 'POST', url: base + '/keys', creates: true }, { method: 'POST', url: base + '/revoke', creates: false }] } });
+  const f = await open('tool-api', false, { text });
+  const review = await f.question('definition');
+  expect((await f.view()).messages.find((m: { definition?: unknown }) => m.definition).definition.facts)
+    .toContainEqual({ label: 'Agent can send', value: 'POST ' + base + '/keys, POST ' + base + '/keys, POST ' + base + '/revoke' });
+  await f.page.answer(review.id, true);
+  await f.signIn('good/1');
+  await f.ready();
+  expect(await f.send({ do: 'exec', step: 'sender', tool: 'board', args: ['domains'], save: {} })).toMatchObject({ ok: true, body: { data: [{ id: 'd1' }] } });
+  for (const [change, code] of [[{ url: base + '/domains' }, 'REQUEST_NOT_ALLOWED'], [{ method: 'DELETE' }, 'REQUEST_NOT_ALLOWED'], [{ url: base + '/keys?x=1' }, 'REQUEST_NOT_ALLOWED'],
+    [{ url: 'https://elsewhere.example/keys' }, 'ADDRESS_NOT_ALLOWED'], [{ made: undefined }, 'CREDENTIAL_NAME_REQUIRED'],
+    [{ made: undefined, save: {} }, 'CREDENTIAL_NAME_REQUIRED'], [{ url: base + '/revoke' }, 'CREDENTIAL_NOT_NEW']] as const)
+    expect((await f.send({ ...create, ...change })).code).toBe(code);
+  expect(f.requests()).toEqual([]);
+  expect(await f.send(create)).toEqual({ ok: true, status: 201, hidden: true, held: ['MAIL_KEY'] });
+  expect(await f.send(create)).toEqual({ ok: true, reused: true, held: ['MAIL_KEY'] });
+  expect(f.requests()).toEqual(['POST /keys']);
+  const declining = f.send(finish);
+  await f.page.answer((await f.question('save')).id, false);
+  expect(await declining).toMatchObject({ code: 'DECLINED', saved: [], leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await f.done;
+  const seen = JSON.stringify([f.records(), f.page.state.turns, f.page.state.output]);
+  for (const secret of [signInToken, newKey, 'good/1']) expect(seen).not.toContain(secret);
+}, 30_000);
+
 test('a request that may have worked is never repeated by itself', () => {
   const held = heldValue({ owner, organization }, flowFolder(), 'MAIL_KEY');
   expect(held.read()).toBeNull();

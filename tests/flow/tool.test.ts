@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { getGlobalCapyDir } from '../../src/config/globalConfig';
-import { mayRun, opensPage, readConnector, type ToolConnector } from '../../src/flow/connector';
+import { mayRequest, mayRun, opensPage, readConnector, type ToolConnector } from '../../src/flow/connector';
 import { readOutput, takeValues } from '../../src/flow/request';
 import { isShown, signInTool } from '../../src/flow/tool';
 
@@ -18,7 +18,7 @@ case "$1" in
     echo "Go to https://console.example.com/device?session=s1&key=k1 now"
     for try in 1 2 3; do
       printf "Code: "; read -r code
-      if [ "$code" = "good-1" ]; then mkdir -p "$BOARD_HOME/a"; echo 1 > "$BOARD_HOME/a/token"; exit 0; fi
+      if [ "$code" = "good-1" ]; then mkdir -p "$BOARD_HOME/a"; echo 1 > "$BOARD_HOME/a/token"; printf '[default]\\nkey = "from-config"\\n' > "$BOARD_HOME/a/config"; exit 0; fi
       echo "Wrong"
     done
     exit 1;;
@@ -236,3 +236,40 @@ test('a value is taken from settings a tool prints as TOML', () => {
   // A provider's reply is only ever JSON.
   expect(takeValues(text, { 'default.key': 'KEY' }).held).toEqual({});
 });
+
+const url = 'https://api.example.com/v1/boards/*/keys?reveal=true';
+const api = { token: { file: 'state/a/token' }, headers: { 'X-Board-Key': 'k {token}' }, requests: [{ method: 'POST', url, creates: true }] };
+
+test('a connector may list requests for its program’s sign-in, and nothing vague or misplaced', () => {
+  expect((readConnector({ ...raw, api }) as ToolConnector).api).toEqual(api);
+  expect(readConnector(raw)).not.toHaveProperty('api');
+  for (const bad of [{ requests: [] }, { headers: {} }, { headers: { A: 'fixed' } }, { headers: { A: '{token} {other}' } }, { headers: { 'Bad Name\n': '{token}' } }, { headers: { A: '{token}\n' } },
+    { token: { file: '/etc/x y' } }, { token: { file: 'a', field: 'b c' } }, { token: 'state/a/token' }, { extra: 1 },
+    ...['http://api.example.com/a', 'https://*.example.com/a', 'https://me@api.example.com/a', 'https://api.example.com/a*', 'https://api.example.com/a?b=*', 'https://api.example.com/a#b',
+      'https://api.example.com/a/../b'].map(to => ({ requests: [{ method: 'GET', url: to, creates: false }] })), { requests: [{ method: 'TRACE', url, creates: true }] }, { requests: [{ method: 'POST', url }] },
+    { requests: [{ method: 'POST', url: 'https://api.example.com/' + 'a'.repeat(501), creates: true }] }])
+    expect(() => readConnector({ ...raw, api: { ...api, ...bad } })).toThrow('INVALID_CONNECTOR');
+});
+
+test('only a listed request matches, and a * is one plain part of the path', () => {
+  const may = (method: string, to: string) => mayRequest(method, new URL(to, 'https://api.example.com'), api.requests);
+  expect(may('POST', '/v1/boards/b-1/keys?reveal=true')).toBe(true);
+  for (const to of ['/v1/boards/b-1/keys', '/v1/boards/b-1/keys?reveal=true&x=1', '/v1/boards//keys?reveal=true', '/v1/boards/a/b/keys?reveal=true', '/v1/boards/a%2Fb/keys?reveal=true',
+    '/v1/boards/../keys?reveal=true', '/v1/boards/b-1/keys?reveal=true#x', '/v1/boards/b-1/keys/k1?reveal=true', 'https://other.example/v1/boards/b-1/keys?reveal=true'])
+    expect(may('POST', to)).toBe(false);
+  expect(may('DELETE', '/v1/boards/b-1/keys?reveal=true')).toBe(false);
+});
+
+test('a request carries the sign-in as the program last left it', async () => {
+  const signIn = (more: object, name: string) => signInTool(readConnector({ ...raw, api: { ...api, ...more } }) as ToolConnector, join(work, name), good, { get });
+  const tool = await signIn({}, 'web');
+  expect(tool.web?.()).toEqual({ addresses: ['https://api.example.com'], requests: api.requests, show: [], headers: { 'X-Board-Key': 'k 1' } });
+  expect((await tool.exec(['items'])).next.web?.().headers).toEqual({ 'X-Board-Key': 'k 2' });
+  const lost = await signIn({ token: { file: 'state/elsewhere' } }, 'lost');
+  expect(() => lost.web?.()).toThrow('TOOL_SIGN_IN_NOT_FOUND');
+  const kept = await signIn({ token: { file: 'state/a/config', field: 'default.key' } }, 'field');
+  expect(kept.web?.().headers).toEqual({ 'X-Board-Key': 'k from-config' });
+  const wrong = await signIn({ token: { file: 'state/a/config', field: 'other.key' } }, 'wrong-field');
+  expect(() => wrong.web?.()).toThrow('TOOL_SIGN_IN_NOT_FOUND');
+  expect((await signInTool(connector, join(work, 'none'), good, { get })).web).toBeUndefined();
+}, 20_000);

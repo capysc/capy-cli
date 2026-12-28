@@ -21,7 +21,7 @@ import { FlowStatus, type FlowRecord, type Leftover } from './record';
 import { checkRequest, readOutput, RequestRefusal, sendRequest, takeValues, type Access } from './request';
 import type { Choose } from './settle';
 import { signIn } from './signIn';
-import { mayRun } from './connector';
+import { mayRequest, mayRun } from './connector';
 import { isShown, signInTool, type SignedInTool } from './tool';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -206,10 +206,14 @@ export async function conduct(session: Session): Promise<void> {
 
   const fetching = (command: Fetch, reach: Reach | null): Work => {
     if (!reach) return fail('NO_PROVIDER_SIGN_IN');
-    if (reach.tool) return fail('USE_FLOW_EXEC');
-    const { web } = reach;
+    const web = reach.tool ? (reach.tool.web ?? fail('USE_FLOW_EXEC'))() : reach.web;
     const { step, made, again, ...request } = command;
-    checkRequest(request, web, planned);
+    const url = checkRequest(request, web, planned);
+    // When several listed requests match, the one that creates counts.
+    const creates = web.requests && mayRequest(request.method, url, web.requests.filter(r => r.creates));
+    // The connector knows whether this makes something new. Without a name and a place to keep it, nobody could find it again.
+    if (creates && (made === undefined || !Object.keys(request.save).length)) return fail('CREDENTIAL_NAME_REQUIRED');
+    if (creates === false && made !== undefined) return fail('CREDENTIAL_NOT_NEW');
     return getting(command, async () => {
       const { status, hidden, body, missing, held: values } = await sendRequest(request, web, planned);
       const ok = status < 400 && !missing;

@@ -7,6 +7,7 @@ import type { Readable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import { getGlobalCapyDir } from '../config/globalConfig';
 import { opensPage, type Tool, type ToolConnector } from './connector';
+import { readOutput, takeValues, type Access } from './request';
 
 export enum ToolRefusal {
   System = 'TOOL_NOT_AVAILABLE_HERE',
@@ -14,6 +15,8 @@ export enum ToolRefusal {
   /** The download is not the file the approved connector names. */
   Changed = 'TOOL_CHANGED',
   SignIn = 'SIGN_IN_FAILED',
+  /** The program signed in, but its sign-in is not where the connector says. */
+  Token = 'TOOL_SIGN_IN_NOT_FOUND',
   /** No exit in time. A command that creates something may still have worked. */
   Unconfirmed = 'REPLY_UNCONFIRMED',
 }
@@ -117,6 +120,8 @@ export type AskPage = (url: string, again: boolean, code?: string) => Promise<st
 export type SignedInTool = Readonly<{
   /** A command may renew the sign-in, so whoever runs one goes on with `next`. */
   exec: (args: readonly string[]) => Promise<Run & Readonly<{ next: SignedInTool }>>;
+  /** Lets Capy send the requests the connector lists. Missing when it lists none. */
+  web?: () => Access;
   signOut: () => Promise<boolean>;
 }>;
 
@@ -124,7 +129,7 @@ export type SignedInTool = Readonly<{
 const download: Download = url => fetch(url, { signal: AbortSignal.timeout(300_000) });
 
 /** `folder` must not exist yet. It holds the program, and the sign-in only while a command runs. */
-export async function signInTool({ tool }: ToolConnector, folder: string, ask: AskPage,
+export async function signInTool({ tool, api }: ToolConnector, folder: string, ask: AskPage,
   { settle = 30_000, get = download }: Readonly<{ settle?: number; get?: Download }> = {}): Promise<SignedInTool> {
   // Fails when something is already there, such as a link to another folder.
   mkdirSync(folder, { mode: 0o700 });
@@ -216,12 +221,21 @@ export async function signInTool({ tool }: ToolConnector, folder: string, ask: A
     }
   };
 
+  const access = (files: Files, { token: { file, field }, headers, requests }: NonNullable<ToolConnector['api']>): Access => {
+    const text = files.find(({ path }) => path === file)?.bytes.toString('utf8') ?? '';
+    const held = field === undefined ? text.trim() : Object.values<string>(takeValues(text, { [field]: 'token' }, readOutput).held)[0] ?? '';
+    // Anything else could not be sent in a header.
+    if (!/^[!-~]{1,8000}$/.test(held)) return refuse(ToolRefusal.Token);
+    return { addresses: requests.map(({ url }) => new URL(url).origin), requests, show: [],
+      headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, value.replaceAll('{token}', () => held)])) };
+  };
   // Between commands the sign-in exists only in this process's memory.
   const signedIn = (files: Files): SignedInTool => ({
     exec: async args => {
       const { result, files: after } = await using(files, () => run(args));
       return { ...result, next: signedIn(after) };
     },
+    ...(api ? { web: () => access(files, api) } : {}),
     signOut: async () => tool.signOut.length > 0 && using(files, () => run(tool.signOut)).then(({ result }) => result.exit === 0, () => false),
   });
   return signedIn(await login());
