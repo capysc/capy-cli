@@ -549,6 +549,16 @@ describe('A5. `.env` missing, `.capy/branch` set, and Capy holds values this key
     noWrites(w);
   });
 
+  test('with a complete .env, one unreadable Keep value still stops the sync: .env and keep.lock are left byte for byte', async () => {
+    const w = world({ env: 'present', unreadable: ['B'] });
+    const [envBefore, keepBefore] = [readFileSync(envPath(w.folder)), keepBytes(w.folder)];
+    const result = await run(() => new CapyCommand().runSync(), { terminal: true });
+    expect(result.error?.code).toBe(ERROR_CODES.DECRYPT_KEY_MISMATCH);
+    expect(readFileSync(envPath(w.folder))).toEqual(envBefore);
+    expect(keepBytes(w.folder)).toEqual(keepBefore);
+    noWrites(w);
+  });
+
   test('off a terminal: nothing in the pinned snapshot can be read with this key, so NO file is written and the run ends with a code (exit 1); nothing is sent', async () => {
     const w = world({ env: 'missing', serverKey: OTHER_KEY });
     const r = await run(() => new PushCommand().execute({ nonTty: true }));
