@@ -147,7 +147,7 @@ export function registerFlowCommands(program: Command) {
       output(() => send(flow, { do: 'exec', step, tool, args, save: pairs(save), made, again }, Number(patience))));
   group.command('ask <flow>').requiredOption('--step <id>').requiredOption('--question <text>')
     .requiredOption('--option <value=label>', 'Repeat for each choice', collect, []).option('--seconds <n>', 'At most 600', patience).option('--json')
-    .description('Ask the person to choose in Keep. Never for a secret.')
+    .description('Ask the person in Keep where a value should come from, when the choices are known only after the sign-in. Never for a secret.')
     .action((flow: string, opts: Readonly<{ step: string; question: string; option: readonly string[]; seconds: string }>) =>
       output(() => send(flow, { do: 'ask', step: opts.step, question: opts.question,
         options: Object.entries(pairs(opts.option)).map(([value, label]) => ({ value, label })) }, seconds(opts.seconds, 600))));

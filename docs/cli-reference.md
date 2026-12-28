@@ -604,7 +604,7 @@ JSON support: yes (`--json`)
 
 ### `capy flow ask`
 
-Ask the person to choose in Keep. Never for a secret.
+Ask the person in Keep where a value should come from, when the choices are known only after the sign-in. Never for a secret.
 
 ```
 capy flow ask <flow> [options]
