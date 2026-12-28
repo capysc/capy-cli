@@ -56,9 +56,9 @@ describe('deploy/config', () => {
     expect(cfg!.targets['worker-prod']).toEqual(T1);
   });
 
-  test('makes deploy.json portable while all other .capy state stays ignored', () => {
+  test('shared through Git: deploy.json is portable while all other .capy state stays ignored', () => {
     spawnSync('git', ['init', '--quiet'], { cwd: ROOT });
-    writeFileSync(join(ROOT, '.gitignore'), '.capy\n');
+    writeFileSync(join(ROOT, '.gitignore'), '.capy\n!/keep.lock\n');
     mkdirSync(join(ROOT, '.capy'), { recursive: true });
     writeFileSync(join(ROOT, '.capy', 'branch'), 'development\n');
     writeFileSync(join(ROOT, '.capy', 'sync-state'), '{}\n');
@@ -97,9 +97,9 @@ describe('deploy/config', () => {
     );
   });
 
-  test('reading an existing legacy deploy config repairs its ignore rules', () => {
+  test('shared through Git: reading an existing legacy deploy config repairs its ignore rules', () => {
     mkdirSync(join(ROOT, '.capy'), { recursive: true });
-    writeFileSync(join(ROOT, '.gitignore'), '.capy/\n');
+    writeFileSync(join(ROOT, '.gitignore'), '.capy/\n!/keep.lock\n');
     writeFileSync(
       join(ROOT, '.capy', 'deploy.json'),
       JSON.stringify({ version: '1', targets: { [T1.name]: T1 } }),

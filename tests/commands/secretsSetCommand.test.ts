@@ -324,7 +324,7 @@ describe('a confirmed run', () => {
     const { r, planId } = await confirmed({ stdin: `${SENTINEL}\n` });
     const out = await capture(() => runSecretsSet(NAME, { confirm: planId }, r.io));
     expect(out.stdout).toContain(`✓ ${NAME} updated in 5 locations.`);
-    expect(out.stdout).toContain("Pull requests (merge each to update that repo's keep.lock):");
+    expect(out.stdout).toContain("Pull requests (merge each to update that repo's Capy setup):");
     expect(out.stdout).toContain('  Acme/mono\n    https://github.com/Acme/mono/pull/4');
   });
 });

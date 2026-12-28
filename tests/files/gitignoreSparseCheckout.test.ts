@@ -34,7 +34,7 @@ const git = (cwd: string, args: readonly string[]) =>
 
 const gitOut = (cwd: string, args: readonly string[]): string => git(cwd, args).stdout;
 
-// The entries `ensureCapyGitignore` asks for.
+// The entries `ensureCapyGitignore` asks for in a folder shared through Git.
 const CAPY_ENTRIES = [
   '.env',
   '!/.capy/',
@@ -43,6 +43,9 @@ const CAPY_ENTRIES = [
   '.env.pre-capy.old',
   '.env.*.decrypted',
 ] as const;
+
+// With no keep.lock in Git, deploy.json stays ignored.
+const UNSHARED_ENTRIES = CAPY_ENTRIES.filter((entry) => entry !== '!/.capy/deploy.json');
 
 const ORIGINAL_LINES = ['node_modules/', 'dist/', '*.log'] as const;
 const ORIGINAL = ORIGINAL_LINES.join('\n') + '\n';
@@ -115,7 +118,7 @@ describe('no .gitignore on disk, nothing tracked: created as before', () => {
   test('not a git repo', () => {
     const folder = freshDir();
     run(folder);
-    expect(read(join(folder, '.gitignore'))).toBe('\n# Capy\n' + CAPY_ENTRIES.join('\n') + '\n');
+    expect(read(join(folder, '.gitignore'))).toBe('\n# Capy\n' + UNSHARED_ENTRIES.join('\n') + '\n');
   });
 
   test('git repo, .gitignore untracked and absent', () => {
@@ -125,7 +128,7 @@ describe('no .gitignore on disk, nothing tracked: created as before', () => {
     git(top, ['add', '-A']);
     git(top, ['commit', '-q', '-m', 'init']);
     run(top);
-    expect(read(join(top, '.gitignore'))).toBe('\n# Capy\n' + CAPY_ENTRIES.join('\n') + '\n');
+    expect(read(join(top, '.gitignore'))).toBe('\n# Capy\n' + UNSHARED_ENTRIES.join('\n') + '\n');
     expect(gitOut(top, ['status', '--porcelain'])).toBe('?? .gitignore\n');
   });
 });
