@@ -122,6 +122,7 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
     if (url === base + '/revoke' && !signsOut) return answer({}, 500);
     if (url === base + '/token' || url === base + '/revoke') return answer({ access_token: signInToken });
     expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer ' + signInToken);
+    if (url === base + '/forbidden') return answer({ error: signInToken }, 403);
     if (url === base + '/domains') return answer({ data: [{ id: 'd1', name: 'quill.example' }] });
     return url === base + '/keys' ? answer({ id: 'k1', token: newKey }, 201) : answer({ error: signInToken }, 422);
   }) as typeof fetch;
@@ -451,6 +452,123 @@ test.skipIf(!keep)('with a program’s sign-in, Capy sends only the listed reque
   const seen = JSON.stringify([f.records(), f.page.state.turns, f.page.state.output]);
   for (const secret of [signInToken, newKey, 'good/1']) expect(seen).not.toContain(secret);
 }, 30_000);
+
+test.skipIf(!keep)('a refusal shows on its step until something works, and the person can switch account in the same flow', async () => {
+  const f = await open('account', true);
+  await f.signIn();
+  await f.ready();
+  const step = async () => (await f.view()).goals[1];
+  const look = (path: string) => f.send({ do: 'fetch', step: 'sender', url: base + path, method: 'GET', save: {} });
+  // A refusal that is not about the account asks nothing, and goes away once a request works.
+  expect(await look('/nothing')).toEqual({ ok: false, status: 422, code: 'PROVIDER_REFUSED', hidden: true });
+  const refused = await step();
+  expect(refused.state).toBe('working');
+  expect((await look('/elsewhere')).code).toBe('PROVIDER_REFUSED');
+  expect((await look('/domains')).ok).toBe(true);
+  expect((await step()).detail).not.toBe(refused.detail);
+
+  // Not allowed: Capy asks, and the person signs in again without starting over.
+  const asking = look('/forbidden');
+  const asked = await f.question('choose');
+  expect(asked.elicitation.fields[0].options.map((o: { value: string }) => o.value)).toEqual(['change', 'keep']);
+  const before = f.last()?.revision ?? 0;
+  await f.page.answer(asked.id, { choice: 'change' });
+  await f.signIn('code2');
+  expect(await asking).toEqual({ ok: false, code: 'ACCOUNT_CHANGED' });
+  expect(f.last()?.revision).toBeGreaterThan(before);
+  // An agent that stopped waiting for its reply learns of it here.
+  expect(f.last()).toMatchObject({ switched: 1, status: FlowStatus.Ready });
+  expect(f.requests().slice(-3)).toEqual(['GET /forbidden', 'POST /token', 'POST /revoke']);
+  expect((await step()).detail).not.toBe(refused.detail);
+
+  // Staying is asked once. The refusal then only shows on the step.
+  const staying = look('/forbidden');
+  await until(async () => { await f.page.poll(0); return ![undefined, asked.id].includes(f.page.openQuestion()?.id); });
+  await f.page.answer(f.page.openQuestion().id, { choice: 'keep' });
+  expect(await staying).toEqual({ ok: false, status: 403, code: 'PROVIDER_REFUSED', hidden: true });
+  expect((await look('/forbidden')).code).toBe('PROVIDER_REFUSED');
+  expect((await step()).detail).toBe(refused.detail);
+  // The agent can still ask when it finds the account lacks what the app uses.
+  const again = f.send({ do: 'sign-in', step: 'sender' });
+  await until(async () => { await f.page.poll(0); return f.page.openQuestion()?.goal === 'choose'; });
+  await f.page.answer(f.page.openQuestion().id, { choice: 'keep' });
+  expect(await again).toEqual({ ok: true, changed: false });
+
+  // The key belongs to this account, so from here on nobody is asked to leave it.
+  expect((await f.send(create)).ok).toBe(true);
+  expect(await f.send({ do: 'sign-in', step: 'key' })).toEqual({ ok: false, code: 'ACCOUNT_IN_USE' });
+  const saving = f.send(finish);
+  await f.page.answer((await f.question('save')).id, true);
+  expect(await saving).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'] });
+  await f.done;
+  expect(JSON.stringify([f.records(), f.page.state.turns])).not.toContain(signInToken);
+}, 30_000);
+
+test.skipIf(!keep)('switching account through the provider’s program drops what was read from the first one, and a failed switch keeps it', async () => {
+  const f = await open('account-tool', true, { text: toolText });
+  await f.signIn('good/1');
+  await f.ready();
+  const read = () => f.send({ do: 'exec', step: 'key', tool: 'board', args: ['keys'], save: { 'keys.name:old.value': 'MAIL_KEY' } });
+  expect((await read()).held).toEqual(['MAIL_KEY']);
+  const change = async (codes: readonly string[]) => {
+    const switching = f.send({ do: 'sign-in', step: 'key' });
+    await f.page.answer((await f.question('choose')).id, { choice: 'change' });
+    for (const code of codes) {
+      const id = await f.signIn(code);
+      await until(async () => { await f.page.poll(0); return f.page.openQuestion()?.id !== id; });
+    }
+    return switching;
+  };
+  expect(await change(['bad-1', 'bad-2', 'bad-3'])).toEqual({ ok: false, code: 'ACCOUNT_NOT_CHANGED' });
+  expect((await f.send({ ...finish, values: { ...finish.values, MAIL_KEY: 'mine' } })).code).toBe('SECRET_HAS_VALUE');
+  expect(await change(['good/1'])).toEqual({ ok: true, changed: true });
+  expect((await f.send({ ...finish, step: 'key' })).code).toBe('VALUES_INCOMPLETE');
+  expect((await read()).ok).toBe(true);
+  const saving = f.send(finish);
+  await f.page.answer((await f.question('save')).id, true);
+  // This program can only forget its sign-in, so both accounts still list it.
+  expect(await saving).toMatchObject({ ok: true, signedOut: false });
+  await f.done;
+  for (const left of ['home', 'work']) expect(existsSync(join(f.socket + '-tool', left))).toBe(false);
+}, 60_000);
+
+test.skipIf(!keep)('a key already made keeps the flow on its account, even when a later request is not allowed', async () => {
+  const f = await open('account-made', true);
+  await f.signIn();
+  await f.ready();
+  expect((await f.send(create)).ok).toBe(true);
+  expect(await f.send({ do: 'fetch', step: 'key', url: base + '/forbidden', method: 'GET', save: {} })).toEqual({ ok: false, status: 403, code: 'PROVIDER_REFUSED', hidden: true });
+  await f.page.cancel();
+  expect(await f.send(create)).toMatchObject({ code: 'FLOW_ENDED', leftover: [{ name: 'MAIL_KEY', made: 'quill' }] });
+  await f.done;
+}, 20_000);
+
+test.skipIf(!keep)('a key in doubt is settled before the account changes, and the new sign-in is the one used', async () => {
+  const f = await open('account-doubt', true, { text: toolText });
+  await f.signIn('good/1');
+  await f.ready();
+  const make = (name: string) => f.send({ do: 'exec', step: 'key', tool: 'board', args: ['create', name], save: { token: 'MAIL_KEY' }, made: 'quill' });
+  expect((await make('wrong')).code).toBe('PROVIDER_REFUSED');
+  const change = async (settled: string) => {
+    const switching = f.send({ do: 'sign-in', step: 'key' });
+    const { id } = await f.question('choose');
+    await f.page.answer(id, { choice: 'change' });
+    await until(async () => { await f.page.poll(0); return ![undefined, id].includes(f.page.openQuestion()?.id); });
+    const doubt = f.page.openQuestion();
+    expect(JSON.stringify(doubt)).toContain('quill');
+    await f.page.answer(doubt.id, { choice: settled });
+    if (settled === 'removed') await f.signIn('good/1');
+    return switching;
+  };
+  expect(await change('kept')).toEqual({ ok: false, code: 'CREDENTIAL_UNCONFIRMED' });
+  expect(f.last()?.unconfirmed).toEqual([{ name: 'MAIL_KEY', made: 'quill' }]);
+  expect(await change('removed')).toEqual({ ok: true, changed: true });
+  expect(f.last()).not.toHaveProperty('unconfirmed');
+  expect(await make('quill')).toEqual({ ok: true, exit: 0, hidden: true, held: ['MAIL_KEY'] });
+  await f.page.cancel();
+  await f.send(finish);
+  await f.done;
+}, 60_000);
 
 test('a request that may have worked is never repeated by itself', () => {
   const held = heldValue({ owner, organization }, flowFolder(), 'MAIL_KEY');

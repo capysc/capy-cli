@@ -620,6 +620,22 @@ capy flow ask <flow> [options]
 
 JSON support: yes (`--json`)
 
+### `capy flow sign-in`
+
+Ask the person whether to sign in to the provider with another account, when this one doesn’t have what the app needs
+
+```
+capy flow sign-in <flow> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--seconds <n>` | At most 600 | `"600"` |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
 ### `capy flow enter`
 
 Ask the person to type a value in Keep, or pick one already in Capy. You never see it.
@@ -636,6 +652,24 @@ capy flow enter <flow> [options]
 | `--page <url>` | The provider’s page where a person finds it |  |
 | `--line <text>` | Where to go from that page |  |
 | `--seconds <n>` | At most 600 | `"100"` |
+| `--json` |  |  |
+
+JSON support: yes (`--json`)
+
+### `capy flow copy`
+
+Copy a key the organization saved into this flow. You never see it.
+
+```
+capy flow copy <flow> [options]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `--step <id>` |  |  |
+| `--variable <VARIABLE>` | One variable from the plan |  |
+| `--service <id>` | The provider |  |
+| `--key <label>` | The label of a key in savedKeys |  |
 | `--json` |  |  |
 
 JSON support: yes (`--json`)

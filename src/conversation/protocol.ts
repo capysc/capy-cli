@@ -55,6 +55,8 @@ export interface Goal {
   readonly code?: string;
   /** CAP-969: the line Keep shows while this goal is under way (discovery), in the CLI's words. Never a value. */
   readonly working?: string;
+  /** The last request on this goal was refused or failed at the provider. */
+  readonly refused?: true;
 }
 
 /** A question as Keep shows it: the CLI's own elicitation, without the command an agent would run. */

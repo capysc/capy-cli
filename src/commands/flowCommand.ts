@@ -166,6 +166,10 @@ export function registerFlowCommands(program: Command) {
     .action((flow: string, opts: Readonly<{ step: string; question: string; option: readonly string[]; seconds: string }>) =>
       output(() => send(flow, { do: 'ask', step: opts.step, question: opts.question,
         options: Object.entries(pairs(opts.option)).map(([value, label]) => ({ value, label })) }, seconds(opts.seconds, 600))));
+  group.command('sign-in <flow>').requiredOption('--step <id>').option('--seconds <n>', 'At most 600', '600').option('--json')
+    .description('Ask the person whether to sign in to the provider with another account, when this one doesn’t have what the app needs')
+    .action((flow: string, opts: Readonly<{ step: string; seconds: string }>) =>
+      output(() => send(flow, { do: 'sign-in', step: opts.step }, seconds(opts.seconds, 600))));
   group.command('enter <flow>').requiredOption('--step <id>').requiredOption('--variable <VARIABLE>', 'One variable from the plan')
     .option('--service <id>', 'Whose value it is, if it comes from a provider').option('--page <url>', 'The provider’s page where a person finds it')
     .option('--line <text>', 'Where to go from that page').option('--seconds <n>', 'At most 600', patience).option('--json')

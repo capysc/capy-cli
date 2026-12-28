@@ -2,20 +2,22 @@
  * Conducts one flow once Keep is open. It alone holds the sign-in and any new credential, and it does what the agent
  * asks: send a request, ask the person a question, and save everything after one approval.
  */
+import { randomUUID } from 'node:crypto';
 import { EventEmitter, on } from 'node:events';
 import { createServer, type Socket } from 'node:net';
+import { join } from 'node:path';
 import { ConversationStop } from '../conversation/engine';
 import type { Goal, SavedPick } from '../conversation/protocol';
 import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { passes, type leasedFlow } from './leasedFlow';
 import { scrub } from '../utils/scrub';
-import { fitsEnding, MAX_COMMAND_BYTES, readCommand, type Ask, type Copy, type Enter, type Exec, type Fetch, type FlowCommand, type Result, type Save } from './commands';
+import { fitsEnding, MAX_COMMAND_BYTES, readCommand, type Ask, type Copy, type Enter, type Exec, type Fetch, type FlowCommand, type Result, type Save, type SignInAgain } from './commands';
 import { codeOf } from './codeOf';
 import type { Found, Proposal } from './findConnector';
 import { HoldRefusal, type heldValue, type HeldValue } from './heldValue';
 import type { FlowPlan } from './plan';
 import type { SavedKeys } from './savedKeys';
-import { close, enter, found, pending, type Left } from './progress';
+import { close, enter, found, pending, tried, type Left } from './progress';
 import { askEdited, askSecret, askText, askVersions, askYes, BackToSave, FlowEnd, FlowStopped, pagePerson, PickRefusal, SetManually, signInPerson } from './question';
 import { FlowStatus, type FlowRecord, type Leftover } from './record';
 import { checkRequest, readOutput, RequestRefusal, sendRequest, takeValues, type Access } from './request';
@@ -29,13 +31,21 @@ type State = Readonly<{ goals: readonly Goal[]; revision: number; answers: Reado
   /** What the current step becomes when the flow moves on. */
   left: Left;
   /** The person left the automated steps to give the values themself. */
-  manual?: true }>;
+  manual?: true;
+  /** The person chose to stay with this account, so a refusal doesn't ask them again. */
+  stays?: true;
+  /** How many times the person signed in with another account. */
+  switched?: number }>;
 type Outcome = Readonly<{ status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
 /** What a checked command will do. `act` runs once the step has moved, so an error in it never loses the step. */
 type Work = Readonly<{ status: FlowStatus; act: (state: State) => Promise<Done>; last?: true }>;
-type Done = Readonly<{ reply: Row; answer?: string; outcome?: Outcome; reach?: Reach }>;
+type Done = Readonly<{ reply: Row; answer?: string; outcome?: Outcome; reach?: Reach; account?: 'changed' | 'kept' }>;
 /** How a signed-in flow reaches the provider: with requests, or through the provider's own tool. */
-type Reach = Readonly<{ web: Access; tool?: undefined }> | Readonly<{ tool: SignedInTool }>;
+type Reach = (Readonly<{ web: Access; tool?: undefined }> | Readonly<{ tool: SignedInTool }>) & Readonly<{
+  /** The approved connector this sign-in used. */
+  instance: string; signOut: () => Promise<boolean>;
+  /** An earlier account's sign-out was not confirmed. */
+  leftSignedIn: boolean }>;
 
 /** One value to write. `credential` is present when Capy received it from the provider or from the person in Keep. */
 export type Saved = Readonly<{ name: string; value: string; credential?: HeldValue }>;
@@ -66,10 +76,11 @@ export type Session = Readonly<{
   toolFolder: string;
 }>;
 
-type SignOut = () => Promise<boolean>;
 const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 /** The approval is one sealed record, and the service takes at most 64 KB a record. */
 const MAX_CODE_BYTES = 24_000;
+/** What a provider answers when the account that signed in may not do this. */
+const DENIED: readonly unknown[] = [401, 403];
 /** Errors that end the flow. Anything else is told to the agent, who can try something different. */
 const ends = (error: unknown) => error instanceof FlowStopped || error instanceof ConversationStop;
 
@@ -86,6 +97,14 @@ function commandFrom(client: Socket): Promise<unknown> {
     client.once('close', refuse);
     read(Buffer.alloc(0));
   });
+}
+
+/** The steps after a command. A reply that says neither yes nor no leaves them as they were. */
+function answered(goals: readonly Goal[], { do: what, step }: FlowCommand, { reply, account }: Done): readonly Goal[] {
+  if (account === 'changed') return tried(goals, step, true);
+  if (what !== 'fetch' && what !== 'exec') return goals;
+  if (reply.code === 'PROVIDER_REFUSED') return tried(goals, step, false);
+  return reply.ok ? tried(goals, step, true) : goals;
 }
 
 const opening = (plan: FlowPlan): State => ({ goals: pending(plan.steps), revision: 1, answers: new Map(), left: 'succeeded' });
@@ -110,7 +129,7 @@ export async function conduct(session: Session): Promise<void> {
     const doubtful = unconfirmed();
     const given = more.terminal ? [] : entered();
     return session.record({ revision: state.revision, status, steps: state.goals, held: holding().map(({ name }) => name), terminal: false,
-      ...(state.manual ? { manual: true } : {}), ...(given.length ? { entered: given } : {}), ...(doubtful.length ? { unconfirmed: doubtful } : {}), ...more });
+      ...(state.manual ? { manual: true } : {}), ...(state.switched ? { switched: state.switched } : {}), ...(given.length ? { entered: given } : {}), ...(doubtful.length ? { unconfirmed: doubtful } : {}), ...more });
   };
 
   const progress = (goals: readonly Goal[], opening: Row = {}) =>
@@ -214,19 +233,27 @@ export async function conduct(session: Session): Promise<void> {
     // The connector knows whether this makes something new. Without a name and a place to keep it, nobody could find it again.
     if (creates && (made === undefined || !Object.keys(request.save).length)) return fail('CREDENTIAL_NAME_REQUIRED');
     if (creates === false && made !== undefined) return fail('CREDENTIAL_NOT_NEW');
-    return getting(command, async () => {
+    const work = getting(command, async () => {
       const { status, hidden, body, missing, held: values } = await sendRequest(request, web, planned);
       const ok = status < 400 && !missing;
       const code = missing ? { code: RequestRefusal.MissingValue, fields: missing } : { ...(ok ? {} : { code: 'PROVIDER_REFUSED' }),
         ...(hidden ? { hidden } : { body }) };
       return { ok, held: values, refused: status >= 400 && status < 500, reply: { status, ...code } };
     });
+    return { ...work, act: async state => {
+      const done = await work.act(state);
+      // A key this flow made belongs to this account, so there is no switching away from it.
+      if (state.stays || holding().length || !DENIED.includes(done.reply.status)) return done;
+      const { account, reach: fresh } = await changeAccount(state, step, reach, label => label + ' didn’t allow this. The account you signed in with may not have access. To use another account, first switch to it on the ' + label + ' website.'); // COPY-FLAG
+      return account === 'kept' ? { ...done, account } : { reply: { ok: false, code: 'ACCOUNT_CHANGED' }, reach: fresh, account };
+    } };
   };
 
   const running = (command: Exec, reach: Reach | null): Work => {
     if (!reach) return fail('NO_PROVIDER_SIGN_IN');
     if (!reach.tool || !connector?.tool) return fail('USE_FLOW_FETCH');
     const { tool } = reach;
+    const renewed = (next: SignedInTool): Reach => ({ ...reach, tool: next, signOut: next.signOut });
     const { args, save } = command;
     const { show, tool: { name, run } } = connector;
     if (command.tool !== name) return fail('TOOL_NOT_ALLOWED');
@@ -238,12 +265,12 @@ export async function conduct(session: Session): Promise<void> {
     return getting(command, async () => {
       const { exit, stdout, next } = await tool.exec(args);
       // An exit code can't tell a refusal from a failure halfway, so a new credential stays in doubt.
-      if (exit !== 0) return { ok: false, held: {}, refused: false, reply: { exit, code: 'PROVIDER_REFUSED', hidden: true }, reach: { tool: next } };
+      if (exit !== 0) return { ok: false, held: {}, refused: false, reply: { exit, code: 'PROVIDER_REFUSED', hidden: true }, reach: renewed(next) };
       const { parsed, held: values, missing } = takeValues(stdout, save, names.length ? readOutput : undefined);
-      if (missing) return { ok: false, held: {}, refused: false, reply: { exit, code: RequestRefusal.MissingValue, fields: missing }, reach: { tool: next } };
+      if (missing) return { ok: false, held: {}, refused: false, reply: { exit, code: RequestRefusal.MissingValue, fields: missing }, reach: renewed(next) };
       // A new credential is never shown, whatever the connector lists.
       const shown = !names.length && !rule.creates && isShown(args, show);
-      return { ok: true, held: values, refused: false, reply: { exit, ...(shown ? { body: parsed ?? stdout } : { hidden: true }) }, reach: { tool: next } };
+      return { ok: true, held: values, refused: false, reply: { exit, ...(shown ? { body: parsed ?? stdout } : { hidden: true }) }, reach: renewed(next) };
     });
   };
 
@@ -300,8 +327,9 @@ export async function conduct(session: Session): Promise<void> {
   };
 
   /** Until sign-ins are kept between flows, each one ends with its flow. Says so when the provider didn't confirm it. */
-  const finish = async (state: State, outcome: Outcome, signOut: SignOut = async () => true): Promise<Row> => {
-    const left = { ...(outcome.leftover.length ? { leftover: outcome.leftover } : {}), ...(await signOut() ? {} : { signedOut: false } as const) };
+  const finish = async (state: State, outcome: Outcome, reach: Reach | null = null): Promise<Row> => {
+    const signedOut = !reach || (await reach.signOut() && !reach.leftSignedIn);
+    const left = { ...(outcome.leftover.length ? { leftover: outcome.leftover } : {}), ...(signedOut ? {} : { signedOut: false } as const) };
     const result = { [FlowStatus.Saved]: 'succeeded', [FlowStatus.Declined]: 'cancelled', [FlowStatus.Failed]: 'failed' } as const;
     const goals = close(state.goals, result[outcome.status]);
     record({ ...state, goals, revision: state.revision + 1 }, outcome.status, { terminal: true, held: [], saved: outcome.saved,
@@ -326,15 +354,45 @@ export async function conduct(session: Session): Promise<void> {
     return await session.isApproved(proposal.id, release) ? proposal.id : fail('CONNECTOR_NOT_APPROVED');
   };
 
-  const signedIn = async (step: string, release: NonNullable<Session['release']>): Promise<Readonly<{ reach: Reach; signOut: SignOut }>> => {
+  /** `before` is the sign-in this one replaces. Its connector is approved already, and its tool still uses its own folder. */
+  const signedIn = async (step: string, release: NonNullable<Session['release']>, before?: Reach): Promise<Reach> => {
     const { connector: provider, hash } = release;
-    const approved = { connector: await approve(step, release), version: provider.version, hash };
+    const instance = before?.instance ?? await approve(step, release);
+    const approved = { connector: instance, version: provider.version, hash };
+    const signed = { instance, leftSignedIn: false };
     if (provider.tool) {
-      const tool = await signInTool(provider, toolFolder, pagePerson(keep, deadline, step, approved, provider.tool.signIn.paste));
-      return { reach: { tool }, signOut: tool.signOut };
+      const tool = await signInTool(provider, before ? join(toolFolder, randomUUID()) : toolFolder, pagePerson(keep, deadline, step, approved, provider.tool.signIn.paste));
+      return { ...signed, tool, signOut: tool.signOut };
     }
     const { access, signOut } = await signIn(provider, redirect, signInPerson(keep, deadline, step, approved));
-    return { reach: { web: access }, signOut };
+    return { ...signed, web: access, signOut };
+  };
+
+  /** Offers another account at the provider. The first one stays signed in until the new one works. */
+  const changeAccount = async (state: State, step: string, reach: Reach, question: (label: string) => string): Promise<Readonly<{ account: 'kept'; reach?: undefined } | { account: 'changed'; reach: Reach }>> => {
+    if (!release) return fail('NO_PROVIDER_SIGN_IN');
+    record(state, FlowStatus.Person);
+    const answer = await askText(keep, deadline, step, { kind: 'choose', id: 'account-' + keep.nextNumber, question: question(release.connector.label),
+      options: [{ value: 'change', label: 'Use another account' }, { value: 'keep', label: 'Stay with this account' }] }, 'choice', unconfirmed().length === 0); // COPY-FLAG
+    if (answer !== 'change') return { account: 'kept' };
+    // Whatever an earlier try left behind is in the account they are leaving, so it is settled first.
+    const doubtful = unconfirmed();
+    if (doubtful.length && !await askRemoved(step, doubtful)) return fail(HoldRefusal.Unconfirmed);
+    held.filter(h => doubtful.some(({ name }) => name === h.name)).forEach(h => h.forget());
+    const fresh = await signedIn(step, release, reach).catch((error: unknown) =>
+      ends(error) || error instanceof SetManually ? Promise.reject(error) : fail('ACCOUNT_NOT_CHANGED'));
+    const signedOut = await reach.signOut().catch(() => false);
+    // It was read from the account they left.
+    held.filter(h => { const value = h.read(); return value && !value.entered && !value.savedKey; }).forEach(h => h.forget());
+    return { account: 'changed', reach: { ...fresh, leftSignedIn: reach.leftSignedIn || !signedOut } };
+  };
+  const signingInAgain = ({ step }: SignInAgain, reach: Reach | null): Work => {
+    if (!reach) return fail('NO_PROVIDER_SIGN_IN');
+    if (holding().length) return fail('ACCOUNT_IN_USE');
+    return { status: FlowStatus.Person, act: async state => {
+      const { account, reach: fresh } = await changeAccount(state, step, reach, label => 'What this app needs isn’t in the ' + label + ' account you signed in with. To use another account, first switch to it on the ' + label + ' website.'); // COPY-FLAG
+      return { reply: { ok: true, changed: account === 'changed' }, account, ...(fresh ? { reach: fresh } : {}) };
+    } };
   };
 
   const events = new EventEmitter();
@@ -383,17 +441,27 @@ export async function conduct(session: Session): Promise<void> {
       if (command.do === 'exec') return running(command, reach);
       if (command.do === 'enter') return entering(command);
       if (command.do === 'copy') return copying(command);
+      if (command.do === 'sign-in') return signingInAgain(command, reach);
       return command.do === 'ask' ? asking(state, command) : saving(command);
     };
     const { status, act, last } = work();
     const next = await move(state, command.step, status);
     const done = await act(next).catch((error: unknown) => error instanceof SetManually ? error : refused(error, last));
     if (done instanceof SetManually) return byHand(next);
-    if (!done.outcome) record(next, FlowStatus.Ready);
+    // The person sees that the provider said no until something works on this step.
+    const goals = answered(next.goals, command, done);
+    const switched = (next.switched ?? 0) + (done.account === 'changed' ? 1 : 0);
+    const marked = goals === next.goals && !done.account ? next : { ...next, goals, revision: next.revision + 1, ...(switched ? { switched } : {}) };
+    // Only a notice. The agent's answer never depends on it, and the next update carries it too.
+    if (goals !== next.goals && !done.outcome) await show(goals).catch(() => undefined);
+    if (!done.outcome) record(marked, FlowStatus.Ready);
     const worked = done.reply.ok ? 'succeeded' as const : 'failed' as const;
-    const after = { ...next, left: command.do === 'ask' && next.left !== 'skipped' ? next.left : worked };
+    const asked = command.do === 'ask' || command.do === 'sign-in';
+    const after: State = { ...marked, left: asked && next.left !== 'skipped' ? next.left : worked,
+      // An answer about the last account may not hold for this one.
+      ...(done.account === 'changed' ? { answers: new Map(), stays: undefined } : {}), ...(done.account === 'kept' ? { stays: true } : {}) };
     const key = command.do === 'ask' ? JSON.stringify([command.step, command.question, command.options]) : '';
-    return { ...done, state: done.answer === undefined ? after : { ...after, answers: new Map([...next.answers, [key, done.answer]]) } };
+    return { ...done, state: done.answer === undefined ? after : { ...after, answers: new Map([...after.answers, [key, done.answer]]) } };
   };
 
   /** Stops the flow if the person closed the page or time ran out. The clock starts once the lease is held, so a slow connection still gets its read. */
@@ -407,18 +475,18 @@ export async function conduct(session: Session): Promise<void> {
   };
 
   // One command at a time, in the order they arrive. A closed page is noticed between commands and before each one.
-  const serve = async (state: State, reach: Reach | null, signOut?: SignOut, next = queue.next()): Promise<unknown> => {
+  const serve = async (state: State, reach: Reach | null, next = queue.next()): Promise<unknown> => {
     const got = await Promise.race([next, new Promise<undefined>(done => setTimeout(done, 15_000, undefined))]);
     if (!got) {
       const stopped = await stillOpen().then(() => null, (error: unknown) => ends(error) ? failed(error) : null);
-      return stopped ? finish(state, stopped, signOut) : serve(state, reach, signOut, next);
+      return stopped ? finish(state, stopped, reach) : serve(state, reach, next);
     }
     const [{ command, reply }] = got.value as readonly [Waiting];
     const done = await stillOpen().then(() => command.do === 'result' ? noting(state, command) : perform(state, command, reach)).catch((error: unknown): Done & Readonly<{ state: State }> =>
       ({ state, reply: { ok: false, code: codeOf(error) }, outcome: ends(error) ? failed(error) : undefined }));
-    if (done.outcome) return reply({ ...done.reply, ...await finish(done.state, done.outcome, signOut) });
+    if (done.outcome) return reply({ ...done.reply, ...await finish(done.state, done.outcome, done.reach ?? reach) });
     reply(done.reply);
-    return done.reach?.tool ? serve(done.state, done.reach, done.reach.tool.signOut) : serve(done.state, reach, signOut);
+    return serve(done.state, done.reach ?? reach);
   };
 
   const first = opening(plan);
@@ -432,20 +500,19 @@ export async function conduct(session: Session): Promise<void> {
     await show(started.goals, { flowPlan });
     record(started, FlowStatus.Person);
     try {
-      const nobody = { reach: null, signOut: undefined };
-      const opened = release ? await signedIn(step, release).catch((error: unknown) => error instanceof SetManually ? error : Promise.reject(error)) : nobody;
+      const opened = release ? await signedIn(step, release).catch((error: unknown) => error instanceof SetManually ? error : Promise.reject(error)) : null;
       const byHand = opened instanceof SetManually ? await setManually(started) : null;
       if (byHand?.outcome) return finish(byHand.state, byHand.outcome);
-      const { reach, signOut } = opened instanceof SetManually ? nobody : opened;
+      const reach = opened instanceof SetManually ? null : opened;
       const begun = byHand?.state ?? started;
       try {
         await new Promise<void>((done, reject) => { server.once('error', reject); server.listen(socket, done); });
         // Without a sign-in Capy has done nothing for this step yet, so it is not ticked.
         const ready: State = { ...begun, revision: begun.revision + 1, left: byHand ? begun.left : reach ? 'succeeded' : 'skipped' };
         record(ready, FlowStatus.Ready);
-        return await serve(ready, reach, signOut);
+        return await serve(ready, reach);
       } catch (error) {
-        return await finish(begun, failed(error), signOut);
+        return await finish(begun, failed(error), reach);
       }
     } catch (error) {
       return finish(started, failed(error));

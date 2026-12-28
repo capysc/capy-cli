@@ -38,6 +38,14 @@ export function found(goals: readonly Goal[], id: string, result: Readonly<Recor
   return target.status === 'started' || target.status === 'succeeded' ? goals.map(g => g === target ? { ...g, result } : g) : refuse(StepRefusal.NotDone);
 }
 
+/** Whether the last request on a step was refused or failed. It is told without the provider's own words. */
+export function tried(goals: readonly Goal[], id: string, worked: boolean): readonly Goal[] {
+  const target = goals.find(g => g.id === id);
+  if (!target || worked === !target.refused) return goals;
+  const { refused: _before, ...goal } = target;
+  return goals.map(g => g === target ? { ...goal, ...(worked ? {} : { refused: true as const }) } : g);
+}
+
 /** The flow ended. The step in progress takes the flow's outcome. */
 export const close = (goals: readonly Goal[], outcome: 'succeeded' | 'failed' | 'cancelled'): readonly Goal[] =>
   goals.map((g): Goal => {

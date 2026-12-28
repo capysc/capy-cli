@@ -28,6 +28,8 @@ export type FlowRecord = Readonly<{
   entered?: readonly string[];
   /** The person left the automated steps to give the values themself. */
   manual?: true;
+  /** How many times the person signed in with another account during the flow. */
+  switched?: number;
   /** Credentials that may exist at the provider, though Capy never received them. */
   unconfirmed?: readonly Leftover[];
   /** Present only when the provider did not confirm the sign-out. */

@@ -19,7 +19,9 @@ export type Enter = Readonly<{ do: 'enter'; step: string; variable: string; serv
 export type Copy = Readonly<{ do: 'copy'; step: string; variable: string; service: string; label: string }>;
 /** One name and value the agent says a step found. Shown to the person, and never read by Capy. */
 export type Result = Readonly<{ do: 'result'; step: string; result: Readonly<Record<string, string>> }>;
-export type FlowCommand = Fetch | Exec | Ask | Save | Enter | Copy | Result;
+/** Asks the person whether to sign in to the provider with another account. */
+export type SignInAgain = Readonly<{ do: 'sign-in'; step: string }>;
+export type FlowCommand = Fetch | Exec | Ask | Save | Enter | Copy | Result | SignInAgain;
 
 type Row = Readonly<Record<string, unknown>>;
 const fail = (): never => { throw new FlowRuntimeError('INVALID_FLOW_COMMAND'); };
@@ -74,6 +76,7 @@ export function readCommand(raw: unknown): FlowCommand {
     if (new Set(read.map(o => o.value)).size !== read.length) return fail();
     return { do: 'ask', step, question: plain(c.question, 500), options: read };
   }
+  if (c.do === 'sign-in') return { do: 'sign-in', step };
   if (c.do === 'enter') return readEnter(step, c);
   if (c.do === 'copy') return { do: 'copy', step, variable: text(c.variable, 128), service: text(c.service, 63), label: text(c.label, 60) };
   if (c.do === 'result') {
