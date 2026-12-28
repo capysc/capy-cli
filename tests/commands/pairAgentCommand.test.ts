@@ -19,9 +19,11 @@ import { sealPairV2AsBrowser } from '../helpers/sealPairV2';
 import type { PairingPayload } from '../../src/crypto/pairingPayload';
 
 const tempHome = mkdtempSync(join(require('os').tmpdir(), 'capy-pair-agent-'));
+/** This file's own temp folder, so QR images other test files make at the same time are not counted here. */
+const ownTmp = mkdtempSync(join(tempHome, 'tmp-'));
 mock.module('os', () => {
   const actual = require('os');
-  const patched = { ...actual, homedir: () => tempHome };
+  const patched = { ...actual, homedir: () => tempHome, tmpdir: () => ownTmp };
   return { ...patched, default: patched };
 });
 
