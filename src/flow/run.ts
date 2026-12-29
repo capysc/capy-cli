@@ -162,7 +162,8 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
     await conduct({ id: flow, plan, release, ...(card ? { card } : {}), branch, projectName, redirect: deps.keepOrigin + '/flow/oauth/callback',
       conversation: leasedFlow(deps.engine, conversation), openBy: Date.parse(openBy), deadline: Date.parse(endsAt),
       held: names.map(name => ({ name, ...heldValue(binding, flow, name) })),
-      propose: source.propose, isApproved: source.isApproved, readPick: readPicked, readKey: async (service, label) => {
+      propose: source.propose, isApproved: source.isApproved,
+      keyConnectors: source.keyConnectors, isKeyApproved: source.isKeyApproved, confirmKey: source.confirmKey, readPick: readPicked, readKey: async (service, label) => {
         const found = await keys.read(service, label);
         // The catalog may have stopped allowing it since it was saved, or it was never saved through a flow.
         const { text, hash } = await checkKeyAllowed(auth, found.key);
