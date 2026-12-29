@@ -13,7 +13,7 @@ const projects = draft.bindings.map((p) => p.project_id);
 const intent = createIntent(service, undefined, projects);
 const testRegistry = (answer: unknown, status = 200) => {
   const call = mock(async (_url: string, _opts: RequestInit) => Response.json(answer, { status }));
-  return { client: registry(protectedPair('https://staging-api.capy.sc','https://staging-keep.capy.sc')!, scope, 'synthetic', call as unknown as typeof fetch), call };
+  return { client: registry(protectedPair('https://staging-api.capy.sc','https://staging-keep.capy.sc')!, scope, call), call };
 };
 
 test('draft client posts only the selected projects and preserves the retry key', async () => {
@@ -68,5 +68,5 @@ test('a draft from the service is checked field by field', () => {
   for (const bad of [null, {}, { ...input, id: '../x' }, { ...input, service_name: ' ' }, { ...input, intent_revision: 0 }, { ...input, bindings: [] },
     { ...input, bindings: [{ project_id: 'a/b' }] }, { ...input, bindings: [{ project_id: 'web' }, { project_id: 'web' }] }])
     expect(() => parseDraft(bad)).toThrow();
-  expect(() => registry(protectedPair('https://staging-api.capy.sc', 'https://staging-keep.capy.sc')!, { org: '', owner: 'member' }, 'synthetic')).toThrow('NOT_SIGNED_IN');
+  expect(() => registry(protectedPair('https://staging-api.capy.sc', 'https://staging-keep.capy.sc')!, { org: '', owner: 'member' }, async () => Response.json({}))).toThrow('NOT_SIGNED_IN');
 });

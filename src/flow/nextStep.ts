@@ -1,3 +1,5 @@
+import { OrganizationKey } from './record';
+
 /** What an agent can do about each code a flow command prints. The code is the contract and this text is only help. */
 const guide = 'Read capy flow guide, correct the command and run it again.';
 const plan = 'Correct the plan file as capy flow guide describes, then start again.';
@@ -18,12 +20,13 @@ const steps: Readonly<Record<string, string>> = {
   FILE_UNAVAILABLE: 'Check that the file exists and can be read, then run the command again.',
   INVALID_PLAN: plan, DUPLICATE_PLAN_MEMBER: plan, UNSUPPORTED_PLAN_VERSION: plan, INVALID_VARIABLES: plan, INVALID_STEPS: plan, INVALID_PLAN_FIND: plan,
   INVALID_SAVE_FROM: 'Write every entry in save as {"name":"VARIABLE","from":"NAME"}. from is the provider’s own name for the thing, in plain text of up to 80 characters, or null if no provider gave it. It is not the variable’s name.',
-  INVALID_SAVED_KEY: 'Write savedKey as {"service":"SERVICE","label":"LABEL","environment":"live"}. environment is live, sandbox or null. The label has only letters, digits and single spaces, up to 60. connector must be null, and save must have exactly one entry.',
+  INVALID_SAVED_KEY: 'Write savedKey as {"service":"SERVICE","label":"LABEL","environment":"live"}. environment is live, sandbox or null. The label has only letters, digits and single spaces, up to 60. connector must be null. keyVariable names the entry in save that gets the key in the project too. Without keyVariable, save must have exactly one entry.',
   KEY_NOT_ALLOWED: 'Only a provider whose connector.auth is org_key in capy flow guide SERVICE, with this environment in connector.key.environments, can have its key saved for the organization or copied from it. Use a listed environment. If connector.auth is anything else, or connector is null, leave savedKey out and save the value in the project.',
   SAVED_KEY_EXISTS: 'The organization already has a saved key with this label. Use it with capy flow copy, choose another label, or replace it with action edit if the person asks for that.',
   SAVED_KEY_NOT_FOUND: 'Use a service, label and environment exactly as savedKeys in capy flow guide SERVICE lists them.',
   PAGE_NAME_REQUIRED: 'Run it again with --page-name and a short description of the page where the person finds the key.',
   SAVED_KEY_NOT_ALLOWED: 'This flow saves a key for the organization. Get the key from the person with capy flow enter.',
+  SAVED_KEY_FAILED: 'The project has every variable in saved, but the key wasn’t saved for the organization. Tell the person. organizationKey and reason say what happened.',
   SYSTEM_STORE_ADMIN_ONLY: 'Only an organization owner or admin can use saved keys. Tell the person to ask one of them to do this.',
   INVALID_CONNECTOR: connector,
   CLI_UPDATE_REQUIRED: 'This version of Capy is too old for the connector that Capy has for this provider. Ask the person to update Capy, then start again.',
@@ -74,8 +77,25 @@ const steps: Readonly<Record<string, string>> = {
 };
 const otherwise = 'Run capy flow status. If the flow is still open, carry on with it. If it has ended, check what was saved and tell the person about every name in leftover, held or unconfirmed before you start a new one.';
 
+const again = 'If they still want it kept for other projects, start a flow with only the key: the same savedKey and action, one entry in save, and no keyVariable.';
+const organizationHas: Readonly<Record<OrganizationKey, string>> = {
+  [OrganizationKey.Saved]: '', [OrganizationKey.Replaced]: '',
+  [OrganizationKey.NotSaved]: 'The project has every variable in saved, but the organization didn’t get this key. Tell the person.',
+  [OrganizationKey.NotReplaced]: 'The project has every variable in saved, but the organization didn’t get the new key. Tell the person.',
+};
+/** What to do about the organization's key, by why it wasn't saved. For any other reason, the same flow can be tried again. */
+const keyReasons: Readonly<Record<string, string>> = {
+  SAVED_KEY_EXISTS: 'Someone saved another key with this label during the flow. Ask the person whether to keep that one, replace it with action edit, or save this one under another label with action add. For either save, put only the key in the flow: one entry in save, and no keyVariable.',
+  SAVED_KEY_NOT_FOUND: 'The organization no longer has a saved key with this label and environment. Run capy flow guide SERVICE to see savedKeys. If the person still wants it kept, start a flow with only the key: action add, a label that isn’t in savedKeys, one entry in save, and no keyVariable.',
+  SYSTEM_STORE_ADMIN_ONLY: steps.SYSTEM_STORE_ADMIN_ONLY,
+};
+const keyStep = (organizationKey: OrganizationKey, reason: unknown) =>
+  organizationHas[organizationKey] + ' ' + (typeof reason === 'string' && Object.hasOwn(keyReasons, reason) ? keyReasons[reason] : again);
+
 /** `ended` comes from the flow's own record. An ended flow takes no more commands, so nothing may say to repeat one. */
-export const nextStep = (code: string, ended = false): string => {
+/** `failedKey` is there when the project was saved and the organization didn't get the key, so everything else about the flow is done. */
+export const nextStep = (code: string, ended = false, failedKey?: Readonly<{ organizationKey?: OrganizationKey; reason?: unknown }>): string => {
+  if (code === 'SAVED_KEY_FAILED' && failedKey?.organizationKey) return keyStep(failedKey.organizationKey, failedKey.reason);
   const step = Object.hasOwn(steps, code) ? steps[code] : otherwise;
   if (!ended) return step;
   return [later, over, otherwise, unsure].includes(step) ? over : step + ' ' + over;

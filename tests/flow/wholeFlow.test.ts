@@ -97,7 +97,8 @@ const toolText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'exa
       { command: ['create'], options: [], words: true, creates: true }] },
   show: [['domains'], ['create', 'quill']] });
 
-async function open(branch: string, approved: boolean, { signsOut = true, saves = true, plan: chosen = plan, provider = true, text = webText, settles, card, savesKey, readKey = async () => { throw Error('No saved keys'); } }: Partial<Readonly<{ readKey: Session['readKey']; card: KeyCard; savesKey: (value: string) => Promise<KeySaved>; signsOut: boolean; saves: boolean; plan: typeof plan; provider: boolean; text: string;
+async function open(branch: string, approved: boolean, { signsOut = true, saves = true, plan: chosen = plan, provider = true, text = webText, settles, card, savesKey, readKey = async () => { throw Error('No saved keys'); }, keyApproved = true,
+  keyConnectors = async keys => keys.map(({ key, card: { hash } }) => ({ id: instance, version: 1, hash, approval: { id: instance, revision: 1, key } })) }: Partial<Readonly<{ keyApproved: boolean; keyConnectors: Session['keyConnectors']; readKey: Session['readKey']; card: KeyCard; savesKey: (value: string) => Promise<KeySaved>; signsOut: boolean; saves: boolean; plan: typeof plan; provider: boolean; text: string;
   settles: (values: readonly Saved[], choose: Choose) => Promise<readonly string[]> }>> = {}) {
   const hash = sha256(text);
   const { connect, keepConversationView } = await import(resolve(import.meta.dir, 'fixtures/pairedConversation.mjs'));
@@ -105,9 +106,11 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
   const { oauthOrigin, callbackPath } = await import(resolve(keep ?? '', 'src/lib/conversation/c1/oauth.ts'));
   const { conversation, api, page, organization: org } = await connect(project);
   const requested = mock((_: string) => {});
+  const approvals = mock((_: unknown) => {});
+  const confirmKey = mock(async (_: unknown) => {});
   const save = mock(async (values: readonly Saved[], choose: Choose) => {
     if (!saves) throw new FlowRuntimeError('SYNC_FAILED');
-    if (savesKey) return { names: values.map(({ name }) => name), keySaved: await savesKey(values[0].value) };
+    if (savesKey) return { names: values.map(({ name }) => name), ...await savesKey(values.find(({ name }) => name === (chosen.keyVariable ?? name))!.value) };
     return { names: settles ? await settles(values, choose) : values.map(({ name }) => name) };
   });
   const record = mock((_: Partial<FlowRecord>) => {});
@@ -116,7 +119,11 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
   globalThis.fetch = (async (input: RequestInfo | URL, options?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url === download) return new Response(new Uint8Array(archive));
-    if (url.endsWith('/definition')) return answer({ id: instance, hash, version: 1 });
+    if (url.endsWith('/definition')) {
+      const sent = JSON.parse(String(options?.body));
+      approvals(sent);
+      return answer({ id: sent.id, hash: sent.hash, version: 1 });
+    }
     if (url.endsWith('/review')) return answer(await approvedSignIn({ organization: org, project, id: instance, version: 1 },
       { org_id: org, id: instance, service_id: 'examplemail', bindings: [{ project_id: project }] },
       { org_id: org, id: instance, version: 1, hash, artifact: text, specText: '' }));
@@ -136,7 +143,7 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
   const done = conduct({ id, plan: chosen, ...(provider ? { release } : {}), ...(card ? { card } : {}), readPick, readKey, branch, projectName: 'Quill', redirect: oauthOrigin + callbackPath, conversation,
     openBy: Date.now() + 60_000, deadline: Date.now() + 60_000, socket, toolFolder: socket + '-tool',
     held: chosen.save.map(({ name }) => ({ name, ...heldValue({ owner, organization }, id, name) })),
-    propose: async () => proposal, isApproved: async () => true,
+    propose: async () => proposal, isApproved: async () => true, keyConnectors, isKeyApproved: async () => keyApproved, confirmKey,
     save, record });
   const question = async (goal: string) => {
     await until(async () => { await page.poll(0); return page.openQuestion()?.goal === goal; });
@@ -161,7 +168,7 @@ async function open(branch: string, approved: boolean, { signsOut = true, saves 
     return keepConversationView({ title: 'Add', turns, answered, edits, draft: {}, sending: false, purpose: 'add',
       connectorBinding: { project, name: 'Quill' }, outcome: ended?.outcome, summary: ended?.summary });
   };
-  return { page, api, done, last, readPick, socket,
+  return { page, api, done, last, readPick, socket, approvals: () => approvals.mock.calls.map(([sent]) => sent), confirmed: () => confirmKey.mock.calls.length,
     requests: () => requested.mock.calls.map(([r]) => r), saved: () => save.mock.calls.map(([v]) => v), records: () => record.mock.calls.map(([r]) => r),
     question, signIn, ready, send, view, holds: () => existsSync(join(heldFolder(id), 'MAIL_KEY')) };
 }
@@ -933,7 +940,7 @@ const keyStore = () => {
 test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, and no reply, record or page holds it', async () => {
   const keys = keyStore();
   const setup = await open('key-setup', false, { plan: { ...onePlan(null), savedKey: mailKey }, provider: false,
-    card: { artifact: keyText, hash: sha256(keyText), saved: null }, savesKey: value => keys.save(mailKey, value, 'add') });
+    card: { artifact: keyText, hash: sha256(keyText), saved: null }, savesKey: async value => ({ keySaved: await keys.save(mailKey, value, 'add') }) });
   await setup.ready();
   expect((await setup.send({ do: 'copy', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' })).code).toBe('SAVED_KEY_NOT_ALLOWED');
   expect((await setup.send({ ...finishOne, values: { MAIL_KEY: 'from the agent' } })).code).toBe('SAVED_KEY_NOT_ALLOWED');
@@ -945,7 +952,7 @@ test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, 
   expect(await entering).toEqual({ ok: true, entered: ['MAIL_KEY'] });
   const keeping = setup.send(finishOne);
   await setup.page.answer((await setup.question('save')).id, true);
-  expect(await keeping).toEqual({ ok: true, saved: ['MAIL_KEY'] });
+  expect(await keeping).toEqual({ ok: true, saved: ['MAIL_KEY'], organizationKey: 'saved' });
   await setup.done;
   expect((await setup.view()).connectorDetails).toMatchObject({ service: 'examplemail', keyCard: { key: mailKey, held: true, saved: { by: owner } } });
   expect((await setup.view()).messages.some((m: { id: string }) => m.id === 'summary')).toBe(false);
@@ -971,6 +978,44 @@ test.skipIf(!keep)('a key pasted once is copied into a project by a later flow, 
   expect(JSON.stringify([copied, setup.records(), add.records(), setup.page.state.turns, add.page.state.turns])).not.toContain(typed);
 }, 20_000);
 
+test.skipIf(!keep)('one flow takes a pasted key to the organization and the project, with a value the agent gives', async () => {
+  const both = { ...plan, connector: null, savedKey: mailKey, keyVariable: 'MAIL_KEY' };
+  const card = { artifact: keyText, hash: sha256(keyText), saved: null };
+  const paste = async (f: Awaited<ReturnType<typeof open>>, question = 'Save this key for your organization, and add it to this project?') => {
+    await f.ready();
+    expect((await f.view()).connectorDetails).toMatchObject({ auth: 'org_key', keyCard: { key: mailKey, held: false } });
+    const entering = f.send({ do: 'enter', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', page: 'https://example.com/keys', pageName: 'Mail keys page' });
+    await f.page.answerSecret((await f.question('enter')).id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'typed' } });
+    expect(await entering).toEqual({ ok: true, entered: ['MAIL_KEY'] });
+    expect((await f.send({ ...finishOne, values: { MAIL_KEY: 'from the agent', MAIL_FROM: 'a@quill.example' } })).code).toBe('SAVED_KEY_NOT_ALLOWED');
+    const saving = f.send({ ...finishOne, values: { MAIL_FROM: 'a@quill.example' } });
+    const asked = await f.question('save');
+    expect(asked.elicitation.question).toBe(question);
+    expect((await f.view()).connectorDetails).toMatchObject({ destination: { project: { id: project } }, variables: [{ name: 'MAIL_KEY', keyCard: { key: mailKey, held: false } }] });
+    await f.page.answer(asked.id, true);
+    const reply = await saving;
+    await f.done;
+    expect(JSON.stringify([reply, f.records(), f.page.state.turns])).not.toContain(typed);
+    return reply;
+  };
+  const keys = keyStore();
+  const done = await open('key-both', false, { plan: both, provider: false, card, savesKey: async value => ({ keySaved: await keys.save(mailKey, value, 'add') }) });
+  expect(await paste(done)).toEqual({ ok: true, saved: ['MAIL_KEY', 'MAIL_FROM'], organizationKey: 'saved' });
+  expect((await keys.read('examplemail', 'Mail sandbox')).value).toBe(typed);
+  expect((await done.view()).connectorDetails.variables).toMatchObject([{ name: 'MAIL_KEY', keyCard: { held: true, saved: { by: owner } }, status: 'Saved' }, { name: 'MAIL_FROM', status: 'Saved' }]);
+
+  const half = await open('key-half', false, { plan: both, provider: false, card, savesKey: async () => ({ keyFailed: 'NETWORK_ERROR' }) });
+  expect(await paste(half)).toEqual({ ok: false, code: 'SAVED_KEY_FAILED', reason: 'NETWORK_ERROR', saved: ['MAIL_KEY', 'MAIL_FROM'], organizationKey: 'not_saved' });
+  expect(half.records().at(-1)).toMatchObject({ code: 'SAVED_KEY_FAILED', reason: 'NETWORK_ERROR', organizationKey: 'not_saved' });
+  expect((await half.view()).connectorDetails.variables).toMatchObject([{ name: 'MAIL_KEY', keyCard: { held: false }, status: 'Saved' }, { name: 'MAIL_FROM', status: 'Saved' }]);
+
+  // The project keeps someone else's value for the key. The organization still gets the pasted one, and both the agent and the person are told.
+  const kept = await open('key-kept', false, { plan: both, provider: false, card, savesKey: async () => ({ names: ['MAIL_FROM'], keySaved: { by: owner, at: '2026-12-28T00:00:00.000Z' } }) });
+  expect(await paste(kept)).toEqual({ ok: true, saved: ['MAIL_FROM'], kept: ['MAIL_KEY'], organizationKey: 'saved' });
+  expect((await kept.view()).connectorDetails.variables).toMatchObject([{ name: 'MAIL_KEY', keyCard: { held: true }, status: 'Unchanged' }, { name: 'MAIL_FROM', status: 'Saved' }]);
+  expect((kept.page.state.ended as { summary: object }).summary).toMatchObject({ saved: ['MAIL_FROM'], kept: ['MAIL_KEY'], organizationKey: 'saved' });
+}, 20_000);
+
 test.skipIf(!keep)('declining a copied key saves nothing and leaves nothing to clean up at the provider', async () => {
   const keys = keyStore();
   await keys.save(mailKey, typed, 'add');
@@ -984,3 +1029,68 @@ test.skipIf(!keep)('declining a copied key saves nothing and leaves nothing to c
   expect(f.saved()).toEqual([]);
   expect(f.holds()).toBe(false);
 }, 20_000);
+
+test.skipIf(!keep)('the one approval that saves or copies a key also approves its connector, and nothing else asks', async () => {
+  const approval = { id: instance, revision: 1, bindings: [{ project_id: project }], hash: sha256(keyText), artifact: keyText, specText: '', saved_key: { label: 'Mail sandbox', environment: 'sandbox' } };
+  const card = { artifact: keyText, hash: sha256(keyText), saved: null };
+  const both = { ...plan, connector: null, savedKey: mailKey, keyVariable: 'MAIL_KEY' };
+  const save = { ...finishOne, values: { MAIL_FROM: 'a@quill.example' } };
+  const paste = async (more: Parameters<typeof open>[2] = {}) => {
+    const f = await open('key-connector', false, { plan: both, provider: false, card, savesKey: async () => ({ keySaved: { by: owner, at: '2026-12-28T00:00:00.000Z' } }), ...more });
+    await f.ready();
+    const entering = f.send({ do: 'enter', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', page: 'https://example.com/keys', pageName: 'Mail keys page' });
+    await f.page.answerSecret((await f.question('enter')).id, { MAIL_KEY: typed }, {}, {}, { MAIL_KEY: { how: 'typed' } });
+    await entering;
+    return f;
+  };
+  /** Sends the save, answers the one question, and waits for the flow to end. */
+  const answer = async (f: Awaited<ReturnType<typeof open>>, yes: boolean, command: object = save) => {
+    const saving = f.send(command);
+    const asked = await f.question('save');
+    expect(f.approvals()).toEqual([]);
+    await f.page.answer(asked.id, yes);
+    const reply = await saving;
+    await f.done;
+    return reply;
+  };
+  const approvedBefore: Session['keyConnectors'] = async keys => keys.map(({ card: { hash } }) => ({ id: instance, version: 1, hash, approval: null }));
+
+  const saved = await paste();
+  expect(await answer(saved, true)).toMatchObject({ ok: true, organizationKey: 'saved' });
+  expect([saved.approvals(), saved.confirmed()]).toEqual([[approval], 1]);
+  expect(JSON.stringify(saved.approvals())).not.toContain(typed);
+
+  // Saying no saves neither the key nor its connector.
+  const declined = await paste();
+  expect(await answer(declined, false)).toMatchObject({ code: 'DECLINED' });
+  expect([declined.approvals(), declined.confirmed(), declined.saved()]).toEqual([[], 0, []]);
+
+  // The project has this connector already: there is nothing to approve again, and its key is confirmed.
+  const again = await paste({ keyConnectors: approvedBefore });
+  expect(await answer(again, true)).toMatchObject({ ok: true });
+  expect([again.approvals(), again.confirmed()]).toEqual([[], 1]);
+
+  // The service has the last word, and a key the organization didn't get is never confirmed.
+  const refused = await paste({ keyApproved: false });
+  expect(await answer(refused, true)).toMatchObject({ code: 'CONNECTOR_NOT_APPROVED' });
+  expect([refused.saved(), refused.confirmed()]).toEqual([[], 0]);
+  const half = await paste({ savesKey: async () => ({ keyFailed: 'NETWORK_ERROR' }) });
+  expect(await answer(half, true)).toMatchObject({ code: 'SAVED_KEY_FAILED' });
+  expect(half.confirmed()).toBe(0);
+
+  // Capy can't be reached before the person is asked: the pasted key is still held, and the agent saves again.
+  const lookups = mock(() => {});
+  const flaky = await paste({ keyConnectors: async (keys, flow) => {
+    lookups();
+    return lookups.mock.calls.length === 1 ? Promise.reject(new FlowRuntimeError('CONNECTORS_UNAVAILABLE')) : approvedBefore(keys, flow);
+  } });
+  expect(await flaky.send(save)).toEqual({ ok: false, code: 'CONNECTORS_UNAVAILABLE' });
+  expect(await answer(flaky, true)).toMatchObject({ ok: true });
+
+  // Copying the key into a project saves its connector there too.
+  const copy = await open('key-connector', false, { plan: onePlan(null), provider: false, readKey: async () => ({ key: mailKey, value: typed, card }) });
+  await copy.ready();
+  await copy.send({ do: 'copy', step: 'connect', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' });
+  expect(await answer(copy, true, finishOne)).toEqual({ ok: true, saved: ['MAIL_KEY'] });
+  expect([copy.approvals(), copy.confirmed()]).toEqual([[approval], 1]);
+}, 40_000);

@@ -10,8 +10,10 @@ export type FlowPlan = Readonly<{
   action: 'add' | 'edit';
   /** The one connector this flow works with. Null when no provider is involved and the person gives every value. */
   connector: Readonly<{ id: string; version: number }> | null;
-  /** Set when the flow saves a provider key for the organization to copy from later, instead of a variable of this project. */
+  /** Set when the flow saves a provider key for the organization to copy from later. */
   savedKey?: SavedKey;
+  /** The name in `save` that gets that key in this project too. Without one, the flow saves nothing in the project. */
+  keyVariable?: string;
   /** Every variable the flow may save. The person approves these names. */
   save: readonly SavePlan[];
   /** The agent's own steps. Capy never adds, rewords or interprets one. */
@@ -74,8 +76,8 @@ function readPages(raw: unknown, save: readonly string[]): NonNullable<FlowPlan[
 }
 
 export function readPlan(raw: unknown): FlowPlan {
-  if (!row(raw) || !only(raw, ['version', 'action', 'connector', 'savedKey', 'save', 'steps', 'find'])) return refuse(PlanIssue.Shape);
-  const { version, action, connector, savedKey, save, steps, find } = raw;
+  if (!row(raw) || !only(raw, ['version', 'action', 'connector', 'savedKey', 'keyVariable', 'save', 'steps', 'find'])) return refuse(PlanIssue.Shape);
+  const { version, action, connector, savedKey, keyVariable, save, steps, find } = raw;
   if (version !== 2) return refuse(PlanIssue.Version);
   if (action !== 'add' && action !== 'edit') return refuse(PlanIssue.Shape);
   const named = connector === null ? null : readName(connector);
@@ -84,10 +86,11 @@ export function readPlan(raw: unknown): FlowPlan {
   const names = saved.map(v => v.name);
   if (!distinct(names)) return refuse(PlanIssue.Variables);
   const key = savedKey === undefined ? undefined : readSavedKey(savedKey) ?? refuse(PlanIssue.SavedKey);
-  if (key && (named || saved.length !== 1)) return refuse(PlanIssue.SavedKey);
+  const inProject = keyVariable === undefined ? undefined : names.find(name => name === keyVariable) ?? refuse(PlanIssue.SavedKey);
+  if (key ? named || (inProject === undefined && saved.length !== 1) : inProject !== undefined) return refuse(PlanIssue.SavedKey);
   if (!Array.isArray(steps) || !steps.length || steps.length > 32 || !steps.every(isStep) || !distinct(steps.map(s => s.id)))
     return refuse(PlanIssue.Steps);
-  return Object.freeze({ version, action, connector: named, ...(key ? { savedKey: key } : {}), save: Object.freeze(saved),
+  return Object.freeze({ version, action, connector: named, ...(key ? { savedKey: key } : {}), ...(inProject === undefined ? {} : { keyVariable: inProject }), save: Object.freeze(saved),
     steps: Object.freeze(steps.map(({ id, title }) => Object.freeze({ id, title }))),
     ...(find === undefined ? {} : { find: readPages(find, names) }) });
 }

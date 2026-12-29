@@ -13,14 +13,14 @@ import { passes, type leasedFlow } from './leasedFlow';
 import { scrub } from '../utils/scrub';
 import { fitsEnding, MAX_COMMAND_BYTES, readCommand, type Ask, type Copy, type Enter, type Exec, type Fetch, type FlowCommand, type Result, type Save, type SignInAgain } from './commands';
 import { codeOf } from './codeOf';
-import type { Found, Proposal } from './findConnector';
+import type { Found, KeyConnector, Proposal } from './findConnector';
 import { HoldRefusal, type heldValue, type HeldValue } from './heldValue';
 import type { FlowPlan } from './plan';
-import type { KeyCard, KeySaved, SavedKey } from './savedKey';
+import { sameKey, type KeyCard, type KeySaved, type SavedKey } from './savedKey';
 import type { SavedKeys } from './savedKeys';
 import { close, enter, found, pending, tried, type Left } from './progress';
 import { askEdited, askSecret, askText, askVersions, askYes, BackToSave, FlowEnd, FlowStopped, pagePerson, PickRefusal, SetManually, signInPerson } from './question';
-import { FlowStatus, type FlowRecord, type Leftover } from './record';
+import { FlowStatus, type FlowRecord, type Leftover, OrganizationKey } from './record';
 import { checkRequest, readOutput, RequestRefusal, sendRequest, takeValues, type Access } from './request';
 import type { Choose } from './settle';
 import { signIn } from './signIn';
@@ -37,7 +37,7 @@ type State = Readonly<{ goals: readonly Goal[]; revision: number; answers: Reado
   stays?: true;
   /** How many times the person signed in with another account. */
   switched?: number }>;
-type Outcome = Readonly<{ keySaved?: KeySaved; status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
+type Outcome = Readonly<{ keySaved?: KeySaved; kept?: readonly string[]; organizationKey?: OrganizationKey; reason?: string; status: FlowStatus.Saved | FlowStatus.Declined | FlowStatus.Failed; code?: string; saved: readonly string[]; leftover: readonly Leftover[] }>;
 /** What a checked command will do. `act` runs once the step has moved, so an error in it never loses the step. */
 type Work = Readonly<{ status: FlowStatus; act: (state: State) => Promise<Done>; last?: true }>;
 type Done = Readonly<{ reply: Row; answer?: string; outcome?: Outcome; reach?: Reach; account?: 'changed' | 'kept' }>;
@@ -64,14 +64,22 @@ export type Session = Readonly<{
   held: readonly (Readonly<{ name: string }> & ReturnType<typeof heldValue>)[];
   propose: (release: Found, request: string) => Promise<Proposal>;
   isApproved: (id: string, release: Found) => Promise<boolean>;
+  /** The connector of each saved key this flow saves or copies, in this project. */
+  keyConnectors: (keys: readonly Readonly<{ key: SavedKey; card: KeyCard }>[], flow: string) => Promise<readonly KeyConnector[]>;
+  isKeyApproved: (connector: KeyConnector) => Promise<boolean>;
+  /** Tells Capy that the organization has the connector's key. */
+  confirmKey: (connector: KeyConnector) => Promise<void>;
   /** Reads a value the person picked from another place in Capy. */
   readPick: (pick: SavedPick) => Promise<string>;
   /** What Keep shows about the key this flow saves for the organization. */
   card?: KeyCard;
   /** Reads a key the organization saved. */
   readKey: (service: string, label: string) => Promise<Readonly<{ key: SavedKey; value: string; card: KeyCard }>>;
-  /** Returns the names it saved. For any other name the person kept the value Capy already had. `keySaved` is set when the organization now has the key. */
-  save: (values: readonly Saved[], choose: Choose) => Promise<Readonly<{ names: readonly string[]; keySaved?: KeySaved }>>;
+  /**
+   * Returns the names it saved. For any other name the person kept the value Capy already had. `keySaved` is set when the
+   * organization now has the key, and `keyFailed` says why it doesn't although the project was saved.
+   */
+  save: (values: readonly Saved[], choose: Choose) => Promise<Readonly<{ names: readonly string[]; keySaved?: KeySaved; keyFailed?: string }>>;
   record: (facts: Pick<FlowRecord, 'revision' | 'status' | 'steps' | 'held' | 'terminal'> & Partial<FlowRecord>) => void;
   /** Where the agent's commands arrive. */
   socket: string;
@@ -79,6 +87,10 @@ export type Session = Readonly<{
   toolFolder: string;
 }>;
 
+const organizationKey = {
+  add: { done: OrganizationKey.Saved, failed: OrganizationKey.NotSaved },
+  edit: { done: OrganizationKey.Replaced, failed: OrganizationKey.NotReplaced },
+} as const;
 const fail = (code: string): never => { throw new FlowRuntimeError(code); };
 /** The approval is one sealed record, and the service takes at most 64 KB a record. */
 const MAX_CODE_BYTES = 24_000;
@@ -118,6 +130,8 @@ export async function conduct(session: Session): Promise<void> {
   const { flow: keep, leased } = conversation;
   const kept = held.map(h => ({ name: h.name, value: () => { try { return h.read(); } catch { return null; } } }));
   const planned = plan.save.map(v => v.name);
+  /** The variable that holds the key this flow saves for the organization. */
+  const keyName = plan.savedKey ? plan.keyVariable ?? planned[0] : undefined;
   /** What this flow made at the provider. A value it only read, or one the person gave, leaves nothing behind. */
   const holding = (): readonly Leftover[] => kept.flatMap(({ name, value }) => {
     const credential = value();
@@ -180,7 +194,7 @@ export async function conduct(session: Session): Promise<void> {
     if (before?.entered) return { status: FlowStatus.Ready, act: async () => ({ reply }) };
     if (before) return fail('CREDENTIAL_ALREADY_HELD');
     // Keep lists the page by its name, because there is no variable to name it after.
-    if (plan.savedKey && how.find && !how.find.name) return fail('PAGE_NAME_REQUIRED');
+    if (plan.savedKey && variable === keyName && how.find && !how.find.name) return fail('PAGE_NAME_REQUIRED');
     return { status: FlowStatus.Person, act: async () => { await take(step, variable, how); return { reply }; } };
   };
 
@@ -294,7 +308,7 @@ export async function conduct(session: Session): Promise<void> {
     const secrets = held.flatMap(h => { const value = h.read(); return value ? [{ name: h.name, ...value }] : []; });
     const given = Object.entries(values);
     // Only the person may give a key that the organization keeps.
-    if (plan.savedKey && given.length) return fail('SAVED_KEY_NOT_ALLOWED');
+    if (given.some(([name]) => name === keyName)) return fail('SAVED_KEY_NOT_ALLOWED');
     if (given.some(([name]) => secrets.some(s => s.name === name))) return fail('SECRET_HAS_VALUE');
     if (given.some(([name]) => !planned.includes(name)) ||
         planned.some(name => !Object.hasOwn(values, name) && !secrets.some(s => s.name === name))) return fail('VALUES_INCOMPLETE');
@@ -303,33 +317,49 @@ export async function conduct(session: Session): Promise<void> {
     // The agent's own account of how it did this. It is kept in the flow's encrypted history, in the approval's entry.
     const used = scrub(code, secrets.map(s => s.value));
     if (Buffer.byteLength(JSON.stringify(used)) > MAX_CODE_BYTES) return fail('CODE_TOO_LONG');
+    const copied = secrets.flatMap(({ savedKey, card }) => savedKey && card ? [{ key: savedKey, card }] : []);
+    const keys = [...(plan.savedKey && session.card ? [{ key: plan.savedKey, card: session.card }] : []), ...copied.filter(({ key }, i) => copied.findIndex(other => sameKey(other.key, key)) === i)];
     /** Asks again, with what the person had changed, when they go back from a conflict. */
-    const review = async (before: Readonly<Record<string, string>>): ReturnType<Work['act']> => {
+    const review = async (before: Readonly<Record<string, string>>, connectors: readonly KeyConnector[]): ReturnType<Work['act']> => {
+      const approvals = connectors.flatMap(({ approval }) => approval ? [approval] : []);
       const edits = await askEdited(keep, deadline, step, { kind: 'save', id: 'save-' + keep.nextNumber, ...(connector ? { service: connector.service, label: connector.label } : {}), ...(plan.savedKey ? { savedKey: plan.savedKey } : {}), branch, values: plan.save.map(({ name, from }) => {
         const secret = secrets.find(s => s.name === name);
         // What Keep shows follows from the type, and only holding the value here makes it a secret.
         if (secret) return { name, type: 'secret', from, ...(secret.entered ? { entered: secret.entered } : {}), ...(secret.savedKey ? { savedKey: secret.savedKey, card: secret.card } : {}) };
         return { name, type: 'value', from, value: before[name] ?? values[name], ...(endings[name] ? { ending: endings[name] } : {}) };
-      }), code: used });
+      }), ...(approvals.length ? { connectors: approvals } : {}), code: used });
       if (!edits) {
         const answer = { code: FlowEnd.Declined, saved: [], leftover: holding() };
         return { reply: { ok: false, ...answer }, outcome: { status: FlowStatus.Declined, ...answer } as const };
       }
       if (Object.keys(edits).some(name => !Object.hasOwn(values, name) || !fitsEnding(edits[name], endings[name]))) return fail('INVALID_ANSWER');
+      // The person's yes saves these connectors too. The service decides whether it did.
+      if (!(await Promise.all(connectors.map(c => c.approval === null || session.isKeyApproved(c)))).every(Boolean)) return fail('CONNECTOR_NOT_APPROVED');
       const now = { ...before, ...edits };
       const done = await session.save(planned.map(name => {
         const credential = secrets.find(s => s.name === name);
         return { name, value: credential?.value ?? now[name] ?? values[name], ...(credential ? { credential } : {}) };
       }), askVersions(keep, deadline, step, { projectName, branch }))
         .catch((error: unknown) => error instanceof BackToSave ? null : Promise.reject(error));
-      if (!done) return review(now);
-      const { names: saved, keySaved } = done;
+      if (!done) return review(now, connectors);
+      const { names: saved, keySaved, keyFailed } = done;
+      // shortcut: a failed confirmation leaves the connector pending until the next flow that uses the key. Repair it once something retries it.
+      if (!keyFailed) await Promise.all(connectors.map(c => session.confirmKey(c).catch(() => undefined)));
+      const leftover = holding().filter(({ name }) => !saved.includes(name));
+      const kept = planned.filter(name => !saved.includes(name));
+      const both = plan.savedKey ? { ...(kept.length ? { kept } : {}), organizationKey: organizationKey[plan.action][keyFailed ? 'failed' : 'done'] } : {};
+      if (keyFailed) return { reply: { ok: false, code: 'SAVED_KEY_FAILED', reason: keyFailed, saved, ...both },
+        outcome: { status: FlowStatus.Failed, code: 'SAVED_KEY_FAILED', reason: keyFailed, saved, ...both, leftover } as const };
       // The agent learns which values the person changed, not what they typed.
       const edited = Object.keys(now).filter(name => now[name] !== values[name] && saved.includes(name));
-      return { reply: { ok: true, saved, ...(edited.length ? { changed: edited } : {}) },
-        outcome: { status: FlowStatus.Saved, saved, ...(keySaved ? { keySaved } : {}), leftover: holding().filter(({ name }) => !saved.includes(name)) } as const };
+      return { reply: { ok: true, saved, ...both, ...(edited.length ? { changed: edited } : {}) },
+        outcome: { status: FlowStatus.Saved, saved, ...both, ...(keySaved ? { keySaved } : {}), leftover } as const };
     };
-    return { status: FlowStatus.Person, act: () => review({}), last: true };
+    return { status: FlowStatus.Person, act: async () => {
+      // Nobody was asked yet, so when Capy can't be reached the agent can try the save again.
+      const connectors = await (keys.length ? session.keyConnectors(keys, session.id) : Promise.resolve([])).catch(refused);
+      return 'reply' in connectors ? connectors : review({}, connectors);
+    }, last: true };
   };
 
   /** Until sign-ins are kept between flows, each one ends with its flow. Says so when the provider didn't confirm it. */
@@ -338,12 +368,13 @@ export async function conduct(session: Session): Promise<void> {
     const left = { ...(outcome.leftover.length ? { leftover: outcome.leftover } : {}), ...(signedOut ? {} : { signedOut: false } as const) };
     const result = { [FlowStatus.Saved]: 'succeeded', [FlowStatus.Declined]: 'cancelled', [FlowStatus.Failed]: 'failed' } as const;
     const goals = close(state.goals, result[outcome.status]);
-    record({ ...state, goals, revision: state.revision + 1 }, outcome.status, { terminal: true, held: [], saved: outcome.saved,
-      ...(outcome.code ? { code: outcome.code } : {}), ...left });
+    const organization = { ...(outcome.kept ? { kept: outcome.kept } : {}), ...(outcome.organizationKey ? { organizationKey: outcome.organizationKey } : {}) };
+    record({ ...state, goals, revision: state.revision + 1 }, outcome.status, { terminal: true, held: [], saved: outcome.saved, ...organization,
+      ...(outcome.code ? { code: outcome.code } : {}), ...(outcome.reason ? { reason: outcome.reason } : {}), ...left });
     held.forEach(h => h.forget());
     // One try each. The flow is over and recorded, so the agent's answer never waits for Keep to be back.
     if (goals.some(g => g.status !== 'pending')) await leased(run => run.send('turn', progress(goals))).catch(() => undefined);
-    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, ...(outcome.keySaved ? { keySaved: outcome.keySaved } : {}), ...(plan.savedKey ? {} : { project: { name: projectName }, branch: { name: branch } }) }, outcome.code)).catch(() => false);
+    await leased(run => run.end(result[outcome.status], { saved: outcome.saved, ...organization, ...(outcome.keySaved ? { keySaved: outcome.keySaved } : {}), ...(plan.savedKey && plan.keyVariable === undefined ? {} : { project: { name: projectName }, branch: { name: branch } }) }, outcome.code)).catch(() => false);
     return left;
   };
   const failed = (error: unknown): Outcome => {

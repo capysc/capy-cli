@@ -260,8 +260,8 @@ export async function removeAndSync(ctx: ResolvedContext, names: readonly string
  */
 export async function writeImportedAndSync(
   ctx: ResolvedContext,
-  /** Without `entry`, the value has no connector behind it. */
-  entries: ReadonlyArray<{ varName: string; value: string; entry?: ConnectorMetadata }>,
+  /** Without `entry`, the value has no connector behind it. A null `entry` also drops the one it had. */
+  entries: ReadonlyArray<{ varName: string; value: string; entry?: ConnectorMetadata | null }>,
   opts: {
     push: boolean;
     readonly seen?: import('../../sync/commit').Snapshot;
@@ -289,9 +289,10 @@ export async function writeImportedAndSync(
   // (always `undefined` here) is set — so on a clear-only call (`entries`
   // empty, `forceWrite: true`) this placeholder is never actually consulted,
   // but `entries[0].varName` would still throw evaluating it eagerly.
+  const dropped = entries.filter((e) => e.entry === null).map((e) => e.varName);
   const attachAll = (k: KeepFile): KeepFile =>
     withPlaceholders(
-      clearedPlaceholders(applyConnectors(k, branch, entries[0]?.varName ?? '', undefined, also), branch, entries.map((e) => e.varName)),
+      clearedPlaceholders(applyConnectors(dropped.reduce((acc, name) => detachConnector(acc, name, branch), k), branch, entries[0]?.varName ?? '', undefined, also), branch, entries.map((e) => e.varName)),
       branch,
       placeholders,
     );

@@ -4,6 +4,7 @@ import { sealedOrigins } from '../../src/config/installation';
 import { codeOf } from '../../src/flow/codeOf';
 import { readCommand } from '../../src/flow/commands';
 import { nextStep } from '../../src/flow/nextStep';
+import { OrganizationKey } from '../../src/flow/record';
 import { PlanIssue, readPlan } from '../../src/flow/plan';
 import { KeyEnvironment, parseSignInConnector, readConnector } from '../../src/flow/connector';
 import { checkKeyAllowed, fromCatalog } from '../../src/flow/findConnector';
@@ -81,14 +82,23 @@ test('the environment is one of a closed set, and is never read from the label',
     expect(readSavedKey({ ...sandbox, ...bad })).toBeNull();
 });
 
-test('a plan that saves a key has no connector and exactly one value', () => {
+test('a plan that saves a key has no connector, and one value unless it names the one for the project', () => {
   const plan = { version: 2, action: 'add', connector: null, savedKey: sandbox, save: [{ name: 'MAIL_KEY', from: 'API key' }], steps: [{ id: 'paste', title: 'Paste the key' }] };
   expect(readPlan(plan)).toEqual(plan as never);
   for (const bad of [{ connector: { id: 'examplemail', version: 1 } }, { save: [...plan.save, { name: 'OTHER', from: null }] }, { savedKey: null }, { savedKey: { ...sandbox, value: 'x' } }])
     expect(code(() => readPlan({ ...plan, ...bad }))).toBe(PlanIssue.SavedKey);
+  const both = { ...plan, keyVariable: 'MAIL_KEY', save: [{ name: 'MAIL_FROM', from: null }, ...plan.save] };
+  expect(readPlan(both)).toEqual(both as never);
+  for (const bad of [{ keyVariable: 'OTHER' }, { keyVariable: null }, { savedKey: undefined }, { connector: { id: 'examplemail', version: 1 } }])
+    expect(code(() => readPlan({ ...both, ...bad }))).toBe(PlanIssue.SavedKey);
   expect(readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' })).toMatchObject({ do: 'copy' });
   expect(code(() => readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY' }))).toBe('INVALID_FLOW_COMMAND');
-  for (const c of [PlanIssue.SavedKey, 'KEY_NOT_ALLOWED', 'SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SAVED_KEY_NOT_ALLOWED', 'SYSTEM_STORE_ADMIN_ONLY', 'ORG_KEYS_MISSING', 'CONNECTOR_KEY_ONLY']) expect(nextStep(c)).not.toBe(nextStep('unknown'));
+  for (const c of [PlanIssue.SavedKey, 'KEY_NOT_ALLOWED', 'SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SAVED_KEY_NOT_ALLOWED', 'SAVED_KEY_FAILED', 'SYSTEM_STORE_ADMIN_ONLY', 'ORG_KEYS_MISSING', 'CONNECTOR_KEY_ONLY']) expect(nextStep(c)).not.toBe(nextStep('unknown'));
+  const failed = (organizationKey: OrganizationKey, reason: string) => nextStep('SAVED_KEY_FAILED', true, { organizationKey, reason });
+  expect(failed(OrganizationKey.NotSaved, 'NETWORK_ERROR')).toContain('the same savedKey');
+  expect(failed(OrganizationKey.NotReplaced, 'NETWORK_ERROR')).toContain('didn’t get the new key');
+  // The same flow would be refused again.
+  for (const reason of ['SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SYSTEM_STORE_ADMIN_ONLY']) expect(failed(OrganizationKey.NotSaved, reason)).not.toContain('the same savedKey');
 });
 
 test('capy rotate leaves a copied key alone', () => {

@@ -44,6 +44,10 @@ export interface RefreshFailure {
   notRecognized?: boolean;
 }
 
+/** The sign-in could not be renewed because the service was out of reach. That is an outage, not a sign-out. */
+export const renewalOutage = (failure: RefreshFailure | null): boolean =>
+  failure?.reason === 'network' || failure?.reason === 'server_error';
+
 /** The service's `code` for a session it did not hand out. Decided by this code, never by the message text. */
 export const SESSION_NOT_RECOGNIZED = 'SESSION_NOT_RECOGNIZED';
 
@@ -583,20 +587,18 @@ export class AuthService {
     // (file doesn't exist yet, etc.), proceed without lock.
     const release = tryLockSession(getAuthSessionPath(userId));
 
-    let sentRefreshToken = this.session.refresh_token;
+    // Re-read session from disk in case another process, or another AuthService in this one, updated it
+    const freshSession = this.readStoredSession();
+    // Use the latest refresh token
+    const base: SessionStore = freshSession ? { ...this.session, refresh_token: freshSession.refresh_token } : this.session;
     try {
-      // Re-read session from disk in case another process updated it
-      const freshSession = release ? readSessionStore(userId) : null;
-      if (freshSession && holdsLiveTokenOtherThan(freshSession, orgId, rejectedAccessToken)) {
+      if (release && freshSession && holdsLiveTokenOtherThan(freshSession, orgId, rejectedAccessToken)) {
         // Another process already refreshed this org
         this.session = freshSession;
         this.currentOrgId = orgId;
         return true;
       }
-      // Use the latest refresh token
-      const base: SessionStore = freshSession ? { ...this.session, refresh_token: freshSession.refresh_token } : this.session;
       this.session = base;
-      sentRefreshToken = base.refresh_token;
 
       const data = await postJson<RefreshResponse>(
         `${this.serviceApiUrl}/auth/refresh`,
@@ -623,7 +625,7 @@ export class AuthService {
       );
       // The service never handed this session out. Keeping the file would only make every later command send
       // the same refused token until it expires, so forget it now: the next sign-in starts clean.
-      if (failure.notRecognized) this.forgetUnrecognizedSession(sentRefreshToken);
+      if (failure.notRecognized) this.forgetUnrecognizedSession(base.refresh_token);
       return false;
     } finally {
       if (release) {
@@ -769,7 +771,8 @@ export class AuthService {
     }
 
     if (orgSession.expires_at <= Date.now()) {
-      const refreshed = await this.refreshForOrg(this.currentOrgId);
+      // The same as a refused token: one renewal for every request waiting on it, and none if another process made it.
+      const refreshed = await this.refreshPastRejected(this.currentOrgId, orgSession.access_token);
       if (!refreshed) return null;
     }
 

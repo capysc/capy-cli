@@ -5,6 +5,8 @@ import { KeyEnvironment } from './connector';
 /** `environment` is null for a provider that has only one. */
 export type SavedKey = Readonly<{ service: string; label: string; environment: KeyEnvironment | null }>;
 
+export const sameKey = (a: SavedKey, b: SavedKey) => a.service === b.service && a.label === b.label && a.environment === b.environment;
+
 /** Who saved a key, by user id, and when. Null for one from before this was recorded. */
 export type KeySaved = Readonly<{ by: string; at: string }>;
 /** What Keep's card for a saved key is drawn from: the connector's exact text and what was recorded with the key. Never its value. */
