@@ -1607,7 +1607,7 @@ async function resolveCiGateOutcome(
     .filter((v) => gateEnv.env[v] !== undefined)
     .map((v) => ({ name: v, valueHash: hashValue(gateEnv.env[v]) }));
   const deployed = options.noDeploy ? false : undefined;
-  const changed = deliveryWorthGating(baseKeep, target.branch, adapter.id, target.name, deployed, values);
+  const changed = deliveryWorthGating(baseKeep, target.branch, adapter.id, target.name, deployed, values, targetRefFor(target));
   if (changed) return { kind: 'proceed', baseKeep };
 
   // No secret change vs the target. --force (or a confirm) touches

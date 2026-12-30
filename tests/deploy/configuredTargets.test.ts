@@ -77,6 +77,14 @@ describe('capy edit: a configured target with no record is behind', () => {
     expect(anyTargetBehind(hashes, 'h-db')).toBe(true);
   });
 
+  it('a target that now points at another place is behind until it is delivered there', () => {
+    const [entry] = KEEP.variables.API_KEY;
+    const keep = keepWith({ API_KEY: [{ ...entry, targets: [{ ...entry.targets![0], ref: { composeId: 'old' } }] }] });
+    const at = (composeId: string) => [{ ...target('backend', ['API_KEY']), options: { composeId } }];
+    expect(deployedHashesFor(keep, 'API_KEY', 'production', at('old'))).toEqual(['h-api']);
+    expect(deployedHashesFor(keep, 'API_KEY', 'production', at('new'))).toEqual([null]);
+  });
+
   it('a recorded, current target is not behind', () => {
     const hashes = deployedHashesFor(KEEP, 'API_KEY', 'production', [target('backend', ['API_KEY'])]);
     expect(hashes).toEqual(['h-api']);

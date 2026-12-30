@@ -649,7 +649,7 @@ async function passOverTarget(
   // Another project's keep.lock at the folder is refused here (`KEEP_LOCK_PROJECT_MISMATCH`), before anything is pushed.
   const base = await readKeepLockBases(github, repo, item.base, [{ path: keepLockPathOf(item.path), records: [], localKeep: scaffold }]);
   if (!base.ok) return failedPush(item, base.code, 'github', read.rate);
-  if (!deliveryWorthGating(base.bases[0].keep, item.branch, delivery.provider, config.name, undefined, values)) {
+  if (!deliveryWorthGating(base.bases[0].keep, item.branch, delivery.provider, config.name, undefined, values, delivery.ref)) {
     return withRate<PushOutcome>({ kind: 'skipped', item, code: SKIP_CODES.NOTHING_TO_DEPLOY }, read.rate);
   }
 

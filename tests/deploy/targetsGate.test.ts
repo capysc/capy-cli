@@ -408,6 +408,22 @@ describe('deliveryWorthGating', () => {
   const PROVIDER = 'dokploy';
   const TARGET = 'backend-preview';
 
+  test('a target moved to another place is delivered and recorded again, even with the same value', () => {
+    const at = (ref?: Record<string, string>) => ({ provider: PROVIDER, target: TARGET, ref });
+    const record = { ...at({ composeId: 'old' }), deployed_value_hash: 'h1', deployed_at: 't0' };
+    const base = keep({ DATABASE_URL: [{ resource_id: 'r1', branch: 'preview', value_hash: 'h1', targets: [record] }] });
+    const gates = (ref?: Record<string, string>) =>
+      deliveryWorthGating(base, 'preview', PROVIDER, TARGET, undefined, [{ name: 'DATABASE_URL', valueHash: 'h1' }], ref);
+    expect(gates({ composeId: 'new' })).toBe(true);
+    expect(gates({ applicationId: 'old' })).toBe(true);
+    expect(gates({ composeId: 'old' })).toBe(false);
+    // A place nobody recorded is unknown, not different.
+    expect(gates(undefined)).toBe(false);
+    expect(upsertTargetElement([record], at({ composeId: 'new' }), 'h1', 't1')).toEqual([{ ...record, ref: { composeId: 'new' }, deployed_at: 't1' }]);
+    const same = [record];
+    expect(upsertTargetElement(same, at({ composeId: 'old' }), 'h1', 't1')).toBe(same);
+  });
+
   test('unchanged value, already delivered, not pending → false (no PR warranted)', () => {
     const base = keep({
       DATABASE_URL: [

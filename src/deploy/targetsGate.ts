@@ -73,6 +73,12 @@ export function isDeliveryDescriptor(v: unknown): v is TargetDeliveryDescriptor 
   );
 }
 
+/** Whether a target now points at another place than its record does. A record that never said where proves nothing. */
+export function targetMoved(recorded: TargetDelivery['ref'], now: TargetDelivery['ref']): boolean {
+  if (!recorded || !now) return false;
+  return [...new Set([...Object.keys(recorded), ...Object.keys(now)])].some((k) => recorded[k] !== now[k]);
+}
+
 type EntryWithTargets = KeepVariableEntry & { targets?: ReadonlyArray<TargetDelivery> };
 
 /**
@@ -84,7 +90,8 @@ type EntryWithTargets = KeepVariableEntry & { targets?: ReadonlyArray<TargetDeli
  * carries the SAME `deployed_value_hash`, the SAME `deploy_id` (including
  * "neither has one"), and the SAME `deployed` pending-ness — returns
  * `existing` UNCHANGED (same array reference), rather than replacing it with
- * a fresh `deployed_at`. This is what makes a truly-nothing-changed redeploy
+ * a fresh `deployed_at`. A different place (`targetMoved`) is always a new
+ * delivery. This is what makes a truly-nothing-changed redeploy
  * produce an unchanged keep.lock: `buildDeployKeep`'s CI change-gate (and
  * `recordTargetDeliveries`'s direct-mode write) both key their own "did
  * anything change" off comparing serialized keep.lock text.
@@ -119,7 +126,7 @@ export function upsertTargetElement(
 
   const deployIdUnchanged = (match?.deploy_id ?? undefined) === (delivery.deployId ?? undefined);
   const pendingUnchanged = (match?.deployed ?? true) === (delivery.deployed ?? true);
-  if (match && match.deployed_value_hash === deployedValueHash && deployIdUnchanged && pendingUnchanged) {
+  if (match && match.deployed_value_hash === deployedValueHash && deployIdUnchanged && pendingUnchanged && !targetMoved(match.ref, delivery.ref)) {
     return list;
   }
 
@@ -172,7 +179,8 @@ export interface VarDelivery {
  * Whether delivering `values` to (provider, target) on `branch` would be a
  * REAL change worth gating a CI deploy on — a value hash differing from
  * what's on `keep`, a var not tracked there at all yet, this (provider,
- * target) never having delivered before, or its recorded pending-ness
+ * target) never having delivered before, the target now pointing at another
+ * place (`ref`), or its recorded pending-ness
  * (`deployed`) differing from what THIS delivery would set. Deliberately
  * NEVER `deploy_id` — a fresh token alone must never itself reopen a PR
  * (see `upsertTargetElement`'s "no untracked tokens" doc: a fresh token is
@@ -191,6 +199,7 @@ export function deliveryWorthGating(
   target: string,
   deployed: boolean | undefined,
   values: ReadonlyArray<VarDelivery>,
+  ref?: TargetDelivery['ref'],
 ): boolean {
   return values.some(({ name, valueHash }) => {
     // NOTE (pre-existing behavior, unrelated to the checks below): a var
@@ -215,7 +224,7 @@ export function deliveryWorthGating(
     // `deploy_id` still never enters this decision, so a same-value,
     // already-up-to-date redeploy still gates false (no CI churn).
     if (match.deployed_value_hash !== valueHash) return true;
-    return (match.deployed ?? true) !== (deployed ?? true);
+    return targetMoved(match.ref, ref) || (match.deployed ?? true) !== (deployed ?? true);
   });
 }
 
