@@ -3,7 +3,7 @@ import { selectedDeployment } from '../config/connectorDeployment';
 import { resolveActiveUrl } from '../config/profileConfig';
 import { Auth, type KeyConnector, type Out } from '../flow/connector';
 import type { DeployAdapter, TargetConfig } from './adapter';
-import { canDeliver, connectorAdapter } from './outAdapter';
+import { connectorAdapter, placeFor } from './outAdapter';
 import { getAdapter } from './registry';
 
 /** The connector Capy publishes for this kind of target, when it can deliver. Null when there is none, or none can be read here. */
@@ -23,5 +23,5 @@ export async function adapterForTarget(
   published: typeof publishedOut = publishedOut,
 ): Promise<DeployAdapter | null> {
   const connector = await published(kind, devMode);
-  return connector && canDeliver(connector.out, options) ? connectorAdapter(connector, options) : getAdapter(kind);
+  return connector && placeFor(connector.out, options) ? connectorAdapter(connector, options) : getAdapter(kind);
 }

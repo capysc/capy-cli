@@ -1190,6 +1190,19 @@ export const ERROR_CODES = {
   DEPLOY_RELEASE_FAILED: 'DEPLOY_RELEASE_FAILED',
   /** The values are saved, and the deployment had not finished when Capy stopped waiting. */
   DEPLOY_RELEASE_UNCONFIRMED: 'DEPLOY_RELEASE_UNCONFIRMED',
+  // --- `capy deploy` through a connector that keeps one record for each variable ---
+  /** The provider's list of variables has more than it returned. Nothing was written. */
+  DEPLOY_LIST_INCOMPLETE: 'DEPLOY_LIST_INCOMPLETE',
+  /** The target names an environment the connector has no way to find. Nothing was written. */
+  DEPLOY_ENVIRONMENT_UNKNOWN: 'DEPLOY_ENVIRONMENT_UNKNOWN',
+  /** The provider answered a write as a success, but listed it as failed. */
+  DEPLOY_WRITE_REFUSED: 'DEPLOY_WRITE_REFUSED',
+  /** This environment was taken off a shared variable, and it may have none now. Deploying again gives it one. */
+  DEPLOY_SPLIT_NOT_RESTORED: 'DEPLOY_SPLIT_NOT_RESTORED',
+  /** It would replace a value the provider never shows, for the first time for this target, and nobody said yes. Nothing was written. */
+  DEPLOY_HIDDEN_REPLACE_UNCONFIRMED: 'DEPLOY_HIDDEN_REPLACE_UNCONFIRMED',
+  /** The provider took a value, and holds a different one now. */
+  DEPLOY_VALUE_NOT_KEPT: 'DEPLOY_VALUE_NOT_KEPT',
   // --- capy secrets set: a write is only done once the server holds it ---
   /**
    * `capy secrets set`: the server answered a push for a location but, read back after it (and once more after a second push),

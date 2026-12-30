@@ -1,16 +1,16 @@
 /** Turns a connector's `out` section into an ordinary deploy adapter, so `capy deploy` has one way of delivering. Knows no provider. */
-import { OptionUse, PullRequestFact, type KeyConnector, type Out, type OutCheck, type OutPlace, type OutRelease, type TextDelivery } from '../flow/connector';
+import { OptionUse, PullRequestFact, type KeyConnector, type Out, type OutCheck, type OutPlace, type OutRelease, type RecordDelivery, type TextDelivery } from '../flow/connector';
 import { CapyError, ERROR_CODES, type ErrorCode } from '../types/index';
 import type { AdapterCallContext, DeployAdapter, DeployContext, DeployResult, DeployStep, PreflightResult, RemoveOfferContext, RemoveOfferResult, TargetConfig } from './adapter';
 import { hasCommentedLines, mergeValueLines, mismatchedDeliveredValues, quoteDotenvValue, removeManagedValuesBlock, splitManagedBlock } from './envBlock';
 import { repoRelPath } from './git';
 import { fieldAt, filled, optionsFill, outSender, ownAddressProblem, OutFailure, OutIssue, present, type FetchLike, type OutSend } from './outSend';
+import { applyRecords, planRecords } from './outRecords';
 import { deliveredValuesFor, prepareDelivery } from './prepareDelivery';
 import { watchPathsExcludeKeep } from './watchPaths';
 import type { GetDirectionalSecretOptions } from '../system/systemStore';
 
 type Options = Readonly<Record<string, unknown>>;
-type TextPlace = OutPlace & Readonly<{ text: TextDelivery }>;
 /** The key for one command. `address` is the server it was checked for, and null when that doesn't apply. */
 export type OutKey =
   | Readonly<{ ok: true; key: string; address: string | null }>
@@ -35,12 +35,6 @@ export function placeFor(out: Out, options: Options): OutPlace | null {
     given.every(name => Object.hasOwn(place.options, name)) &&
     Object.entries(place.options).every(([name, use]) => use !== OptionUse.Required || given.includes(name))) ?? null;
 }
-const isText = (place: OutPlace | null): place is TextPlace => place?.text !== undefined;
-
-/** Whether this connector can take over a saved target. */
-// shortcut: places that keep one record per variable are left to the built-in adapter until outRecords.ts is here.
-export const canDeliver = (out: Out, options: Options): boolean => isText(placeFor(out, options));
-
 type Settled<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: OutFailure }>;
 /** A provider's failure as a value. Anything else is a bug and keeps going. */
 const settle = <T>(work: Promise<T>): Promise<Settled<T>> => work.then(
@@ -52,6 +46,13 @@ const settle = <T>(work: Promise<T>): Promise<Settled<T>> => work.then(
 
 class CheckFailed extends Error {
   constructor(readonly otherwise: string) { super(otherwise); this.name = 'CheckFailed'; }
+}
+
+async function askToReplaceHidden(label: string, names: readonly string[]): Promise<boolean> {
+  const { default: inquirer } = await import('inquirer');
+  const { yes } = await inquirer.prompt([{ type: 'confirm', name: 'yes', default: false,
+    message: `${label} hides the current value of ${names.join(', ')}, so Capy can't compare it. Replace it?` }]);
+  return yes === true;
 }
 
 export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }>, options: Options, deps: OutDeps = {}): DeployAdapter {
@@ -91,7 +92,7 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     return held && !(held.ok && held.address !== null && held.address !== ownAddress(at)) ? Promise.resolve(held) : findKey(at, ctx);
   };
 
-  const describe = ({ code, status }: OutFailure): string => {
+  const describe = ({ code, status }: Pick<OutFailure, 'code' | 'status'>): string => {
     const answer = status === undefined ? '' : ` (HTTP ${status})`;
     switch (code) {
       case OutIssue.KeyRejected: return `${label} didn't accept the key${answer}`;
@@ -99,15 +100,19 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
       case OutIssue.Refused: return `${label} refused the request${answer}`;
       case OutIssue.Unreachable: return `${label} didn't give a clear answer${answer}`;
       case OutIssue.BadReply: return `${label} answered with something Capy can't read${answer}`;
+      case ERROR_CODES.DEPLOY_LIST_INCOMPLETE: return `${label} didn't list every variable, so Capy can't tell what is already there`;
+      case ERROR_CODES.DEPLOY_ENVIRONMENT_UNKNOWN: return `Capy can't find this environment in ${label}. Check the target's settings`;
+      case ERROR_CODES.DEPLOY_WRITE_REFUSED: return `${label} listed the variable as failed`;
+      case ERROR_CODES.DEPLOY_SPLIT_NOT_RESTORED: return `this environment was taken off a shared variable, and it may have none now. Deploy again to give it one`;
       default: return `${label} didn't take the delivery${answer}`;
     }
   };
 
-  type Ready = Readonly<{ ok: true; place: TextPlace; send: OutSend }>;
+  type Ready = Readonly<{ ok: true; place: OutPlace; send: OutSend }>;
   type NotReady = Readonly<{ ok: false; code: ErrorCode; reason: string; hint?: string }>;
   const ready = async (config: TargetConfig, ctx: AdapterCallContext): Promise<Ready | NotReady> => {
     const place = placeFor(out, config.options);
-    if (!isText(place)) return { ok: false, code: ERROR_CODES.DEPLOY_TARGET_INCOMPLETE, reason: `these settings don't name one place in ${label}`, hint: `Run \`capy deploy --edit ${config.name}\` to fix.` };
+    if (!place) return { ok: false, code: ERROR_CODES.DEPLOY_TARGET_INCOMPLETE, reason: `these settings don't name one place in ${label}`, hint: `Run \`capy deploy --edit ${config.name}\` to fix.` };
     const problem = addressProblem(config.options);
     if (problem !== null) return { ok: false, code: ERROR_CODES.DEPLOY_TARGET_INCOMPLETE, reason: problem, hint: `Run \`capy deploy --edit ${config.name}\` to fix.` };
     const key = await keyFor(config.options, ctx);
@@ -116,7 +121,7 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
   };
 
   type Current = Readonly<{ reply: unknown; text: string | null }>;
-  const readText = async ({ send, place: { text } }: Ready): Promise<Current> => {
+  const readText = async ({ send }: Ready, text: TextDelivery): Promise<Current> => {
     const reply = await send(text.read, {});
     const value = fieldAt(reply, text.field);
     // A missing field isn't an empty one. Writing then could replace variables nobody saw.
@@ -134,19 +139,20 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     }
   };
   /** Every check, before anything is written. Throws the first that doesn't hold. */
-  const runChecks = async ({ send, place }: Ready, current: Current, pullRequest: Readonly<{ base: string | undefined; lock: string }> | null): Promise<void> => {
+  const runChecks = async ({ send, place }: Ready, delivered: unknown, pullRequest: Readonly<{ base: string | undefined; lock: string }> | null): Promise<void> => {
     for (const check of place.checks) {
       if (check.pullRequest && pullRequest === null) continue;
-      const reply = check.read ? await send(check.read, {}) : current.reply;
+      const reply = check.read ? await send(check.read, {}) : delivered;
       if (!holds(check, reply, pullRequest?.base, pullRequest?.lock ?? '')) throw new CheckFailed(check.otherwise);
     }
   };
-  type Looked = Readonly<{ ok: true; current: Current }> | NotReady;
+  type Looked = Readonly<{ ok: true; current: Current | null }> | NotReady;
+  /** `current` is null when the place keeps no text. */
   const look = async (at: Ready, pullRequest: Parameters<typeof runChecks>[2]): Promise<Looked> => {
     try {
-      const current = await readText(at);
-      await runChecks(at, current, pullRequest);
-      return 'code' in splitManagedBlock(current.text)
+      const current = at.place.text ? await readText(at, at.place.text) : null;
+      await runChecks(at, current?.reply, pullRequest);
+      return current !== null && 'code' in splitManagedBlock(current.text)
         ? { ok: false, code: ERROR_CODES.DEPLOY_CHECK_FAILED, reason: `Capy's part of the ${label} variables was edited by hand, so Capy won't guess which lines are its own` }
         : { ok: true, current };
     } catch (error) {
@@ -156,14 +162,14 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     }
   };
 
-  const saveText = async (at: Ready, current: Current, next: string): Promise<Settled<true>> => {
-    const { send, place: { text } } = at;
+  const saveText = async (at: Ready, text: TextDelivery, current: Current, next: string): Promise<Settled<true>> => {
+    const { send } = at;
     const reads = Array.from(JSON.stringify(text.write.json).matchAll(/\{read\.([\w.-]+)\}/g), m => m[1]);
     const back = Object.fromEntries(reads.map(field => ['read.' + field, fieldAt(current.reply, field)]));
     const saved = await settle(send(text.write, { ...back, text: next }));
     if (!saved.ok && !saved.failure.uncertain) return saved;
     // Even without an answer it may have been saved, so what is there now decides.
-    const after = await settle(readText(at));
+    const after = await settle(readText(at, text));
     if (!after.ok) return { ok: false, failure: new OutFailure(after.failure.code, after.failure.status, true) };
     return after.value.text === next ? { ok: true, value: true } : { ok: false, failure: new OutFailure(OutIssue.BadReply, undefined, true) };
   };
@@ -206,43 +212,93 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     }
   };
 
-  const deploy = async (config: TargetConfig, ctx: DeployContext): Promise<DeployResult> => {
-    const stop = (steps: readonly DeployStep[], step: DeployStep): DeployResult => ({ ok: false, steps: [...steps, step] });
+  const stop = (steps: readonly DeployStep[], step: DeployStep): DeployResult => ({ ok: false, steps: [...steps, step] });
+  /** Starts the deployment, unless something else will. */
+  const finish = async (at: Ready, steps: readonly DeployStep[], ctx: DeployContext): Promise<Pick<DeployResult, 'ok' | 'steps'>> => {
+    const { release } = at.place;
+    if (ctx.secretsOnly || ctx.noDeploy || !release) {
+      const detail = ctx.manualRelease ? `redeploy in ${label} to use the new values` : ctx.secretsOnly || !release ? 'starts when the pull request is merged' : '--no-deploy';
+      return { ok: true, steps: [...steps, { label: 'deployment', status: 'skip', detail }] };
+    }
+    const step = releaseStep(await startRelease(at, release));
+    return { ok: step.status !== 'fail', steps: [...steps, step] };
+  };
+
+  const deployRecords = async (config: TargetConfig, ctx: DeployContext, at: Ready, delivery: RecordDelivery): Promise<DeployResult> => {
+    // A variable with no value in Capy yet is never written.
+    const kept = config.vars.filter(name => ctx.placeholders?.includes(name) && !Object.hasOwn(ctx.env, name));
+    const names = config.vars.filter(name => !kept.includes(name));
+    const keptSteps: readonly DeployStep[] = kept.length ? [{ label: 'left alone', status: 'skip', detail: `no value in Capy yet: ${kept.join(', ')}` }] : [];
+    const skipped = kept.length ? { skipped: kept } : {};
+    if (!names.length) return { ok: true, steps: [...keptSteps], ...skipped };
+    const missing = ctx.dryRun ? [] : names.filter(name => !Object.hasOwn(ctx.env, name));
+    if (missing.length) return stop([], { label: 'variables', status: 'fail', code: ERROR_CODES.DEPLOY_VARS_MISSING, detail: `missing in branch ${config.branch}: ${missing.join(', ')}` });
+
+    const target = { delivery, options: config.options, send: at.send };
+    // A dry run has no values, so it can't say which ones are unchanged.
+    const planned = await planRecords(target, names, ctx.dryRun ? undefined : ctx.env);
+    if (!planned.ok) return stop([], { label: 'variables', status: 'fail', code: planned.code, detail: describe(planned) });
+    const { changes } = planned.plan;
+    const hidden = changes.filter(change => change.hidden && change.kind !== 'unchanged' && !ctx.sensitiveReplace?.delivered.includes(change.name)).map(change => change.name);
+    if (ctx.dryRun) {
+      const listed = (['create', 'update', 'split'] as const).map(kind => [kind, changes.filter(change => change.kind === kind).map(change => change.name)] as const)
+        .filter(([, of]) => of.length).map(([kind, of]) => `${kind} ${of.join(', ')}`).join('; ');
+      return { ok: true, ...skipped, steps: [{ label: 'variables', status: 'skip', detail: `dry-run, would ${listed}` }, ...keptSteps,
+        ...(hidden.length ? [{ label: 'hidden values', status: 'skip' as const, detail: `would need a yes to replace: ${hidden.join(', ')}` }] : [])] };
+    }
+    const ask = ctx.sensitiveReplace?.ask;
+    if (hidden.length && !ctx.sensitiveReplace?.allowed && !(await ask?.(hidden))) {
+      return stop([], { label: 'hidden values', status: 'fail', code: ERROR_CODES.DEPLOY_HIDDEN_REPLACE_UNCONFIRMED,
+        detail: `${label} hides the current value of ${hidden.join(', ')}, so nothing was written${ask ? '' : '. Pass --replace-sensitive to replace it'}` });
+    }
+
+    const { failed, written, unchanged, notVerified, different, possiblyWritten, notTried } = await applyRecords(target, planned.plan, ctx.env);
+    if (failed) {
+      const parts = [`${failed.name}: ${describe(failed)}`, ...(possiblyWritten.length ? ['it may have been written all the same'] : []),
+        ...(written.length ? [`already written: ${written.join(', ')}`] : []), ...(notTried.length ? [`not tried: ${notTried.join(', ')}`] : [])];
+      return { ...stop([], { label: 'variables', status: 'fail', code: failed.code, detail: parts.join('. ') }), ...skipped };
+    }
+    if (different.length) return { ...stop([], { label: 'variables', status: 'fail', code: ERROR_CODES.DEPLOY_VALUE_NOT_KEPT, detail: `${label} holds something else for ${different.join(', ')} now` }), ...skipped };
+    const detail = [`${written.length} written`, ...(unchanged.length ? [`${unchanged.length} unchanged`] : []), ...(notVerified.length ? [`could not be read back: ${notVerified.join(', ')}`] : [])].join(', ');
+    return { ...await finish(at, [{ label: 'variables', status: 'ok', detail }, ...keptSteps], ctx), ...skipped };
+  };
+
+  const deployText = async (config: TargetConfig, ctx: DeployContext, at: Ready, text: TextDelivery): Promise<DeployResult> => {
+    // A plain dry run has no values to compare, so it reads nothing.
+    if (ctx.dryRun && ctx.targetCheck === undefined) return { ok: true, steps: [{ label: 'variables', status: 'skip', detail: `dry-run, would write ${config.vars.join(', ')}` }] };
     const delivered = deliveredValuesFor(config, ctx.env);
     if (!delivered.ok) return stop([], { label: 'variables', status: 'fail', code: ERROR_CODES.DEPLOY_VARS_MISSING, detail: `missing in branch ${config.branch}: ${delivered.missing.join(', ')}` });
-    const at = await ready(config, ctx);
-    if (!at.ok) return stop([], { label, status: 'fail', code: at.code, detail: at.reason });
     // The pull request's own checks ran in preflight, before anything was decrypted.
     const looked = await look(at, null);
     if (!looked.ok) return stop([], { label, status: 'fail', code: looked.code, detail: looked.reason });
-    const prepared = prepareDelivery(config, ctx, looked.current.text, delivered.values, result => result);
+    const current = looked.current!;
+    const prepared = prepareDelivery(config, ctx, current.text, delivered.values, result => result);
     if (prepared.kind === 'stop') return prepared.result([], 'variables');
     const skipped = prepared.skipped.length ? { skipped: prepared.skipped } : {};
 
-    const { reserved } = at.place.text;
     const lines = prepared.deliver.map(({ name, value }) => {
-      const quoted = reserved.some(part => value.includes(part)) ? null : quoteDotenvValue(value);
+      const quoted = text.reserved.some(part => value.includes(part)) ? null : quoteDotenvValue(value);
       return { name, line: quoted === null ? null : `${name}=${quoted}` };
     });
     const unusable = lines.filter(({ line }) => line === null).map(({ name }) => name);
     if (unusable.length) return { ...stop([], { label: 'variables', status: 'fail', code: ERROR_CODES.DEPLOY_VALUE_UNSUPPORTED, detail: `${label} would change the value of ${unusable.join(', ')}, so nothing was written` }), ...skipped };
-    const next = mergeValueLines(looked.current.text, lines.flatMap(({ name, line }) => line === null ? [] : [{ name, line }]), prepared.merge);
+    const next = mergeValueLines(current.text, lines.flatMap(({ name, line }) => line === null ? [] : [{ name, line }]), prepared.merge);
     if (next === null) return { ...stop([], { label: 'variables', status: 'fail', code: ERROR_CODES.DEPLOY_CHECK_FAILED, detail: `Capy's part of the ${label} variables was edited by hand` }), ...skipped };
     const misread = mismatchedDeliveredValues(next, prepared.deliver);
     if (misread.length) return { ...stop([], { label: 'variables', status: 'fail', code: ERROR_CODES.DEPLOY_VALUE_UNSUPPORTED, detail: `these wouldn't read back as written, so nothing was written: ${misread.join(', ')}` }), ...skipped };
 
-    const saved = await saveText(at, looked.current, next);
+    const saved = await saveText(at, text, current, next);
     if (!saved.ok) return { ...stop([], { label: 'variables', status: 'fail', code: saved.failure.code,
       detail: describe(saved.failure) + (saved.failure.uncertain ? `. The variables may have changed. Check them in ${label}, then run this again` : '') }), ...skipped };
     const steps: readonly DeployStep[] = [{ label: 'variables', status: 'ok', detail: `${prepared.deliver.length} written` }];
-    const epilogue = `  To undo this delivery:  capy deploy targets-remove ${config.name}`;
-    const { release } = at.place;
-    if (ctx.secretsOnly || ctx.noDeploy || !release) {
-      const detail = ctx.secretsOnly || !release ? 'starts when the pull request is merged' : '--no-deploy';
-      return { ok: true, steps: [...steps, { label: 'deployment', status: 'skip', detail }], epilogue, ...skipped };
-    }
-    const step = releaseStep(await startRelease(at, release));
-    return { ok: step.status !== 'fail', steps: [...steps, step], epilogue, ...skipped };
+    return { ...await finish(at, steps, ctx), epilogue: `  To undo this delivery:  capy deploy targets-remove ${config.name}`, ...skipped };
+  };
+
+  const deploy = async (config: TargetConfig, ctx: DeployContext): Promise<DeployResult> => {
+    const at = await ready(config, ctx);
+    if (!at.ok) return stop([], { label, status: 'fail', code: at.code, detail: at.reason });
+    const { text, records } = at.place;
+    return text ? deployText(config, ctx, at, text) : deployRecords(config, ctx, at, records!);
   };
 
   const preflight: DeployAdapter['preflight'] = async (config, ctx): Promise<PreflightResult> => {
@@ -258,7 +314,9 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
       manualHint: `To do it by hand, open the variables in ${label} and delete the part between the two capy:managed lines.` });
     const at = await ready(config, ctx);
     if (!at.ok) return left(at.code, at.reason);
-    const read = await settle(readText(at));
+    const { text: kept } = at.place;
+    if (!kept) return left('not_supported', 'Capy only removes variables from a text it shares');
+    const read = await settle(readText(at, kept));
     if (!read.ok) return left(read.failure.code, describe(read.failure));
     const { text } = read.value;
     const split = splitManagedBlock(text);
@@ -270,23 +328,24 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     // The same checks as a delivery, since this writes the whole text too.
     const looked = await look(at, null);
     if (!looked.ok) return left(looked.code, looked.reason);
-    if (looked.current.text !== text) return left('changed', 'they changed in the meantime');
-    const saved = await saveText(at, looked.current, without.env);
+    if (looked.current!.text !== text) return left('changed', 'they changed in the meantime');
+    const saved = await saveText(at, kept, looked.current!, without.env);
     if (!saved.ok) return { ...left(saved.failure.code, describe(saved.failure)), ...(saved.failure.uncertain ? { detail: `${describe(saved.failure)}. Check the variables in ${label}.` } : {}) };
     if (ctx.noDeploy || !at.place.release) return { ok: true, code: 'stripped', detail: `Removed Capy's variables from ${label}. They stay in use until the next deployment.` };
     const step = releaseStep(await startRelease(at, at.place.release));
     return { ok: step.status !== 'fail', code: step.status === 'fail' ? step.code! : 'stripped', detail: `Removed Capy's variables from ${label}. Deployment: ${step.detail}.` };
   };
 
+  const start = placeFor(out, options);
   return {
     id,
     label,
     description: `Delivers values to ${label}`,
     varKind: 'runtime',
     defaultMode: 'ci',
-    ...(placeFor(out, options)?.release ? {} : { ciOnly: true }),
+    ...(start?.release ? {} : { ciOnly: true }),
     needsDeployToken: false,
-    readsLiveValues: true,
+    readsLiveValues: start?.text !== undefined,
     requires: { binaries: [] },
     detect: async () => ({}),
     resolveAccess: async (_, target, ctx) => addressProblem(target.options) === null ? { resolvedOutKey: await findKey(target.options, ctx) } : {},
@@ -296,6 +355,7 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     },
     preflight,
     deploy,
-    onRemove,
+    // Records carry no mark that says Capy made them, so there is nothing Capy can safely offer to remove.
+    ...(start?.records ? { confirmSensitive: (names: readonly string[]) => askToReplaceHidden(label, names) } : { onRemove }),
   };
 }

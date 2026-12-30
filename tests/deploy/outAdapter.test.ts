@@ -99,7 +99,7 @@ describe('which targets the connector takes over', () => {
     expect((await adapterForTarget({ kind: 'cf-worker', options: {} }, true, async () => null))?.id).toBe('cf-worker');
   });
   test('the delivery path names no provider', () => {
-    for (const file of ['outAdapter', 'outSend', 'findAdapter', 'prepareDelivery', 'serverUrl']) {
+    for (const file of ['outAdapter', 'outRecords', 'outSend', 'findAdapter', 'prepareDelivery', 'serverUrl']) {
       expect(readFileSync(join(import.meta.dir, '../../src/deploy', file + '.ts'), 'utf8')).not.toMatch(/dokploy|vercel/i);
     }
   });
@@ -123,6 +123,14 @@ describe('delivering', () => {
       expect((await run(target(), ctx)).ok).toBe(true);
       expect(writes().map(c => c.method)).toEqual(['PUT']);
     }
+  });
+  test('a dry run writes nothing, with or without values to compare', async () => {
+    const plain = setUp();
+    expect((await plain.run(target(), { env: {}, dryRun: true })).ok).toBe(true);
+    const compared = setUp({ text: 'A=theirs\n' });
+    const result = await compared.run(target(), { dryRun: true, targetCheck: { pinned: { A: hashValue('before') }, resolutions: {} } });
+    expect([result.ok, result.conflicts?.map(c => c.name)]).toEqual([true, ['A']]);
+    expect([...plain.writes(), ...compared.writes()]).toEqual([]);
   });
   test('a deployment that failed or never ends is not a success', async () => {
     expect((await setUp({ state: 'sunk' }).run()).steps[1].code).toBe(ERROR_CODES.DEPLOY_RELEASE_FAILED);
@@ -213,6 +221,67 @@ describe('before a pull request', () => {
   });
   test('keep.lock records only what the connector names', () => {
     expect(setUp().adapter.deliveryRef?.({ harbor: HOST, boatId: 'b_1', color: 'red' })).toEqual({ boatId: 'b_1' });
+  });
+});
+
+describe('a place with one record for each variable', () => {
+  const shelf = parseConnector(JSON.stringify({ ...connector, id: 'shelf', out: {
+    address: 'https://api.shelf.example', headers: { Authorization: 'Bearer {key}' },
+    key: { saved: '_TARGET_SHELF_KEY', shared: '_CONNECTOR_SHELF_KEY', variable: 'SHELF_KEY', page: 'https://shelf.example/keys' },
+    places: [{ options: { shelfId: 'required', stage: 'required' }, ref: { shelfId: '{option.shelfId}' },
+      checks: [{ read: get('/shelves/{option.shelfId}'), fields: ['id'], pullRequest: false, otherwise: 'Check the shelf.' }],
+      records: { list: get('/shelves/{option.shelfId}/vars'), items: 'vars', complete: { next: 'more', zero: [] }, id: 'id', name: 'key', value: 'value',
+        environment: { option: 'stage', fixed: { names: ['live', 'test'], field: 'stages' } }, narrow: [],
+        read: get('/shelves/{option.shelfId}/vars/{record.id}'), readable: [{ field: 'kind', is: 'plain' }], hidden: { field: 'kind', is: 'secret' },
+        create: { method: 'POST', path: '/shelves/{option.shelfId}/vars', json: { key: '{name}', value: '{value}', kind: 'plain' } },
+        edit: { method: 'PATCH', path: '/shelves/{option.shelfId}/vars/{record.id}', json: { value: '{value}' } } } }],
+  } })) as KeyConnector & Readonly<{ out: Out }>;
+  const options = { shelfId: 's1', stage: 'live' };
+  const config: TargetConfig = { name: 'web', kind: 'shelf', branch: 'main', vars: ['A', 'B'], options, mode: 'ci' };
+  /** B is there already, and `kind` says whether the shelf shows it. */
+  function open(kind: 'plain' | 'secret') {
+    const calls: Readonly<{ method: string; body: any }>[] = [];
+    const fetch = async (at: string, init: RequestInit): Promise<Response> => {
+      const call = { method: init.method!, body: init.body ? JSON.parse(String(init.body)) : undefined };
+      calls.push(call);
+      const sent = (method: string) => calls.filter(c => c.method === method).at(-1)?.body;
+      const b = { id: 'b', key: 'B', kind, stages: ['live'], value: sent('PATCH')?.value ?? 'old' };
+      const rows = [...(sent('POST') ? [{ ...sent('POST'), id: 'a' }] : []), b];
+      const { pathname } = new URL(at);
+      const one = rows.find(row => pathname.endsWith('/vars/' + row.id));
+      return new Response(JSON.stringify(pathname.endsWith('/vars') ? { vars: rows.map(({ value, ...row }) => row) } : one ?? { id: 's1' }));
+    };
+    const adapter = connectorAdapter(shelf, options, { fetch, env: { SHELF_KEY: KEY }, log: () => {} });
+    const run = (ctx: Partial<DeployContext> = {}) => adapter.deploy(config, { env, dryRun: false, secretsOnly: true, cwd: '/', ...ctx });
+    return { adapter, run, writes: () => calls.filter(c => c.method !== 'GET') };
+  }
+
+  test('creates and updates, and is not compared like a shared text', async () => {
+    const { adapter, run, writes } = open('plain');
+    expect([adapter.readsLiveValues, adapter.ciOnly, adapter.onRemove]).toEqual([false, true, undefined]);
+    expect((await adapter.preflight(config, { cwd: '/' })).ok).toBe(true);
+    const result = await run();
+    expect(result.steps.map(s => [s.status, s.detail])).toEqual([['ok', '2 written'], ['skip', 'starts when the pull request is merged']]);
+    expect(writes().map(c => [c.method, c.body.value])).toEqual([['POST', env.A], ['PATCH', env.B]]);
+  });
+  test('a hidden value is replaced only after a yes, or once this target has delivered it', async () => {
+    const no = open('secret');
+    expect((await no.run()).steps[0].code).toBe(ERROR_CODES.DEPLOY_HIDDEN_REPLACE_UNCONFIRMED);
+    const declined = open('secret');
+    expect((await declined.run({ sensitiveReplace: { delivered: [], allowed: false, ask: async names => names.length === 0 } })).ok).toBe(false);
+    expect([...no.writes(), ...declined.writes()]).toEqual([]);
+    for (const sensitiveReplace of [{ delivered: ['B'], allowed: false }, { delivered: [], allowed: true }, { delivered: [], allowed: false, ask: async () => true }]) {
+      const result = await open('secret').run({ sensitiveReplace });
+      expect([result.ok, result.steps[0].detail]).toEqual([true, '2 written, could not be read back: B']);
+    }
+  });
+  test('a dry run and a variable without a value write nothing', async () => {
+    const dry = open('secret');
+    const result = await dry.run({ env: {}, dryRun: true });
+    expect(result.steps.map(s => s.detail)).toEqual(['dry-run, would create A; update B', 'would need a yes to replace: B']);
+    const empty = open('plain');
+    expect((await empty.run({ env: {}, placeholders: ['A', 'B'] })).skipped).toEqual(['A', 'B']);
+    expect([...dry.writes(), ...empty.writes()]).toEqual([]);
   });
 });
 
