@@ -222,29 +222,37 @@ async function createOwn(
   return (await landed(target, own, value)) ? done : failedBy(made.failure, true);
 }
 
+type Fields = readonly (readonly [field: string, value: unknown])[];
+
 /** The shared record without this environment. Everything else it serves stays as it was. */
-function without(delivery: RecordDelivery, { raw }: EnvRecord, place: Place): Row {
+function without(delivery: RecordDelivery, { raw }: EnvRecord, place: Place): Fields {
   const listed = placeFields(delivery)
     .filter((field) => field === delivery.environment.fixed.field || at(raw, field) != null)
     .map((field) => [field, idsIn(raw, field).filter((id) => !isPlace(place)({ field, id }))] as const);
   const cleared = narrowing(delivery, place)
     .filter((n) => Boolean(at(raw, n.field)))
     .map((n) => [n.field, null] as const);
-  return [...listed, ...cleared].reduce<Row>((body, [field, x]) => put(body, field, x), {});
+  return [...listed, ...cleared];
 }
 
 /** The shared record's own fields, as they were listed. */
-function asListed(delivery: RecordDelivery, { raw }: EnvRecord): Row {
+function asListed(delivery: RecordDelivery, { raw }: EnvRecord): Fields {
   const listed = placeFields(delivery)
     .filter((field) => field === delivery.environment.fixed.field || at(raw, field) != null)
     .map((field) => [field, idsIn(raw, field)] as const);
   const narrowed = delivery.narrow.filter((n) => Boolean(at(raw, n.field))).map((n) => [n.field, at(raw, n.field)] as const);
-  return [...listed, ...narrowed].reduce<Row>((body, [field, x]) => put(body, field, x), {});
+  return [...listed, ...narrowed];
 }
 
 /** The provider would refuse a second record for this environment, so it comes off the shared one first. */
 async function split(target: RecordTarget, place: Place, change: RecordChange, shared: EnvRecord, value: string): Promise<Outcome> {
-  const edit = (json: Row) => settle(target.send(target.delivery.edit, { record: { id: shared.id } }, json));
+  // The provider's own text goes in as {names} too, so a brace in it is never read as one.
+  const edit = (fields: Fields) =>
+    settle(target.send(
+      target.delivery.edit,
+      { record: { id: shared.id }, kept: Object.fromEntries(fields.map(([, x], i) => [`n${i}`, x])) },
+      fields.reduce<Row>((body, [field], i) => put(body, field, `{kept.n${i}}`), {}),
+    ));
   const putBack = async (): Promise<boolean> => (await edit(asListed(target.delivery, shared))).ok;
   const taken = await edit(without(target.delivery, shared, place));
   if (taken.ok) return createOwn(target, place, change, value, putBack);

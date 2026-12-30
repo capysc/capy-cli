@@ -65,7 +65,7 @@ function madeUp(records: readonly Stored[], options: Row, { trouble, list = {}, 
   };
   const send: OutSend = async (request: OutRequest, fill, json) => {
     const names = { option: Object.fromEntries(Object.entries(options).filter(([, v]) => v !== '')), ...fill };
-    const body = json ?? (fillIn(request.json, names) as Row | undefined);
+    const body = fillIn(json ?? request.json, names) as Row | undefined;
     const sent: Sent = { method: request.method, path: String(fillIn(request.path, names)), ...(body && { json: body }) };
     log.push(sent);
     const wrong = trouble?.(sent, log.filter((s) => s.method === sent.method).length);
@@ -241,9 +241,9 @@ describe('a delivery that fails', () => {
   });
 
   test('puts the shared record back when no new one was made', async () => {
-    const before = { ...shared, branch: 'x' };
+    const before = { ...shared, branch: '{x}' };
     const after = await Promise.all((['refused', 'listed', 'down'] as const).map(async (wrong) => {
-      const p = madeUp([before], { stage: 'test', branch: 'x' }, { trouble: on('POST', 1, wrong) });
+      const p = madeUp([before], { stage: 'test', branch: '{x}' }, { trouble: on('POST', 1, wrong) });
       const { result } = await deliver(p, { A: 'new' });
       return [result?.failed?.name, result?.possiblyWritten, p.records()];
     }));
