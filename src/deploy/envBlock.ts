@@ -90,7 +90,7 @@ export function splitManagedBlock(env: string | null): EnvSplit | EnvMergeProble
   // terminator after the last line (END) — so if `after` didn't keep its own
   // leading eol, `before + newBlock + after` would lose exactly one line
   // ending every time a block gets replaced with real content following it
-  // (see the fixtures in dokployApi.test.ts for the byte-exact round trip
+  // (the block's own tests hold fixtures for the byte-exact round trip
   // this buys: strip(merge(x)) === x, and a replace keeps `before`/`after`
   // byte-identical).
   const endEnd = offsetOf(ends[0]) + rawLines[ends[0]].content.length;
@@ -110,6 +110,88 @@ export function splitManagedBlock(env: string | null): EnvSplit | EnvMergeProble
  */
 export function outsideLines(split: EnvSplit): readonly string[] {
   return (split.before + split.after).split(/\r?\n/);
+}
+
+// ── Names Capy keeps for itself ─────────────────────────────────────────
+
+/**
+ * The pair `capy run` reads in deployed mode for the project-key flow. Chosen
+ * so a stale plaintext var of the same NAME the user already had on the
+ * platform never wins over the decrypted value — see `capy run`'s precedence
+ * rules in `runCommand.ts`. This variable holds the project key, so it is
+ * `_PROJECT_KEY`. The blob variable is shared with `_DEPLOY_KEY` below.
+ */
+export const RUNTIME_PAIR = ['_SECRETS_BLOB', '_PROJECT_KEY'] as const;
+
+/**
+ * The pair `capy run` still reads for back-compat, in the platform's own
+ * env-wins-over-blob precedence. No adapter writes these names anymore, but
+ * a leftover pair from an older deploy is still a name Capy must never
+ * silently collide with. (A platform whose variable names must start with a
+ * letter is also delivered this pair, see `LETTER_FIRST_NAME_PLATFORMS`.)
+ */
+export const OLD_RUNTIME_PAIR = ['SECRETS_BLOB', 'PROJECT_KEY'] as const;
+
+/**
+ * The pair a newly minted deploy token ships: the blob, and `_DEPLOY_KEY`, the
+ * RANDOM per-deploy key (never the project key) that opens only that blob
+ * while the service still answers for the deploy. `_DEPLOY_KEY` is the
+ * per-deploy key of this static path. `capy run` reads it ahead of
+ * `_PROJECT_KEY` when both are set.
+ */
+export const DEPLOY_KEY_RUNTIME_PAIR = ['_SECRETS_BLOB', '_DEPLOY_KEY'] as const;
+
+/** Every runtime-pair name, by exact name: an app variable must never collide with one. */
+export const RESERVED_RUNTIME_NAMES: readonly string[] = [
+  ...RUNTIME_PAIR,
+  DEPLOY_KEY_RUNTIME_PAIR[1],
+  ...OLD_RUNTIME_PAIR,
+];
+
+const KEY_VALUE_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/;
+
+export interface DotenvEntry {
+  name: string;
+  value: string;
+}
+
+/** Dotenv-style lines as name/value pairs. Comments and blanks skipped. */
+export function parseDotenvEntries(lines: readonly string[]): readonly DotenvEntry[] {
+  return lines.flatMap((line) => {
+    const m = KEY_VALUE_LINE.exec(line);
+    return m ? [{ name: m[1], value: m[2] }] : [];
+  });
+}
+
+/** Variable names defined by dotenv-style lines. Comments and blanks ignored. */
+export function envKeys(lines: readonly string[]): readonly string[] {
+  return parseDotenvEntries(lines).map((e) => e.name);
+}
+
+/**
+ * `before`/`after` concatenated, byte for byte — the raw text a real dotenv
+ * parser (CRLF, quoting, comments, multi-line quoted values) should read,
+ * as opposed to `outsideLines`' pre-split/pre-joined view used by the
+ * naive name-only regex (`parseDotenvEntries`/`envKeys`). Never used for
+ * reconstruction — that stays `splitManagedBlock`'s `before`/`after` fields
+ * directly (see `mergeManagedBlock`/`stripManagedBlock`).
+ */
+export function outsideText(split: EnvSplit): string {
+  return split.before + split.after;
+}
+
+/**
+ * Everything that must stop a deploy before anything is minted or written: an
+ * edited/duplicated block, or a runtime pair (any generation's name) that Capy did
+ * not write sitting outside the block — an unknown pair would be silently
+ * replaced or would shadow ours.
+ */
+export function envProblems(env: string | null): EnvMergeProblem | null {
+  const split = splitManagedBlock(env);
+  if ('code' in split) return split;
+  const keys = new Set(envKeys(outsideLines(split)));
+  const reserved = RESERVED_RUNTIME_NAMES.filter((k) => keys.has(k));
+  return reserved.length > 0 ? { code: 'reserved_outside_block', names: reserved } : null;
 }
 
 
@@ -133,7 +215,7 @@ export function isBareSafeValue(value: string): boolean {
 /**
  * Render one arbitrary string as a `dotenv`-safe VALUE (the part after `=`,
  * quotes included) such that `dotenv.parse` on the rendered line reads back
- * exactly `value` — see `tests/deploy/dokployPlainDelivery.test.ts` for the
+ * exactly `value` — see the plain delivery tests for the
  * adversarial property test (and seeded fuzz test) this is built to satisfy.
  *
  * Bare when the value is only plain characters: a non-empty value made

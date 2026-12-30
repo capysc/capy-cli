@@ -7,6 +7,8 @@ import { CapyError, ERROR_CODES } from '../../src/types/index';
 import type { DeployContext, RemoveOfferContext, TargetConfig } from '../../src/deploy/adapter';
 import { adapterForTarget } from '../../src/deploy/findAdapter';
 import { connectorAdapter, placeFor, type OutDeps } from '../../src/deploy/outAdapter';
+import { deployedHashesFor } from '../../src/core/deployStatus';
+import type { KeepFile } from '../../src/types/index';
 
 // A provider that doesn't exist, so nothing here can depend on a real one.
 const HOST = 'https://boats.example';
@@ -37,10 +39,10 @@ const connector = parseConnector(JSON.stringify({
 type Call = Readonly<{ url: URL; method: string; headers: Readonly<Record<string, string>>; body: any }>;
 /** What the write does instead of answering normally. */
 type WriteFault = 'lost_but_saved' | 'lost' | 'refused' | 'redirect' | 'slow_down';
-type Harbor = Readonly<{ text?: string | null; missing?: boolean; mayRead?: boolean; flag?: string; watch?: readonly string[] | null; state?: string; write?: WriteFault }>;
+type Harbor = Readonly<{ text?: string | null; missing?: boolean; mayRead?: boolean; refusesCheck?: 403 | 404; ours?: readonly string[]; resets?: boolean; flag?: string; watch?: readonly string[] | null; state?: string; write?: WriteFault }>;
 
 /** A stand-in provider. What it holds is worked out from the requests it got, so nothing here is reassigned. */
-function harbor({ text = 'OLD=1\n', missing, mayRead = true, flag = 'main', watch = null, state = 'arrived', write }: Harbor = {}) {
+function harbor({ text = 'OLD=1\n', missing, mayRead = true, refusesCheck, ours = [], resets = false, flag = 'main', watch = null, state = 'arrived', write }: Harbor = {}) {
   const calls: Call[] = [];
   const puts = () => calls.filter(c => c.method === 'PUT');
   const held = (): string | null => {
@@ -63,10 +65,11 @@ function harbor({ text = 'OLD=1\n', missing, mayRead = true, flag = 'main', watc
     const call = { url, method: init.method!, headers: init.headers as Record<string, string>, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
     const sailed = calls.some(c => c.url.pathname.endsWith('/sail'));
+    if (url.pathname === '/v2/me' && refusesCheck) return reply('', refusesCheck);
     if (url.pathname === '/v2/me') return reply({ may: { read: mayRead } });
-    if (url.pathname === '/v2/trips') return reply({ trips: [...(sailed ? [{ trip: 'new', state }] : []), { trip: 'old', state: 'sunk' }] });
+    if (url.pathname === '/v2/trips') return reply({ trips: [...(sailed ? [...ours.map((other, i) => ({ trip: 'other' + i, state: other })), { trip: 'new', state }] : []), { trip: 'old', state: 'sunk' }] });
     if (url.pathname.endsWith('/sail')) return reply('');
-    return call.method === 'PUT' ? answerPut(call.body) : reply({ cargo: { ...(missing ? {} : { text: held() }), sealed: true, note: null }, flag, watch });
+    return call.method === 'PUT' ? answerPut(call.body) : reply({ cargo: { ...(missing ? {} : { text: held() }), sealed: !(resets && puts().length > 0), note: null }, flag, watch });
   };
   return { calls, held, fetch };
 }
@@ -99,7 +102,7 @@ describe('which targets the connector takes over', () => {
     expect((await adapterForTarget({ kind: 'cf-worker', options: {} }, true, async () => null))?.id).toBe('cf-worker');
   });
   test('the delivery path names no provider', () => {
-    for (const file of ['outAdapter', 'outRecords', 'outSend', 'findAdapter', 'prepareDelivery', 'serverUrl']) {
+    for (const file of ['outAdapter', 'outRecords', 'outSend', 'findAdapter', 'prepareDelivery', 'serverUrl', 'envBlock', 'watchPaths']) {
       expect(readFileSync(join(import.meta.dir, '../../src/deploy', file + '.ts'), 'utf8')).not.toMatch(/dokploy|vercel/i);
     }
   });
@@ -139,11 +142,20 @@ describe('delivering', () => {
     expect(late.ok).toBe(false);
     expect(late.steps[1].code).toBe(ERROR_CODES.DEPLOY_RELEASE_UNCONFIRMED);
   });
+  test('when someone else starts one too, all of them have to finish', async () => {
+    expect((await setUp({ ours: ['arrived'] }).run()).ok).toBe(true);
+    expect((await setUp({ ours: ['arrived'], state: 'sunk' }).run()).steps[1].code).toBe(ERROR_CODES.DEPLOY_RELEASE_FAILED);
+  });
+  test('a setting that did not come back as it was is not a success', async () => {
+    const result = await setUp({ resets: true }).run();
+    expect([result.ok, result.steps.at(-1)?.code]).toEqual([false, ERROR_CODES.DEPLOY_VALUE_NOT_KEPT]);
+  });
   test('nothing is written when a check fails, the text is missing, or a value would change', async () => {
     const cases = [
       [setUp({ mayRead: false }), env, ERROR_CODES.DEPLOY_CHECK_FAILED],
       [setUp({ missing: true }), env, ERROR_CODES.DEPLOY_REPLY_UNEXPECTED],
       [setUp({ text: '# capy:managed:end\n' }), env, ERROR_CODES.DEPLOY_CHECK_FAILED],
+      [setUp({ text: '_PROJECT_KEY=old\n' }), env, ERROR_CODES.DEPLOY_CHECK_FAILED],
       [setUp(), { ...env, B: 'a <<b>>' }, ERROR_CODES.DEPLOY_VALUE_UNSUPPORTED],
       [setUp(), { A: 'x' }, ERROR_CODES.DEPLOY_VARS_MISSING],
     ] as const;
@@ -200,8 +212,31 @@ describe('the key and the address', () => {
     expect(result.steps[0].code).toBe(ERROR_CODES.SYSTEM_STORE_ADDRESS_DIFFERS);
     expect(calls).toEqual([]);
   });
+  test('a key from the environment is used only when none is saved, and never after a refused address', async () => {
+    const sentWith = async (savedKey: OutDeps['savedKey']) => {
+      const { run, calls } = setUp({}, { env: { BOATS_KEY: 'my-own-key' }, savedKey });
+      await run();
+      return [...new Set(calls.map(c => c.headers['x-harbor']))];
+    };
+    const refusing = (code: string) => async () => { throw new CapyError('no', code); };
+    expect(await sentWith(async () => KEY)).toEqual(['Key ' + KEY]);
+    expect(await sentWith(async () => null)).toEqual(['Key my-own-key']);
+    expect(await sentWith(refusing(ERROR_CODES.SYSTEM_STORE_ADMIN_ONLY))).toEqual(['Key my-own-key']);
+    expect(await sentWith(refusing(ERROR_CODES.SYSTEM_STORE_ADDRESS_DIFFERS))).toEqual([]);
+    expect(await sentWith(refusing(ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING))).toEqual([]);
+  });
+  test('a key or address that is refused says what to do next', async () => {
+    const shown = async (state: Harbor, savedKey: OutDeps['savedKey'] = async () => KEY) => {
+      const { reason, hint } = await setUp(state, { savedKey }).adapter.preflight(target(), { cwd: '/' });
+      return [reason, hint].join(' | ');
+    };
+    expect(await shown({ refusesCheck: 403 })).toBe("Boats refused a check (HTTP 403). Use a key that can read cargo. | If that isn't it, the key may be wrong. Save a new key with `capy system set _TARGET_BOATS_KEY`. A Boats key is made at https://boats.example/keys");
+    expect(await shown({ refusesCheck: 404 })).toContain('Use a key that can read cargo.');
+    expect(await shown({}, async () => null)).toContain('capy system set _TARGET_BOATS_KEY');
+    expect(await shown({}, async () => { throw new CapyError('no', ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING); })).toContain('capy system set _CONNECTOR_BOATS_URL');
+  });
   test('an address that is not a plain https server, or an id that is not an id, writes nothing', async () => {
-    for (const options of [{ harbor: 'http://boats.example', boatId: 'b' }, { harbor: 'https://me:pw@boats.example', boatId: 'b' }, { harbor: HOST, boatId: '../me' }]) {
+    for (const options of [{ harbor: 'http://boats.example', boatId: 'b' }, { harbor: 'https://me:pw@boats.example', boatId: 'b' }, { harbor: HOST + '?', boatId: 'b' }, { harbor: HOST + '#', boatId: 'b' }, { harbor: HOST, boatId: '../me' }]) {
       const { run, calls } = setUp();
       expect((await run(target({ options }))).ok).toBe(false);
       expect(calls).toEqual([]);
@@ -214,7 +249,8 @@ describe('before a pull request', () => {
   const check = async (state: Harbor, config = ci) => setUp(state).adapter.preflight(config, { cwd: '/', keepLockPath: 'app/keep.lock' });
   test('the branch and the watch list have to lead to a deployment', async () => {
     expect(await check({})).toEqual({ ok: true });
-    expect(await check({ watch: ['app/**'] })).toEqual({ ok: true });
+    for (const watch of ['app/**', '*/keep.lock', 'app/*.lock']) expect(await check({ watch: [watch] })).toEqual({ ok: true });
+    expect((await check({ watch: ['*.lock'] })).ok).toBe(false);
     expect((await check({ flag: 'other' })).reason).toBe('Choose the branch this boat follows.');
     expect((await check({ watch: ['src/**'] })).reason).toBe('Add keep.lock to the watch list.');
     expect(await check({ flag: 'other' }, target())).toEqual({ ok: true });
@@ -251,7 +287,7 @@ describe('a place with one record for each variable', () => {
       const one = rows.find(row => pathname.endsWith('/vars/' + row.id));
       return new Response(JSON.stringify(pathname.endsWith('/vars') ? { vars: rows.map(({ value, ...row }) => row) } : one ?? { id: 's1' }));
     };
-    const adapter = connectorAdapter(shelf, options, { fetch, env: { SHELF_KEY: KEY }, log: () => {} });
+    const adapter = connectorAdapter(shelf, options, { fetch, env: {}, savedKey: async () => KEY, log: () => {} });
     const run = (ctx: Partial<DeployContext> = {}) => adapter.deploy(config, { env, dryRun: false, secretsOnly: true, cwd: '/', ...ctx });
     return { adapter, run, writes: () => calls.filter(c => c.method !== 'GET') };
   }
@@ -261,7 +297,7 @@ describe('a place with one record for each variable', () => {
     expect([adapter.readsLiveValues, adapter.ciOnly, adapter.onRemove]).toEqual([false, true, undefined]);
     expect((await adapter.preflight(config, { cwd: '/' })).ok).toBe(true);
     const result = await run();
-    expect(result.steps.map(s => [s.status, s.detail])).toEqual([['ok', '2 written'], ['skip', 'starts when the pull request is merged']]);
+    expect(result.steps.map(s => [s.status, s.detail])).toEqual([['ok', '2 written to live'], ['skip', 'starts when the pull request is merged']]);
     expect(writes().map(c => [c.method, c.body.value])).toEqual([['POST', env.A], ['PATCH', env.B]]);
   });
   test('a hidden value is replaced only after a yes, or once this target has delivered it', async () => {
@@ -272,7 +308,7 @@ describe('a place with one record for each variable', () => {
     expect([...no.writes(), ...declined.writes()]).toEqual([]);
     for (const sensitiveReplace of [{ delivered: ['B'], allowed: false }, { delivered: [], allowed: true }, { delivered: [], allowed: false, ask: async () => true }]) {
       const result = await open('secret').run({ sensitiveReplace });
-      expect([result.ok, result.steps[0].detail]).toEqual([true, '2 written, could not be read back: B']);
+      expect([result.ok, result.steps[0].detail]).toEqual([true, '2 written to live, could not be read back: B']);
     }
   });
   test('a dry run and a variable without a value write nothing', async () => {
@@ -296,4 +332,20 @@ describe('removing the target', () => {
     expect((await adapter.onRemove!(target(), ctx(true)))?.code).toBe('stripped');
     expect(held()).toBe('A=mine\nOLD=1\n');
   });
+  test('the question says so when removing starts a deployment', async () => {
+    const asked = async (noDeploy: boolean): Promise<boolean> => {
+      const { run, adapter } = setUp();
+      await run(target(), { noDeploy: true });
+      return new Promise(answer => {
+        void adapter.onRemove!(target(), { ...ctx(false), noDeploy, confirm: async question => { answer(question.includes('deploy it again')); return false; } });
+      });
+    };
+    expect([await asked(false), await asked(true)]).toEqual([true, false]);
+  });
+});
+
+test('status sees a target that moved, for a kind this command has no code for', () => {
+  const keep = { variables: { A: [{ branch: 'main', targets: [{ provider: 'boats', target: 'boat', ref: { boatId: 'b_1' }, deployed_value_hash: 'h' }] }] } } as unknown as KeepFile;
+  expect(deployedHashesFor(keep, 'A', 'main', [target()])).toEqual(['h']);
+  expect(deployedHashesFor(keep, 'A', 'main', [target({ options: { harbor: HOST, boatId: 'b_2' } })])).toEqual([null]);
 });

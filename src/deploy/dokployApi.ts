@@ -12,13 +12,18 @@
 import { parse as parseDotenv } from 'dotenv';
 import { hashValue } from '../sync/compareSecrets';
 import type { KeyAddress } from '../system/systemStore';
+import { isAddressRefusal } from './serverUrl';
 import { ERROR_CODES } from '../types/index';
 import {
   MANAGED_BEGIN,
   MANAGED_END,
+  RESERVED_RUNTIME_NAMES,
+  RUNTIME_PAIR,
   dominantEol,
+  envKeys,
   mergeValueLines,
   outsideLines,
+  outsideText,
   quoteDotenvValue,
   splitManagedBlock,
   type EnvMergeProblem,
@@ -28,6 +33,14 @@ import {
 
 export {
   CAPY_OFF_MARKER,
+  DEPLOY_KEY_RUNTIME_PAIR,
+  OLD_RUNTIME_PAIR,
+  RESERVED_RUNTIME_NAMES,
+  RUNTIME_PAIR,
+  envKeys,
+  envProblems,
+  parseDotenvEntries,
+  type DotenvEntry,
   MANAGED_BEGIN,
   MANAGED_END,
   hasCommentedLines,
@@ -798,6 +811,8 @@ export async function resolveDokployApiKey(
   );
   if (storeOutcome.kind === 'value') return { ok: true, value: storeOutcome.value, source: 'system', ...(opts.address ? { address: opts.address.value } : {}) };
 
+  // A refused address is refused for every key, not only for the saved one.
+  if (storeOutcome.kind === 'error' && isAddressRefusal(storeOutcome.code)) return { ok: false, code: storeOutcome.code };
   const fallback = resolveDokployToken(DEFAULT_TOKEN_ENV, opts.env);
   if (fallback) return { ok: true, value: fallback, source: 'env' };
 
@@ -891,91 +906,11 @@ export function describeDokployTokenProblem(
 
 // ── Env block: parse / find / replace / strip ─────────────────────────────
 
-/**
- * The pair `capy run` reads in deployed mode for the project-key flow. Chosen
- * so a stale plaintext var of the same NAME the user already had on the
- * platform never wins over the decrypted value — see `capy run`'s precedence
- * rules in `runCommand.ts`. This variable holds the project key, so it is
- * `_PROJECT_KEY`. The blob variable is shared with `_DEPLOY_KEY` below.
- */
-export const RUNTIME_PAIR = ['_SECRETS_BLOB', '_PROJECT_KEY'] as const;
-
-/**
- * The pair `capy run` still reads for back-compat, in the platform's own
- * env-wins-over-blob precedence. No adapter writes these names anymore, but
- * a leftover pair from an older deploy is still a name Capy must never
- * silently collide with. (A platform whose variable names must start with a
- * letter is also delivered this pair, see `LETTER_FIRST_NAME_PLATFORMS`.)
- */
-export const OLD_RUNTIME_PAIR = ['SECRETS_BLOB', 'PROJECT_KEY'] as const;
-
-/**
- * The pair a newly minted deploy token ships: the blob, and `_DEPLOY_KEY`, the
- * RANDOM per-deploy key (never the project key) that opens only that blob
- * while the service still answers for the deploy. `_DEPLOY_KEY` is the
- * per-deploy key of this static path. `capy run` reads it ahead of
- * `_PROJECT_KEY` when both are set.
- */
-export const DEPLOY_KEY_RUNTIME_PAIR = ['_SECRETS_BLOB', '_DEPLOY_KEY'] as const;
-
-/** Every runtime-pair name, by exact name: an app variable must never collide with one. */
-export const RESERVED_RUNTIME_NAMES: readonly string[] = [
-  ...RUNTIME_PAIR,
-  DEPLOY_KEY_RUNTIME_PAIR[1],
-  ...OLD_RUNTIME_PAIR,
-];
-
-const KEY_VALUE_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/;
-
-export interface DotenvEntry {
-  name: string;
-  value: string;
-}
-
-/** Dotenv-style lines as name/value pairs. Comments and blanks skipped. */
-export function parseDotenvEntries(lines: readonly string[]): readonly DotenvEntry[] {
-  return lines.flatMap((line) => {
-    const m = KEY_VALUE_LINE.exec(line);
-    return m ? [{ name: m[1], value: m[2] }] : [];
-  });
-}
-
-/** Variable names defined by dotenv-style lines. Comments and blanks ignored. */
-export function envKeys(lines: readonly string[]): readonly string[] {
-  return parseDotenvEntries(lines).map((e) => e.name);
-}
-
 export type EnvWarningCode = 'DOKPLOY_SHADOWED_VAR';
 
 export interface EnvWarning {
   code: EnvWarningCode;
   names: readonly string[];
-}
-
-/**
- * `before`/`after` concatenated, byte for byte — the raw text a real dotenv
- * parser (CRLF, quoting, comments, multi-line quoted values) should read,
- * as opposed to `outsideLines`' pre-split/pre-joined view used by the
- * naive name-only regex (`parseDotenvEntries`/`envKeys`). Never used for
- * reconstruction — that stays `splitManagedBlock`'s `before`/`after` fields
- * directly (see `mergeManagedBlock`/`stripManagedBlock`).
- */
-function outsideText(split: EnvSplit): string {
-  return split.before + split.after;
-}
-
-/**
- * Everything that must stop a deploy before anything is minted or written: an
- * edited/duplicated block, or a runtime pair (any generation's name) that Capy did
- * not write sitting outside the block — an unknown pair would be silently
- * replaced or would shadow ours.
- */
-export function envProblems(env: string | null): EnvMergeProblem | null {
-  const split = splitManagedBlock(env);
-  if ('code' in split) return split;
-  const keys = new Set(envKeys(outsideLines(split)));
-  const reserved = RESERVED_RUNTIME_NAMES.filter((k) => keys.has(k));
-  return reserved.length > 0 ? { code: 'reserved_outside_block', names: reserved } : null;
 }
 
 /**

@@ -84,7 +84,8 @@ export function ownAddressProblem(raw: unknown): string | null {
   const problem = baseUrlProblem(text);
   if (problem !== null) return problem;
   const url = parseUrl(text!.trim())!;
-  return url.username || url.password || url.search || url.hash ? 'must be only the address of the server' : null;
+  // A lone ? or # leaves nothing in search or hash, but would still cut off the path that follows it.
+  return url.username || url.password || /[?#]/.test(text!) ? 'must be only the address of the server' : null;
 }
 
 /** Where the requests go: the connector's own address, or the organization's with the connector's path. */

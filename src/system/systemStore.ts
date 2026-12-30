@@ -514,7 +514,7 @@ async function requireKeyAddress(ctx: SystemStoreContext, keyName: string, addre
           name: 'proceed',
           // COPY-FLAG: minimal neutral wording.
           message: `Send ${keyName} to ${address.value}? Capy saves this address and won't send the key anywhere else.`,
-          default: true,
+          default: false,
         },
       ])
     : { proceed: false };

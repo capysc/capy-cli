@@ -1,4 +1,10 @@
 /** Addresses of servers people host themselves. */
+import { ERROR_CODES } from '../types/index';
+
+/** The organization's key may not go to this address. No other key may either, so nothing falls back after it. */
+export const isAddressRefusal = (code: string): boolean =>
+  code === ERROR_CODES.SYSTEM_STORE_ADDRESS_DIFFERS || code === ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING;
+
 export function isLoopback(host: string): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
 }

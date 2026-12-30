@@ -1289,7 +1289,7 @@ describe('dokploy import — system store token resolution', () => {
     expect(getConnectorSecret).toHaveBeenCalledTimes(1);
   });
 
-  test("the store checks an address that came from deploy.json, not one the person gave with --base-url", async () => {
+  test("the store checks every address, and one the person gave with --base-url may be used before any is saved", async () => {
     const asked = async (opts: Readonly<{ baseUrl?: string }>) => {
       const folder = mkdtempSync(join(tmpdir(), 'capy-key-address-'));
       mkdirSync(join(folder, '.capy'));
@@ -1303,8 +1303,8 @@ describe('dokploy import — system store token resolution', () => {
       rmSync(folder, { recursive: true, force: true });
       return getConnectorSecret.mock.calls.map(([, given]) => given.address);
     };
-    expect(await asked({})).toEqual([{ name: '_CONNECTOR_DOKPLOY_BASE_URL', value: 'https://file.example.com' }]);
-    expect(await asked({ baseUrl: 'https://typed.example.com' })).toEqual([undefined]);
+    expect(await asked({})).toEqual([{ name: '_CONNECTOR_DOKPLOY_BASE_URL', value: 'https://file.example.com', approved: false }]);
+    expect(await asked({ baseUrl: 'https://typed.example.com' })).toEqual([{ name: '_CONNECTOR_DOKPLOY_BASE_URL', value: 'https://typed.example.com', approved: true }]);
   });
 
   test('an explicit --token-env that IS set wins outright — the store is never called', async () => {

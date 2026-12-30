@@ -12,8 +12,6 @@ import type { KeepFile, TargetDelivery } from '../types/index';
 import type { SecretIndexLocation, SecretIndexRow } from '../service/serviceClient';
 import type { TargetConfig } from '../deploy/adapter';
 import { unrecordedTargetsFor } from '../deploy/configuredTargets';
-import { targetRefFor } from '../deploy/deliveryRecord';
-import { targetMoved } from '../deploy/targetsGate';
 
 // ── On-screen words: each lives in ONE constant so a wording decision is a
 // one-line change. All four are Vince's words (2026-10-04).
@@ -41,8 +39,11 @@ export function deployedHashesFor(
 ): readonly (string | null)[] {
   const entry = keep?.variables[varName]?.find((e) => e.branch === branch);
   const targets: ReadonlyArray<TargetDelivery> = entry?.targets ?? [];
+  // A delivery records the ids it went to, and those come from the target's options. An id that is no longer there means
+  // the target moved. shortcut: an id that was added since isn't seen here, only by `capy deploy`; record every option to see it.
   const moved = (t: TargetDelivery) =>
-    configured.some((c) => c.branch === branch && c.kind === t.provider && c.name === t.target && targetMoved(t.ref, targetRefFor(c)));
+    configured.some((c) => c.branch === branch && c.kind === t.provider && c.name === t.target &&
+      Object.values(t.ref ?? {}).some((id) => !Object.values(c.options).some((option) => String(option) === id)));
   const recorded = targets.map((t) => (moved(t) ? null : t.deployed_value_hash ?? null));
   const neverPushed = unrecordedTargetsFor(configured, keep, varName, branch).map(() => null);
   return [...recorded, ...neverPushed];

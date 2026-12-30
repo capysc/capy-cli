@@ -900,7 +900,7 @@ export function createDokployConnector(deps: DokployConnectorDeps = {}): Connect
         orgId: ctx.orgId,
         devMode: opts.devMode,
         helpBaseUrl: baseUrl,
-        address: opts.baseUrl?.trim() || settings.baseUrlAsked ? undefined : { value: baseUrl },
+        address: { value: baseUrl, approved: Boolean(opts.baseUrl?.trim()) || settings.baseUrlAsked === true },
         storeName: DOKPLOY_CONNECTOR_SECRET_NAME,
         deps: deps.getConnectorSecret ? { getConnectorSecret: deps.getConnectorSecret } : undefined,
       });
@@ -1080,7 +1080,7 @@ export function createDokployConnector(deps: DokployConnectorDeps = {}): Connect
         orgId: ctx.orgId,
         devMode: opts.devMode,
         helpBaseUrl: resolvedBaseUrl,
-        address: opts.baseUrl?.trim() || asked ? undefined : { value: resolvedBaseUrl },
+        address: { value: resolvedBaseUrl, approved: Boolean(opts.baseUrl?.trim() || asked) },
         storeName: DOKPLOY_CONNECTOR_SECRET_NAME,
         deps: deps.getConnectorSecret ? { getConnectorSecret: deps.getConnectorSecret } : undefined,
       });

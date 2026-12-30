@@ -225,7 +225,7 @@ async function dokployClient(opts: DeployDiscoverOpts, io: DeployDiscoverIo, bas
     interactive: false,
     orgId,
     devMode: io.devMode,
-    address: opts.baseUrl?.trim() ? undefined : { value: baseUrl },
+    address: { value: baseUrl, approved: Boolean(opts.baseUrl?.trim()) },
     storeName: DOKPLOY_CONNECTOR_SECRET_NAME,
     deps: { getConnectorSecret: io.getConnectorSecret },
   });
