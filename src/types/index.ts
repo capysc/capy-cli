@@ -689,6 +689,10 @@ export const ERROR_CODES = {
   SYSTEM_STORE_REFERENCE_MISSING: 'SYSTEM_STORE_REFERENCE_MISSING',
   /** A system-store reference points at another reference — chains are refused, never followed. */
   SYSTEM_STORE_REFERENCE_CHAIN: 'SYSTEM_STORE_REFERENCE_CHAIN',
+  /** A stored key has no saved address yet, and nobody could be asked whether the given one is right. The key was not used. */
+  SYSTEM_STORE_ADDRESS_MISSING: 'SYSTEM_STORE_ADDRESS_MISSING',
+  /** The given address isn't the one saved with the key. The key was not used. */
+  SYSTEM_STORE_ADDRESS_DIFFERS: 'SYSTEM_STORE_ADDRESS_DIFFERS',
   /**
    * A `composeType: 'stack'` target is below the Dokploy version that fixed
    * `env_file` quoting (see `dokploy.ts#STACK_ENV_FILE_FIX_VERSION`) — WARN,

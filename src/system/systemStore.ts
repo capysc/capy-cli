@@ -477,6 +477,58 @@ export async function getConnectorSecret(name: string, opts: GetConnectorSecretO
   return promptAndSaveSecret(ctx, name, { baseUrl: opts.helpBaseUrl, team: opts.helpTeam });
 }
 
+/**
+ * Where a key is about to be sent, checked against the address saved beside it. A repository file can name any
+ * server, so without this whoever can edit that file could have the organization's key sent to their own.
+ */
+export interface KeyAddress {
+  /** The entry that holds the saved address. */
+  readonly name: string;
+  readonly value: string;
+  /** A person just approved this exact address, so it may be used before one is saved. It never overrides a saved one. */
+  readonly approved?: boolean;
+}
+
+const sameAddress = (a: string, b: string): boolean => {
+  const plain = (x: string): string => new URL(x.trim()).href.replace(/\/+$/, '');
+  return URL.canParse(a.trim()) && URL.canParse(b.trim()) && plain(a) === plain(b);
+};
+
+/** Returns only when the key may go to `address`. Asks once, and saves the answer, when no address is saved yet. */
+async function requireKeyAddress(ctx: SystemStoreContext, keyName: string, address: KeyAddress, interactive: boolean): Promise<void> {
+  const saved = getFrom(ctx, address.name);
+  if (saved !== null) {
+    if (sameAddress(saved, address.value)) return;
+    throw new CapyError(
+      // COPY-FLAG: minimal neutral wording.
+      `The address isn't the one saved with "${keyName}".`,
+      ERROR_CODES.SYSTEM_STORE_ADDRESS_DIFFERS,
+      { name: address.name },
+    );
+  }
+  if (address.approved) return;
+  const { proceed } = interactive
+    ? await inquirer.prompt([
+        {
+          type: 'confirm',
+          name: 'proceed',
+          // COPY-FLAG: minimal neutral wording.
+          message: `Send ${keyName} to ${address.value}? Capy saves this address and won't send the key anywhere else.`,
+          default: true,
+        },
+      ])
+    : { proceed: false };
+  if (proceed !== true) {
+    throw new CapyError(
+      // COPY-FLAG: minimal neutral wording.
+      `No address is saved with "${keyName}".`,
+      ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING,
+      { name: address.name },
+    );
+  }
+  await commitSystemStore(ctx, setting(address.name, address.value));
+}
+
 export interface GetDirectionalSecretOptions {
   orgId?: string;
   apiUrl?: string;
@@ -493,6 +545,8 @@ export interface GetDirectionalSecretOptions {
    * wants — e.g. `DOKPLOY_TARGET_KEY_MISSING` / `DOKPLOY_CONNECTOR_KEY_MISSING`.
    */
   missingWithFallbackCode: string;
+  /** Where the key will be sent. Absent: the person gave the address themselves, or the provider has only one. */
+  address?: KeyAddress;
 }
 
 /**
@@ -531,7 +585,17 @@ export async function getDirectionalConnectorSecret(
   assertValidConnectorName(primaryName);
   assertValidConnectorName(fallbackName);
   const ctx = await openSystemStoreContext(opts);
+  const value = await directionalSecretFrom(ctx, primaryName, fallbackName, opts);
+  if (value !== null && opts.address) await requireKeyAddress(ctx, primaryName, opts.address, opts.interactive);
+  return value;
+}
 
+async function directionalSecretFrom(
+  ctx: SystemStoreContext,
+  primaryName: string,
+  fallbackName: string,
+  opts: GetDirectionalSecretOptions,
+): Promise<string | null> {
   const existing = getFrom(ctx, primaryName);
   if (existing !== null) return existing;
 

@@ -487,7 +487,7 @@ function decryptVars(
   return decrypted.ok ? { ok: true, values: decrypted.value, missing } : { ok: false, code: codeOf(decrypted.error) };
 }
 
-/** The Dokploy API keys of a run, resolved once per distinct `tokenEnv` (a target without one uses the org store's). */
+/** The Dokploy API keys of a run, resolved once per distinct `tokenEnv` and server (a target without a `tokenEnv` uses the org store's). */
 export interface ApiKeys {
   readonly forTarget: (target: TargetConfig) => BatchAccess;
 }

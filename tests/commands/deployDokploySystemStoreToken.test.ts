@@ -357,6 +357,24 @@ describe('capy deploy dokploy — org system store token resolution (CAP-664)', 
     }
   }, 30_000);
 
+  test("the store is told which address deploy.json names; when it isn't the saved one, zero Dokploy requests", async () => {
+    setUp({ baseUrl: 'https://other.example.com' });
+    const getConnectorSecret = mock(async (_name: string, _fallback: string, _opts: Readonly<Record<string, unknown>>) => {
+      throw { code: 'SYSTEM_STORE_ADDRESS_DIFFERS' };
+    });
+    mock.module('../../src/system/systemStore', () => ({ getDirectionalConnectorSecret: getConnectorSecret }));
+
+    try {
+      const { code, lines, requestCount } = await withEnv({ DOKPLOY_API_KEY: undefined }, runScriptedDeploy);
+      expect(code).toBe(1);
+      expect(requestCount).toBe(0);
+      expect(getConnectorSecret.mock.calls[0][2].address).toEqual({ name: '_CONNECTOR_DOKPLOY_BASE_URL', value: 'https://other.example.com' });
+      expect(lines.some((l) => l.includes('capy system set _CONNECTOR_DOKPLOY_BASE_URL'))).toBe(true);
+    } finally {
+      tearDown();
+    }
+  }, 30_000);
+
   test('a non-admin store refusal with no env fallback: refused, zero Dokploy requests', async () => {
     setUp({});
     const getConnectorSecret = mock(async () => {

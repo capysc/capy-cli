@@ -4,6 +4,7 @@
  * got ALL of its deploy.json variables delivered. Now: only the picked names are written, and every other line Capy
  * already manages in the service's block is left exactly as it is, byte for byte.
  */
+import { batchProvider } from '../../src/deploy/adapters/batch';
 import { describe, test, expect, mock } from 'bun:test';
 import { createDokployAdapter, mergeManagedValuesBlock, MANAGED_BEGIN, MANAGED_END } from '../../src/deploy/adapters/dokploy';
 import { SKIP_CODES, deployLocationsOf, planBatchDeploy, runBatchDeploy } from '../../src/deploy/batchDeploy';
@@ -77,4 +78,10 @@ describe('batch deploy of picked variables, real Dokploy adapter', () => {
     expect(merged.env).not.toContain('DB_URL');
     expect(SKIP_CODES.KEPT_ON_PLATFORM).toBe('KEPT_ON_PLATFORM');
   });
+});
+
+test('two targets on different servers never share a looked-up key', () => {
+  const at = (baseUrl: string) => batchProvider.credentialGroup({ name: 't', kind: 'dokploy', branch: 'production', vars: [], options: { baseUrl } });
+  expect(at('https://a.example.com')).not.toBe(at('https://b.example.com'));
+  expect(at('https://a.example.com')).toBe(at('https://a.example.com'));
 });

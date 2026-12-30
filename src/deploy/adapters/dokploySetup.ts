@@ -48,6 +48,7 @@ const RED = (s: string) => `\x1b[31m${s}\x1b[0m`;
 async function resolveDokployApiKeyForPicker(
   tokenEnv: string | undefined,
   orgId: string | undefined,
+  address: Readonly<{ value: string; approved: boolean }>,
 ): Promise<ResolveDokployApiKeyResult> {
   const { getDirectionalConnectorSecret } = await import('../../system/systemStore');
   const getConnectorSecret = (name: string, opts: DokploySystemStoreCallOptions) =>
@@ -60,6 +61,7 @@ async function resolveDokployApiKeyForPicker(
     env: process.env,
     interactive: false,
     orgId,
+    address,
     storeName: DOKPLOY_TARGET_SECRET_NAME,
     deps: { getConnectorSecret },
   });
@@ -218,7 +220,8 @@ export async function resolveDokployServiceOptions(
     // whose URL parses to the SAME host never re-asks.
     const parsedHost = hostOf(parsed.baseUrl);
     const existingHost = hostOf(existingOpts.baseUrl);
-    if (parsedHost && parsedHost !== existingHost) {
+    const asks = parsedHost !== undefined && parsedHost !== existingHost;
+    if (asks) {
       const { proceed } = (await inquirer.prompt([
         {
           type: 'confirm',
@@ -231,10 +234,10 @@ export async function resolveDokployServiceOptions(
       if (!proceed) return resolve();
     }
 
-    const apiKey = await resolveDokployApiKeyForPicker(existingOpts.tokenEnv, orgId);
+    const apiKey = await resolveDokployApiKeyForPicker(existingOpts.tokenEnv, orgId, { value: parsed.baseUrl, approved: asks });
     if (!apiKey.ok) {
       // COPY-FLAG: minimal neutral wording.
-      console.log(`  ${DIM('Could not verify against Dokploy yet (no API key) — saving as entered.')}`);
+      console.log(`  ${DIM('Could not verify against Dokploy yet (no usable API key) — saving as entered.')}`);
       return parsed;
     }
 

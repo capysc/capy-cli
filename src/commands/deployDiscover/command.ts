@@ -217,7 +217,7 @@ export async function loadCapySide(
   return done({ links: repos.value.repos, projects: capyProjectsOf(repos.value.repos, index.value.rows) });
 }
 
-async function dokployClient(io: DeployDiscoverIo, baseUrl: string, orgId: string): Promise<Step<DiscoveryDokployClient>> {
+async function dokployClient(opts: DeployDiscoverOpts, io: DeployDiscoverIo, baseUrl: string, orgId: string): Promise<Step<DiscoveryDokployClient>> {
   const resolved = await resolveDokployApiKey({
     tokenEnv: DEFAULT_TOKEN_ENV,
     env: io.env,
@@ -225,6 +225,7 @@ async function dokployClient(io: DeployDiscoverIo, baseUrl: string, orgId: strin
     interactive: false,
     orgId,
     devMode: io.devMode,
+    address: opts.baseUrl?.trim() ? undefined : { value: baseUrl },
     storeName: DOKPLOY_CONNECTOR_SECRET_NAME,
     deps: { getConnectorSecret: io.getConnectorSecret },
   });
@@ -367,7 +368,7 @@ async function runDiscovery(opts: DeployDiscoverOpts, io: DeployDiscoverIo): Pro
   const base = await resolveBaseUrl(opts, io, ctx.orgId);
   if (!base.ok) return base.result;
   const { baseUrl, extras } = base.value;
-  const dokploy = await dokployClient(io, baseUrl, ctx.orgId);
+  const dokploy = await dokployClient(opts, io, baseUrl, ctx.orgId);
   if (!dokploy.ok) return dokploy.result;
   const world = await loadWorld(io, ctx.client, ctx.orgId, dokploy.value);
   if (!world.ok) return world.result;
@@ -482,7 +483,7 @@ async function runPlan(opts: DeployDiscoverOpts, io: DeployDiscoverIo, parsed: P
     return refuse(ERROR_CODES.PLAN_CHANGED, 'The plan is not the one that was confirmed. Nothing was changed.', { plan_id: planId, plan }); // COPY-FLAG
   }
 
-  const dokploy = await dokployClient(io, baseUrl, ctx.orgId);
+  const dokploy = await dokployClient(opts, io, baseUrl, ctx.orgId);
   if (!dokploy.ok) return dokploy.result;
   const world = await loadWorld(io, ctx.client, ctx.orgId, dokploy.value, new Set(entries.map((e) => e.service_id)));
   if (!world.ok) return world.result;

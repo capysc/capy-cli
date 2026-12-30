@@ -51,6 +51,7 @@ export async function resolveDokployApiKeyOnce(
     orgId,
     devMode,
     helpBaseUrl: (target.options as { baseUrl?: string }).baseUrl,
+    address: { value: String(target.options.baseUrl) },
     storeName: DOKPLOY_TARGET_SECRET_NAME,
     deps: { getConnectorSecret },
   });

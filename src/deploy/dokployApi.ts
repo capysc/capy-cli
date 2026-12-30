@@ -11,6 +11,7 @@
  */
 import { parse as parseDotenv } from 'dotenv';
 import { hashValue } from '../sync/compareSecrets';
+import type { KeyAddress } from '../system/systemStore';
 import { ERROR_CODES } from '../types/index';
 import {
   MANAGED_BEGIN,
@@ -690,7 +691,7 @@ export const DOKPLOY_TARGET_SECRET_NAME = '_TARGET_DOKPLOY_API_KEY';
 export type DokployApiKeySource = 'system' | 'env';
 
 export type ResolveDokployApiKeyResult =
-  | { ok: true; value: string; source: DokployApiKeySource }
+  | { ok: true; value: string; source: DokployApiKeySource; /** The one server an organization's key was checked for. */ address?: string }
   | { ok: false; code: string };
 
 /** What the system store's `getConnectorSecret` needs — same shape as `system/systemStore.ts#GetConnectorSecretOptions`. */
@@ -701,6 +702,8 @@ export interface DokploySystemStoreCallOptions {
   apiUrl?: string;
   /** The Dokploy dashboard URL, so the prompt can link to the page that makes the key. Absent = the docs link. */
   helpBaseUrl?: string;
+  /** Where the key will be sent, for the store to check against the address saved beside it. */
+  address?: KeyAddress;
 }
 
 export interface ResolveDokployApiKeyDeps {
@@ -758,6 +761,11 @@ export interface ResolveDokployApiKeyOptions {
   apiUrl?: string;
   /** The Dokploy dashboard URL, passed to the store so the key prompt can link to the page that makes the key. */
   helpBaseUrl?: string;
+  /**
+   * The server the key will be sent to, when a file in the repository named it. The organization's key is then used only
+   * if this is the address saved with it. Left out when the person gave the address on this very run.
+   */
+  address?: Pick<KeyAddress, 'value' | 'approved'>;
   deps?: ResolveDokployApiKeyDeps;
   /**
    * Which system store entry to ask for (CAP-679 follow-up: deploy and
@@ -812,10 +820,11 @@ export async function resolveDokployApiKey(
       devMode: opts.devMode,
       apiUrl: opts.apiUrl,
       ...(opts.helpBaseUrl ? { helpBaseUrl: opts.helpBaseUrl } : {}),
+      ...(opts.address ? { address: { name: DOKPLOY_BASE_URL_VAR_NAME, ...opts.address } } : {}),
     },
     opts.storeName ?? DOKPLOY_CONNECTOR_SECRET_NAME,
   );
-  if (storeOutcome.kind === 'value') return { ok: true, value: storeOutcome.value, source: 'system' };
+  if (storeOutcome.kind === 'value') return { ok: true, value: storeOutcome.value, source: 'system', ...(opts.address ? { address: opts.address.value } : {}) };
 
   const fallback = resolveDokployToken(DEFAULT_TOKEN_ENV, opts.env);
   if (fallback) return { ok: true, value: fallback, source: 'env' };
@@ -878,6 +887,20 @@ export function describeDokployTokenProblem(
       // COPY-FLAG: minimal neutral wording.
       reason: `${DOKPLOY_CONNECTOR_SECRET_NAME} is not set, but ${DOKPLOY_TARGET_SECRET_NAME} already holds a Dokploy key`,
       hint: `Run this interactively to choose whether to reuse it, or run \`capy system set ${DOKPLOY_CONNECTOR_SECRET_NAME}\` to set a dedicated one.`,
+    };
+  }
+  if (code === ERROR_CODES.SYSTEM_STORE_ADDRESS_DIFFERS) {
+    return {
+      // COPY-FLAG: minimal neutral wording.
+      reason: "the Dokploy address isn't the one your organization saved with its key, so the key was not sent",
+      hint: `If the new address is right, an org owner or admin can save it with \`capy system set ${DOKPLOY_BASE_URL_VAR_NAME}\`.`,
+    };
+  }
+  if (code === ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING) {
+    return {
+      // COPY-FLAG: minimal neutral wording.
+      reason: 'your organization has no Dokploy address saved with its key, so the key was not sent',
+      hint: `An org owner or admin can save it with \`capy system set ${DOKPLOY_BASE_URL_VAR_NAME}\`.`,
     };
   }
   if (code === 'DOKPLOY_TOKEN_MISSING') {

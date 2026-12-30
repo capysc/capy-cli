@@ -661,6 +661,54 @@ describe('systemStore', () => {
       expect(entry?.referencesName).toBeUndefined();
     });
 
+    describe('address: the key goes only to the address saved beside it', () => {
+      const ADDRESS = '_CONNECTOR_DOKPLOY_BASE_URL';
+      const ask = (value: string, extra: Readonly<{ interactive?: boolean; approved?: boolean }> = {}) =>
+        getDirectionalConnectorSecret(PRIMARY, FALLBACK, {
+          orgId: ORG_A,
+          devMode: true,
+          interactive: extra.interactive ?? false,
+          missingWithFallbackCode,
+          address: { name: ADDRESS, value, approved: extra.approved },
+        });
+      const savedAddress = async () => (await openSystemStore({ orgId: ORG_A, devMode: true })).get(ADDRESS);
+
+      it('the saved address: returned, whatever the trailing slash or letter case of the host', async () => {
+        await setValue(ORG_A, PRIMARY, 'primary-value');
+        await setValue(ORG_A, ADDRESS, 'https://dokploy.example.com/');
+        expect(await ask('https://Dokploy.example.com')).toBe('primary-value');
+      });
+
+      it('any other address: refused, even interactive or approved, and the saved one stays', async () => {
+        await setValue(ORG_A, PRIMARY, 'primary-value');
+        await setValue(ORG_A, ADDRESS, 'https://dokploy.example.com');
+        for (const other of ['https://dokploy.example.com.evil.test', 'https://evil.test/dokploy.example.com', 'http://dokploy.example.com', 'https://dokploy.example.com:8443', 'not a url']) {
+          for (const extra of [{}, { interactive: true }, { approved: true }]) {
+            await expect(ask(other, extra)).rejects.toMatchObject({ code: 'SYSTEM_STORE_ADDRESS_DIFFERS' });
+          }
+        }
+        expect(promptedWith).toEqual([]);
+        expect(await savedAddress()).toBe('https://dokploy.example.com');
+      });
+
+      it('none saved, nobody to ask: refused and nothing saved; approved by a person just now: returned', async () => {
+        await setValue(ORG_A, PRIMARY, 'primary-value');
+        await expect(ask('https://dokploy.example.com')).rejects.toMatchObject({ code: 'SYSTEM_STORE_ADDRESS_MISSING' });
+        expect(await savedAddress()).toBeNull();
+        expect(await ask('https://dokploy.example.com', { approved: true })).toBe('primary-value');
+      });
+
+      it('none saved, interactive: no is a refusal, yes saves the address so it is asked once', async () => {
+        await setValue(ORG_A, PRIMARY, 'primary-value');
+        promptQueue.push({ proceed: false }, { proceed: true });
+        await expect(ask('https://dokploy.example.com', { interactive: true })).rejects.toMatchObject({ code: 'SYSTEM_STORE_ADDRESS_MISSING' });
+        expect(await ask('https://dokploy.example.com', { interactive: true })).toBe('primary-value');
+        expect(await savedAddress()).toBe('https://dokploy.example.com');
+        expect(await ask('https://dokploy.example.com')).toBe('primary-value');
+        expect(promptedWith).toHaveLength(2);
+      });
+    });
+
     it('the reverse direction (connect borrowing from deploy) uses the same function symmetrically', async () => {
       const store = await openSystemStore({ orgId: ORG_A, devMode: true });
       await store.set(PRIMARY, 'target-value'); // only the TARGET key exists

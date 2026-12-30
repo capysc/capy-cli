@@ -9,7 +9,7 @@ export const quietDokployAdapter = (): DeployAdapter => createDokployAdapter({ l
 export const batchProvider = {
   id: dokployAdapter.id,
   create: quietDokployAdapter,
-  credentialGroup: (target: TargetConfig) => String(target.options.tokenEnv ?? ''),
+  credentialGroup: (target: TargetConfig) => JSON.stringify([target.options.tokenEnv ?? '', target.options.baseUrl]),
   resolve: (adapter: DeployAdapter, target: TargetConfig, orgId: string, devMode: boolean): Promise<BatchAccess> =>
     resolveDokployApiKeyOnce(adapter, target, orgId, devMode, false),
 } as const;

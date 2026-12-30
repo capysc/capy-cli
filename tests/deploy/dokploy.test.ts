@@ -1027,10 +1027,21 @@ describe('dokploy — system store token resolution', () => {
     const t = target({ options: { baseUrl: BASE, applicationId: APP_ID } });
     const r = await adapterWith(s.fetch, {}).preflight(t, {
       cwd: '/tmp',
-      resolvedApiKey: { ok: true, value: TOKEN, source: 'system' },
+      resolvedApiKey: { ok: true, value: TOKEN, source: 'system', address: BASE },
     });
     expect(r.ok).toBe(true);
     expect(s.done()).toBe(true);
+  });
+
+  test("an organization's key checked for another server, or for none, is never sent: zero requests", async () => {
+    const t = target({ options: { baseUrl: BASE, applicationId: APP_ID } });
+    for (const address of ['https://other.example.com', undefined]) {
+      const s = scripted([]);
+      const resolvedApiKey = { ok: true as const, value: TOKEN, source: 'system' as const, address };
+      expect((await adapterWith(s.fetch, {}).preflight(t, { cwd: '/tmp', resolvedApiKey })).ok).toBe(false);
+      expect((await adapterWith(s.fetch, {}).deploy(t, ctx({ secretsOnly: true, resolvedApiKey }))).ok).toBe(false);
+      expect(s.done()).toBe(true);
+    }
   });
 
   test('deploy: the SAME pre-resolved ctx.resolvedApiKey is reused, no store or env involved', async () => {
@@ -1038,7 +1049,7 @@ describe('dokploy — system store token resolution', () => {
     const t = target({ options: { baseUrl: BASE, applicationId: APP_ID } });
     const r = await adapterWith(s.fetch, {}).deploy(
       t,
-      ctx({ secretsOnly: true, resolvedApiKey: { ok: true, value: TOKEN, source: 'system' } }),
+      ctx({ secretsOnly: true, resolvedApiKey: { ok: true, value: TOKEN, source: 'system', address: BASE } }),
     );
     expect(r.ok).toBe(true);
     expect(s.done()).toBe(true);
@@ -1053,7 +1064,7 @@ describe('dokploy — system store token resolution', () => {
       cwd: '/tmp',
       interactive: true,
       confirm: neverAskedHere,
-      resolvedApiKey: { ok: true, value: TOKEN, source: 'system' },
+      resolvedApiKey: { ok: true, value: TOKEN, source: 'system', address: BASE },
     });
     expect(s.done()).toBe(true);
     expect(r).toEqual({ ok: true, code: 'nothing_to_remove', detail: expect.any(String) });

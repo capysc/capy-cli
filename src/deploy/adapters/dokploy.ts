@@ -1158,14 +1158,16 @@ export function createDokployAdapter(deps: DokployAdapterDeps = {}): DeployAdapt
    * The Dokploy API key for one adapter call. `ctx.resolvedApiKey` — set by a
    * caller that already resolved it once (`deployCommand.ts`) — always wins,
    * so preflight/deploy/onRemove never ask the store twice in the same
-   * command. Absent that, resolves for itself (env-only unless this
+   * command. The one exception is an organization's key checked for another
+   * server (the target was edited since): that key is never sent here.
+   * Absent that, resolves for itself (env-only unless this
    * adapter's own `deps.getConnectorSecret` was given).
    */
   const resolveApiKeyFor = (
     opts: DokployOptions,
     ctx: AdapterCallContext,
   ): Promise<ResolveDokployApiKeyResult> =>
-    ctx.resolvedApiKey
+    ctx.resolvedApiKey && !(ctx.resolvedApiKey.ok && ctx.resolvedApiKey.source === 'system' && ctx.resolvedApiKey.address !== opts.baseUrl)
       ? Promise.resolve(ctx.resolvedApiKey)
       : resolveDokployApiKey({
           tokenEnv: opts.tokenEnv,
@@ -1174,6 +1176,7 @@ export function createDokployAdapter(deps: DokployAdapterDeps = {}): DeployAdapt
           orgId: ctx.orgId,
           devMode: ctx.devMode,
           helpBaseUrl: opts.baseUrl,
+          address: { value: opts.baseUrl },
           storeName: DOKPLOY_TARGET_SECRET_NAME,
           deps: deps.getConnectorSecret ? { getConnectorSecret: deps.getConnectorSecret } : undefined,
         });
