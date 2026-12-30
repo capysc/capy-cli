@@ -1,10 +1,8 @@
-/** Whether `path` matches a watch path: `**` for any depth, `*` within one path segment, everything else literal. */
+const WILDCARDS: Readonly<Record<string, string>> = { '**/': '(?:.*/)?', '**': '.*', '*': '[^/]*', '?': '[^/]' };
+/** Whether `path` matches a watch path: `**` for any depth, including none, `*` and `?` within one path segment, everything else literal. */
 export function matchesWatchPath(pattern: string, path: string): boolean {
-  const DOUBLESTAR = '\u0000CAPY_DOUBLESTAR\u0000';
-  const withPlaceholder = pattern.trim().split('**').join(DOUBLESTAR);
-  const escaped = withPlaceholder.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  const withWildcards = escaped.split('*').join('[^/]*').split(DOUBLESTAR).join('.*');
-  return new RegExp(`^${withWildcards}$`).test(path);
+  const escaped = pattern.trim().replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^${escaped.replace(/\*\*\/|\*\*|\*|\?/g, wildcard => WILDCARDS[wildcard])}$`).test(path);
 }
 
 /** True when there are watch paths and none covers `keepPath`, so merging would start no deployment. No watch paths means everything is watched. */

@@ -160,7 +160,7 @@ export type OutRelease = Readonly<{
 /** One kind of place values can go. A saved target belongs to the first that needs nothing the target lacks and knows everything it has. */
 export type OutPlace = Readonly<{
   options: Readonly<Record<string, OptionUse>>;
-  /** What keep.lock records about the place. */
+  /** What keep.lock records about the place. Each is exactly one option, so a change to the target can be seen. */
   ref: Texts;
   checks: readonly OutCheck[];
   /** Exactly one of these two. */
@@ -171,6 +171,8 @@ export type OutPlace = Readonly<{
 }>;
 /** How `capy deploy` delivers values to this provider. The key itself is never in here. */
 export type Out = Readonly<{
+  /** What Capy asks for each option when a person sets up a target. */
+  asks: Texts;
   /** Fixed for everyone, or each organization's own: named by `option`, and used only when it is the one saved with the key. */
   address: string | Readonly<{ option: string; saved: string; path: string }>;
   key: Readonly<{
@@ -413,13 +415,14 @@ function readOutPlace(raw: unknown): OutPlace {
 
   const ref = texts(p.ref);
   if ((p.text === undefined) === (p.records === undefined) || !Object.values(options).includes(OptionUse.Required) ||
-    !Object.keys(ref).length || !Object.keys(ref).every(name => /^[a-z][A-Za-z0-9]{0,63}$/.test(name)) || !fills(ref, known)) return refuse();
+    !Object.keys(ref).length || !Object.keys(ref).every(name => /^[a-z][A-Za-z0-9]{0,63}$/.test(name)) ||
+    !fills(ref, known) || !Object.values(ref).every(value => /^\{[^{}]*\}$/.test(value))) return refuse();
   return { options, ref, checks: list(p.checks, 16).map(readCheck), ...(p.text === undefined ? { records: readRecords(p.records) } : { text: readText(p.text) }),
     ...(p.release === undefined ? {} : { release: readRelease(p.release) }) };
 }
 
 function readOut(raw: unknown, id: string): Out {
-  const o = only(raw, ['address', 'key', 'headers', 'places']);
+  const o = only(raw, ['asks', 'address', 'key', 'headers', 'places']);
   // The organization's store holds other providers' keys too, so a connector can only name its own. Only one published connector has this id.
   const own = id.toUpperCase().replaceAll('-', '_') + '_';
   const saved = (x: unknown, kinds: readonly string[]): string => {
@@ -439,10 +442,13 @@ function readOut(raw: unknown, id: string): Out {
     page: typeof address !== 'string' && typeof k.page === 'string' && k.page.startsWith('/') ? text(k.page, /^(\/[A-Za-z0-9_-]+)+$/) : page(k.page) };
   const headers = texts(o.headers);
   const places = some(list(o.places, 8)).map(readOutPlace);
+  const asks = Object.fromEntries(Object.entries(row(o.asks)).map(([name, ask]) => [optionName(name), sentence(ask)]));
+  const asked = new Set(places.flatMap(({ options }) => Object.keys(options).filter(name => options[name] !== OptionUse.Unused)));
   if (Object.entries(headers).some(([name, value]) => !/^[A-Za-z0-9-]{1,64}$/.test(name) || !/^[ -~]+$/.test(value)) ||
     !fills(headers, name => name === 'key') || !uses(headers).length ||
+    Object.keys(asks).length !== asked.size || !Object.keys(asks).every(name => asked.has(name)) ||
     (typeof address !== 'string' && (address.saved === key.saved || address.saved === key.shared || places.some(({ options }) => options[address.option] !== OptionUse.Required)))) return refuse();
-  return { address, key, headers, places };
+  return { asks, address, key, headers, places };
 }
 
 function readKeyConnector(c: Row): KeyConnector {

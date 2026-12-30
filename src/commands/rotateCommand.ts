@@ -679,7 +679,7 @@ export class RotateCommand {
       if (isTTY) {
         // Ensure a target exists, setting one up inline if needed.
         const { ensureDeployTarget } = await import('./deployCommand');
-        const resolved = await ensureDeployTarget(process.cwd());
+        const resolved = await ensureDeployTarget(process.cwd(), this.devMode);
         if (!resolved) {
           // A declined picker wrote nothing and that was the point, so this is a 0.
           console.log('\n  Cancelled.\n');

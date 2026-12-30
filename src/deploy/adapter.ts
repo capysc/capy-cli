@@ -264,7 +264,8 @@ export type TargetSetup = Readonly<{
   readOnly?: boolean;
 }>;
 
-export type TargetOptions = Readonly<{ options: Record<string, unknown>; productionBranch?: string }>;
+/** `adapter`: what delivers with these options, when that depends on them. */
+export type TargetOptions = Readonly<{ options: Record<string, unknown>; productionBranch?: string; adapter?: DeployAdapter }>;
 export type RepairResult = Readonly<{target: TargetConfig; message: string}> | 'stop' | undefined;
 
 export interface DeployAdapter {

@@ -17,6 +17,7 @@ const get = (path: string, query?: object) => ({ method: 'GET', path, ...(query 
 const connector = parseConnector(JSON.stringify({
   connector: 3, id: 'boats', service: 'boats', label: 'Boats', version: 1, auth: 'org_key', key: { from: 'Harbor key', environments: [] },
   out: {
+    asks: { harbor: 'Harbor address', boatId: 'Boat ID', deck: 'Deck' },
     address: { option: 'harbor', saved: '_CONNECTOR_BOATS_URL', path: '/v2' },
     key: { saved: '_TARGET_BOATS_KEY', shared: '_CONNECTOR_BOATS_KEY', variable: 'BOATS_KEY', page: '/keys' },
     headers: { 'x-harbor': 'Key {key}' },
@@ -102,7 +103,7 @@ describe('which targets the connector takes over', () => {
     expect((await adapterForTarget({ kind: 'cf-worker', options: {} }, true, async () => null))?.id).toBe('cf-worker');
   });
   test('the delivery path names no provider', () => {
-    for (const file of ['outAdapter', 'outRecords', 'outSend', 'findAdapter', 'prepareDelivery', 'serverUrl', 'envBlock', 'watchPaths']) {
+    for (const file of ['outAdapter', 'outRecords', 'outSend', 'findAdapter', 'prepareDelivery', 'serverUrl', 'envBlock', 'watchPaths', 'outSetup']) {
       expect(readFileSync(join(import.meta.dir, '../../src/deploy', file + '.ts'), 'utf8')).not.toMatch(/dokploy|vercel/i);
     }
   });
@@ -249,7 +250,7 @@ describe('before a pull request', () => {
   const check = async (state: Harbor, config = ci) => setUp(state).adapter.preflight(config, { cwd: '/', keepLockPath: 'app/keep.lock' });
   test('the branch and the watch list have to lead to a deployment', async () => {
     expect(await check({})).toEqual({ ok: true });
-    for (const watch of ['app/**', '*/keep.lock', 'app/*.lock']) expect(await check({ watch: [watch] })).toEqual({ ok: true });
+    for (const watch of ['app/**', '*/keep.lock', 'app/*.lock', 'app/?eep.lock', '**/*.lock', 'app/**/keep.lock']) expect(await check({ watch: [watch] })).toEqual({ ok: true });
     expect((await check({ watch: ['*.lock'] })).ok).toBe(false);
     expect((await check({ flag: 'other' })).reason).toBe('Choose the branch this boat follows.');
     expect((await check({ watch: ['src/**'] })).reason).toBe('Add keep.lock to the watch list.');
@@ -262,9 +263,10 @@ describe('before a pull request', () => {
 
 describe('a place with one record for each variable', () => {
   const shelf = parseConnector(JSON.stringify({ ...connector, id: 'shelf', out: {
+    asks: { shelfId: 'Shelf ID', stage: 'Stage', stageId: 'Stage ID' },
     address: 'https://api.shelf.example', headers: { Authorization: 'Bearer {key}' },
     key: { saved: '_TARGET_SHELF_KEY', shared: '_CONNECTOR_SHELF_KEY', variable: 'SHELF_KEY', page: 'https://shelf.example/keys' },
-    places: [{ options: { shelfId: 'required', stage: 'required' }, ref: { shelfId: '{option.shelfId}' },
+    places: [{ options: { shelfId: 'required', stage: 'required', stageId: 'optional' }, ref: { shelfId: '{option.shelfId}', stageId: '{option.stageId}' },
       checks: [{ read: get('/shelves/{option.shelfId}'), fields: ['id'], pullRequest: false, otherwise: 'Check the shelf.' }],
       records: { list: get('/shelves/{option.shelfId}/vars'), items: 'vars', complete: { next: 'more', zero: [] }, id: 'id', name: 'key', value: 'value',
         environment: { option: 'stage', fixed: { names: ['live', 'test'], field: 'stages' } }, narrow: [],
@@ -292,6 +294,14 @@ describe('a place with one record for each variable', () => {
     return { adapter, run, writes: () => calls.filter(c => c.method !== 'GET') };
   }
 
+  test('an optional id left blank stays out of keep.lock, so the target does not look moved', () => {
+    const { adapter } = open('plain');
+    for (const blank of [{}, { stageId: '' }]) expect(adapter.deliveryRef?.({ ...options, ...blank })).toEqual({ shelfId: 's1' });
+    expect(adapter.deliveryRef?.({ ...options, stageId: 'st_1' })).toEqual({ shelfId: 's1', stageId: 'st_1' });
+    const hashes = (at: Record<string, unknown>) => deployedHashesFor({ variables: { A: [{ resource_id: 'r', branch: 'main', value_hash: 'h',
+      targets: [{ provider: 'shelf', target: 'web', ref: { shelfId: 's1' }, deployed_value_hash: 'h' }] }] } } as unknown as KeepFile, 'A', 'main', [{ ...config, options: at }]);
+    expect([hashes({ ...options, stageId: '' }), hashes({ ...options, shelfId: 's2' })]).toEqual([['h'], [null]]);
+  });
   test('creates and updates, and is not compared like a shared text', async () => {
     const { adapter, run, writes } = open('plain');
     expect([adapter.readsLiveValues, adapter.ciOnly, adapter.onRemove]).toEqual([false, true, undefined]);

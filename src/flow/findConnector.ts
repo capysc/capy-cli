@@ -71,6 +71,14 @@ export async function fromCatalog(auth: AuthService, id: string): Promise<Publis
   if (response.status === 404) return null;
   return response.ok ? fromCapy(await response.text(), published) : refuse(ConnectorIssue.Unavailable);
 }
+/** The providers Capy publishes a way to deliver to. An older service has no such list, which reads as none. */
+export async function targetsInCatalog(auth: AuthService): Promise<readonly Readonly<{ id: string; label: string }>[]> {
+  const response = await get(auth, '/connector-releases');
+  if (response.status === 404) return [];
+  const reply: unknown = response.ok ? await response.json().catch(() => null) : null;
+  const targets = reply !== null && typeof reply === 'object' && 'targets' in reply ? reply.targets : null;
+  return Array.isArray(targets) && targets.every(t => typeof t?.id === 'string' && typeof t.label === 'string') ? targets : refuse(ConnectorIssue.Unavailable);
+}
 /** Only Capy's reviewed catalog can say that an organization may keep a provider's key. An agent's own connector can't. Answers that connector. */
 export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey): Promise<Published> {
   const release = await fromCatalog(auth, service) ?? refuse(ConnectorIssue.KeyNotAllowed);

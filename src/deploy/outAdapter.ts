@@ -360,11 +360,11 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     const left = (code: string, why: string): RemoveOfferResult => ({ ok: false, code, detail: `The ${label} variables were left as they are: ${why}.`,
       manualHint: `To do it by hand, open the variables in ${label} and delete the part between the two capy:managed lines.` });
     const at = await ready(config, ctx);
-    if (!at.ok) return left(at.code, at.reason);
+    if (!at.ok) return left(at.code, [at.reason, at.hint].filter(present).join('. '));
     const { text: kept } = at.place;
     if (!kept) return left('not_supported', 'Capy only removes variables from a text it shares');
     const read = await settle(readText(at, kept));
-    if (!read.ok) return left(read.failure.code, describe(read.failure));
+    if (!read.ok) return left(read.failure.code, withNext(describe(read.failure), read.failure.code, config));
     const { text } = read.value;
     const split = splitManagedBlock(text);
     const without = removeManagedValuesBlock(text);
@@ -375,7 +375,7 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     if (!await ctx.confirm(`Also remove the variables Capy put in ${label} for "${config.name}"${deploysAgain ? ', and deploy it again' : ''}?`)) return left('declined', 'you chose to keep them');
     // The same checks as a delivery, since this writes the whole text too.
     const looked = await look(at, null);
-    if (!looked.ok) return left(looked.code, looked.reason);
+    if (!looked.ok) return left(looked.code, [looked.reason, looked.hint].filter(present).join('. '));
     if (looked.current!.text !== text) return left('changed', 'they changed in the meantime');
     const saved = await saveText(at, kept, looked.current!, without.env);
     if (!saved.ok) return { ...left(saved.failure.code, describe(saved.failure)), ...(saved.failure.uncertain ? { detail: `${describe(saved.failure)}. Check the variables in ${label}.` } : {}) };
