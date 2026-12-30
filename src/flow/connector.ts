@@ -75,12 +75,123 @@ export type ToolConnector = Named & Readonly<{
 }>;
 export const KeyEnvironment = { Live: 'live', Sandbox: 'sandbox' } as const;
 export type KeyEnvironment = (typeof KeyEnvironment)[keyof typeof KeyEnvironment];
+/** One request that delivers values. It has only a path, so the key never goes anywhere but the connector's address.
+ * A value may use the {names} its place allows. One that is only a {name} keeps its type, and is left out when it is empty. */
+export type OutRequest = Readonly<{ method: string; path: string; query?: Texts; json?: Readonly<Record<string, unknown>> }>;
+/** What a saved target may say, under the names in its `options`. */
+export const OptionUse = {
+  Required: 'required',
+  Optional: 'optional',
+  /** Allowed there, but nothing here needs it. */
+  Unused: 'unused',
+} as const;
+export type OptionUse = (typeof OptionUse)[keyof typeof OptionUse];
+/** What only Capy knows and a reply can be held to, when a pull request is what starts the deployment. */
+export const PullRequestFact = {
+  /** The field is the branch the pull request merges into. */
+  MergesHere: 'merges_here',
+  /** The field is empty, or lists paths that cover keep.lock. */
+  WatchesLock: 'watches_lock',
+} as const;
+export type PullRequestFact = (typeof PullRequestFact)[keyof typeof PullRequestFact];
+type Match = Readonly<{ field: string; is: string | boolean }>;
+/** Must hold before anything is written. `otherwise` tells the person what to do when it doesn't. */
+export type OutCheck = Readonly<{
+  /** Absent: the reply that holds the variables. */
+  read?: OutRequest;
+  /** The first of these fields that has a value counts. */
+  fields: readonly string[];
+  /** Without this or `fact`, the field only has to have a value. */
+  is?: string | boolean;
+  fact?: PullRequestFact;
+  /** Only when a pull request is what starts the deployment. Always true with `fact`. */
+  pullRequest: boolean;
+  otherwise: string;
+}>;
+/** The provider keeps all variables in one text, as NAME=value lines. Capy changes only its own marked part of it. */
+export type TextDelivery = Readonly<{
+  read: OutRequest;
+  /** Where the text is in the reply. */
+  field: string;
+  /** Uses {text}, and {read.FIELD} for a field that has to be sent back as it was. */
+  write: OutRequest;
+  /** A value with one of these in it is refused, because the provider would replace that part. */
+  reserved: readonly string[];
+}>;
+/** The provider keeps one record for each variable, and a record can serve several environments. */
+export type RecordDelivery = Readonly<{
+  list: OutRequest;
+  /** Where the records are in the reply. */
+  items: string;
+  /** The list is complete only when `next` is empty and each of `zero` is missing or 0. */
+  complete: Readonly<{ next?: string; zero: readonly string[] }>;
+  id: string;
+  name: string;
+  value: string;
+  environment: Readonly<{
+    /** The option that names it. */
+    option: string;
+    /** Names the provider always has, and the record field that lists them. */
+    fixed: Readonly<{ names: readonly string[]; field: string }>;
+    /** Any other name is looked up as {environment}: the text of `option` here when the target has it, else the name itself. */
+    lookup?: Readonly<{ read: OutRequest; option?: string; id: string; field: string }>;
+  }>;
+  /** A field that limits a record further, which counts only for one fixed environment. */
+  narrow: readonly Readonly<{ field: string; option: string; environment: string }>[];
+  /** Reads one record with its value, as {record.id}. */
+  read: OutRequest;
+  /** The value can be compared only when one of these holds. Otherwise it is written, and reported as not verified. */
+  readable: readonly Match[];
+  /** Marks a value the provider never shows again. A record made in place of such a one gets the same mark. */
+  hidden?: Match;
+  /** Uses {name} and {value}. Capy adds the environment fields itself. */
+  create: OutRequest;
+  /** Where a reply that reads as a success lists what failed. */
+  failed?: string;
+  /** Changes {record.id}. Uses {value}. Capy sends its environment fields instead of `json` when it takes one environment off. */
+  edit: OutRequest;
+}>;
+/** Starts the deployment, and says how to follow the one it started. */
+export type OutRelease = Readonly<{
+  request: OutRequest;
+  /** Ours is the first one that wasn't listed before the request. `items` is absent when the reply is the list itself. */
+  follow?: Readonly<{ list: OutRequest; items?: string; id: string; status: string; done: readonly string[]; failed: readonly string[] }>;
+}>;
+/** One kind of place values can go. A saved target belongs to the first that needs nothing the target lacks and knows everything it has. */
+export type OutPlace = Readonly<{
+  options: Readonly<Record<string, OptionUse>>;
+  /** What keep.lock records about the place. */
+  ref: Texts;
+  checks: readonly OutCheck[];
+  /** Exactly one of these two. */
+  text?: TextDelivery;
+  records?: RecordDelivery;
+  /** Absent when the provider only deploys by itself, once a pull request is merged. */
+  release?: OutRelease;
+}>;
+/** How `capy deploy` delivers values to this provider. The key itself is never in here. */
+export type Out = Readonly<{
+  /** Fixed for everyone, or each organization's own: named by `option`, and used only when it is the one saved with the key. */
+  address: string | Readonly<{ option: string; saved: string; path: string }>;
+  key: Readonly<{
+    /** The organization's saved key, and the one it may use instead. */
+    saved: string; shared: string;
+    /** The variable that can hold a person's own key. */
+    variable: string;
+    /** Where a key is made. Starts with / when that is at the organization's own address. */
+    page: string;
+  }>;
+  /** Headers that carry it, as {key}. */
+  headers: Texts;
+  places: readonly OutPlace[];
+}>;
 /** A provider whose key a person copies from its website. Being published is what allows the organization to keep that key.
  * A sign-in or a grant that belongs to one person must never be one of these. */
 export type KeyConnector = Named & Readonly<{
   auth: typeof Auth.OrgKey;
   /** `from` tells a person what the key is and where it comes from. `environments` is empty for a provider that has only one. */
   key: Readonly<{ from: string; environments: readonly KeyEnvironment[] }>;
+  out?: Out;
 }>;
 /** One with a sign-in, which a person approves for a project. */
 export type SignInConnector = WebConnector | ToolConnector;
@@ -126,7 +237,7 @@ const about = ['connector', 'id', 'service', 'label', 'version', 'auth'] as cons
 const sections: Readonly<Record<Auth, Readonly<{ required: readonly string[]; optional: readonly string[] }>>> = {
   [Auth.OAuth]: { required: ['addresses', 'signIn', 'signOut', 'headers', 'show'], optional: [] },
   [Auth.ProviderCli]: { required: ['tool', 'show'], optional: ['api'] },
-  [Auth.OrgKey]: { required: ['key'], optional: [] },
+  [Auth.OrgKey]: { required: ['key'], optional: ['out'] },
 };
 const sectionNames = Object.values(sections).flatMap(({ required, optional }) => [...required, ...optional]);
 
@@ -208,11 +319,138 @@ function readToolConnector(c: Row): ToolConnector {
     signOut: list(t.signOut, 24).length ? wordList(t.signOut) : [], run } };
 }
 
+const fieldPath = (x: unknown): string => text(x, /^[\w-]{1,64}(\.[\w-]{1,64}){0,7}$/);
+const optionName = (x: unknown): string => text(x, /^[a-z][A-Za-z0-9]{0,63}$/);
+const sentence = (x: unknown): string => text(x, /^[^\p{C}\p{Zl}\p{Zp}]{1,200}$/u);
+const some = <T>(all: readonly T[]): readonly T[] => all.length ? all : refuse();
+const memberOf = <T extends string>(all: Readonly<Record<string, T>>, x: unknown): T => Object.values(all).find(v => v === x) ?? refuse();
+const flag = (x: unknown): boolean => typeof x === 'boolean' ? x : refuse();
+const readMatch = (x: unknown): Match => {
+  const m = only(x, ['field', 'is']);
+  return { field: fieldPath(m.field), is: typeof m.is === 'boolean' ? m.is : text(m.is, shortText) };
+};
+/** Every text inside a value. A field's own name is never filled in. */
+const textsIn = (x: unknown): readonly string[] => typeof x === 'string' ? [x] : x && typeof x === 'object' ? Object.values(x).flatMap(textsIn) : [];
+/** Whether every {name} is one that will be there, with no brace left over that would be sent as it is. */
+const fills = (x: unknown, known: (name: string) => boolean): boolean => textsIn(x).every(value =>
+  Array.from(value.matchAll(/\{([A-Za-z][\w.-]*)\}/g), m => m[1]).every(known) && !/[{}]/.test(value.replace(/\{[A-Za-z][\w.-]*\}/g, '')));
+
+function readOutRequest(raw: unknown, inPath: (name: string) => boolean, inBody: (name: string) => boolean = inPath): OutRequest {
+  const r = only(raw, ['method', 'path', 'query', 'json']);
+  const path = text(r.path, /^(\/([A-Za-z0-9_.~-]+|\{[A-Za-z][\w.]*\}))+$/);
+  if (path.split('/').some(part => part === '.' || part === '..')) return refuse();
+  const query = r.query === undefined ? undefined : texts(r.query);
+  const json = r.json === undefined ? undefined : row(r.json);
+  if (!fills([path, query], inPath) || !fills(json, inBody)) return refuse();
+  return { method: readMethod(r.method), path, ...(query && { query }), ...(json && { json }) };
+}
+
+function readOutPlace(raw: unknown): OutPlace {
+  const p = only(raw, ['options', 'ref', 'checks', 'text', 'records', 'release']);
+  const options = Object.fromEntries(Object.entries(row(p.options)).map(([name, use]) => [optionName(name), memberOf(OptionUse, use)]));
+  const used = (x: unknown): string => { const name = optionName(x); return Object.hasOwn(options, name) && options[name] !== OptionUse.Unused ? name : refuse(); };
+  const known = (name: string): boolean => {
+    const [kind, option, ...rest] = name.split('.');
+    return kind === 'option' && !rest.length && Object.hasOwn(options, option) && options[option] !== OptionUse.Unused;
+  };
+  const also = (...names: readonly string[]) => (name: string) => known(name) || names.includes(name);
+  const request = (x: unknown) => readOutRequest(x, known);
+  /** A path can't lose a part, so it only uses what is always there. */
+  const steady = (r: OutRequest): OutRequest => fills(r.path, name => !known(name) || options[name.split('.')[1]] === OptionUse.Required) ? r : refuse();
+  /** Only a lookup may read, so nothing changes at the provider before every check has passed. */
+  const lookup = (r: OutRequest): OutRequest => r.method === 'GET' && r.json === undefined ? steady(r) : refuse();
+  const change = (r: OutRequest): OutRequest => r.method === 'GET' ? refuse() : steady(r);
+
+  const readText = (x: unknown): TextDelivery => {
+    const t = only(x, ['read', 'field', 'write', 'reserved']);
+    const write = change(readOutRequest(t.write, known, name => also('text')(name) || name.startsWith('read.')));
+    return { read: lookup(request(t.read)), field: fieldPath(t.field), reserved: list(t.reserved, 8).map(v => text(v, shortText)),
+      write: textsIn(write.json).filter(v => v === '{text}').length === 1 ? write : refuse() };
+  };
+  const readRecords = (x: unknown): RecordDelivery => {
+    const r = only(x, ['list', 'items', 'complete', 'id', 'name', 'value', 'environment', 'narrow', 'read', 'readable', 'hidden', 'create', 'failed', 'edit']);
+    const [complete, environment] = [only(r.complete, ['next', 'zero']), only(r.environment, ['option', 'fixed', 'lookup'])];
+    const fixed = only(environment.fixed, ['names', 'field']);
+    const names = some(list(fixed.names, 16)).map(n => text(n, shortText));
+    const readLookup = (raw: unknown) => {
+      const l = only(raw, ['read', 'option', 'id', 'field']);
+      return { read: lookup(readOutRequest(l.read, also('environment'))), id: fieldPath(l.id), field: fieldPath(l.field),
+        ...(l.option === undefined ? {} : { option: used(l.option) }) };
+    };
+    const option = used(environment.option);
+    return {
+      list: lookup(request(r.list)), items: fieldPath(r.items), id: fieldPath(r.id), name: fieldPath(r.name), value: fieldPath(r.value),
+      complete: { zero: list(complete.zero, 8).map(fieldPath), ...(complete.next === undefined ? {} : { next: fieldPath(complete.next) }) },
+      environment: { option: options[option] === OptionUse.Required ? option : refuse(), fixed: { names, field: fieldPath(fixed.field) },
+        ...(environment.lookup === undefined ? {} : { lookup: readLookup(environment.lookup) }) },
+      narrow: list(r.narrow, 4).map(raw => {
+        const n = only(raw, ['field', 'option', 'environment']);
+        return { field: fieldPath(n.field), option: used(n.option), environment: names.find(name => name === n.environment) ?? refuse() };
+      }),
+      read: lookup(readOutRequest(r.read, also('record.id'))), readable: list(r.readable, 4).map(readMatch),
+      create: change(readOutRequest(r.create, known, also('name', 'value'))), edit: change(readOutRequest(r.edit, also('record.id'), also('record.id', 'value'))),
+      ...(r.hidden === undefined ? {} : { hidden: readMatch(r.hidden) }), ...(r.failed === undefined ? {} : { failed: fieldPath(r.failed) }),
+    };
+  };
+  const readCheck = (x: unknown): OutCheck => {
+    const k = only(x, ['read', 'fields', 'is', 'fact', 'pullRequest', 'otherwise']);
+    const [fact, pullRequest] = [k.fact === undefined ? undefined : memberOf(PullRequestFact, k.fact), flag(k.pullRequest)];
+    // The records reply is a list, so a check on it has no field to look at.
+    if ((k.is !== undefined && fact) || (fact && !pullRequest) || (k.read === undefined && p.text === undefined)) return refuse();
+    return { fields: some(list(k.fields, 4)).map(fieldPath), pullRequest, otherwise: sentence(k.otherwise), ...(fact && { fact }),
+      ...(k.read === undefined ? {} : { read: lookup(request(k.read)) }), ...(k.is === undefined ? {} : { is: typeof k.is === 'boolean' ? k.is : text(k.is, shortText) }) };
+  };
+  const readRelease = (x: unknown): OutRelease => {
+    const r = only(x, ['request', 'follow']);
+    const started = change(request(r.request));
+    if (r.follow === undefined) return { request: started };
+    const f = only(r.follow, ['list', 'items', 'id', 'status', 'done', 'failed']);
+    const states = (raw: unknown) => some(list(raw, 8)).map(v => text(v, shortText));
+    const [done, failed] = [states(f.done), states(f.failed)];
+    return { request: started, follow: { list: lookup(request(f.list)), id: fieldPath(f.id), status: fieldPath(f.status), done,
+      failed: failed.some(state => done.includes(state)) ? refuse() : failed, ...(f.items === undefined ? {} : { items: fieldPath(f.items) }) } };
+  };
+
+  const ref = texts(p.ref);
+  if ((p.text === undefined) === (p.records === undefined) || !Object.values(options).includes(OptionUse.Required) ||
+    !Object.keys(ref).length || !Object.keys(ref).every(name => /^[a-z][A-Za-z0-9]{0,63}$/.test(name)) || !fills(ref, known)) return refuse();
+  return { options, ref, checks: list(p.checks, 16).map(readCheck), ...(p.text === undefined ? { records: readRecords(p.records) } : { text: readText(p.text) }),
+    ...(p.release === undefined ? {} : { release: readRelease(p.release) }) };
+}
+
+function readOut(raw: unknown, service: string): Out {
+  const o = only(raw, ['address', 'key', 'headers', 'places']);
+  // The organization's store holds other providers' keys too, so a connector can only name its own.
+  const own = service.toUpperCase().replaceAll('-', '_') + '_';
+  const saved = (x: unknown, kinds: readonly string[]): string => {
+    const name = text(x, /^[A-Z0-9_]{1,128}$/);
+    return kinds.some(kind => name.startsWith(kind + own) && name.length > (kind + own).length) ? name : refuse();
+  };
+  const address = ((): Out['address'] => {
+    if (typeof o.address === 'string') {
+      const origin = text(o.address, /^https:\/\/[a-z0-9.-]+(:\d+)?$/);
+      return URL.canParse(origin) && new URL(origin).origin === origin ? origin : refuse();
+    }
+    const a = only(o.address, ['option', 'saved', 'path']);
+    return { option: optionName(a.option), saved: saved(a.saved, ['_CONNECTOR_', '_TARGET_']), path: text(a.path, /^(\/[A-Za-z0-9_-]+)*$/) };
+  })();
+  const k = only(o.key, ['saved', 'shared', 'variable', 'page']);
+  const key = { saved: saved(k.saved, ['_TARGET_']), shared: saved(k.shared, ['_CONNECTOR_']), variable: saved(k.variable, ['']),
+    page: typeof address !== 'string' && typeof k.page === 'string' && k.page.startsWith('/') ? text(k.page, /^(\/[A-Za-z0-9_-]+)+$/) : page(k.page) };
+  const headers = texts(o.headers);
+  const places = some(list(o.places, 8)).map(readOutPlace);
+  if (Object.entries(headers).some(([name, value]) => !/^[A-Za-z0-9-]{1,64}$/.test(name) || !/^[ -~]+$/.test(value)) ||
+    !fills(headers, name => name === 'key') || !uses(headers).length ||
+    (typeof address !== 'string' && (address.saved === key.saved || address.saved === key.shared || places.some(({ options }) => options[address.option] !== OptionUse.Required)))) return refuse();
+  return { address, key, headers, places };
+}
+
 function readKeyConnector(c: Row): KeyConnector {
   const k = only(c.key, ['from', 'environments']);
   const environments = list(k.environments, 2).map(x => Object.values(KeyEnvironment).find(e => e === x) ?? refuse());
   return new Set(environments).size === environments.length
-    ? { ...named(c), auth: Auth.OrgKey, key: { from: text(k.from, shortText), environments } } : refuse();
+    ? { ...named(c), auth: Auth.OrgKey, key: { from: text(k.from, shortText), environments },
+      ...(c.out === undefined ? {} : { out: readOut(c.out, named(c).service) }) } : refuse();
 }
 
 /** The page gives a code, a later request exchanges it, and only what came of that reaches the provider. */
