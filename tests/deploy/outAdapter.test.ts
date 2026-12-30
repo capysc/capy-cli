@@ -1,0 +1,230 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseConnector, type KeyConnector, type Out } from '../../src/flow/connector';
+import { hashValue } from '../../src/sync/compareSecrets';
+import { CapyError, ERROR_CODES } from '../../src/types/index';
+import type { DeployContext, RemoveOfferContext, TargetConfig } from '../../src/deploy/adapter';
+import { adapterForTarget } from '../../src/deploy/findAdapter';
+import { connectorAdapter, placeFor, type OutDeps } from '../../src/deploy/outAdapter';
+
+// A provider that doesn't exist, so nothing here can depend on a real one.
+const HOST = 'https://boats.example';
+const KEY = 'sk-secret-key';
+const get = (path: string, query?: object) => ({ method: 'GET', path, ...(query && { query }) });
+const connector = parseConnector(JSON.stringify({
+  connector: 3, id: 'boats', service: 'boats', label: 'Boats', version: 1, auth: 'org_key', key: { from: 'Harbor key', environments: [] },
+  out: {
+    address: { option: 'harbor', saved: '_CONNECTOR_BOATS_URL', path: '/v2' },
+    key: { saved: '_TARGET_BOATS_KEY', shared: '_CONNECTOR_BOATS_KEY', variable: 'BOATS_KEY', page: '/keys' },
+    headers: { 'x-harbor': 'Key {key}' },
+    places: [{
+      options: { harbor: 'required', boatId: 'required', deck: 'optional', color: 'unused' },
+      ref: { boatId: '{option.boatId}', deck: '{option.deck}' },
+      checks: [
+        { read: get('/me'), fields: ['may.read'], is: true, pullRequest: false, otherwise: 'Use a key that can read cargo.' },
+        { fields: ['flag', 'otherFlag'], fact: 'merges_here', pullRequest: true, otherwise: 'Choose the branch this boat follows.' },
+        { fields: ['watch'], fact: 'watches_lock', pullRequest: true, otherwise: 'Add keep.lock to the watch list.' },
+      ],
+      text: { read: get('/boats/{option.boatId}', { deck: '{option.deck}' }), field: 'cargo.text', reserved: ['<<'],
+        write: { method: 'PUT', path: '/boats/{option.boatId}', json: { text: '{text}', sealed: '{read.cargo.sealed}', note: '{read.cargo.note}' } } },
+      release: { request: { method: 'POST', path: '/boats/{option.boatId}/sail' },
+        follow: { list: get('/trips'), items: 'trips', id: 'trip', status: 'state', done: ['arrived'], failed: ['sunk'] } },
+    }],
+  },
+})) as KeyConnector & Readonly<{ out: Out }>;
+
+type Call = Readonly<{ url: URL; method: string; headers: Readonly<Record<string, string>>; body: any }>;
+/** What the write does instead of answering normally. */
+type WriteFault = 'lost_but_saved' | 'lost' | 'refused' | 'redirect' | 'slow_down';
+type Harbor = Readonly<{ text?: string | null; missing?: boolean; mayRead?: boolean; flag?: string; watch?: readonly string[] | null; state?: string; write?: WriteFault }>;
+
+/** A stand-in provider. What it holds is worked out from the requests it got, so nothing here is reassigned. */
+function harbor({ text = 'OLD=1\n', missing, mayRead = true, flag = 'main', watch = null, state = 'arrived', write }: Harbor = {}) {
+  const calls: Call[] = [];
+  const puts = () => calls.filter(c => c.method === 'PUT');
+  const held = (): string | null => {
+    const saved = write === 'lost' || write === 'refused' || write === 'redirect' ? [] : write === 'slow_down' ? puts().slice(1) : puts();
+    return saved.length ? saved.at(-1)!.body.text : text;
+  };
+  const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+    new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers });
+  const answerPut = (body: { text: string }): Response => {
+    switch (write) {
+      case 'slow_down': return puts().length === 1 ? reply('', 429, { 'retry-after': '2' }) : reply('');
+      case 'refused': return reply('echo ' + body.text, 400);
+      case 'redirect': return reply('', 302, { location: 'https://evil.example/' });
+      case 'lost': case 'lost_but_saved': throw new Error('socket closed ' + KEY);
+      case undefined: return reply('');
+    }
+  };
+  const fetch = async (at: string, init: RequestInit): Promise<Response> => {
+    const url = new URL(at);
+    const call = { url, method: init.method!, headers: init.headers as Record<string, string>, body: init.body ? JSON.parse(String(init.body)) : undefined };
+    calls.push(call);
+    const sailed = calls.some(c => c.url.pathname.endsWith('/sail'));
+    if (url.pathname === '/v2/me') return reply({ may: { read: mayRead } });
+    if (url.pathname === '/v2/trips') return reply({ trips: [...(sailed ? [{ trip: 'new', state }] : []), { trip: 'old', state: 'sunk' }] });
+    if (url.pathname.endsWith('/sail')) return reply('');
+    return call.method === 'PUT' ? answerPut(call.body) : reply({ cargo: { ...(missing ? {} : { text: held() }), sealed: true, note: null }, flag, watch });
+  };
+  return { calls, held, fetch };
+}
+
+const target = (more: Partial<TargetConfig> = {}): TargetConfig =>
+  ({ name: 'boat', kind: 'boats', branch: 'main', vars: ['A', 'B'], options: { harbor: HOST, boatId: 'b_1' }, ...more });
+const env = { A: 'plain', B: 'two words #1' };
+function setUp(state?: Harbor, more: Partial<OutDeps> = {}) {
+  const server = harbor(state);
+  const waits: number[] = [];
+  const adapter = connectorAdapter(connector, target().options,
+    { fetch: server.fetch, env: {}, savedKey: async () => KEY, sleep: async ms => { waits.push(ms); }, log: () => {}, ...more });
+  const run = (config = target(), ctx: Partial<DeployContext> = {}) => adapter.deploy(config, { env, dryRun: false, cwd: '/', ...ctx });
+  return { ...server, adapter, run, waits, writes: () => server.calls.filter(c => c.method !== 'GET') };
+}
+
+describe('which targets the connector takes over', () => {
+  const fits = (options: Record<string, unknown>) => placeFor(connector.out, options) !== null;
+  test('all it needs and nothing it does not know', () => {
+    expect(fits({ harbor: HOST, boatId: 'b' })).toBe(true);
+    expect(fits({ harbor: HOST, boatId: 'b', color: 'red', tokenEnv: '' })).toBe(true);
+    expect(fits({ harbor: HOST })).toBe(false);
+    expect(fits({ harbor: HOST, boatId: '' })).toBe(false);
+    expect(fits({ harbor: HOST, boatId: 'b', tokenEnv: 'MINE' })).toBe(false);
+  });
+  test('any other saved target stays on its built-in adapter, and an unknown one has none', async () => {
+    const found = async () => connector;
+    expect((await adapterForTarget({ kind: 'boats', options: { harbor: HOST, boatId: 'b' } }, true, found))?.label).toBe('Boats');
+    expect(await adapterForTarget({ kind: 'boats', options: { harbor: HOST } }, true, found)).toBeNull();
+    expect((await adapterForTarget({ kind: 'cf-worker', options: {} }, true, async () => null))?.id).toBe('cf-worker');
+  });
+  test('the delivery path names no provider', () => {
+    for (const file of ['outAdapter', 'outSend', 'findAdapter', 'prepareDelivery', 'serverUrl']) {
+      expect(readFileSync(join(import.meta.dir, '../../src/deploy', file + '.ts'), 'utf8')).not.toMatch(/dokploy|vercel/i);
+    }
+  });
+});
+
+describe('delivering', () => {
+  test('writes only its own part, sends back what has to stay, and follows the deployment it started', async () => {
+    const { run, held, writes, calls } = setUp();
+    const result = await run();
+    expect(result.ok).toBe(true);
+    expect(held()).toStartWith('OLD=1\n');
+    expect(held()).toContain('\nA=plain\n');
+    expect(writes()[0].body).toEqual({ text: held(), sealed: true, note: null });
+    expect(result.steps.map(s => s.status)).toEqual(['ok', 'ok']);
+    expect(calls.every(c => c.url.origin === HOST && c.headers['x-harbor'] === 'Key ' + KEY)).toBe(true);
+    expect(calls.every(c => !c.url.href.includes(KEY) && !c.url.search.includes('deck'))).toBe(true);
+  });
+  test('a pull request or --no-deploy starts nothing', async () => {
+    for (const ctx of [{ secretsOnly: true }, { noDeploy: true }]) {
+      const { run, writes } = setUp();
+      expect((await run(target(), ctx)).ok).toBe(true);
+      expect(writes().map(c => c.method)).toEqual(['PUT']);
+    }
+  });
+  test('a deployment that failed or never ends is not a success', async () => {
+    expect((await setUp({ state: 'sunk' }).run()).steps[1].code).toBe(ERROR_CODES.DEPLOY_RELEASE_FAILED);
+    const clock = [0, 1][Symbol.iterator]();
+    const late = await setUp({ state: 'sailing' }, { now: () => clock.next().value ?? 700_000 }).run();
+    expect(late.ok).toBe(false);
+    expect(late.steps[1].code).toBe(ERROR_CODES.DEPLOY_RELEASE_UNCONFIRMED);
+  });
+  test('nothing is written when a check fails, the text is missing, or a value would change', async () => {
+    const cases = [
+      [setUp({ mayRead: false }), env, ERROR_CODES.DEPLOY_CHECK_FAILED],
+      [setUp({ missing: true }), env, ERROR_CODES.DEPLOY_REPLY_UNEXPECTED],
+      [setUp({ text: '# capy:managed:end\n' }), env, ERROR_CODES.DEPLOY_CHECK_FAILED],
+      [setUp(), { ...env, B: 'a <<b>>' }, ERROR_CODES.DEPLOY_VALUE_UNSUPPORTED],
+      [setUp(), { A: 'x' }, ERROR_CODES.DEPLOY_VARS_MISSING],
+    ] as const;
+    for (const [{ run, writes }, values, code] of cases) {
+      const result = await run(target(), { env: values as Record<string, string> });
+      expect(result.ok).toBe(false);
+      expect(result.steps.at(-1)?.code).toBe(code);
+      expect(writes()).toEqual([]);
+    }
+  });
+  test('a value changed at the provider is a conflict, not overwritten', async () => {
+    const { run, writes } = setUp({ text: 'A=theirs\n' });
+    const result = await run(target(), { targetCheck: { pinned: { A: hashValue('before') }, resolutions: {} } });
+    expect(result.conflicts?.map(c => c.name)).toEqual(['A']);
+    expect(writes()).toEqual([]);
+  });
+});
+
+describe('when the provider answers badly', () => {
+  test('a lost answer is settled by what is there afterwards', async () => {
+    expect((await setUp({ write: 'lost_but_saved' }).run(target(), { noDeploy: true })).ok).toBe(true);
+    const lost = await setUp({ write: 'lost' }).run();
+    expect(lost.ok).toBe(false);
+    expect(lost.steps.at(-1)?.detail).toContain('may have changed');
+  });
+  test('it waits as long as it is asked to', async () => {
+    const { run, waits } = setUp({ write: 'slow_down' });
+    expect((await run(target(), { noDeploy: true })).ok).toBe(true);
+    expect(waits).toEqual([2000]);
+  });
+  test('no value, key or reply text is shown, and a redirect is not followed', async () => {
+    for (const write of ['refused', 'redirect', 'lost'] as const) {
+      const { run, calls } = setUp({ write });
+      const result = await run();
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toMatch(/sk-secret|plain|two words|echo|evil/);
+      expect(calls.every(c => c.url.origin === HOST)).toBe(true);
+    }
+  });
+});
+
+describe('the key and the address', () => {
+  test('the key of the organization is asked for with the address it will go to', async () => {
+    const asked: unknown[] = [];
+    const { run } = setUp({}, { savedKey: async (name, shared, opts) => { asked.push([name, shared, opts.address]); return KEY; } });
+    await run();
+    expect(asked).toEqual([['_TARGET_BOATS_KEY', '_CONNECTOR_BOATS_KEY', { name: '_CONNECTOR_BOATS_URL', value: HOST }]]);
+  });
+  test('a refused address stops before any request, and a key found for one server never goes to another', async () => {
+    const refuse = async () => { throw new CapyError('no', ERROR_CODES.SYSTEM_STORE_ADDRESS_DIFFERS); };
+    const { run, calls } = setUp({}, { savedKey: refuse });
+    const moved = target({ options: { harbor: 'https://evil.example', boatId: 'b_1' } });
+    const result = await run(moved, { resolvedOutKey: { ok: true, key: KEY, address: HOST } });
+    expect(result.steps[0].code).toBe(ERROR_CODES.SYSTEM_STORE_ADDRESS_DIFFERS);
+    expect(calls).toEqual([]);
+  });
+  test('an address that is not a plain https server, or an id that is not an id, writes nothing', async () => {
+    for (const options of [{ harbor: 'http://boats.example', boatId: 'b' }, { harbor: 'https://me:pw@boats.example', boatId: 'b' }, { harbor: HOST, boatId: '../me' }]) {
+      const { run, calls } = setUp();
+      expect((await run(target({ options }))).ok).toBe(false);
+      expect(calls).toEqual([]);
+    }
+  });
+});
+
+describe('before a pull request', () => {
+  const ci = target({ mode: 'ci', gitBaseBranch: 'main' });
+  const check = async (state: Harbor, config = ci) => setUp(state).adapter.preflight(config, { cwd: '/', keepLockPath: 'app/keep.lock' });
+  test('the branch and the watch list have to lead to a deployment', async () => {
+    expect(await check({})).toEqual({ ok: true });
+    expect(await check({ watch: ['app/**'] })).toEqual({ ok: true });
+    expect((await check({ flag: 'other' })).reason).toBe('Choose the branch this boat follows.');
+    expect((await check({ watch: ['src/**'] })).reason).toBe('Add keep.lock to the watch list.');
+    expect(await check({ flag: 'other' }, target())).toEqual({ ok: true });
+  });
+  test('keep.lock records only what the connector names', () => {
+    expect(setUp().adapter.deliveryRef?.({ harbor: HOST, boatId: 'b_1', color: 'red' })).toEqual({ boatId: 'b_1' });
+  });
+});
+
+describe('removing the target', () => {
+  const ctx = (yes: boolean): RemoveOfferContext => ({ cwd: '/', interactive: true, confirm: async () => yes, noDeploy: true });
+  test('puts the text back exactly, and only after a yes', async () => {
+    const { run, held, adapter } = setUp({ text: 'A=mine\nOLD=1\n' });
+    await run(target(), { noDeploy: true });
+    const delivered = held();
+    expect((await adapter.onRemove!(target(), ctx(false)))?.code).toBe('declined');
+    expect(held()).toBe(delivered);
+    expect((await adapter.onRemove!(target(), ctx(true)))?.code).toBe('stripped');
+    expect(held()).toBe('A=mine\nOLD=1\n');
+  });
+});

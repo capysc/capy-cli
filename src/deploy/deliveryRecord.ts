@@ -33,7 +33,7 @@ export function targetRefFor(target: TargetConfig): Record<string, string> | und
  */
 export function deliveryFor(
   target: TargetConfig,
-  adapter: Pick<DeployAdapter, 'id'>,
+  adapter: Pick<DeployAdapter, 'id' | 'deliveryRef'>,
   deployId: string | undefined,
   noDeploy: boolean,
   valueHashes: Record<string, string>,
@@ -41,7 +41,7 @@ export function deliveryFor(
   const delivery: TargetDeliveryDescriptor = {
     provider: adapter.id,
     target: target.name,
-    ref: targetRefFor(target),
+    ref: (adapter.deliveryRef ?? getAdapter(target.kind)?.deliveryRef)?.(target.options),
     deployId,
     ...(noDeploy ? { deployed: false } : {}),
   };

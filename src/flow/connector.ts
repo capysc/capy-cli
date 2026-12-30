@@ -76,7 +76,7 @@ export type ToolConnector = Named & Readonly<{
 export const KeyEnvironment = { Live: 'live', Sandbox: 'sandbox' } as const;
 export type KeyEnvironment = (typeof KeyEnvironment)[keyof typeof KeyEnvironment];
 /** One request that delivers values. It has only a path, so the key never goes anywhere but the connector's address.
- * A value may use the {names} its place allows. One that is only a {name} keeps its type, and is left out when it is empty. */
+ * A value may use the {names} its place allows. One that is only a {name} keeps its type. One that uses a name nothing was given for is left out. */
 export type OutRequest = Readonly<{ method: string; path: string; query?: Texts; json?: Readonly<Record<string, unknown>> }>;
 /** What a saved target may say, under the names in its `options`. */
 export const OptionUse = {
@@ -418,10 +418,10 @@ function readOutPlace(raw: unknown): OutPlace {
     ...(p.release === undefined ? {} : { release: readRelease(p.release) }) };
 }
 
-function readOut(raw: unknown, service: string): Out {
+function readOut(raw: unknown, id: string): Out {
   const o = only(raw, ['address', 'key', 'headers', 'places']);
-  // The organization's store holds other providers' keys too, so a connector can only name its own.
-  const own = service.toUpperCase().replaceAll('-', '_') + '_';
+  // The organization's store holds other providers' keys too, so a connector can only name its own. Only one published connector has this id.
+  const own = id.toUpperCase().replaceAll('-', '_') + '_';
   const saved = (x: unknown, kinds: readonly string[]): string => {
     const name = text(x, /^[A-Z0-9_]{1,128}$/);
     return kinds.some(kind => name.startsWith(kind + own) && name.length > (kind + own).length) ? name : refuse();
@@ -450,7 +450,7 @@ function readKeyConnector(c: Row): KeyConnector {
   const environments = list(k.environments, 2).map(x => Object.values(KeyEnvironment).find(e => e === x) ?? refuse());
   return new Set(environments).size === environments.length
     ? { ...named(c), auth: Auth.OrgKey, key: { from: text(k.from, shortText), environments },
-      ...(c.out === undefined ? {} : { out: readOut(c.out, named(c).service) }) } : refuse();
+      ...(c.out === undefined ? {} : { out: readOut(c.out, named(c).id) }) } : refuse();
 }
 
 /** The page gives a code, a later request exchanges it, and only what came of that reaches the provider. */

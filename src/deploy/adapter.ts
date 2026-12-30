@@ -12,6 +12,7 @@
 
 import type { Classification } from './classify';
 import type { ResolveDokployApiKeyResult, TargetCheck } from './dokployApi';
+import type { OutKey } from './outAdapter';
 import type { ResolveVercelTokenResult } from './vercelTargetApi';
 import type { TargetConflict } from '../sync/conflicts';
 import type { ErrorCode } from '../types/index';
@@ -44,6 +45,8 @@ export interface AdapterCallContext {
    * the system store is asked at most once, and an admin prompted at most once.
    */
   resolvedVercelToken?: ResolveVercelTokenResult;
+  /** The key a connector's delivery uses, found once per command. */
+  resolvedOutKey?: OutKey;
 }
 
 export interface TargetConfig {

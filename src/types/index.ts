@@ -1169,6 +1169,27 @@ export const ERROR_CODES = {
   DEPLOY_PUSH_FAILED: 'DEPLOY_PUSH_FAILED',
   /** CAP-979: `capy deploy <name>` named a minimal target discovery wrote (a kind, no variables or options yet). Nothing ran; the message names the command that fills it. */
   DEPLOY_TARGET_INCOMPLETE: 'DEPLOY_TARGET_INCOMPLETE',
+  // --- `capy deploy` through a connector ---
+  /** No key for this provider is saved for the organization, or only its import key is, and nobody can answer here. */
+  DEPLOY_KEY_MISSING: 'DEPLOY_KEY_MISSING',
+  /** The provider didn't accept the key. */
+  DEPLOY_KEY_REJECTED: 'DEPLOY_KEY_REJECTED',
+  /** The provider has nothing under the target's settings. */
+  DEPLOY_PLACE_NOT_FOUND: 'DEPLOY_PLACE_NOT_FOUND',
+  /** The provider refused a request, or asked to wait longer than Capy does. */
+  DEPLOY_PROVIDER_REFUSED: 'DEPLOY_PROVIDER_REFUSED',
+  /** The provider gave no clear answer. After a write, the message says that something may have changed. */
+  DEPLOY_PROVIDER_UNREACHABLE: 'DEPLOY_PROVIDER_UNREACHABLE',
+  /** A reply doesn't have what the connector says it has. */
+  DEPLOY_REPLY_UNEXPECTED: 'DEPLOY_REPLY_UNEXPECTED',
+  /** Something the connector needs before a delivery isn't so. The message is the next step. Nothing was written. */
+  DEPLOY_CHECK_FAILED: 'DEPLOY_CHECK_FAILED',
+  /** The provider would change a value, so nothing was written. Names only. */
+  DEPLOY_VALUE_UNSUPPORTED: 'DEPLOY_VALUE_UNSUPPORTED',
+  /** The values are saved, and the provider says the deployment failed. */
+  DEPLOY_RELEASE_FAILED: 'DEPLOY_RELEASE_FAILED',
+  /** The values are saved, and the deployment had not finished when Capy stopped waiting. */
+  DEPLOY_RELEASE_UNCONFIRMED: 'DEPLOY_RELEASE_UNCONFIRMED',
   // --- capy secrets set: a write is only done once the server holds it ---
   /**
    * `capy secrets set`: the server answered a push for a location but, read back after it (and once more after a second push),

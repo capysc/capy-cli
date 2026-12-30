@@ -71,10 +71,11 @@ import { ProjectManager } from '../core/projectManager';
 import { placeholdersOnBranch } from '../core/placeholder';
 import { tmpdir } from 'os';
 import { ALL_ADAPTERS, getAdapter, listPlanned } from '../deploy/registry';
+import { adapterForTarget } from '../deploy/findAdapter';
 import { classify, isBuildTime } from '../deploy/classify';
 import { buildDeployPrBody } from '../deploy/deployPrBody';
 import type { AdapterCallContext } from '../deploy/adapter';
-import { deliveredBefore, deliveryFor, recordDeliveriesOnServer, targetRefFor } from '../deploy/deliveryRecord';
+import { deliveredBefore, deliveryFor, recordDeliveriesOnServer } from '../deploy/deliveryRecord';
 import { deployPlan, unansweredDeployStops, type DeployStopId } from '../core/deployPlan';
 import {
   conflictFlagsOrExit,
@@ -1215,7 +1216,8 @@ export async function deployRemove(
   // `.capy/deploy.json` (Dokploy's Capy-managed env block). Never gates the
   // local removal below — it is an offer, not a precondition.
   const target = getTarget(cwd, name);
-  const adapter = target ? getAdapter(target.kind) : null;
+  // Removing the target here goes on even when Capy can't be asked.
+  const adapter = target ? await adapterForTarget(target, opts.devMode === true).catch(() => getAdapter(target.kind)) : null;
   const onRemove = adapter?.onRemove;
   const offer =
     target && onRemove
@@ -1607,7 +1609,7 @@ async function resolveCiGateOutcome(
     .filter((v) => gateEnv.env[v] !== undefined)
     .map((v) => ({ name: v, valueHash: hashValue(gateEnv.env[v]) }));
   const deployed = options.noDeploy ? false : undefined;
-  const changed = deliveryWorthGating(baseKeep, target.branch, adapter.id, target.name, deployed, values, targetRefFor(target));
+  const changed = deliveryWorthGating(baseKeep, target.branch, adapter.id, target.name, deployed, values, adapter.deliveryRef?.(target.options));
   if (changed) return { kind: 'proceed', baseKeep };
 
   // No secret change vs the target. --force (or a confirm) touches
@@ -1641,7 +1643,7 @@ function buildFinalCiKeep(
   const delivery: TargetDeliveryDescriptor = {
     provider: adapter.id,
     target: target.name,
-    ref: targetRefFor(target),
+    ref: adapter.deliveryRef?.(target.options),
     deployId,
     ...(options.noDeploy ? { deployed: false } : {}),
   };
@@ -2118,7 +2120,15 @@ export async function deployCommand(
   const resolved = await resolveTarget(cwd, keep, nameArg, options);
   if (!resolved.ok) return resolved.code;
 
-  const adapter = getAdapter(resolved.value.kind);
+  const found = await adapterForTarget(resolved.value, options.devMode === true).then(
+    adapter => ({ ok: true as const, adapter }),
+    (error: unknown) => ({ ok: false as const, error }));
+  if (!found.ok) {
+    // Never the built-in adapter instead: which one delivers can't depend on whether Capy answered.
+    console.error(`${RED('✗')} could not check how to deliver to "${resolved.value.kind}": ${scrubError(found.error)}`); // COPY-FLAG
+    return 1;
+  }
+  const { adapter } = found;
   if (!adapter) {
     console.error(`Unknown adapter "${resolved.value.kind}" in target "${resolved.value.name}".`);
     return 1;
