@@ -57,7 +57,8 @@ const kites = read({
       },
       find: { shows: { account: [{ value: '{club.slug}' }, { value: '{club.title}' }], project: [{ value: '{kite.title}' }], environment: [{ value: '{stage.name}' }] },
         options: { club: '{club.key}', kite: '{kite.id}', stage: '{stage.name}' },
-        steps: [{ as: 'club', id: 'key', from: [{ read: get('/clubs') }, { rows: [{ title: 'Your own' }] }] },
+        steps: [{ as: 'club', id: 'key', from: [{ read: get('/clubs') }, { rows: [{ title: 'Your own' }] }], one: get('/clubs/{given}'),
+          refused: [{ read: get('/kites/{named.kite}', { clubName: '{given}' }), row: { key: '{reply.owner}', slug: '{given}' } }, { row: { key: '{given}' } }] },
           { as: 'kite', id: 'id', from: [{ read: get('/kites', { club: '{club.key}' }) }], one: get('/kites/{given}', { club: '{club.key}' }) },
           { as: 'stage', from: [{ rows: [{ name: 'live' }, { name: 'test' }] }] }] },
       imports: { fields: { kite_id: '{kite.id}', stage: '{stage.name}', record_id: '{record.uid}' }, flags: { club: 'club', project: 'kite' } },
@@ -84,6 +85,8 @@ const provider = (async (at: string, init: RequestInit) => {
   const [, first, id, , record] = pathname.replace(/^\/v2/, '').split('/');
   if (first === 'marinas') return Response.json([{ code: 'm1', title: 'Web', boats: Object.values(BOATS), rafts: [] }]);
   if (first === 'boats') return id in BOATS ? Response.json(BOATS[id as 'b1']) : Response.json({}, { status: 404 });
+  if (first === 'clubs' && id !== undefined) return settings.has('noClub') ? Response.json({}, { status: 403 }) : id === 'c1' || id === 'club-1' ? Response.json({ key: 'c1', slug: 'club-1' }) : Response.json({}, { status: 404 });
+  if (searchParams.has('clubName')) return searchParams.get('clubName') === 'club-1' && id === 'k1' ? Response.json({ id: 'k1', title: 'Red', owner: 'c1' }) : Response.json({}, { status: 404 });
   if (first === 'clubs') return Response.json(settings.get('clubs') ?? [{ key: 'c1', slug: 'club-1', title: 'Club' }]);
   if (first !== 'kites') return Response.json({}, { status: 404 });
   if (id === undefined) return Response.json(searchParams.get('club') === 'c1' ? [{ id: 'k1', title: 'Red' }, { id: 'k2', title: 'Blue' }] : []);
@@ -238,6 +241,26 @@ describe('a provider that keeps records', () => {
     expect(code(open)).toBe('KITES_CLUB_REQUIRED');
     expect(JSON.stringify(open)).toContain('--place club=<choice>');
     expect(code(await run(kites, { named: { project: 'Green', club: 'c1' } }))).toBe('KITES_PROJECT_NOT_FOUND');
+  });
+
+  test('a key that may not read the club itself still imports, by the name or the ID of the club', async () => {
+    settings.set('noClub', true);
+    const byName = await run(kites, { named: { project: 'k1', club: 'club-1' }, environment: 'test' });
+    expect(got(byName)).toEqual({ PLAIN: 'one', TESTING: 'only' });
+    expect(lines()).toContain('GET /kites/k1/vars?club=c1');
+    expect(got(await run(kites, { named: { project: 'k1', club: 'c1' }, environment: 'test' }))).toEqual({ PLAIN: 'one', TESTING: 'only' });
+    expect(lines().some(line => line === 'GET /clubs')).toBe(false);
+    expect(code(await run(kites, { named: { project: 'Green', club: 'club-1' } }))).toBe('KITES_PROJECT_NOT_FOUND');
+  });
+
+  test('a refusal that may be about access says so, and a rejected key does not', async () => {
+    settings.set('status', 403);
+    const refused = await run(kites, { named: { project: 'k1', club: 'c1' } });
+    expect(refused).toMatchObject({ ok: false, code: 'KITES_AUTH_FAILED', message: 'Kites refused the key (HTTP 403). It may be wrong, or it may not have access to this project.' });
+    expect(!refused.ok && refused.remedy).toStartWith("Use a key that has access to what you're importing.\n");
+    settings.set('status', 401);
+    const wrong = await run(kites, { named: { project: 'k1', club: 'c1' } });
+    expect(wrong).toMatchObject({ ok: false, code: 'KITES_AUTH_FAILED', message: "Kites didn't accept the key (HTTP 401)." });
   });
 
   test('a list that is not complete stops the import', async () => {

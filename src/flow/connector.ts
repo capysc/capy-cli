@@ -186,7 +186,9 @@ export type FindSource =
 /** Runs once for each row of the step before it, which it uses as {STEP.FIELD}. The first row with the same `id` field counts. */
 export type FindStep = Readonly<{ as: string; id?: string; from: readonly FindSource[];
   /** Reads the one row a person named, as {given}, for a key that can't list them all. */
-  one?: OutRequest }>;
+  one?: OutRequest;
+  /** What to go on with when the key may not read that row. The first that works counts. `read` can use what a person named for another step, as {named.STEP}, and is passed over when they didn't. */
+  refused?: readonly Readonly<{ read?: OutRequest; row: Texts }>[] }>;
 /** What Capy knows how to show about a place, and to match with a repository. */
 export const FindColumn = {
   Account: 'account', Project: 'project', Environment: 'environment', Name: 'name',
@@ -411,7 +413,7 @@ function readFind(raw: unknown, wanted: Readonly<Record<string, OptionUse>>, add
   const steps = some(list(f.steps, 6));
   const names = steps.map(step => text(row(step).as, /^[a-z][A-Za-z0-9]{0,31}$/));
   // These already mean something else in a request.
-  if (new Set(names).size !== names.length || names.some(name => ['option', 'next', 'key', 'given', 'record'].includes(name))) return refuse();
+  if (new Set(names).size !== names.length || names.some(name => ['option', 'next', 'key', 'given', 'record', 'named', 'reply'].includes(name))) return refuse();
   const from = (earlier: readonly string[]) => (name: string): boolean => name.includes('.') && earlier.includes(name.split('.')[0]);
   const column = (x: unknown, earlier: readonly string[]): string => { const path = fieldPath(x); return from(earlier)(path) ? path : refuse(); };
   const lookup = (x: unknown, known: (name: string) => boolean): OutRequest => {
@@ -442,10 +444,17 @@ function readFind(raw: unknown, wanted: Readonly<Record<string, OptionUse>>, add
     return { value: all(text(choice.value, /^.{1,200}$/)), ...(match && { when: match }) };
   })]));
   return { options, shows, steps: steps.map((raw, i) => {
-    const step = only(raw, ['as', 'id', 'from', 'one']);
+    const step = only(raw, ['as', 'id', 'from', 'one', 'refused']);
     const earlier = names.slice(0, i);
+    const refused = step.refused === undefined ? undefined : some(list(step.refused, 2)).map(raw => {
+      const { read, row: made } = only(raw, ['read', 'row']);
+      const fields = texts(made);
+      if (step.one === undefined || step.id === undefined || !Object.hasOwn(fields, String(step.id)) ||
+        !Object.values(fields).every(value => /^\{[^{}]*\}$/.test(value) && fills(value, name => name === 'given' || (read !== undefined && name.startsWith('reply.'))))) return refuse();
+      return { ...(read === undefined ? {} : { read: lookup(read, name => name === 'given' || from(earlier)(name) || names.some(other => name === 'named.' + other)) }), row: fields };
+    });
     return { as: names[i], ...(step.id === undefined ? {} : { id: fieldPath(step.id) }), from: some(list(step.from, 4)).map(source => readSource(source, earlier)),
-      ...(step.one === undefined ? {} : { one: lookup(step.one, name => name === 'given' || from(earlier)(name)) }) };
+      ...(step.one === undefined ? {} : { one: lookup(step.one, name => name === 'given' || from(earlier)(name)) }), ...(refused && { refused }) };
   }) };
 }
 

@@ -193,6 +193,11 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
 
   const failed = ({ code, status }: OutFailure, asked: Asked): Refused => {
     const heard = status === undefined ? '' : ` (HTTP ${status})`;
+    // The key can be fine and still not reach this one.
+    if (status === 403) {
+      const help = keyHelp(asked);
+      return refuse(Stop.AuthFailed, `${label} refused the key${heard}. It may be wrong, or it may not have access to this ${placeFlag(asked.place)}.`, { ...help, remedy: `Use a key that has access to what you're importing.\n${help.remedy}` });
+    }
     if (status === 429) return refuse(Stop.RateLimited, `${label} asked Capy to slow down${heard}. Run this again in a few minutes.`);
     switch (code) {
       case OutIssue.KeyRejected: return refuse(Stop.AuthFailed, `${label} didn't accept the key${heard}.`, keyHelp(asked));
@@ -245,7 +250,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
     if (!(result instanceof OutFailure)) return result;
     const refusal = failed(result, asked);
     if (result.code !== OutIssue.KeyRejected || !key.saved || !mayAsk) return refusal;
-    console.error(`\n  ${refusal.message}\n  ${refusal.remedy!.replace('\n', '\n  ')}\n`);
+    console.error(`\n  ${refusal.message}\n  ${refusal.remedy!.replaceAll('\n', '\n  ')}\n`);
     if (!await confirm('Save a new key now?', true)) return refusal;
     const replace = deps.replaceKey ?? (await import('../../system/systemStore')).replaceConnectorSecret;
     try {

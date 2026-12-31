@@ -54,11 +54,27 @@ function neededSteps({ find }: ImportPlace, named: Wish['named']): readonly Find
   return find.steps.filter(({ as }) => wanted.includes(as));
 }
 
+/** The row to go on with when the key may not read the one a person named. Null when nothing the connector describes gives one. */
+const rowWithoutReading = async ({ id, refused = [] }: FindStep, fill: Readonly<Record<string, unknown>>, named: Wish['named'], send: OutSend): Promise<unknown> =>
+  refused.reduce<Promise<unknown>>(async (before, { read, row }) => {
+    const found = await before;
+    if (found !== null || (read && !Array.from(JSON.stringify(read).matchAll(/\{named\.(\w+)\}/g), m => m[1]).every(name => named[name] !== undefined))) return found;
+    const reply = read && await send(read, { ...fill, named }).catch((error: unknown) => {
+      if (error instanceof OutFailure && (error.code === OutIssue.NotFound || error.status === 403)) return undefined;
+      throw error;
+    });
+    const made = read && reply === undefined ? null : filled(row, { ...fill, reply });
+    return present(fieldAt(made, id!)) ? made : null;
+  }, Promise.resolve(null));
+
 /** The one row a person named, straight from the provider. Null when it has none by that name. */
-async function readOne(step: FindStep, trail: Trail, given: string, send: OutSend): Promise<Trail | null> {
+async function readOne(step: FindStep, trail: Trail, given: string, named: Wish['named'], send: OutSend): Promise<Trail | null> {
   if (!step.one) return null;
-  const reply = await send(step.one, { ...trail.rows, given }).catch((error: unknown) => {
+  const fill = { ...trail.rows, given };
+  const reply = await send(step.one, fill).catch(async (error: unknown) => {
     if (error instanceof OutFailure && error.code === OutIssue.NotFound) return null;
+    const row = error instanceof OutFailure && error.status === 403 ? await rowWithoutReading(step, fill, named, send) : null;
+    if (row !== null) return row;
     throw error;
   });
   if (reply === null) return null;
@@ -70,7 +86,7 @@ async function readOne(step: FindStep, trail: Trail, given: string, send: OutSen
 async function settleStep(place: ImportPlace, step: FindStep, trail: Trail, { named, usualEnvironment, choose }: Wish, send: OutSend): Promise<Trail> {
   const { find } = place;
   const given = named[step.as];
-  const one = given === undefined ? null : await readOne(step, trail, given, send);
+  const one = given === undefined ? null : await readOne(step, trail, given, named, send);
   if (one) return one;
   if (!needs(step).every(name => Object.hasOwn(trail.rows, name))) throw new StepOpen(step, trail, []);
   const rows = await takeStep(step, [trail], send);
