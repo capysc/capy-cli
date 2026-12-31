@@ -32,10 +32,10 @@
  */
 import { FileManager } from '../files/fileManager';
 import { CapyError, ERROR_CODES, KeepFile } from '../types/index';
-import type { DeployAdapter, TargetConfig } from './adapter';
+import type { AdapterCallContext, DeployAdapter, TargetConfig } from './adapter';
 import type { OrgRepoLink, SecretIndexLocation, ServiceClient } from '../service/serviceClient';
 import type { GithubApi, RepoRef } from './githubApi';
-import { batchProvider, type BatchAccess } from './adapters/batch';
+import { batchConnectors, batchProvider, type BatchAccess, type BatchConnectorOf } from './adapters/batch';
 export { quietDokployAdapter } from './adapters/batch';
 import { RecordClient, RecordResult, deliveredBefore, deliveryFor, recordDeliveriesOnServer } from './deliveryRecord';
 import { buildDeployPrBody } from './deployPrBody';
@@ -192,6 +192,8 @@ function classifyLocation(
   othersOf: (link: OrgRepoLink) => readonly string[],
   /** The project has no folder to read: every stored one holds another project's keep.lock. */
   mismatched: boolean,
+  /** The targets a connector delivers. */
+  connected: ReadonlySet<TargetConfig>,
 ): { readonly targets: readonly BatchTarget[]; readonly skipped: readonly PlanSkipped[] } {
   const skip = (target: string | null, provider: string | null, code: SkipCode): PlanSkipped => ({
     project: loc.project_name,
@@ -213,13 +215,14 @@ function classifyLocation(
   const notOnDefault = loc.known
     .filter((k) => !found.some((f) => f.config.kind === k.provider && f.config.name === k.target))
     .map((k) => skip(k.target, k.provider, SKIP_CODES.TARGET_NOT_ON_DEFAULT_BRANCH));
+  const deliverable = (config: TargetConfig): boolean => connected.has(config) || config.kind === batchProvider.id;
   const foundSkips = found.flatMap(({ config }): PlanSkipped[] => {
-    if (config.kind !== batchProvider.id) return [skip(config.name, config.kind, SKIP_CODES.NOT_DOKPLOY)];
+    if (!deliverable(config)) return [skip(config.name, config.kind, SKIP_CODES.NOT_DOKPLOY)];
     // `capy deploy` treats a target saved without a mode as direct.
     return (config.mode ?? 'direct') === 'ci' ? [] : [skip(config.name, config.kind, SKIP_CODES.NOT_CI_MODE)];
   });
   const targets = found
-    .filter(({ config }) => config.kind === batchProvider.id && (config.mode ?? 'direct') === 'ci')
+    .filter(({ config }) => deliverable(config) && (config.mode ?? 'direct') === 'ci')
     .map(({ link, config, base }): BatchTarget => ({
       project_id: loc.project_id,
       project_name: loc.project_name,
@@ -249,6 +252,7 @@ export async function planBatchDeploy(
   req: DeployRequest,
   links: readonly OrgRepoLink[],
   signal?: AbortSignal,
+  connectorsFor?: BatchEnv['connectorsFor'],
 ): Promise<BatchPlan> {
   const storedOf = (loc: DeployLocation): readonly OrgRepoLink[] =>
     links.filter((l) => l.project_id === loc.project_id && l.host.toLowerCase() === GITHUB_HOST);
@@ -285,6 +289,9 @@ export async function planBatchDeploy(
     },
   });
   const readByKey = Object.fromEntries(files.results);
+  const configs = files.results.flatMap(([, read]) => (read.ok ? read.targets : []));
+  const connectorOf = await connectorsFor?.(configs);
+  const connected = new Set(configs.filter((config) => connectorOf?.(config)));
 
   const perLocation = req.locations.map((loc) =>
     classifyLocation(
@@ -293,6 +300,7 @@ export async function planBatchDeploy(
       req.names,
       othersOf,
       mismatched.has(loc.project_id) && linksOf(loc).length === 0,
+      connected,
     ),
   );
   const allTargets = perLocation.flatMap((p) => p.targets);
@@ -388,6 +396,8 @@ export interface BatchEnv {
   /** `undefined` when `gh` is not installed. */
   readonly github: () => GithubApi | undefined;
   readonly branchName: () => string;
+  /** Capy's connectors for these targets. Null for a target: the built-in adapter below delivers it. */
+  readonly connectorsFor?: (targets: readonly TargetConfig[]) => Promise<BatchConnectorOf>;
   /** The Dokploy adapter: its own preflight and delivery. */
   readonly adapter: DeployAdapter;
   /** The Dokploy API key for a target, from the org system store (never prompts). `undefined`: the adapter finds it itself. */
@@ -487,22 +497,35 @@ function decryptVars(
   return decrypted.ok ? { ok: true, values: decrypted.value, missing } : { ok: false, code: codeOf(decrypted.error) };
 }
 
-/** The Dokploy API keys of a run, resolved once per distinct `tokenEnv` and server (a target without a `tokenEnv` uses the org store's). */
+type KeyAccess = Pick<AdapterCallContext, 'resolvedApiKey' | 'resolvedOutKey'>;
+/** The provider keys of a run, resolved once per distinct `tokenEnv` and server (a target without a `tokenEnv` uses the org store's). */
 export interface ApiKeys {
-  readonly forTarget: (target: TargetConfig) => BatchAccess;
+  readonly forTarget: (target: TargetConfig) => KeyAccess | undefined;
+  readonly connectorOf?: BatchConnectorOf;
+}
+
+/** What delivers this target. */
+function adapterOf(env: BatchEnv, { connectorOf }: ApiKeys, target: TargetConfig): DeployAdapter | null {
+  // Another provider's target must never reach the built-in one.
+  return connectorOf?.(target)?.adapter ?? (target.kind === batchProvider.id ? env.adapter : null);
 }
 
 async function resolveApiKeys(env: BatchEnv, targets: readonly BatchTarget[]): Promise<ApiKeys> {
-  const groups = unique(targets.map((t) => batchProvider.credentialGroup(t.config)));
+  const connectorOf = await env.connectorsFor?.(targets.map((t) => t.config));
+  const groupOf = (config: TargetConfig): string => connectorOf?.(config)?.keyGroup ?? batchProvider.credentialGroup(config);
   const resolved = await Promise.all(
-    groups.map(async (group): Promise<readonly [string, BatchAccess]> => {
-      const representative = targets.find((t) => batchProvider.credentialGroup(t.config) === group) as BatchTarget;
-      const key = await settled(env.resolveApiKey(representative.config));
+    unique(targets.map((t) => groupOf(t.config))).map(async (group): Promise<readonly [string, KeyAccess | undefined]> => {
+      const { config } = targets.find((t) => groupOf(t.config) === group)!;
+      const connector = connectorOf?.(config);
+      const access: Promise<KeyAccess> = connector
+        ? connector.adapter.resolveAccess!(connector.adapter, config, { orgId: env.orgId, devMode: env.devMode, interactive: false })
+        : env.resolveApiKey(config).then((resolvedApiKey) => ({ resolvedApiKey }));
+      const key = await settled(access);
       return [group, key.ok ? key.value : undefined];
     }),
   );
   const byGroup = Object.fromEntries(resolved);
-  return { forTarget: (target) => byGroup[batchProvider.credentialGroup(target)] };
+  return { forTarget: (target) => byGroup[groupOf(target)], ...(connectorOf && { connectorOf }) };
 }
 
 const NO_API_KEYS: ApiKeys = { forTarget: () => undefined };
@@ -596,11 +619,13 @@ async function passOverTarget(
   const config = item.config;
   const github = env.github();
   if (github === undefined) return failedPush(item, ERROR_CODES.KEEP_PR_GH_UNAVAILABLE, 'github');
-  const callCtx = { orgId: env.orgId, devMode: env.devMode, interactive: false, resolvedApiKey: apiKeys.forTarget(config) };
+  const callCtx = { orgId: env.orgId, devMode: env.devMode, interactive: false, ...apiKeys.forTarget(config) };
+  const adapter = adapterOf(env, apiKeys, config);
+  if (adapter === null) return failedPush(item, ERROR_CODES.DEPLOY_PREFLIGHT_FAILED, 'preflight');
 
   // Fail before anything is decrypted, like `capy deploy`.
   const preflight = await settled(
-    env.adapter.preflight(config, { cwd: process.cwd(), keepLockPath: keepLockPathOf(item.path), ...callCtx }),
+    adapter.preflight(config, { cwd: process.cwd(), keepLockPath: keepLockPathOf(item.path), ...callCtx }),
   );
   if (!preflight.ok) return failedPush(item, codeOf(preflight.error), 'preflight');
   if (!preflight.value.ok) return failedPush(item, preflight.value.code ?? ERROR_CODES.DEPLOY_PREFLIGHT_FAILED, 'preflight');
@@ -617,7 +642,7 @@ async function passOverTarget(
   const present = wantedOf(item).filter((v) => !decrypted.missing.includes(v));
   const effective = withVars(item, present);
   const hashes = Object.fromEntries(present.map((v) => [v, hashValue(decrypted.values[v])]));
-  const { delivery, values } = deliveryFor(effective.config, env.adapter, undefined, false, hashes);
+  const { delivery, values } = deliveryFor(effective.config, adapter, undefined, false, hashes);
 
   // Nothing is pushed unless the PR can be opened afterwards: the base exists, and its keep.lock would change.
   const scaffold: KeepFile = { ...serverKeep, variables: {} };
@@ -654,7 +679,7 @@ async function passOverTarget(
   }
 
   // Dokploy: the service's live value of each picked name against what Capy last delivered (CAP-717).
-  const targetCheck = env.adapter.readsLiveValues
+  const targetCheck = adapter.readsLiveValues
     ? {
         pinned: deployedHashesFor(serverKeep, item.branch, delivery.provider, config.name),
         resolutions: pass.kind === 'deliver' ? targetResolutions(pass.resolutions, config.name) : {},
@@ -667,14 +692,14 @@ async function passOverTarget(
     keepOtherManaged: true,
     cwd: process.cwd(),
     // Vercel API mode: a value Vercel holds as sensitive is replaced here only where Capy delivered it before (this pass asks nobody).
-    sensitiveReplace: { delivered: deliveredBefore(serverKeep, { ...effective.config, branch: item.branch }, env.adapter), allowed: false },
+    sensitiveReplace: { delivered: deliveredBefore(serverKeep, { ...effective.config, branch: item.branch }, adapter), allowed: false },
     ...callCtx,
     ...(targetCheck === undefined ? {} : { targetCheck }),
   };
 
   if (pass.kind === 'check') {
     if (targetCheck === undefined) return withRate<Checked>({ kind: 'checked', item, scope: undefined }, read.rate);
-    const looked = await settled(env.adapter.deploy(effective.config, { ...ctx, dryRun: true }));
+    const looked = await settled(adapter.deploy(effective.config, { ...ctx, dryRun: true }));
     if (!looked.ok) return failedPush(item, codeOf(looked.error), 'push', read.rate);
     if (!looked.value.ok) return failedPush(item, looked.value.steps.find((st) => st.status === 'fail' && st.code !== undefined)?.code ?? ERROR_CODES.DEPLOY_PUSH_FAILED, 'push', read.rate);
     const conflicts = looked.value.conflicts ?? [];
@@ -686,7 +711,7 @@ async function passOverTarget(
   }
 
   // CI mode: secrets only. Merging the PR is what triggers Dokploy's own auto-deploy.
-  const delivered = await settled(env.adapter.deploy(effective.config, { ...ctx, dryRun: false }));
+  const delivered = await settled(adapter.deploy(effective.config, { ...ctx, dryRun: false }));
   if (!delivered.ok) return failedPush(item, codeOf(delivered.error), 'push', read.rate);
   if (!delivered.value.ok) {
     // The service changed between the comparison and the write: refused, nothing written.
@@ -698,7 +723,7 @@ async function passOverTarget(
   const kept = delivered.value.skipped ?? [];
   const landed = present.filter((v) => !kept.includes(v));
   if (landed.length === 0) return withRate<PushOutcome>({ kind: 'skipped', item, code: SKIP_CODES.KEPT_ON_PLATFORM }, read.rate);
-  const recorded = deliveryFor(withVars(item, landed).config, env.adapter, undefined, false, hashes);
+  const recorded = deliveryFor(withVars(item, landed).config, adapter, undefined, false, hashes);
   return withRate<PushOutcome>(
     {
       kind: 'pushed',
@@ -941,6 +966,7 @@ export function createBatchEnv(orgId: string, userId: string, client: ServiceCli
       }),
     github: realGithub,
     branchName: () => newPrBranchName(undefined, undefined, 'deploy'),
+    connectorsFor: (targets) => batchConnectors(targets, devMode),
     adapter,
     resolveApiKey: (target) => batchProvider.resolve(adapter, target, orgId, devMode),
     devMode,

@@ -88,7 +88,7 @@ export function createDeployActionsWith(
         // A project linked to more than one repo row: the person picks (the flow's `repos` step), nothing here guesses.
         const chosen = chooseRepoRows(await linksOf(), locations.map((l) => l.project_id), choices);
         if (chosen.unanswered.length > 0) return { ok: false, code: ERROR_CODES.PR_REPO_AMBIGUOUS, ambiguous: chosen.unanswered };
-        const plan = await planBatchDeploy(env.github(), { names: [row.name], locations }, chosen.links, begin('planning'));
+        const plan = await planBatchDeploy(env.github(), { names: [row.name], locations }, chosen.links, begin('planning'), env.connectorsFor);
         return { ok: true, plan };
       } catch (err) {
         return { ok: false, code: codeOf(err) };

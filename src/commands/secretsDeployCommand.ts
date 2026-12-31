@@ -186,7 +186,7 @@ const planIdFor = (sel: Selection, plan: BatchPlan): string =>
   );
 
 async function readPlan(sel: Selection, io: SecretsDeployIo, links: readonly OrgRepoLink[]): Promise<BatchPlan> {
-  return planBatchDeploy(io.env.github(), { names: sel.names, locations: sel.located }, links, io.control?.planning);
+  return planBatchDeploy(io.env.github(), { names: sel.names, locations: sel.located }, links, io.control?.planning, io.env.connectorsFor);
 }
 
 // ── The command ─────────────────────────────────────────────────────────────
