@@ -925,7 +925,7 @@ describe('the save compares with what Capy holds', () => {
 });
 
 const mailKey = { service: 'examplemail', label: 'Mail sandbox', environment: KeyEnvironment.Sandbox };
-const keyText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, auth: 'org_key', key: { from: 'Restricted key', environments: ['live', 'sandbox'] } });
+const keyText = JSON.stringify({ connector: 3, id: 'examplemail', service: 'examplemail', label: 'Example Mail', version: 1, auth: 'org_key', key: { from: 'Restricted key', environments: ['live', 'sandbox'], projectCopy: true } });
 /** As runFlow reads one: with the connector that allows it. */
 const reading = (keys: ReturnType<typeof keyStore>): Session['readKey'] => async (service, label) => {
   const { saved, ...found } = await keys.read(service, label);

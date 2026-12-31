@@ -46,3 +46,10 @@ test('deploy --discover refuses with a code instead of a crash', async () => {
   expect(result).toBe(1);
   expect(JSON.parse(printed)).toMatchObject({ ok: false, code: ERROR_CODES.NOT_SIGNED_IN });
 });
+
+test('a name that can\'t be a connector is not called an outage', async () => {
+  signedIn.mockReturnValue(true);
+  fromCatalog.mockImplementationOnce(async () => { throw new realFind.ConnectorMissing(realFind.ConnectorIssue.NotFound); });
+  const { printed } = await quietly(() => new ConnectCommand(true).execute('Workos', { json: true }));
+  expect(JSON.parse(printed)).toMatchObject({ ok: false, code: 'CONNECTOR_NOT_FOUND', message: 'Capy has no connector with that name. Connector names are lowercase.' });
+});

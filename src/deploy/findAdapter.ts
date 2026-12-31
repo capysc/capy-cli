@@ -25,7 +25,11 @@ async function readCatalog<T>(devMode: boolean, read: () => Promise<T>): Promise
   return read().catch((error: unknown) => {
     if (error instanceof FlowRuntimeError && error.code === ERROR_CODES.NOT_SIGNED_IN) throw new CapyError(`You are not signed in to Capy. ${signInRemedy(devMode)}`, error.code); // COPY-FLAG
     if (!(error instanceof ConnectorMissing)) throw error;
-    throw new CapyError(error.code === ConnectorIssue.UpdateRequired ? 'This version of Capy is too old for this connector. Update Capy, then try again.' : "Capy's list of connectors can't be read right now. Try again in a moment.", error.code); // COPY-FLAG
+    const said: Partial<Record<typeof error.code, string>> = {
+      [ConnectorIssue.UpdateRequired]: 'This version of Capy is too old for this connector. Update Capy, then try again.',
+      [ConnectorIssue.NotFound]: 'Capy has no connector with that name. Connector names are lowercase.',
+    };
+    throw new CapyError(said[error.code] ?? "Capy's list of connectors can't be read right now. Try again in a moment.", error.code); // COPY-FLAG
   });
 }
 
