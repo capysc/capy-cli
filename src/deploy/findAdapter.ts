@@ -36,12 +36,18 @@ export async function adapterForTarget(
   return getAdapter(kind) ?? (connector && connectorAdapter(connector, options));
 }
 
-/** What sets up a target of this kind: the built-in adapter, or else Capy's connector, which says what to ask. */
-export async function adapterForSetup(kind: string, devMode: boolean, published: typeof publishedOut = publishedOut): Promise<DeployAdapter | null> {
+/** What sets up a target: Capy's connector when it can list the places of a new one or hold the saved settings, else the built-in adapter. */
+export async function adapterForSetup(
+  { kind, options }: Pick<TargetConfig, 'kind' | 'options'>,
+  devMode: boolean,
+  published: typeof publishedOut = publishedOut,
+): Promise<DeployAdapter | null> {
   const builtIn = getAdapter(kind);
-  if (builtIn) return builtIn;
   const connector = await published(kind, devMode);
-  return connector && { ...connectorAdapter(connector, {}), setup: async input => {
+  const covers = connector !== null && (Object.keys(options).length === 0 ? connector.out.places.every(({ find }) => find !== undefined) : placeFor(connector.out, options) !== null);
+  if (builtIn && !covers) return builtIn;
+  // Every variable starts out picked: only the person knows which ones the provider needs while it builds.
+  return connector && { ...connectorAdapter(connector, {}), presumeVars: ({ buildTime, runtime }) => [...buildTime, ...runtime].toSorted(), setup: async input => {
     const target = await setUpTarget(connector, input, devMode);
     return { ...target, adapter: connectorAdapter(connector, target.options) };
   } };

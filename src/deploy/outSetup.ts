@@ -3,11 +3,13 @@ import inquirer from 'inquirer';
 import { OptionUse, type KeyConnector, type Out, type OutFind, type OutPlace } from '../flow/connector';
 import { ERROR_CODES } from '../types/index';
 import type { AdapterCallContext, TargetSetup } from './adapter';
+import { settleAddress, type AddressStore } from './outAddress';
 import { COMMON_OPTIONS, connectorAdapter, placeFor, type OutKey } from './outAdapter';
 import { START } from './outFind';
 import { askTheRest, confirmed, followLink, pickedOf, type Picked, type Way } from './outPick';
 import { outSender, ownAddressProblem, type OutSend } from './outSend';
 
+const DIM = (line: string): string => `\x1b[90m${line}\x1b[0m`;
 const usable = ({ options }: OutPlace): readonly string[] => Object.keys(options).filter(name => options[name] !== OptionUse.Unused);
 
 /** What a place is called in the list: the questions that only it needs answered. */
@@ -79,13 +81,37 @@ async function keyForLists(connector: KeyConnector & Readonly<{ out: Out }>, opt
   return await answerTo({ type: 'confirm', message: `Capy will send your ${connector.label} key to ${host} to list what is there. Continue?`, default: true }, 'send') ? find(true) : key;
 }
 
-/** Sets up a target. A saved one is edited as its settings, and so is a new one when the lists can't be read. */
-export async function setUpTarget(connector: KeyConnector & Readonly<{ out: Out }>, { existingOpts, orgId, keyLabel }: Pick<TargetSetup, 'existingOpts' | 'orgId' | 'keyLabel'>, devMode: boolean): Promise<Readonly<{ options: Record<string, string>; productionBranch?: string }>> {
+type Delivering = KeyConnector & Readonly<{ out: Out }>;
+type Asked = Pick<TargetSetup, 'existingOpts' | 'orgId' | 'keyLabel' | 'readOnly'>;
+type Settings = Readonly<{ options: Record<string, string>; productionBranch?: string }>;
+
+/** Sets up a target, with the address the organization saved as the suggestion. The first address typed is saved for it, never in a preview. */
+export async function setUpTarget(connector: Delivering, input: Asked, devMode: boolean): Promise<Settings> {
+  const { out: { address }, label } = connector;
+  const { existingOpts, orgId, readOnly } = input;
+  if (typeof address === 'string' || orgId === undefined) return findSettings(connector, input, devMode, undefined);
+  const openStore = async (): Promise<AddressStore> => (await import('../system/systemStore')).openSystemStore({ orgId, devMode });
+  // Only an admin can read or save it. Neither ever stops the setup: the person can type the address.
+  const stored = existingOpts[address.option] ? undefined : await openStore().then(store => store.get(address.saved) ?? undefined, () => undefined);
+  const settings = await findSettings(connector, input, devMode, stored);
+  const typed = settings.options[address.option];
+  if (typed === existingOpts[address.option] || typed === stored) return settings;
+  const found = await settleAddress({ savedName: address.saved, flag: typed, dryRun: readOnly === true, openStore, ofTarget: () => undefined }).catch(() => null);
+  if (found === null || 'problem' in found) return settings;
+  if (found.saved) console.error(DIM(`Saved the ${label} address for your organization.`)); // COPY-FLAG
+  else if (found.note?.code === 'BASE_URL_NOT_SAVED' && found.note.reason === ERROR_CODES.SYSTEM_STORE_ADMIN_ONLY) {
+    console.error(DIM(`Not saved for your organization: only admins can save the ${label} address.`)); // COPY-FLAG
+  }
+  return settings;
+}
+
+/** A saved target is edited as its settings, and so is a new one when the lists can't be read. */
+async function findSettings(connector: Delivering, { existingOpts, orgId, keyLabel }: Asked, devMode: boolean, storedAddress: string | undefined): Promise<Settings> {
   const { out, label } = connector;
   const places = out.places.filter((place): place is Findable => place.find !== undefined);
-  if (places.length === 0 || placeFor(out, existingOpts)) return { options: await askForOptions(out, label, existingOpts) };
   const own = typeof out.address === 'string' ? null : out.address.option;
-  const at: Record<string, string> = own === null ? {} : { [own]: String(await answerTo({ type: 'input', message: `${out.asks[own]}:`, default: existingOpts[own],
+  if (places.length === 0 || placeFor(out, existingOpts)) return { options: await askForOptions(out, label, { ...(own !== null && storedAddress && { [own]: storedAddress }), ...existingOpts }) };
+  const at: Record<string, string> = own === null ? {} : { [own]: String(await answerTo({ type: 'input', message: `${out.asks[own]}:`, default: existingOpts[own] ?? storedAddress,
     validate: answer => ownAddressProblem(answer) ?? true }, own)).trim() };
   const typed = async (why: string, places: readonly OutPlace[] = out.places, { options, branch }: Picked = { options: {} }) => {
     console.log(`  ${why} Type the settings instead.`);

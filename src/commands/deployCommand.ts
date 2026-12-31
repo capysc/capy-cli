@@ -1015,7 +1015,7 @@ export async function runPicker(
   const devMode = setup?.devMode === true;
   const adapterChoice = await resolveAdapterChoice(existing, preselectedAdapterId, devMode);
 
-  const adapter = await adapterForSetup(adapterChoice, devMode);
+  const adapter = await adapterForSetup({ kind: adapterChoice, options: existing?.options ?? {} }, devMode);
   if (!adapter) throw new Error(`Unknown adapter: ${adapterChoice}`);
 
   // 2. Detect defaults from cwd.
@@ -1928,7 +1928,7 @@ async function resolveTarget(
     }
     return stepOk(target);
   }
-  const found = await (options.target ? adapterForSetup(options.target, options.devMode === true) : Promise.resolve(undefined)).then(
+  const found = await (options.target ? adapterForTarget({ kind: options.target, options: {} }, options.devMode === true) : Promise.resolve(undefined)).then(
     (value) => ({ ok: true as const, value }),
     (error: unknown) => ({ ok: false as const, error }));
   if (!found.ok) {

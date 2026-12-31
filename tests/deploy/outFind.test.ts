@@ -1,5 +1,5 @@
 /** Listing and picking places, with a provider that doesn't exist. `mock.module()` is process-wide: this file runs isolated. */
-import { beforeEach, expect, mock, test } from 'bun:test';
+import { beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { parseConnector, type KeyConnector, type Out } from '../../src/flow/connector';
 import { CapyError, ERROR_CODES } from '../../src/types/index';
 
@@ -14,10 +14,17 @@ const savedKey = mock(async (_name: string, _shared: string, opts: { address: { 
   if (!opts.address.approved) throw new CapyError('no address is saved', ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING);
   return 'sk-key';
 });
-mock.module('../../src/system/systemStore', () => ({ getDirectionalConnectorSecret: savedKey }));
+const saveAddress = mock(async (_name: string, _value: string) => {});
+const openSystemStore = mock(async () => {
+  if (answers.get('store') === 'closed') throw new CapyError('x', ERROR_CODES.SYSTEM_STORE_ADMIN_ONLY);
+  if (answers.get('store') === 'down') throw new TypeError('no network');
+  return { get: () => answers.get('stored') ?? null, set: saveAddress };
+});
+mock.module('../../src/system/systemStore', () => ({ getDirectionalConnectorSecret: savedKey, openSystemStore }));
 
 import { findAll, optionsOf, shownOf } from '../../src/deploy/outFind';
 import { outSender } from '../../src/deploy/outSend';
+import { adapterForSetup } from '../../src/deploy/findAdapter';
 import { setUpTarget } from '../../src/deploy/outSetup';
 
 const get = (path: string, query?: object) => ({ method: 'GET', path, ...(query && { query }) });
@@ -67,9 +74,9 @@ globalThis.fetch = (async (at: string, init: RequestInit) => {
 const HOST = 'https://boats.example';
 const send = outSender(connector.out, { harbor: HOST }, 'sk-key', { sleep: async () => {} });
 const [boats] = connector.out.places;
-const setUp = (existingOpts: Record<string, string> = {}) => setUpTarget(connector, { existingOpts, orgId: 'org_1' }, true);
+const setUp = (existingOpts: Record<string, string> = {}, readOnly = false) => setUpTarget(connector, { existingOpts, orgId: 'org_1', readOnly }, true);
 const messages = () => asked.mock.calls.flatMap(([all]) => all.map(q => q.message));
-beforeEach(() => { answers.clear(); asked.mockClear(); asks.mockClear(); answers.set('harbor', HOST).set('send', true).set('use', true); });
+beforeEach(() => { answers.clear(); asked.mockClear(); asks.mockClear(); saveAddress.mockClear(); answers.set('harbor', HOST).set('send', true).set('use', true); });
 
 test('every page, every account and every row is listed once, without anything the connector does not name', async () => {
   const found = await findAll(boats.find!, send);
@@ -137,4 +144,42 @@ test('one part of a link names one step only', async () => {
   expect((await setUp()).options).toEqual({ harbor: HOST, fleet: 'f1' });
   answers.set('link', 'https://boats.example/club-1/club-1/f9');
   expect((await setUp()).options).toEqual({ harbor: HOST, fleet: 'f9' });
+});
+test('the first address typed is saved for the organization, and nothing else ever replaces or saves one', async () => {
+  const said = spyOn(console, 'error').mockImplementation(() => {});
+  const run = async (state: Readonly<Record<string, unknown>>, existing: Record<string, string> = {}, readOnly = false) => {
+    said.mockClear(); saveAddress.mockClear();
+    ['stored', 'store'].forEach(name => answers.delete(name));
+    Object.entries({ link: 'https://boats.example/club-1/web/f1', ...state }).forEach(([name, value]) => answers.set(name, value));
+    const { options } = await setUp(existing, readOnly);
+    expect(options).toMatchObject({ harbor: HOST, fleet: 'f1' });
+    return [saveAddress.mock.calls, said.mock.calls.map(([line]) => String(line).replace(/\u001b\[\d+m/g, ''))];
+  };
+  expect(await run({})).toEqual([[['_CONNECTOR_BOATS_URL', HOST]], ['Saved the Boats address for your organization.']]);
+  expect(await run({}, {}, true)).toEqual([[], []]);
+  expect(await run({ stored: 'https://other.example' })).toEqual([[], []]);
+  expect(await run({ store: 'closed' })).toEqual([[], ['Not saved for your organization: only admins can save the Boats address.']]);
+  expect(await run({ store: 'down' })).toEqual([[], []]);
+  expect(await run({ place: 'Fleet ID', fleet: 'f1' }, { harbor: HOST, fleet: 'f1' })).toEqual([[], []]);
+  said.mockRestore();
+});
+test('the saved address is the suggestion, and pressing Enter keeps it', async () => {
+  answers.delete('harbor');
+  answers.set('stored', HOST).set('link', 'https://boats.example/club-1/web/f1');
+  expect(await setUp()).toEqual({ options: { harbor: HOST, fleet: 'f1' } });
+  expect(saveAddress).not.toHaveBeenCalled();
+});
+test('the connector sets up what it can list or hold, and the built-in adapter keeps the rest', async () => {
+  // Stands in for a provider that has both: only the ID matters to the choice.
+  const both = { ...connector, id: 'cf-worker' };
+  const setsUp = async (options: Record<string, string>, found: typeof connector | null = both) => (await adapterForSetup({ kind: 'cf-worker', options }, true, async () => found))?.label;
+  const builtIn = await setsUp({}, null);
+  expect(builtIn).not.toBe('Boats');
+  expect(await setsUp({})).toBe('Boats');
+  expect(await setsUp({ harbor: HOST, fleet: 'f1' })).toBe('Boats');
+  expect(await setsUp({ harbor: HOST, fleet: 'f1', other: 'x' })).toBe(builtIn!);
+  const [listed, unlisted] = connector.out.places;
+  expect(await setsUp({}, { ...both, out: { ...connector.out, places: [listed, { ...unlisted, find: undefined }] } })).toBe(builtIn!);
+  const adapter = await adapterForSetup({ kind: 'cf-worker', options: {} }, true, async () => both);
+  expect(adapter!.presumeVars!({ buildTime: ['PUBLIC_B'], runtime: ['A'] })).toEqual(['A', 'PUBLIC_B']);
 });
