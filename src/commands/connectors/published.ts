@@ -1,10 +1,12 @@
 /** `capy connect <provider>` for a provider whose published connector describes the import. It only reads there. Knows no provider. */
+import { posix } from 'node:path';
 import inquirer from 'inquirer';
 import { listTargets } from '../../deploy/config';
 import type { TargetConfig } from '../../deploy/adapter';
 import { classifyImportCandidates } from '../../deploy/importConflicts';
 import { connectorAdapter, placeFor, type OutDeps, type OutKey } from '../../deploy/outAdapter';
-import { optionsOf, type Trail } from '../../deploy/outFind';
+import { settleAddress, type AddressStore } from '../../deploy/outAddress';
+import { findAll, optionsOf, shownOf, type Trail } from '../../deploy/outFind';
 import { canImport, environmentStep, idOption, locate, placeStep, readValues, recordedFields, StepOpen, TextNote, type ImportPlace, type ValuesRead } from '../../deploy/outImport';
 import { chooseRow, namesOf } from '../../deploy/outPick';
 import { fieldAt, OutFailure, OutIssue, outSender, ownAddressProblem, present, type OutSend } from '../../deploy/outSend';
@@ -12,12 +14,14 @@ import type { KeyConnector, Out } from '../../flow/connector';
 import { CapyError, ERROR_CODES, type ConnectorMetadata } from '../../types/index';
 import { isInteractive } from '../../ui/interactive';
 import { confirmFromTerminalMessage, formElicitation, needsHumanChoice, needsHumanYes, rerunAdding, SHELL_SAFE_PATTERN, shellWord, typedWords } from '../agentConfirm';
+import { normalizeRelativeDir, type DiscoveryContext, type DiscoveryOutcome, type FoundService } from './discoveryPlan';
+import { discoveryReporter } from './discoveryReport';
+import { DiscoveryStop, runDiscovery, type DiscoverySource } from './discoveryRun';
 import { computeOverwritePlan, defaultConfirm, type OverwritePlan } from './discoverySteps';
 import type { ConnectFailure, ConnectOpts, ConnectorModule, ImportedVarEntry, ImportKept, ImportOutcome, ImportPlaceholder, ImportSkip, ImportWarning } from './registry';
 import { fingerprint, type ResolvedContext } from './shared';
 
 type Importer = KeyConnector & Readonly<{ out: Out }>;
-type AddressStore = Readonly<{ get: (name: string) => string | null; set: (name: string, value: string) => Promise<void> }>;
 export type ImportDeps = Pick<OutDeps, 'fetch' | 'sleep' | 'env' | 'savedKey' | 'checkAddress'> & Readonly<{
   now?: () => Date;
   targets?: () => readonly TargetConfig[];
@@ -25,12 +29,15 @@ export type ImportDeps = Pick<OutDeps, 'fetch' | 'sleep' | 'env' | 'savedKey' | 
   /** Asks a person for a new key and saves it over the old one. */
   replaceKey?: (name: string, opts: Readonly<{ orgId: string; interactive: boolean; devMode?: boolean; helpBaseUrl?: string }>) => Promise<string | null>;
   confirm?: (message: string, defaultValue: boolean) => Promise<boolean>;
+  cwd?: string;
+  /** Bare `capy` in one folder that `--discover` found. */
+  syncFolder?: DiscoverySource['syncFolder'];
 }>;
 
 /** Why an import stopped. A person sees it after the connector's id. Nothing reads that code back. */
 const Stop = {
   SettingsMissing: 'SETTINGS_MISSING', TargetAmbiguous: 'TARGET_AMBIGUOUS', SourceAmbiguous: 'SOURCE_AMBIGUOUS', UrlInvalid: 'URL_INVALID',
-  ConfirmationRequired: 'CONFIRMATION_REQUIRED', EnvironmentNotApplicable: 'ENVIRONMENT_NOT_APPLICABLE',
+  ConfirmationRequired: DiscoveryStop.ConfirmationRequired, EnvironmentNotApplicable: 'ENVIRONMENT_NOT_APPLICABLE',
   TokenMissing: 'TOKEN_MISSING', OtherKeyOnly: 'CONNECTOR_KEY_MISSING', AuthFailed: 'AUTH_FAILED',
   RateLimited: 'RATE_LIMITED', ApiError: 'API_ERROR', ListIncomplete: 'LIST_INCOMPLETE',
 } as const;
@@ -51,6 +58,8 @@ const flagWords = (flag: string, value: string): string => OWN_FLAGS.includes(fl
 
 type Refused = ConnectFailure;
 type Asked = Readonly<{ ok: true; place: ImportPlace; named: Readonly<Record<string, string>>; options: Readonly<Record<string, string>>; tokenEnv?: string; approved: boolean; typed: boolean }>;
+/** What it takes to find the key and to say what went wrong. `place` is missing while everything is being listed. */
+type At = Pick<Asked, 'options' | 'tokenEnv' | 'approved'> & Readonly<{ place?: ImportPlace }>;
 type Settings = Readonly<{ address: string; approved: boolean; typed: boolean }>;
 const answer = async (question: Readonly<Record<string, unknown>>): Promise<unknown> =>
   (await inquirer.prompt([{ ...question, name: 'answer' }] as never) as Readonly<{ answer: unknown }>).answer;
@@ -63,6 +72,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
   const command = `capy connect ${id}`;
   const codeOf = (stop: string): string => `${upper(id)}_${stop}`;
   const now = deps.now ?? (() => new Date());
+  const cwd = deps.cwd ?? process.cwd();
   const confirm = deps.confirm ?? defaultConfirm;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
   const openStore = deps.openStore ?? (async (orgId: string, devMode: boolean) => (await import('../../system/systemStore')).openSystemStore({ orgId, devMode }));
@@ -97,7 +107,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
 
   type Saved = Readonly<{ target: TargetConfig; place: ImportPlace; id: string }>;
   /** The saved targets that name a place an import can read. */
-  const savedPlaces = (): readonly Saved[] => (deps.targets?.() ?? listTargets(process.cwd())).filter(({ kind }) => kind === id).flatMap(target => {
+  const savedPlaces = (): readonly Saved[] => (deps.targets?.() ?? listTargets(cwd)).filter(({ kind }) => kind === id).flatMap(target => {
     const place = placeFor(out, target.options);
     const name = place && canImport(place) ? idOption(place) : undefined;
     return place && canImport(place) && name && present(target.options[name]) ? [{ target, place, id: String(target.options[name]) }] : [];
@@ -174,12 +184,12 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
 
   // ── The key ─────────────────────────────────────────────────────────────
 
-  const keyHelp = ({ options }: Asked): Pick<ConnectFailure, 'link' | 'remedy'> => {
+  const keyHelp = ({ options }: At): Pick<ConnectFailure, 'link' | 'remedy'> => {
     const url = own && out.key.page.startsWith('/') ? options[own.option] + out.key.page : out.key.page;
     return { link: { label: `${label} keys`, url }, remedy: `Make a ${label} key at ${url}\nSave it with \`capy system set ${out.key.shared}\`` };
   };
   /** Found the way a delivery finds it, except that an import looks for the shared key first and borrows the other. */
-  const findKey = async (ctx: ResolvedContext, asked: Asked, opts: ConnectOpts, promptable: boolean): Promise<OutKey> => {
+  const findKey = async (ctx: Pick<ResolvedContext, 'orgId'>, asked: At, opts: ConnectOpts, promptable: boolean): Promise<OutKey> => {
     const reading = { ...connector, out: { ...out, key: { ...out.key, saved: out.key.shared, shared: out.key.saved } } };
     const savedKey: NonNullable<OutDeps['savedKey']> = async (name, shared, how) =>
       (deps.savedKey ?? (await import('../../system/systemStore')).getDirectionalConnectorSecret)(name, shared, { ...how, missingWithFallbackCode: codeOf(Stop.OtherKeyOnly) });
@@ -191,17 +201,18 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
 
   // ── Reading ─────────────────────────────────────────────────────────────
 
-  const failed = ({ code, status }: OutFailure, asked: Asked): Refused => {
+  const failed = ({ code, status }: OutFailure, asked: At): Refused => {
+    const wanted = asked.place && placeFlag(asked.place);
     const heard = status === undefined ? '' : ` (HTTP ${status})`;
     // The key can be fine and still not reach this one.
     if (status === 403) {
       const help = keyHelp(asked);
-      return refuse(Stop.AuthFailed, `${label} refused the key${heard}. It may be wrong, or it may not have access to this ${placeFlag(asked.place)}.`, { ...help, remedy: `Use a key that has access to what you're importing.\n${help.remedy}` });
+      return refuse(Stop.AuthFailed, `${label} refused the key${heard}. It may be wrong, or it may not have access to ${wanted ? `this ${wanted}` : 'everything that has to be read'}.`, { ...help, remedy: `Use a key that has access to what you're importing.\n${help.remedy}` });
     }
     if (status === 429) return refuse(Stop.RateLimited, `${label} asked Capy to slow down${heard}. Run this again in a few minutes.`);
     switch (code) {
       case OutIssue.KeyRejected: return refuse(Stop.AuthFailed, `${label} didn't accept the key${heard}.`, keyHelp(asked));
-      case OutIssue.NotFound: return refuse(`${upper(placeFlag(asked.place))}_NOT_FOUND`, `${label} has no such ${placeFlag(asked.place)}${heard}.`);
+      case OutIssue.NotFound: return refuse(wanted ? `${upper(wanted)}_NOT_FOUND` : Stop.ApiError, `${label} has no such ${wanted ?? 'list'}${heard}.`);
       case ERROR_CODES.DEPLOY_LIST_INCOMPLETE: return refuse(Stop.ListIncomplete, `${label} didn't show every variable, so nothing was imported. Check that the key can read all of them, and that Capy's own lines there weren't edited by hand.`);
       case OutIssue.BadReply: return refuse(Stop.ApiError, `${label} answered with something Capy can't read${heard}.`);
       default: return refuse(Stop.ApiError, `${label} didn't give a clear answer${heard}. Run this again in a few minutes.`);
@@ -231,7 +242,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
   type Read = Readonly<{ ok: true; trail: Trail; found: ValuesRead }>;
   const read = async (ctx: ResolvedContext, asked: Asked, opts: ConnectOpts, promptable: boolean, send: OutSend): Promise<Read | Refused | OutFailure> => {
     try {
-      const trail = await locate(asked.place, { named: asked.named, usualEnvironment: ctx.branch, ...(promptable && { choose: chooseRow }) }, send);
+      const trail = opts.found ?? await locate(asked.place, { named: asked.named, usualEnvironment: ctx.branch, ...(promptable && { choose: chooseRow }) }, send);
       const wanted = opts.overwrite ? undefined : opts.var?.split(',').map(name => name.trim()).filter(name => name !== '');
       return { ok: true, trail, found: await readValues(asked.place, { ...asked.options, ...optionsOf(asked.place.find, trail) }, send, wanted) };
     } catch (error) {
@@ -241,12 +252,16 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
     }
   };
 
+  const keyRefused = (key: Extract<OutKey, { ok: false }>, asked: At): Refused => ({
+    ok: false, code: key.code === ERROR_CODES.DEPLOY_KEY_MISSING ? codeOf(Stop.TokenMissing) : key.code, message: `${key.reason}.`,
+    ...(key.code === ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED || key.code === ERROR_CODES.SAVED_KEY_NOT_FOUND ? { remedy: 'Add --key <label> with one of the saved labels.' } : keyHelp(asked)),
+  });
+
   /** Reads with the key there is. A person can give a new one when the provider doesn't accept the saved one. */
   const readWithKey = async (ctx: ResolvedContext, asked: Asked, opts: ConnectOpts, promptable: boolean): Promise<Read | Refused> => {
     const mayAsk = promptable && !opts.dryRun;
     const key = await findKey(ctx, asked, opts, promptable);
-    if (!key.ok) return { ok: false, code: key.code === ERROR_CODES.DEPLOY_KEY_MISSING ? codeOf(Stop.TokenMissing) : key.code, message: `${key.reason}.`,
-      ...(key.code === ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED || key.code === ERROR_CODES.SAVED_KEY_NOT_FOUND ? { remedy: 'Add --key <label> with one of the saved labels.' } : keyHelp(asked)) };
+    if (!key.ok) return keyRefused(key, asked);
     const result = await read(ctx, asked, opts, promptable, outSender(out, asked.options, key.key, { sleep, ...(deps.fetch && { fetch: deps.fetch }) }));
     if (!(result instanceof OutFailure)) return result;
     const refusal = failed(result, asked);
@@ -355,10 +370,66 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
       skipped: [...notRead, ...skipped], warnings: warn(imported), ...(dryRun && { wouldAsk }) };
   };
 
+  // ── Everything the key can see, for the folders here ────────────────────
+
+  /** The value belongs to the folder of the file it's built from, unless the connector says it's for the whole repository. */
+  const serviceAt = (place: ImportPlace, trail: Trail): FoundService => {
+    const { project, environment, name, owner, repo, branch, folder, file } = shownOf(place.find, trail);
+    const step = placeStep(place);
+    const serviceId = fieldAt(trail.rows[step.as], step.id!);
+    if (environment === undefined || !present(serviceId)) throw new OutFailure(OutIssue.BadReply);
+    return {
+      projectName: project ?? '', environmentName: environment, serviceId: String(serviceId), serviceKind: placeFlag(place), serviceName: name ?? String(serviceId),
+      ...(owner && repo && { owner, repository: repo }), ...(branch && { branch }),
+      folder: place.imports.root ? '' : normalizeRelativeDir(posix.join(folder ?? '.', posix.dirname(file ?? '.'))),
+    };
+  };
+
+  const discover = async (ctx: DiscoveryContext, opts: ConnectOpts): Promise<DiscoveryOutcome> => {
+    const named = Object.entries(opts.named ?? {}).map(([flag, value]) => [flag, value.trim()] as const);
+    const stranger = named.find(([flag]) => !places.some(place => placeFlag(place) === flag));
+    if (stranger) return { ok: false, code: ERROR_CODES.CONNECTOR_OPTION_NOT_APPLICABLE, message: `${flagName(stranger[0])} does not apply to ${id} --discover.` };
+    const at = own && await settleAddress({
+      savedName: own.saved, flag: opts.baseUrl, dryRun: !!opts.dryRun, openStore: () => openStore(ctx.orgId, !!opts.devMode),
+      ofTarget: () => (deps.targets?.() ?? listTargets(cwd)).flatMap(({ kind, options }) => kind === id && typeof options[own.option] === 'string' ? [options[own.option] as string] : [])[0],
+    });
+    if (at && 'problem' in at) return at.problem === null ? settingsMissing(opts, { address: true, place: false }) : refuse(Stop.UrlInvalid, `That isn't a ${label} address Capy can use: ${at.problem}.`);
+    const tokenEnv = opts.tokenEnv?.trim();
+    const asked: At = { options: own && at ? { [own.option]: at.value } : {}, approved: !!opts.baseUrl?.trim(), ...(tokenEnv && { tokenEnv }) };
+    const key = await findKey(ctx, asked, opts, false);
+    if (!key.ok) return keyRefused(key, asked);
+    const send = outSender(out, asked.options, key.key, { sleep, ...(deps.fetch && { fetch: deps.fetch }) });
+    try {
+      const found = await places.reduce<Promise<readonly Readonly<{ place: ImportPlace; trail: Trail; service: FoundService }>[]>>(async (before, place) =>
+        [...await before, ...(await findAll(place.find, send)).map(trail => ({ place, trail, service: serviceAt(place, trail) }))], Promise.resolve([]));
+      const foundAt = ({ serviceKind, serviceId }: Pick<FoundService, 'serviceKind' | 'serviceId'>) => found.find(({ service }) => service.serviceKind === serviceKind && service.serviceId === serviceId)!;
+      const outcome = await runDiscovery(ctx, opts, {
+        id, label, prefix: upper(id), cwd, argv: typedWords(opts.key), importOne: importValues, services: found.map(({ service }) => service),
+        count: async service => {
+          const { place, trail } = foundAt(service);
+          const { values, left, notes } = await readValues(place, { ...asked.options, ...optionsOf(place.find, trail) }, send);
+          return { variableCount: values.length, skippedCount: left.length + notes.filter(({ note }) => note === TextNote.Reference).length };
+        },
+        // The address was settled above, and the key is found the same way again.
+        importOpts: env => ({ named: { [env.serviceKind]: env.serviceId }, found: foundAt(env).trail, ...(at && { baseUrl: at.value }), ...(tokenEnv && { tokenEnv }), ...(opts.key !== undefined && { key: opts.key }) }),
+        words: env => flagWords(env.serviceKind, env.serviceId), flags: places.map(place => flagWords(placeFlag(place), '<id>')), ...(named.length > 0 && { preferred: named[0][1] }),
+        ...(deps.syncFolder && { syncFolder: deps.syncFolder }),
+      });
+      if (!outcome.ok || !at) return outcome;
+      return { ...outcome, ...(at.saved && { saved: { base_url: true as const } }), ...(at.note && { notices: [{ ...at.note, ...('stored' in at.note && { used: at.value }) }] }) };
+    } catch (error) {
+      if (error instanceof OutFailure) return failed(error, asked);
+      throw error;
+    }
+  };
+  /** Discovery has to see every kind of place and match each one to a repository and an environment. */
+  const canDiscover = places.length === out.places.length && places.every(({ text, find: { shows } }) => text && shows.owner && shows.repo && shows.environment);
+
   const onlyImports = async (): Promise<never> => { throw new CapyError(`${label} variables are imported once, so there is nothing to link or rotate here.`, ERROR_CODES.CONNECTOR_OPTION_NOT_APPLICABLE); };
   return {
     name: id, displayName: label, kind: 'import', takesSavedKey: true, description: `One-time import of variables from ${label}`,
     inputRefusals: [Stop.SettingsMissing, Stop.TargetAmbiguous, Stop.ConfirmationRequired, 'ENVIRONMENT_REQUIRED', ...places.flatMap(flagsOf).map(flag => `${upper(flag)}_REQUIRED`)].map(codeOf).concat(ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED, ERROR_CODES.SAVED_KEY_NOT_FOUND),
     connect: onlyImports, rotate: onlyImports, import: importValues,
+    ...(canDiscover && { discover, reportDiscovery: discoveryReporter(label, `${id}Project`) }),
   };
 }

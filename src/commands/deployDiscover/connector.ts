@@ -3,8 +3,9 @@ import { posix } from 'node:path';
 import { parse as parseDotenv } from 'dotenv';
 import { outsideText, RESERVED_RUNTIME_NAMES, splitManagedBlock } from '../../deploy/envBlock';
 import { connectorAdapter, placeFor, type OutDeps } from '../../deploy/outAdapter';
+import { settleAddress, type AddressStore } from '../../deploy/outAddress';
 import { findAll, optionsOf, shownOf, type Trail } from '../../deploy/outFind';
-import { fieldAt, optionsFill, OutFailure, OutIssue, outSender, ownAddressProblem, type OutSend } from '../../deploy/outSend';
+import { fieldAt, optionsFill, OutFailure, OutIssue, outSender, type OutSend } from '../../deploy/outSend';
 import type { KeyConnector, Out, OutFind, OutPlace, TextDelivery } from '../../flow/connector';
 import { CapyError, ERROR_CODES } from '../../types/index';
 import { GITHUB_HOST } from '../secretsSet';
@@ -22,8 +23,6 @@ const isListed = (place: OutPlace): place is Listed => place.find !== undefined 
 /** Discovery has to see every kind of place, or it would call the rest missing. */
 export const canDiscover = ({ out }: Delivering): boolean => out.places.every(isListed);
 
-/** The organization's saved values. Opening them needs an admin: a failure carries a code. */
-export type AddressStore = Readonly<{ get: (name: string) => string | null; set: (name: string, value: string) => Promise<void> }>;
 export interface ConnectorDiscoverIo extends CommonIo {
   readonly openStore: (orgId: string) => Promise<AddressStore>;
   /** The address of a target of this kind already saved in this folder. */
@@ -31,34 +30,23 @@ export interface ConnectorDiscoverIo extends CommonIo {
   readonly deps?: Pick<OutDeps, 'fetch' | 'savedKey' | 'sleep'>;
 }
 
-const codeOf = (error: unknown): string => { if (error instanceof CapyError) return error.code; throw error; };
-
 type Address = Readonly<{ options: Readonly<Record<string, string>>; value: string; extras: Readonly<Record<string, unknown>>; notices: readonly Notice[] }>;
 /** `--base-url`, else the one the organization saved, else the one of a target in this folder. A first one is saved, as when a person sets up a target. */
 async function findAddress({ id, label, out }: Delivering, opts: DeployDiscoverOpts, io: ConnectorDiscoverIo, orgId: string): Promise<Step<Address>> {
   const { address } = out;
   if (typeof address === 'string') return done({ options: {}, value: address, extras: {}, notices: [] });
-  const store = await io.openStore(orgId).then(value => ({ value }), (error: unknown) => ({ code: codeOf(error) }));
-  const saved = 'value' in store ? store.value.get(address.saved) : null;
-  const flag = opts.baseUrl?.trim();
-  const raw = flag || saved || io.savedAddress(id, address.option);
-  if (!raw) {
-    return stop({ ...refuse(ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING, `Capy doesn't know your ${label} address. Pass --base-url <url>.`, // COPY-FLAG
-      { unanswered: [{ id: 'base_url', flag: '--base-url', hint: out.asks[address.option] }] }), exitCode: 3 });
+  const found = await settleAddress({
+    savedName: address.saved, flag: opts.baseUrl, dryRun: opts.dryRun === true, openStore: () => io.openStore(orgId), ofTarget: () => io.savedAddress(id, address.option),
+  });
+  if ('problem' in found) {
+    return found.problem === null
+      ? stop({ ...refuse(ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING, `Capy doesn't know your ${label} address. Pass --base-url <url>.`, // COPY-FLAG
+        { unanswered: [{ id: 'base_url', flag: '--base-url', hint: out.asks[address.option] }] }), exitCode: 3 })
+      : stop(refuse(ERROR_CODES.INVALID_FORMAT, `The ${label} address ${found.problem}.`)); // COPY-FLAG
   }
-  const problem = ownAddressProblem(raw);
-  if (problem !== null) return stop(refuse(ERROR_CODES.INVALID_FORMAT, `The ${label} address ${problem}.`)); // COPY-FLAG
-  const plain = (url: string): string => url.trim().replace(/\/+$/, '');
-  const value = plain(raw);
-  const found = { options: { [address.option]: value }, value };
-  const said = (notices: readonly Notice[], extras: Address['extras'] = {}): Step<Address> => done({ ...found, extras: { ...extras, ...(notices.length ? { notices } : {}) }, notices });
-  if (!flag) return said([]);
-  if (saved) return said(plain(saved) === value ? [] : [{ code: 'BASE_URL_DIFFERS_FROM_STORED', detail: plain(saved) }]);
-  if (!('value' in store)) return said([{ code: 'BASE_URL_NOT_SAVED', detail: store.code }]);
-  if (opts.dryRun === true) return said([{ code: 'BASE_URL_NOT_SAVED', detail: 'DRY_RUN' }]);
-  return store.value.set(address.saved, value).then(
-    () => said([], { saved: { base_url: true } }),
-    (error: unknown) => said([{ code: 'BASE_URL_NOT_SAVED', detail: codeOf(error) }]));
+  const { value, saved, note } = found;
+  const notices: readonly Notice[] = note ? [{ code: note.code, detail: 'stored' in note ? note.stored : note.reason }] : [];
+  return done({ options: { [address.option]: value }, value, extras: { ...(saved && { saved: { base_url: true } }), ...(note && { notices }) }, notices });
 }
 
 /** The names in a provider's text, without Capy's own part. The values are dropped here. */

@@ -1,3 +1,4 @@
+import type { Trail } from '../../deploy/outFind';
 import { ConnectorMetadata } from '../../types/index';
 import type { Blocked } from '../../ui/screens/contract';
 import type { DokployImportSource } from '../../deploy/dokployApi';
@@ -152,6 +153,8 @@ export interface ConnectOpts {
   importEnvironments?: readonly string[];
   /** Every flag that names something at the provider, by its name (`--application`, `--place name=value`). Read by a published connector. */
   named?: Readonly<Record<string, string>>;
+  /** Set by `--discover` for the import of one environment: what it already found there. Never a flag. */
+  found?: Trail;
   /** `--key`: the label of the saved provider key to use. Never the key itself. */
   key?: string;
   /**

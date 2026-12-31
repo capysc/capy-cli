@@ -214,6 +214,8 @@ export type OutImports = Readonly<{
   fields: Texts;
   /** Flags of the command, and the step of `find` whose row each one names. */
   flags: Texts;
+  /** The values belong to the whole repository, whatever folder `find` shows. */
+  root?: true;
 }>;
 /** One kind of place values can go. A saved target belongs to the first that needs nothing the target lacks and knows everything it has. */
 export type OutPlace = Readonly<{
@@ -473,7 +475,7 @@ const readCase = (x: unknown): ImportCase => {
     ...(c.not === undefined ? { is: typeof c.is === 'boolean' ? c.is : text(c.is, shortText) } : { not: some(list(c.not, 16)).map(v => text(v, shortText)) }) };
 };
 function readImports(raw: unknown, find: OutFind | undefined, records: RecordDelivery | undefined): OutImports {
-  const { fields, flags } = only(raw, ['fields', 'flags']);
+  const { fields, flags, root } = only(raw, ['fields', 'flags', 'root']);
   const [named, given] = [Object.entries(texts(fields)), Object.entries(texts(flags))];
   const steps = find?.steps ?? refuse();
   const known = (name: string): boolean => name.includes('.') && (steps.some(({ as }) => as === name.split('.')[0]) || (records !== undefined && name.startsWith('record.')));
@@ -481,8 +483,9 @@ function readImports(raw: unknown, find: OutFind | undefined, records: RecordDel
     // Naming a row needs something to name it by.
     !given.length || given.some(([, as]) => !steps.some(step => step.as === as && step.id !== undefined)) || new Set(given.map(([, as]) => as)).size !== given.length ||
     // Without these an import couldn't say why it left a variable out.
-    (records && (!records.skip || !records.unreadable || records.narrow.some(({ code }) => code === undefined)))) return refuse();
-  return { fields: Object.fromEntries(named), flags: Object.fromEntries(given.map(([name, as]) => [optionName(name), as])) };
+    (records && (!records.skip || !records.unreadable || records.narrow.some(({ code }) => code === undefined))) ||
+    (root !== undefined && root !== true)) return refuse();
+  return { fields: Object.fromEntries(named), flags: Object.fromEntries(given.map(([name, as]) => [optionName(name), as])), ...(root && { root }) };
 }
 
 function readOutPlace(raw: unknown, addressOption: string | null): OutPlace {
