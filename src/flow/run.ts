@@ -52,7 +52,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
   const keys = organizationKeys({ organization, owner }, api);
   // Before anyone is asked for a value that could not be saved.
   const checked = async (key: SavedKey): Promise<KeyCard> => {
-    const { text, hash } = await checkKeyAllowed(auth, key);
+    const { text, hash } = await checkKeyAllowed(auth, key, inProject);
     return { artifact: text, hash, saved: await keys.check(key, plan.action) };
   };
   const card = savedKey && await checked(savedKey);
@@ -166,7 +166,7 @@ export async function runFlow(flow: string, plan: FlowPlan, connectorFile?: stri
       keyConnectors: source.keyConnectors, isKeyApproved: source.isKeyApproved, confirmKey: source.confirmKey, readPick: readPicked, readKey: async (service, label) => {
         const found = await keys.read(service, label);
         // The catalog may have stopped allowing it since it was saved, or it was never saved through a flow.
-        const { text, hash } = await checkKeyAllowed(auth, found.key);
+        const { text, hash } = await checkKeyAllowed(auth, found.key, true);
         return { ...found, card: { artifact: text, hash, saved: found.saved } };
       }, save, record, socket: socketPath(flow), toolFolder: toolFolder(flow) });
   } catch (error) {

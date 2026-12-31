@@ -125,7 +125,7 @@ test('a plan that saves a key has no connector, and one value unless it names th
     expect(code(() => readPlan({ ...both, ...bad }))).toBe(PlanIssue.SavedKey);
   expect(readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY', service: 'examplemail', label: 'Mail sandbox' })).toMatchObject({ do: 'copy' });
   expect(code(() => readCommand({ do: 'copy', step: 'a', variable: 'MAIL_KEY' }))).toBe('INVALID_FLOW_COMMAND');
-  for (const c of [PlanIssue.SavedKey, 'KEY_NOT_ALLOWED', 'SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SAVED_KEY_NOT_ALLOWED', 'SAVED_KEY_FAILED', 'SYSTEM_STORE_ADMIN_ONLY', 'ORG_KEYS_MISSING', 'CONNECTOR_KEY_ONLY']) expect(nextStep(c)).not.toBe(nextStep('unknown'));
+  for (const c of [PlanIssue.SavedKey, 'KEY_NOT_ALLOWED', 'KEY_NOT_FOR_PROJECTS', 'SAVED_KEY_EXISTS', 'SAVED_KEY_NOT_FOUND', 'SAVED_KEY_NOT_ALLOWED', 'SAVED_KEY_FAILED', 'SYSTEM_STORE_ADMIN_ONLY', 'ORG_KEYS_MISSING', 'CONNECTOR_KEY_ONLY']) expect(nextStep(c)).not.toBe(nextStep('unknown'));
   const failed = (organizationKey: OrganizationKey, reason: string) => nextStep('SAVED_KEY_FAILED', true, { organizationKey, reason });
   expect(failed(OrganizationKey.NotSaved, 'NETWORK_ERROR')).toContain('the same savedKey');
   expect(failed(OrganizationKey.NotReplaced, 'NETWORK_ERROR')).toContain('didn’t get the new key');
@@ -157,7 +157,8 @@ test('only the catalog can allow a key, for the environments it lists', async ()
     signIn: [{ do: 'open', url: 'https://boards.example/a', query: { state: '{oauth.state}' }, expect: { state: '{oauth.state}' }, hold: { code: 'code' } },
       { do: 'send', method: 'POST', url: 'https://boards.example/t', form: { code: '{code}' }, hold: { key: 'key' } }] };
   const single = { ...keyConnector, id: 'single', service: 'single', key: { ...keyConnector.key, environments: [] } };
-  const served: readonly { id: string }[] = [keyConnector, web, single, { ...keyConnector, id: 'newer', service: 'newer', auth: 'not_yet_known' } as { id: string }];
+  const copied = { ...keyConnector, id: 'copied', service: 'copied', key: { ...keyConnector.key, projectCopy: true } };
+  const served: readonly { id: string }[] = [keyConnector, web, single, copied, { ...keyConnector, id: 'newer', service: 'newer', auth: 'not_yet_known' } as { id: string }];
   const real = globalThis.fetch;
   const before = { CAPY_API_URL: process.env.CAPY_API_URL, CAPY_KEEP_ORIGIN: process.env.CAPY_KEEP_ORIGIN };
   const listed: string[] = [];
@@ -167,7 +168,7 @@ test('only the catalog can allow a key, for the environments it lists', async ()
     const connector = served.find(c => String(url).endsWith('/connector-releases/' + c.id));
     return connector ? new Response(JSON.stringify(connector)) : new Response('', { status: 404 });
   }) as never;
-  const check = (service: string, environment: KeyEnvironment | null) => refused(checkKeyAllowed(auth, { service, label: 'A', environment }));
+  const check = (service: string, environment: KeyEnvironment | null, inProject = false) => refused(checkKeyAllowed(auth, { service, label: 'A', environment }, inProject));
   try {
     Object.assign(process.env, { CAPY_API_URL: sealedOrigins.api, CAPY_KEEP_ORIGIN: sealedOrigins.keep });
     globalThis.fetch = answer;
@@ -175,6 +176,9 @@ test('only the catalog can allow a key, for the environments it lists', async ()
     expect(await check('examplemail', 'sandbox')).toBe('accepted');
     expect(await check('single', null)).toBe('accepted');
     expect(await check('newer', 'live')).toBe('CLI_UPDATE_REQUIRED');
+    // A project gets the key only when the connector says so.
+    expect(await check('examplemail', 'live', true)).toBe('KEY_NOT_FOR_PROJECTS');
+    expect(await check('copied', 'live', true)).toBe('accepted');
     // Its names are printed as they are, so one that could steer a terminal is refused.
     expect(await targetsInCatalog(auth)).toEqual([{ id: 'boats', label: 'Boats' }]);
     expect(await refused(targetsInCatalog(auth))).toBe('CONNECTORS_UNAVAILABLE');

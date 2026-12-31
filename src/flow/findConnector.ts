@@ -17,6 +17,8 @@ export enum ConnectorIssue {
   KeyOnly = 'CONNECTOR_KEY_ONLY',
   /** Capy's catalog doesn't allow the organization to keep this provider's key. */
   KeyNotAllowed = 'KEY_NOT_ALLOWED',
+  /** Only the organization keeps this provider's key, and the flow would put it in a project. */
+  KeyNotForProjects = 'KEY_NOT_FOR_PROJECTS',
   /** Capy sent a connector this version can't read. */
   UpdateRequired = 'CLI_UPDATE_REQUIRED',
 }
@@ -81,12 +83,13 @@ export async function targetsInCatalog(auth: AuthService): Promise<readonly Read
   return Array.isArray(targets) && targets.every(t => typeof t?.id === 'string' && /^[a-z][a-z0-9_-]{0,62}$/.test(t.id) && typeof t.label === 'string' && /^[^\p{C}\p{Zl}\p{Zp}]{1,80}$/u.test(t.label)) ? targets : refuse(ConnectorIssue.Unavailable);
 }
 /** Only Capy's reviewed catalog can say that an organization may keep a provider's key. An agent's own connector can't. Answers that connector. */
-export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey): Promise<Published> {
+export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey, inProject: boolean): Promise<Published> {
   const release = await fromCatalog(auth, service) ?? refuse(ConnectorIssue.KeyNotAllowed);
   const { connector } = release;
   if (connector.auth !== Auth.OrgKey || connector.service !== service) return refuse(ConnectorIssue.KeyNotAllowed);
   const { environments } = connector.key;
   if (environment === null ? environments.length > 0 : !environments.includes(environment)) return refuse(ConnectorIssue.KeyNotAllowed);
+  if (inProject && !connector.key.projectCopy) return refuse(ConnectorIssue.KeyNotForProjects);
   return release;
 }
 

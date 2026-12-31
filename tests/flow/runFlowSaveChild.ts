@@ -61,7 +61,7 @@ const deployment = await import('../../src/config/connectorDeployment');
 mock.module('../../src/config/connectorDeployment', () => ({ ...deployment, activeConnectorDeployment: () => ({ api: process.env.CAPY_API_URL, keep: 'http://localhost' }) }));
 const leased = await import('../../src/flow/leasedFlow');
 mock.module('../../src/flow/leasedFlow', () => ({ ...leased, leasedFlow: () => ({}), waitForPage: async () => 0 }));
-mock.module('../../src/flow/findConnector', () => ({ checkKeyAllowed: async (_: unknown, { service }: SavedKey) => { if (service !== 'examplemail') throw Object.assign(Error(), { code: 'KEY_NOT_ALLOWED' }); return { text: 'connector', hash: 'h' }; },
+mock.module('../../src/flow/findConnector', () => ({ checkKeyAllowed: async (_: unknown, { service }: SavedKey, inProject: boolean) => { if (service !== 'examplemail' && (service !== 'ours' || inProject)) throw Object.assign(Error(), { code: service === 'ours' ? 'KEY_NOT_FOR_PROJECTS' : 'KEY_NOT_ALLOWED' }); return { text: 'connector', hash: 'h' }; },
   connectors: () => ({ find: async () => undefined }) }));
 mock.module('../../src/flow/savedKeys', () => ({ organizationKeys: () => ({ read: async () => ({ key: test.read, value: 'flow', saved: test.saved ?? null }),
   check: async (checked: SavedKey, action: string) => { say({ checked: [checked, action] }); return test.saved ?? null; },

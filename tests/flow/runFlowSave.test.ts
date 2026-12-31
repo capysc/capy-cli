@@ -81,6 +81,14 @@ test('a saved key is copied only while the catalog still allows it', async () =>
   expect(await copy({ ...mailKey, service: 'boards' })).toMatchObject({ stopped: 'KEY_NOT_ALLOWED', capy: both, folder: both });
 }, 60_000);
 
+test('a key only the organization keeps is saved there, and never reaches a project', async () => {
+  const ours = { ...mailKey, service: 'ours' };
+  const nothing = { stopped: 'KEY_NOT_FOR_PROJECTS', capy: both, folder: both };
+  expect(await run({ git: false, action: 'add', save: ['N'], setup: ours })).toMatchObject({ stored: [ours, 'flow', 'add'], capy: both, folder: both });
+  expect(await run({ git: false, action: 'add', save: ['N', 'P'], setup: ours, keyVariable: 'N' })).toMatchObject(nothing);
+  expect(await run({ git: false, action: 'add', save: ['N'], read: ours, copied: ours })).toMatchObject(nothing);
+}, 60_000);
+
 test('saving a key for the organization is checked first, and changes nothing in the project', async () => {
   const before = { by: 'someone', at: '2026-12-01T00:00:00.000Z' };
   for (const action of ['add', 'edit'] as const)

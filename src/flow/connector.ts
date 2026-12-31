@@ -257,8 +257,10 @@ export type Out = Readonly<{
  * A sign-in or a grant that belongs to one person must never be one of these. */
 export type KeyConnector = Named & Readonly<{
   auth: typeof Auth.OrgKey;
-  /** `from` tells a person what the key is and where it comes from. `environments` is empty for a provider that has only one. */
-  key: Readonly<{ from: string; environments: readonly KeyEnvironment[] }>;
+  /** `from` tells a person what the key is and where it comes from. `environments` is empty for a provider that has only one.
+   * Only the organization keeps the key. `projectCopy` is a temporary exception: the app reads the key itself,
+   * until the key can create a separate one for each project. Remove it then. */
+  key: Readonly<{ from: string; environments: readonly KeyEnvironment[]; projectCopy?: true }>;
   out?: Out;
 }>;
 /** One with a sign-in, which a person approves for a project. */
@@ -454,7 +456,7 @@ function readFind(raw: unknown, wanted: Readonly<Record<string, OptionUse>>, add
     const refused = step.refused === undefined ? undefined : some(list(step.refused, 2)).map(raw => {
       const { read, row: made } = only(raw, ['read', 'row']);
       const fields = texts(made);
-      if (step.one === undefined || step.id === undefined || !(fields[String(step.id)] ?? '').startsWith('{reply.') ||
+      if (step.one === undefined || step.id === undefined || !Object.hasOwn(fields, String(step.id)) || !fields[String(step.id)].startsWith('{reply.') ||
         !Object.values(fields).every(value => /^\{[^{}]*\}$/.test(value) && fills(value, name => name === 'given' || name.startsWith('reply.')))) return refuse();
       return { read: lookup(read, name => name === 'given' || from(earlier)(name) || names.some(other => name === 'named.' + other)), row: fields };
     });
@@ -608,10 +610,10 @@ function readOut(raw: unknown, id: string): Out {
 }
 
 function readKeyConnector(c: Row): KeyConnector {
-  const k = only(c.key, ['from', 'environments']);
+  const k = only(c.key, ['from', 'environments', 'projectCopy']);
   const environments = list(k.environments, 2).map(x => Object.values(KeyEnvironment).find(e => e === x) ?? refuse());
-  return new Set(environments).size === environments.length
-    ? { ...named(c), auth: Auth.OrgKey, key: { from: text(k.from, shortText), environments },
+  return new Set(environments).size === environments.length && (k.projectCopy === undefined || k.projectCopy === true)
+    ? { ...named(c), auth: Auth.OrgKey, key: { from: text(k.from, shortText), environments, ...(k.projectCopy && { projectCopy: k.projectCopy }) },
       ...(c.out === undefined ? {} : { out: readOut(c.out, named(c).id) }) } : refuse();
 }
 
