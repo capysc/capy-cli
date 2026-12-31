@@ -6,7 +6,7 @@ import { EXIT_NEEDS_INPUT, isInteractive } from '../ui/interactive';
 import { resolveOrgContext } from '../core/orgContext';
 import { conflictFlagsOrExit } from '../sync/conflicts';
 import { gateFirst, type GateOptions } from '../sync/gate';
-import { ERROR_CODES } from '../types/index';
+import { CapyError, ERROR_CODES } from '../types/index';
 import type { DiscoveryContext } from './connectors/registry';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
@@ -73,13 +73,21 @@ export class ConnectCommand {
   }
 
   /** Loads the named connector; an unknown provider exits 1 with a pointer back to the catalogue. */
-  private async resolveProvider(provider: string, discover: boolean): Promise<ConnectorModule> {
+  private async resolveProvider(provider: string, discover: boolean, json: boolean, signIn: () => Promise<void>): Promise<ConnectorModule> {
     try {
-      const published = await loadPublished(provider, this.devMode);
+      const published = await loadPublished(provider, this.devMode).catch(async (error: unknown) => {
+        if (!(error instanceof CapyError) || error.code !== ERROR_CODES.NOT_SIGNED_IN) throw error;
+        await signIn();
+        return loadPublished(provider, this.devMode);
+      });
       // Discovery stays with the built-in connector until the published one has its own.
       if (published && (!discover || published.discover || !Object.hasOwn(providers, provider))) return published;
       return await loadProvider(provider);
     } catch (err) {
+      if (err instanceof CapyError) {
+        printFailure({ ok: false, code: err.code, message: err.message }, json);
+        process.exit(1);
+      }
       console.error(`\n  ${(err as Error).message}`);
       console.error('  Run `capy connect` to see available providers.\n');
       process.exit(1);
@@ -107,7 +115,11 @@ export class ConnectCommand {
     // exiting two screens later.
     const effective: ConnectOpts = { ...opts, devMode: this.devMode };
 
-    const mod = await this.resolveProvider(provider, effective.discover === true);
+    const mod = await this.resolveProvider(provider, effective.discover === true, effective.json === true, async () => {
+      conflictFlagsOrExit(effective.conflictFlags ?? {}, effective.json === true);
+      // Bare `capy` signs a person in, or refuses in the way every command does.
+      await gateFirst({ devMode: this.devMode, json: effective.discover === true || effective.json === true, nonTty: effective.discover === true || effective.nonTty, conflictFlags: effective.conflictFlags, dryRun: effective.dryRun === true });
+    });
 
     // An option the connector does not take is refused here, before any request, never silently ignored.
     if ((effective.importEnvironments ?? []).length > 0 && !mod.acceptsImportEnvironments) {

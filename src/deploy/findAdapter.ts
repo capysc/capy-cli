@@ -1,7 +1,10 @@
 /** What delivers a saved target: Capy's connector for it when that can do everything the target asks, else the built-in adapter. */
 import { selectedDeployment } from '../config/connectorDeployment';
 import { resolveActiveUrl } from '../config/profileConfig';
+import { FlowRuntimeError } from '../errors/flowRuntimeError';
 import { Auth, type KeyConnector, type Out } from '../flow/connector';
+import { signInRemedy } from '../auth/signInCopy';
+import { CapyError, ERROR_CODES } from '../types/index';
 import type { DeployAdapter, TargetConfig } from './adapter';
 import { connectorAdapter, placeFor } from './outAdapter';
 import { setUpTarget } from './outSetup';
@@ -16,12 +19,22 @@ async function catalogAuth(devMode: boolean) {
   return new AuthService(deployment.api, devMode);
 }
 
+/** The catalog refuses with a code alone. Every command that reads it from here shows a person the message too. */
+async function readCatalog<T>(devMode: boolean, read: () => Promise<T>): Promise<T> {
+  const { ConnectorIssue, ConnectorMissing } = await import('../flow/findConnector');
+  return read().catch((error: unknown) => {
+    if (error instanceof FlowRuntimeError && error.code === ERROR_CODES.NOT_SIGNED_IN) throw new CapyError(`You are not signed in to Capy. ${signInRemedy(devMode)}`, error.code); // COPY-FLAG
+    if (!(error instanceof ConnectorMissing)) throw error;
+    throw new CapyError(error.code === ConnectorIssue.UpdateRequired ? 'This version of Capy is too old for this connector. Update Capy, then try again.' : "Capy's list of connectors can't be read right now. Try again in a moment.", error.code); // COPY-FLAG
+  });
+}
+
 /** The connector Capy publishes for this kind of target, when it can deliver. Null when there is none, or none can be read here. */
 export async function publishedOut(kind: string, devMode: boolean): Promise<(KeyConnector & Readonly<{ out: Out }>) | null> {
   const auth = await catalogAuth(devMode);
   if (!auth) return null;
   const { fromCatalog } = await import('../flow/findConnector');
-  const connector = (await fromCatalog(auth, kind))?.connector;
+  const connector = (await readCatalog(devMode, () => fromCatalog(auth, kind)))?.connector;
   return connector?.auth === Auth.OrgKey && connector.id === kind && connector.out ? { ...connector, out: connector.out } : null;
 }
 
@@ -57,5 +70,5 @@ export async function publishedTargets(devMode: boolean): Promise<readonly Reado
   const auth = await catalogAuth(devMode);
   if (!auth) return [];
   const { targetsInCatalog } = await import('../flow/findConnector');
-  return (await targetsInCatalog(auth)).filter(({ id }) => getAdapter(id) === null);
+  return (await readCatalog(devMode, () => targetsInCatalog(auth))).filter(({ id }) => getAdapter(id) === null);
 }

@@ -549,6 +549,7 @@ export class CapyError extends Error {
 // Rule 4, control flow keys off these codes, never off message text.
 export const ERROR_CODES = {
   AUTH_FAILED: 'AUTH_FAILED',
+  NOT_SIGNED_IN: 'NOT_SIGNED_IN',
   NO_ENV_FILE: 'NO_ENV_FILE',
   NO_KEEP_FILE: 'NO_KEEP_FILE',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
