@@ -58,7 +58,7 @@ const kites = read({
       find: { shows: { account: [{ value: '{club.slug}' }, { value: '{club.title}' }], project: [{ value: '{kite.title}' }], environment: [{ value: '{stage.name}' }] },
         options: { club: '{club.key}', kite: '{kite.id}', stage: '{stage.name}' },
         steps: [{ as: 'club', id: 'key', from: [{ read: get('/clubs') }, { rows: [{ title: 'Your own' }] }], one: get('/clubs/{given}'),
-          refused: [{ read: get('/kites/{named.kite}', { clubName: '{given}' }), row: { key: '{reply.owner}', slug: '{given}' } }, { row: { key: '{given}' } }] },
+          refused: [{ read: get('/kites/{named.kite}', { clubName: '{given}' }), row: { key: '{reply.owner}', slug: '{given}' } }, { read: get('/kites/{named.kite}', { clubKey: '{given}' }), row: { key: '{reply.owner}' } }] },
           { as: 'kite', id: 'id', from: [{ read: get('/kites', { club: '{club.key}' }) }], one: get('/kites/{given}', { club: '{club.key}' }) },
           { as: 'stage', from: [{ rows: [{ name: 'live' }, { name: 'test' }] }] }] },
       imports: { fields: { kite_id: '{kite.id}', stage: '{stage.name}', record_id: '{record.uid}' }, flags: { club: 'club', project: 'kite' } },
@@ -86,7 +86,9 @@ const provider = (async (at: string, init: RequestInit) => {
   if (first === 'marinas') return Response.json([{ code: 'm1', title: 'Web', boats: Object.values(BOATS), rafts: [] }]);
   if (first === 'boats') return id in BOATS ? Response.json(BOATS[id as 'b1']) : Response.json({}, { status: 404 });
   if (first === 'clubs' && id !== undefined) return settings.has('noClub') ? Response.json({}, { status: 403 }) : id === 'c1' || id === 'club-1' ? Response.json({ key: 'c1', slug: 'club-1' }) : Response.json({}, { status: 404 });
-  if (searchParams.has('clubName')) return searchParams.get('clubName') === 'club-1' && id === 'k1' ? Response.json({ id: 'k1', title: 'Red', owner: 'c1' }) : Response.json({}, { status: 404 });
+  // An ID isn't a name this provider takes, so it answers 400 there.
+  if (searchParams.has('clubName') && searchParams.get('clubName') !== 'club-1') return Response.json({}, { status: 400 });
+  if (searchParams.has('clubName') || searchParams.has('clubKey')) return id === 'k1' && searchParams.get('clubKey') !== 'c9' ? Response.json({ id: 'k1', title: 'Red', owner: 'c1' }) : Response.json({}, { status: 404 });
   if (first === 'clubs') return Response.json(settings.get('clubs') ?? [{ key: 'c1', slug: 'club-1', title: 'Club' }]);
   if (first !== 'kites') return Response.json({}, { status: 404 });
   if (id === undefined) return Response.json(searchParams.get('club') === 'c1' ? [{ id: 'k1', title: 'Red' }, { id: 'k2', title: 'Blue' }] : []);
@@ -250,7 +252,9 @@ describe('a provider that keeps records', () => {
     expect(lines()).toContain('GET /kites/k1/vars?club=c1');
     expect(got(await run(kites, { named: { project: 'k1', club: 'c1' }, environment: 'test' }))).toEqual({ PLAIN: 'one', TESTING: 'only' });
     expect(lines().some(line => line === 'GET /clubs')).toBe(false);
-    expect(code(await run(kites, { named: { project: 'Green', club: 'club-1' } }))).toBe('KITES_PROJECT_NOT_FOUND');
+    // Nothing the provider said gives the club's ID, so what was typed is never taken for one.
+    expect(code(await run(kites, { named: { project: 'k1', club: 'c9' } }))).toBe('KITES_AUTH_FAILED');
+    expect(lines().some(line => line.includes('club=c9'))).toBe(false);
   });
 
   test('a refusal that may be about access says so, and a rejected key does not', async () => {

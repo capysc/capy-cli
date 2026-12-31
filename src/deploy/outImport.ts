@@ -58,12 +58,13 @@ function neededSteps({ find }: ImportPlace, named: Wish['named']): readonly Find
 const rowWithoutReading = async ({ id, refused = [] }: FindStep, fill: Readonly<Record<string, unknown>>, named: Wish['named'], send: OutSend): Promise<unknown> =>
   refused.reduce<Promise<unknown>>(async (before, { read, row }) => {
     const found = await before;
-    if (found !== null || (read && !Array.from(JSON.stringify(read).matchAll(/\{named\.(\w+)\}/g), m => m[1]).every(name => named[name] !== undefined))) return found;
-    const reply = read && await send(read, { ...fill, named }).catch((error: unknown) => {
-      if (error instanceof OutFailure && (error.code === OutIssue.NotFound || error.status === 403)) return undefined;
+    if (found !== null || !Array.from(JSON.stringify(read).matchAll(/\{named\.(\w+)\}/g), m => m[1]).every(name => named[name] !== undefined)) return found;
+    const reply = await send(read, { ...fill, named }).catch((error: unknown) => {
+      // 400: what the person typed isn't in the form this read takes, so it can still fit the next one.
+      if (error instanceof OutFailure && (error.code === OutIssue.NotFound || error.status === 400 || error.status === 403)) return undefined;
       throw error;
     });
-    const made = read && reply === undefined ? null : filled(row, { ...fill, reply });
+    const made = reply === undefined ? null : filled(row, { ...fill, reply });
     return present(fieldAt(made, id!)) ? made : null;
   }, Promise.resolve(null));
 

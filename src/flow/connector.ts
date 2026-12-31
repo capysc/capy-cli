@@ -187,8 +187,9 @@ export type FindSource =
 export type FindStep = Readonly<{ as: string; id?: string; from: readonly FindSource[];
   /** Reads the one row a person named, as {given}, for a key that can't list them all. */
   one?: OutRequest;
-  /** What to go on with when the key may not read that row. The first that works counts. `read` can use what a person named for another step, as {named.STEP}, and is passed over when they didn't. */
-  refused?: readonly Readonly<{ read?: OutRequest; row: Texts }>[] }>;
+  /** What to go on with when the key may not read that row. The first that works counts. `read` can use what a person named for another step, as {named.STEP}, and is passed over when they didn't.
+   * What a person typed is never saved: the row's `id` comes from the reply, and nothing filled with {given} may go into `options` or `imports`. */
+  refused?: readonly Readonly<{ read: OutRequest; row: Texts }>[] }>;
 /** What Capy knows how to show about a place, and to match with a repository. */
 export const FindColumn = {
   Account: 'account', Project: 'project', Environment: 'environment', Name: 'name',
@@ -443,20 +444,24 @@ function readFind(raw: unknown, wanted: Readonly<Record<string, OptionUse>>, add
     if (match) column(match.field, names);
     return { value: all(text(choice.value, /^.{1,200}$/)), ...(match && { when: match }) };
   })]));
-  return { options, shows, steps: steps.map((raw, i) => {
+  const found: OutFind = { options, shows, steps: steps.map((raw, i) => {
     const step = only(raw, ['as', 'id', 'from', 'one', 'refused']);
     const earlier = names.slice(0, i);
     const refused = step.refused === undefined ? undefined : some(list(step.refused, 2)).map(raw => {
       const { read, row: made } = only(raw, ['read', 'row']);
       const fields = texts(made);
-      if (step.one === undefined || step.id === undefined || !Object.hasOwn(fields, String(step.id)) ||
-        !Object.values(fields).every(value => /^\{[^{}]*\}$/.test(value) && fills(value, name => name === 'given' || (read !== undefined && name.startsWith('reply.'))))) return refuse();
-      return { ...(read === undefined ? {} : { read: lookup(read, name => name === 'given' || from(earlier)(name) || names.some(other => name === 'named.' + other)) }), row: fields };
+      if (step.one === undefined || step.id === undefined || !(fields[String(step.id)] ?? '').startsWith('{reply.') ||
+        !Object.values(fields).every(value => /^\{[^{}]*\}$/.test(value) && fills(value, name => name === 'given' || name.startsWith('reply.')))) return refuse();
+      return { read: lookup(read, name => name === 'given' || from(earlier)(name) || names.some(other => name === 'named.' + other)), row: fields };
     });
     return { as: names[i], ...(step.id === undefined ? {} : { id: fieldPath(step.id) }), from: some(list(step.from, 4)).map(source => readSource(source, earlier)),
       ...(step.one === undefined ? {} : { one: lookup(step.one, name => name === 'given' || from(earlier)(name)) }), ...(refused && { refused }) };
   }) };
+  return Object.values(options).some(isTyped(found)) ? refuse() : found;
 }
+/** Whether a {STEP.FIELD} can be what a person typed. */
+const isTyped = ({ steps }: OutFind) => (value: string): boolean =>
+  steps.some(({ as, refused = [] }) => refused.some(({ row: made }) => Object.entries(made).some(([field, from]) => from === '{given}' && value === `{${as}.${field}}`)));
 
 /** Capy fills these in itself for every import. */
 const importNames = ['provider', 'source', 'created_at', 'fingerprint', 'imported_at'];
@@ -472,7 +477,7 @@ function readImports(raw: unknown, find: OutFind | undefined, records: RecordDel
   const [named, given] = [Object.entries(texts(fields)), Object.entries(texts(flags))];
   const steps = find?.steps ?? refuse();
   const known = (name: string): boolean => name.includes('.') && (steps.some(({ as }) => as === name.split('.')[0]) || (records !== undefined && name.startsWith('record.')));
-  if (!named.length || named.some(([name, value]) => !heldName.test(name) || importNames.includes(name) || !/^\{[^{}]*\}$/.test(value) || !fills(value, known)) ||
+  if (!named.length || !find || named.some(([, value]) => isTyped(find)(value)) || named.some(([name, value]) => !heldName.test(name) || importNames.includes(name) || !/^\{[^{}]*\}$/.test(value) || !fills(value, known)) ||
     // Naming a row needs something to name it by.
     !given.length || given.some(([, as]) => !steps.some(step => step.as === as && step.id !== undefined)) || new Set(given.map(([, as]) => as)).size !== given.length ||
     // Without these an import couldn't say why it left a variable out.
