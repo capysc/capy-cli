@@ -180,6 +180,10 @@ export function outsideText(split: EnvSplit): string {
   return split.before + split.after;
 }
 
+/** Text that isn't blank or a comment, with no variable anyone can read: the provider is hiding what is there. Writing then would replace it. */
+export const hidesVariables = (text: string | null): boolean =>
+  (text ?? '').split(/\r?\n/).some((line) => line.trim() !== '' && !line.trim().startsWith('#')) && Object.keys(parseDotenv(text ?? '')).length === 0;
+
 /**
  * Everything that must stop a deploy before anything is minted or written: an
  * edited/duplicated block, or a runtime pair (any generation's name) that Capy did

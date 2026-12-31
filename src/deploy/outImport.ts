@@ -2,7 +2,7 @@
 import { parse as parseDotenv } from 'dotenv';
 import type { FindStep, OutFind, OutImports, OutPlace, TextDelivery } from '../flow/connector';
 import { ERROR_CODES } from '../types/index';
-import { outsideText, RESERVED_RUNTIME_NAMES, splitManagedBlock } from './envBlock';
+import { hidesVariables, outsideText, RESERVED_RUNTIME_NAMES, splitManagedBlock } from './envBlock';
 import { START, takeStep, type Trail } from './outFind';
 import { namesOf } from './outPick';
 import { readRecords, type FoundValue, type LeftOut } from './outRecords';
@@ -132,7 +132,7 @@ async function readText({ read, field, reserved }: TextDelivery, options: Readon
   if (text !== null && typeof text !== 'string') throw new OutFailure(OutIssue.BadReply);
   const split = splitManagedBlock(text);
   // Without knowing which lines are Capy's own, an import with --overwrite could clear the wrong ones.
-  if ('code' in split) throw new OutFailure(ERROR_CODES.DEPLOY_LIST_INCOMPLETE);
+  if ('code' in split || hidesVariables(text)) throw new OutFailure(ERROR_CODES.DEPLOY_LIST_INCOMPLETE);
   const all = Object.entries(parseDotenv(outsideText(split))).filter(([name]) => !RESERVED_RUNTIME_NAMES.includes(name) && (!wanted || wanted.includes(name)))
     .map(([name, value]) => ({ name, value, notes: notesOn(value, reserved) }));
   return {

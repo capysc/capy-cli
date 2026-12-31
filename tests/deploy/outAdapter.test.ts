@@ -214,6 +214,21 @@ describe('delivering', () => {
   });
 });
 
+describe('a text the provider is hiding', () => {
+  test('stops a delivery and a removal before anything is written', async () => {
+    for (const text of ['[hidden]', '# note\n\n[hidden]\n']) {
+      const { run, adapter, writes } = setUp({ text });
+      expect((await run()).steps.at(-1)?.code).toBe(ERROR_CODES.DEPLOY_LIST_INCOMPLETE);
+      expect(await adapter.preflight(target(), { cwd: '/' })).toMatchObject({ ok: false, code: ERROR_CODES.DEPLOY_LIST_INCOMPLETE });
+      expect(await adapter.onRemove!(target(), { cwd: '/', interactive: true, confirm: async () => true, noDeploy: true })).toMatchObject({ ok: false, code: ERROR_CODES.DEPLOY_LIST_INCOMPLETE });
+      expect(writes()).toEqual([]);
+    }
+  });
+  test('blank lines, comments and nothing at all are not hidden', async () => {
+    for (const text of [null, '', '\n \n', '# only a note\n']) expect((await setUp({ text }).run(target(), { noDeploy: true })).ok).toBe(true);
+  });
+});
+
 describe('when the provider answers badly', () => {
   test('a lost answer is settled by what is there afterwards', async () => {
     expect((await setUp({ write: 'lost_but_saved' }).run(target(), { noDeploy: true })).ok).toBe(true);

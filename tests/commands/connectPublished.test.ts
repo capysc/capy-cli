@@ -234,6 +234,18 @@ describe('a provider that keeps a text', () => {
   });
 });
 
+describe('values the provider hides', () => {
+  test('a text with no readable variable stops the import, and an empty one does not', async () => {
+    const holding = (cargo: string) => run(boats, { named: { boat: 'b1' }, overwrite: true, yes: true }, { fetch: (async () => Response.json({ code: 'b1', title: 'Gull', cargo })) as never });
+    expect(code(await holding('[hidden]'))).toBe('BOATS_LIST_INCOMPLETE');
+    expect(code(await holding('# only a note'))).toBe('ok');
+  });
+  test('a record that arrives empty because it is hidden is not called empty', async () => {
+    const blank = (async (at: string, init: RequestInit) => new URL(at).pathname.endsWith('/vars/v7') ? Response.json({ uid: 'v7', key: 'STUCK', text: '', shown: false }) : provider(at, init)) as never;
+    expect(await run(kites, { named: { project: 'Red' } }, { fetch: blank })).toMatchObject({ placeholders: [{ name: 'SEALED' }, { name: 'STUCK', code: 'value_not_decrypted' }] });
+  });
+});
+
 describe('a provider that keeps records', () => {
   test('takes the only account, and the environment named like the branch', async () => {
     const outcome = await run(kites, { named: { project: 'Red' } });

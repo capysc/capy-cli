@@ -36,7 +36,7 @@ const toolFolder = (flow: string) => socketPath(flow) + '-tool';
 
 const describe = ({ action, savedKey, keyVariable, save }: FlowPlan, provider?: string) => {
   if (savedKey) return { title: (action === 'add' ? 'Save ' : 'Replace ') + savedKey.label + ' key', // COPY-FLAG
-    description: 'Saves a key that owners and admins can copy into projects' + (keyVariable === undefined ? '.' : ', and ' + save.map(v => v.name).join(', ') + ' in this project.') }; // COPY-FLAG
+    description: 'Saves a key for your organization' + (keyVariable === undefined ? '.' : ', and ' + save.map(v => v.name).join(', ') + ' in this project.') }; // COPY-FLAG
   const subject = save.length === 1 ? save[0].name : save.length + ' variables'; // COPY-FLAG
   return { title: (action === 'add' ? 'Add ' : 'Replace ') + (provider ? provider + ' credentials' : subject), // COPY-FLAG
     description: 'Saves ' + save.map(v => v.name).join(', ') + '.' }; // COPY-FLAG

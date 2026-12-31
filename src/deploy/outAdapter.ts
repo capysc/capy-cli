@@ -4,7 +4,7 @@ import { parse as parseDotenv } from 'dotenv';
 import { CapyError, ERROR_CODES, type ErrorCode } from '../types/index';
 import { hiddenLog } from './hiddenLog';
 import type { AdapterCallContext, DeployAdapter, DeployContext, DeployResult, DeployStep, DeployWarning, PreflightResult, RemoveOfferContext, RemoveOfferResult, TargetConfig } from './adapter';
-import { envProblems, hasCommentedLines, mergeValueLines, mismatchedDeliveredValues, quoteDotenvValue, removeManagedValuesBlock, splitManagedBlock } from './envBlock';
+import { envProblems, hasCommentedLines, hidesVariables, mergeValueLines, mismatchedDeliveredValues, quoteDotenvValue, removeManagedValuesBlock, splitManagedBlock } from './envBlock';
 import { repoRelPath } from './git';
 import { fieldAt, filled, optionsFill, outSender, ownAddressProblem, OutFailure, OutIssue, present, type FetchLike, type OutSend } from './outSend';
 import { applyRecords, planRecords } from './outRecords';
@@ -198,6 +198,7 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     const value = fieldAt(reply, text.field);
     // A missing field isn't an empty one. Writing then could replace variables nobody saw.
     if (value !== null && typeof value !== 'string') throw new OutFailure(OutIssue.BadReply);
+    if (hidesVariables(value)) throw new OutFailure(ERROR_CODES.DEPLOY_LIST_INCOMPLETE);
     return { reply, text: value };
   };
 

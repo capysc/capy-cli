@@ -178,8 +178,9 @@ export async function readRecords(target: RecordTarget, wanted?: readonly string
     if (!reply.ok) throw reply.failure;
     const value = at(reply.value, delivery.value) ?? '';
     if (typeof value !== 'string') return unexpected();
-    if (value === '') return { name, code: LeftCode.Empty, unreadable: false };
-    return shows(reply.value) ? { name, value, record: raw } : { name, code: LeftCode.NotDecrypted, unreadable: true };
+    // Checked first: a value the provider won't show can arrive as an empty one.
+    if (!shows(reply.value)) return { name, code: LeftCode.NotDecrypted, unreadable: true };
+    return value === '' ? { name, code: LeftCode.Empty, unreadable: false } : { name, value, record: raw };
   });
   return {
     values: read.flatMap((found) => ('value' in found ? [found] : [])),
