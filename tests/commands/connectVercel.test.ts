@@ -364,7 +364,7 @@ describe('vercel import — keep.lock connector metadata', () => {
       team_id: 'team_acme',
       environment: 'production',
       env_id: 'env_2',
-      fingerprint: `${V.encAll.slice(0, 3)}…${V.encAll.slice(-3)}`,
+      fingerprint: 'hidden',
     });
     expect(typeof entry.imported_at).toBe('string');
     expect(typeof entry.created_at).toBe('number');

@@ -426,9 +426,9 @@ export function listAllVarsOnBranch(keep: KeepFile, branch: string): string[] {
     .sort();
 }
 
-/** `abc…xyz`-style snippet of a credential value; never plaintext. */
+/** `abc…xyz`-style snippet of a credential value. keep.lock stores it, so a value too short to show six characters of is only `hidden`. */
 export function fingerprint(value: string): string {
-  if (value.length <= 7) return value;
+  if (value.length < 20) return 'hidden';
   return `${value.slice(0, 3)}…${value.slice(-3)}`;
 }
 
@@ -443,11 +443,8 @@ export function fingerprint(value: string): string {
  * eight-character value is the value, and the difference is a length check
  * nobody performs by eye.
  *
- * The same rule `fingerprint()` above needs and does not have — it returns
- * anything seven characters or shorter VERBATIM — which is why the browser
- * paths wrap it rather than calling it directly. Undefined means "say
- * nothing": every screen renders the absence, and none of them renders a
- * short secret.
+ * Undefined means "say nothing": every screen renders the absence, and none
+ * of them renders a short secret.
  */
 export function keyTypePrefix(value: string): string | undefined {
   return value.length > 8 ? value.slice(0, 8) : undefined;
