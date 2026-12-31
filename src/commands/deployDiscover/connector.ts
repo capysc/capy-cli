@@ -92,7 +92,7 @@ async function factsOf({ find, text }: Listed, trail: Trail, ids: TargetIds, add
 /** Every place the key can see. One at a time, because providers limit how fast a key may ask. */
 async function loadServices(connector: Delivering, address: Address, approved: boolean, io: ConnectorDiscoverIo, orgId: string): Promise<Step<readonly ConnectorServiceFacts[]>> {
   const { out, label, id } = connector;
-  const adapter = connectorAdapter(connector, address.options, { ...io.deps, env: io.env, approved });
+  const adapter = connectorAdapter(connector, address.options, { ...io.deps, env: io.env, approved, keyOpensList: true });
   const key = (await adapter.resolveAccess!(adapter, { name: '', kind: id, branch: '', vars: [], mode: 'ci', options: address.options }, { orgId, devMode: io.devMode, interactive: false })).resolvedOutKey;
   if (!key) return stop(refuse(ERROR_CODES.DEPLOY_TARGET_INCOMPLETE, `The ${label} address can't be used.`)); // COPY-FLAG
   if (!key.ok) return stop(refuse(key.code, `${key.reason}.`, { hint: `Save a key with \`capy system set ${out.key.saved}\`.` })); // COPY-FLAG

@@ -37,17 +37,24 @@ const entriesIn = (from: Pick<Store, 'listNames' | 'get'>): readonly Entry[] =>
   // A reference belongs to capy connect, and following a broken one throws.
   from.listNames().filter(({ referencesName }) => !referencesName).flatMap(({ name }) => open(from.get(name)) ?? []);
 
-/** Picks a key that was saved for a service, or null when there is none. The only one is used. With several the person says which, by label. */
-export function keyPicker(from: Pick<Store, 'listNames' | 'get'>, service: string, canAsk: boolean): (() => Promise<string>) | null {
+/**
+ * Picks a key that was saved for a service, or null when there is none. With several the person says which, by label.
+ * `always`: the key decides what a person gets to see, so even the only one is theirs to choose. Otherwise the only one is used and named.
+ */
+export function keyPicker(from: Pick<Store, 'listNames' | 'get'>, service: string, { canAsk, always }: Readonly<{ canAsk: boolean; always: boolean }>): (() => Promise<string>) | null {
   const found = entriesIn(from).filter(({ key }) => key.service === service);
   if (found.length === 0) return null;
   return async () => {
-    if (found.length === 1) return found[0].value;
-    const labels = found.map(({ key }) => key.label);
+    const names = found.map(({ key }) => key.environment ? `${key.label} (${key.environment})` : key.label);
     // COPY-FLAG: minimal neutral wording, here and below.
-    if (!canAsk) throw new CapyError(`several keys are saved for ${service} (${labels.join(', ')})`, ERROR_CODES.SAVED_KEY_AMBIGUOUS, { labels });
-    const { picked } = await inquirer.prompt([{ type: 'list', name: 'picked', message: `Which ${service} key:`, choices: labels.map((name, value) => ({ name, value })) }]);
-    return found[picked as number].value;
+    if (found.length === 1 && !always) {
+      console.error(`  Using the ${service} key ${names[0]}`);
+      return found[0].value;
+    }
+    const labels = found.map(({ key }) => key.label);
+    if (!canAsk) throw new CapyError(`someone has to choose which ${service} key to use: ${names.join(', ')}`, ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED, { labels });
+    const { answer } = await inquirer.prompt([{ type: 'list', name: 'answer', message: `Which ${service} key:`, choices: names.map((name, value) => ({ name, value })) }]);
+    return found[answer as number].value;
   };
 }
 

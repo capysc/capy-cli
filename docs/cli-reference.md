@@ -1623,6 +1623,7 @@ Every refusal carries a stable `code` — branch on it, never on message text.
 - `DEPLOY_PUSH_FAILED`
 - `DEPLOY_TARGET_INCOMPLETE`
 - `DEPLOY_KEY_MISSING`
+- `SAVED_KEY_CHOICE_REQUIRED`
 - `DEPLOY_KEY_REJECTED`
 - `DEPLOY_PLACE_NOT_FOUND`
 - `DEPLOY_PROVIDER_REFUSED`

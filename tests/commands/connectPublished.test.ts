@@ -191,6 +191,20 @@ describe('a provider that keeps a text', () => {
     expect(code(await run(boats, { named: { boat: 'b1' } }))).toBe(ERROR_CODES.SYSTEM_STORE_ADMIN_ONLY);
   });
 
+  test('a key saved through the setup is never chosen for the person, even the only one', async () => {
+    const one = JSON.stringify({ savedKey: 1, key: { service: 'boats', label: 'Main', environment: 'live' }, value: 'sk-good', saved: null });
+    const fromSetup: ImportDeps = { savedKey: async (_name, _shared, { otherKeys }) =>
+      (await otherKeys!({ listNames: () => [{ name: '_CONNECTOR_BOATS_KEY_MAIN' }] as never, get: () => one }))!() };
+    const stopped = await run(boats, { named: { boat: 'b1' } }, fromSetup);
+    expect(code(stopped)).toBe(ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED);
+    expect(JSON.stringify(stopped)).toContain('Main (live)');
+    expect(JSON.stringify(stopped)).not.toContain('sk-');
+    expect(lines()).toEqual([]);
+    answers.set('Which boats key:', 'Main (live)');
+    answers.set('Which variables to import from Boats:', ['PLAIN']);
+    expect(got(await run(boats, { ...atTerminal, named: { boat: 'b1' } }, fromSetup))).toEqual({ PLAIN: 'one' });
+  });
+
   test('what the provider says becomes a code, and its own words and the key stay out', async () => {
     savedKeys.mockResolvedValueOnce('sk-old');
     const rejected = await run(boats, { named: { boat: 'b1' } });

@@ -258,7 +258,7 @@ describe('the key and the address', () => {
     expect((await deployWith(entry('Main', KEY))).sent).toEqual(['Key ' + KEY]);
     const several = await deployWith(entry('Main', KEY), entry('Spare', 'other-key'));
     expect(several.sent).toEqual([]);
-    expect(several.steps[0].code).toBe(ERROR_CODES.SAVED_KEY_AMBIGUOUS);
+    expect(several.steps[0].code).toBe(ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED);
     expect(several.steps[0].detail).toContain('Main, Spare');
     expect(JSON.stringify(several.steps)).not.toContain(KEY);
   });

@@ -66,6 +66,18 @@ test('every place is matched with its Capy project, names only', async () => {
   expect(at.asks.mock.calls.every(([url, init]) => url.startsWith(`${HOST}/v2/docks`) && init.method === 'GET')).toBe(true);
 });
 
+test('a key saved through the setup is never chosen for the person, because it decides what is listed', async () => {
+  const at = world();
+  const one = JSON.stringify({ savedKey: 1, key: { service: 'boats', label: 'Main', environment: 'live' }, value: 'sk-key', saved: null });
+  const savedKey: NonNullable<NonNullable<ConnectorDiscoverIo['deps']>['savedKey']> = async (_name, _shared, { otherKeys }) =>
+    (await otherKeys!({ listNames: () => [{ name: '_CONNECTOR_BOATS_KEY_MAIN' }] as never, get: () => one }))!();
+  const { body } = await run({ ...at, io: { ...at.io, deps: { ...at.io.deps, savedKey } } });
+  expect(body).toMatchObject({ ok: false, code: ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED });
+  expect(JSON.stringify(body)).toContain('Main (live)');
+  expect(JSON.stringify(body)).not.toContain('sk-key');
+  expect(at.asks).not.toHaveBeenCalled();
+});
+
 test('a confirmed plan writes the target, and running it again finds it there', async () => {
   const entry = { project_id: P_API, branch: 'production', service_id: 'd1:production', git_branch: 'main', vars: ['API_KEY'] };
   const files = { 'plan.json': planFile([entry]) };

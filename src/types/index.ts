@@ -1172,8 +1172,8 @@ export const ERROR_CODES = {
   // --- `capy deploy` through a connector ---
   /** No key for this provider is saved for the organization, or only its import key is, and nobody can answer here. */
   DEPLOY_KEY_MISSING: 'DEPLOY_KEY_MISSING',
-  /** Several keys of this provider are saved for the organization, and nobody can say here which one to use. The message lists their labels. */
-  SAVED_KEY_AMBIGUOUS: 'SAVED_KEY_AMBIGUOUS',
+  /** A person has to choose which saved key to use, and nobody can say here. The message lists the labels. */
+  SAVED_KEY_CHOICE_REQUIRED: 'SAVED_KEY_CHOICE_REQUIRED',
   /** The provider didn't accept the key. */
   DEPLOY_KEY_REJECTED: 'DEPLOY_KEY_REJECTED',
   /** The provider has nothing under the target's settings. */

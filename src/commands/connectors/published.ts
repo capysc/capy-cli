@@ -179,14 +179,14 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
     return { link: { label: `${label} keys`, url }, remedy: `Make a ${label} key at ${url}\nSave it with \`capy system set ${out.key.shared}\`` };
   };
   /** Found the way a delivery finds it, except that an import looks for the shared key first and borrows the other. */
-  const findKey = async (ctx: ResolvedContext, asked: Asked, opts: ConnectOpts, interactive: boolean): Promise<OutKey> => {
+  const findKey = async (ctx: ResolvedContext, asked: Asked, opts: ConnectOpts, promptable: boolean): Promise<OutKey> => {
     const reading = { ...connector, out: { ...out, key: { ...out.key, saved: out.key.shared, shared: out.key.saved } } };
     const savedKey: NonNullable<OutDeps['savedKey']> = async (name, shared, how) =>
       (deps.savedKey ?? (await import('../../system/systemStore')).getDirectionalConnectorSecret)(name, shared, { ...how, missingWithFallbackCode: codeOf(Stop.OtherKeyOnly) });
     const options = { ...asked.options, ...(asked.tokenEnv && { tokenEnv: asked.tokenEnv }) };
-    const adapter = connectorAdapter(reading, options, { savedKey, approved: asked.approved, ...(deps.env && { env: deps.env }), ...(deps.checkAddress && { checkAddress: deps.checkAddress }) });
+    const adapter = connectorAdapter(reading, options, { savedKey, approved: asked.approved, asksWhichKey: promptable, keyOpensList: true, ...(deps.env && { env: deps.env }), ...(deps.checkAddress && { checkAddress: deps.checkAddress }) });
     const target: TargetConfig = { name: '', kind: id, branch: '', vars: [], mode: 'ci', options };
-    return (await adapter.resolveAccess!(adapter, target, { orgId: ctx.orgId, devMode: !!opts.devMode, interactive })).resolvedOutKey!;
+    return (await adapter.resolveAccess!(adapter, target, { orgId: ctx.orgId, devMode: !!opts.devMode, interactive: promptable && !opts.dryRun })).resolvedOutKey!;
   };
 
   // ── Reading ─────────────────────────────────────────────────────────────
@@ -244,8 +244,9 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
   /** Reads with the key there is. A person can give a new one when the provider doesn't accept the saved one. */
   const readWithKey = async (ctx: ResolvedContext, asked: Asked, opts: ConnectOpts, promptable: boolean): Promise<Read | Refused> => {
     const mayAsk = promptable && !opts.dryRun;
-    const key = await findKey(ctx, asked, opts, mayAsk);
-    if (!key.ok) return { ok: false, code: key.code === ERROR_CODES.DEPLOY_KEY_MISSING ? codeOf(Stop.TokenMissing) : key.code, message: `${key.reason}.`, ...keyHelp(asked) };
+    const key = await findKey(ctx, asked, opts, promptable);
+    if (!key.ok) return { ok: false, code: key.code === ERROR_CODES.DEPLOY_KEY_MISSING ? codeOf(Stop.TokenMissing) : key.code, message: `${key.reason}.`,
+      ...(key.code === ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED ? { remedy: `Run this in a terminal to choose it, or save the one to always use with \`capy system set ${out.key.shared}\`` } : keyHelp(asked)) };
     const result = await read(ctx, asked, opts, promptable, outSender(out, asked.options, key.key, { sleep, ...(deps.fetch && { fetch: deps.fetch }) }));
     if (!(result instanceof OutFailure)) return result;
     const refusal = failed(result, asked);
@@ -357,7 +358,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
   const onlyImports = async (): Promise<never> => { throw new CapyError(`${label} variables are imported once, so there is nothing to link or rotate here.`, ERROR_CODES.CONNECTOR_OPTION_NOT_APPLICABLE); };
   return {
     name: id, displayName: label, kind: 'import', description: `One-time import of variables from ${label}`,
-    inputRefusals: [Stop.SettingsMissing, Stop.TargetAmbiguous, Stop.ConfirmationRequired, 'ENVIRONMENT_REQUIRED', ...places.flatMap(flagsOf).map(flag => `${upper(flag)}_REQUIRED`)].map(codeOf).concat(ERROR_CODES.SAVED_KEY_AMBIGUOUS),
+    inputRefusals: [Stop.SettingsMissing, Stop.TargetAmbiguous, Stop.ConfirmationRequired, 'ENVIRONMENT_REQUIRED', ...places.flatMap(flagsOf).map(flag => `${upper(flag)}_REQUIRED`)].map(codeOf).concat(ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED),
     connect: onlyImports, rotate: onlyImports, import: importValues,
   };
 }

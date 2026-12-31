@@ -29,6 +29,8 @@ export type OutDeps = Readonly<{
   approved?: boolean;
   /** A person can say which of several saved keys to use, though this command asks nothing else about keys. */
   asksWhichKey?: boolean;
+  /** Nothing says yet where to look at the provider, so the key decides what is listed. A person chooses it, even the only one. */
+  keyOpensList?: boolean;
   savedKey?: (name: string, shared: string, opts: GetDirectionalSecretOptions) => Promise<string | null>;
   checkAddress?: (name: string, address: Readonly<{ name: string; value: string; approved?: boolean }>, opts: Pick<GetDirectionalSecretOptions, 'orgId' | 'devMode' | 'interactive'>) => Promise<void>;
 }>;
@@ -89,7 +91,7 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
       const savedKey = deps.savedKey ?? (await import('../system/systemStore')).getDirectionalConnectorSecret;
       const key = await savedKey(out.key.saved, out.key.shared, {
         orgId: ctx.orgId, devMode: ctx.devMode, interactive: ctx.interactive ?? false, missingWithFallbackCode: ERROR_CODES.DEPLOY_KEY_MISSING,
-        otherKeys: async store => (await import('../flow/savedKeys')).keyPicker(store, connector.service, ctx.interactive === true || deps.asksWhichKey === true),
+        otherKeys: async store => (await import('../flow/savedKeys')).keyPicker(store, connector.service, { canAsk: ctx.interactive === true || deps.asksWhichKey === true, always: deps.keyOpensList === true }),
         ...(typeof out.address === 'string' ? {} : { address: { name: out.address.saved, value: address!, ...(deps.approved && { approved: true }) }, helpBaseUrl: address! }),
       });
       // COPY-FLAG: minimal neutral wording, here and below.
@@ -155,7 +157,7 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     switch (code) {
       case OutIssue.KeyRejected: return `Save a new key with \`capy system set ${out.key.saved}\`. ${keyHelp}`;
       case ERROR_CODES.DEPLOY_KEY_MISSING: return `Save one with \`capy system set ${out.key.saved}\`. ${keyHelp}`;
-      case ERROR_CODES.SAVED_KEY_AMBIGUOUS: return `Run this in a terminal to choose one, or save the one to always use with \`capy system set ${out.key.saved}\``;
+      case ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED: return `Run this in a terminal to choose one, or save the one to always use with \`capy system set ${out.key.saved}\``;
       case ERROR_CODES.SYSTEM_STORE_ADMIN_ONLY: return `Ask an organization admin to run this, or set ${out.key.variable} first. ${keyHelp}`;
       case ERROR_CODES.SYSTEM_STORE_ADDRESS_DIFFERS:
       case ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING:

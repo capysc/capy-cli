@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
+import inquirer from 'inquirer';
 import { findManagedConnector, listManagedKeys, SAVED_KEY_SOURCE } from '../../src/commands/connectors/shared';
 import { sealedOrigins } from '../../src/config/installation';
 import { codeOf } from '../../src/flow/codeOf';
@@ -39,18 +40,28 @@ test('a key is saved once, listed without its value, and copied exactly', async 
   expect(await refused(keys.read('examplemail', 'Mail'))).toBe('SAVED_KEY_NOT_FOUND');
 });
 
-test('a command uses the only key of a service, and never picks one of several by itself', async () => {
+test('the only key is used and named where the target is chosen, and left to the person where it is not', async () => {
   const { open } = store({ _CONNECTOR_EXAMPLEMAIL_API_KEY: 'from capy connect' });
   const keys = savedKeys(open);
   const from = await open();
-  expect(keyPicker(from, 'examplemail', false)).toBeNull();
+  const chosen = { canAsk: false, always: false };
+  expect(keyPicker(from, 'examplemail', chosen)).toBeNull();
   await keys.save(sandbox, 'sandbox-value', 'add');
   await keys.save({ service: 'example', label: 'Other', environment: null }, 'other-value', 'add');
-  expect(await keyPicker(from, 'examplemail', false)!()).toBe('sandbox-value');
+  const said = spyOn(console, 'error').mockImplementation(() => {});
+  expect(await keyPicker(from, 'examplemail', chosen)!()).toBe('sandbox-value');
+  expect(said.mock.calls.flat()).toEqual(['  Using the examplemail key Mail sandbox (sandbox)']);
+  said.mockRestore();
+  await expect(keyPicker(from, 'examplemail', { canAsk: false, always: true })!()).rejects.toMatchObject({ code: 'SAVED_KEY_CHOICE_REQUIRED', details: { labels: ['Mail sandbox'] } });
+  const asked = spyOn(inquirer, 'prompt').mockImplementation((async () => ({ answer: 0 })) as never);
+  expect(await keyPicker(from, 'examplemail', { canAsk: true, always: true })!()).toBe('sandbox-value');
+  expect(JSON.stringify(asked.mock.calls)).toContain('Mail sandbox (sandbox)');
+  expect(JSON.stringify(asked.mock.calls)).not.toContain('sandbox-value');
+  asked.mockRestore();
   await keys.save(live, 'live-value', 'add');
-  const stopped = await keyPicker(from, 'examplemail', false)!().catch((e: unknown) => e);
-  expect(stopped).toMatchObject({ code: 'SAVED_KEY_AMBIGUOUS', details: { labels: ['Mail sandbox', 'Mail live'] } });
-  expect(String(stopped)).toContain('Mail sandbox, Mail live');
+  const stopped = await keyPicker(from, 'examplemail', chosen)!().catch((e: unknown) => e);
+  expect(stopped).toMatchObject({ code: 'SAVED_KEY_CHOICE_REQUIRED', details: { labels: ['Mail sandbox', 'Mail live'] } });
+  expect(String(stopped)).toContain('Mail sandbox (sandbox), Mail live (live)');
   expect(JSON.stringify(stopped) + String(stopped)).not.toContain('-value');
 });
 
