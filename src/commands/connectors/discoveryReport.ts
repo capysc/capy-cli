@@ -4,18 +4,19 @@ import { discoveryExitCode } from './discoveryExit';
 
 const B = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
-// Only report names and counts. Keep historical JSON keys and terminal output.
-export const reportDokployDiscovery: NonNullable<ConnectorModule['reportDiscovery']> = (outcome, opts, provider) => {
+/** Reports what a discovery planned and did: names and counts only. `projectKey` is the JSON key that holds the provider's project name. */
+export const discoveryReporter = (label: string, projectKey: string): NonNullable<ConnectorModule['reportDiscovery']> => (outcome, opts, provider) => {
+  const projectOf = (row: Readonly<Record<string, unknown>>): unknown => row[projectKey];
   const planForOutput = {
     ...(outcome.plan.environmentFilter ? { environmentFilter: outcome.plan.environmentFilter } : {}),
     folders: outcome.plan.folders.map((f) => ({
       repoDir: f.repoDir,
       folder: f.folder || '.',
-      dokployProject: f.projectName,
+      [projectKey]: f.projectName,
       service: f.serviceName,
       initialized: f.initialized,
       ...(f.mergedServices
-        ? { mergedServices: f.mergedServices.map((m) => ({ dokployProject: m.projectName, service: m.serviceName, branches: m.environmentNames })) }
+        ? { mergedServices: f.mergedServices.map((m) => ({ [projectKey]: m.projectName, service: m.serviceName, branches: m.environmentNames })) }
         : {}),
       environments: f.environments.map((e) => ({
         branch: e.environmentName,
@@ -34,7 +35,7 @@ export const reportDokployDiscovery: NonNullable<ConnectorModule['reportDiscover
       candidates: c.candidates.map((cand) => `${cand.projectName}/${cand.serviceName}`),
     })),
     unmatched: outcome.plan.unmatched.map((u) => ({
-      dokployProject: u.projectName,
+      [projectKey]: u.projectName,
       service: u.serviceName,
       reason: u.reason,
     })),
@@ -137,12 +138,12 @@ export const reportDokployDiscovery: NonNullable<ConnectorModule['reportDiscover
     }
   }
   if (planForOutput.folders.length === 0) {
-    console.log('  No matching Dokploy services found.');
+    console.log(`  No matching ${label} services found.`);
   }
   for (const f of planForOutput.folders) {
-    console.log(`  ${B(f.folder)}  (${f.dokployProject} / ${f.service})${f.initialized ? '' : ' — capy (init)'}`);
+    console.log(`  ${B(f.folder)}  (${projectOf(f)} / ${f.service})${f.initialized ? '' : ' — capy (init)'}`);
     for (const m of f.mergedServices ?? []) {
-      console.log(`    + ${m.dokployProject} / ${m.service} → ${f.folder} (branch ${m.branches.join(', ')})`);
+      console.log(`    + ${projectOf(m)} / ${m.service} → ${f.folder} (branch ${m.branches.join(', ')})`);
     }
     for (const e of f.environments) {
       const checkoutCmd = e.branchExists === true ? `checkout ${e.branch}` : `checkout -b ${e.branch}`;
@@ -160,7 +161,7 @@ export const reportDokployDiscovery: NonNullable<ConnectorModule['reportDiscover
   if (planForOutput.unmatched.length > 0) {
     console.log('  Unmatched:');
     for (const u of planForOutput.unmatched) {
-      console.log(`    ${u.dokployProject} / ${u.service} (${u.reason})`);
+      console.log(`    ${projectOf(u)} / ${u.service} (${u.reason})`);
     }
   }
   if (outcome.cancelled) {

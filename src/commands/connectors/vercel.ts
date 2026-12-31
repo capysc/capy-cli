@@ -107,7 +107,7 @@ import {
   orderEnvironments,
   resolveCollisions,
   runDiscoverySequences,
-} from './dokployDiscovery';
+} from './discoveryPlan';
 import { CONNECTOR_DISCOVERY_CODES } from './discoveryCodes';
 import {
   ExistingProjectsSnapshot,

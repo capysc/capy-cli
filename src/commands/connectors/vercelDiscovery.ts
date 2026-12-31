@@ -51,7 +51,7 @@ import {
   detectCollisions,
   normalizeRelativeDir,
   orderEnvironments,
-} from './dokployDiscovery';
+} from './discoveryPlan';
 import type { ConnectOpts } from './registry';
 import type { EnvironmentBranchChoice } from './vercelEnvironmentMap';
 
@@ -111,7 +111,6 @@ function envFromPlan(plan: VercelEnvironmentPlan, m: MatchedProject): Omit<Disco
     // The project's production git branch — informational only, never the Capy
     // branch (the Vercel environment is), same role as Dokploy's `gitBranch`.
     ...(m.productionBranch ? { gitBranch: m.productionBranch } : {}),
-    rawEnv: null,
     skipped: plan.skipped.map((s) => ({ name: s.name, code: s.reason, ...(s.gitBranch ? { gitBranch: s.gitBranch } : {}) })),
   };
 }

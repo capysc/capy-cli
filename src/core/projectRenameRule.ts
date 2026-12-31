@@ -10,7 +10,7 @@
  * `projectNameProblem` itself, the create flow and discovery are not changed: this builds on them.
  */
 import { ERROR_CODES } from '../types/index';
-import { DISCOVERY_PROJECT_NAME_MAX_LENGTH } from '../commands/connectors/dokployDiscovery';
+import { DISCOVERY_PROJECT_NAME_MAX_LENGTH } from '../commands/connectors/discoveryPlan';
 import { PROJECT_NAME_PATTERN, projectNameProblem, type ProjectNameProblem } from './projectNameRule';
 
 export type RenameNameProblem = ProjectNameProblem;

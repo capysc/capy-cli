@@ -2,7 +2,7 @@ import { ConnectorMetadata } from '../../types/index';
 import type { Blocked } from '../../ui/screens/contract';
 import type { DokployImportSource } from '../../deploy/dokployApi';
 import type { VercelImportSource } from '../../deploy/vercelApi';
-import type { DiscoveryContext, DiscoveryOutcome } from './dokployDiscovery';
+import type { DiscoveryContext, DiscoveryOutcome } from './discoveryPlan';
 export type { DiscoveryContext };
 import { ResolvedContext } from './shared';
 import type { RawConflictFlags } from '../../sync/conflicts';

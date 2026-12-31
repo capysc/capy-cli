@@ -27,7 +27,7 @@ import { ProjectManager } from '../core/projectManager';
 import { PROJECT_RENAME_PATTERN_SOURCE, renameNameProblem } from '../core/projectRenameRule';
 import { FileManager } from '../files/fileManager';
 import { isGitRepo, originRemoteUrl, repoRelPath } from '../deploy/git';
-import { defaultDiscoveryProjectName, parseGitRemoteUrl } from './connectors/dokployDiscovery';
+import { defaultDiscoveryProjectName, parseGitRemoteUrl } from './connectors/discoveryPlan';
 import { existingProjectNamed } from './projectCreateCommand';
 import { refuse, refusalFor, settle, type Refusal } from './projectLifecycleCommand';
 import { EXIT_NEEDS_INPUT } from '../ui/interactive';

@@ -37,28 +37,29 @@ export interface DiscoveryCodes {
   readonly commitFailed: string;
 }
 
-/** Dokploy's spellings: exactly the strings its discovery has always reported. */
-export const DOKPLOY_DISCOVERY_CODES: DiscoveryCodes = {
+/** A provider's own spellings. Dokploy has always reported these, and a published connector does the same with its id. */
+export const discoveryCodesFor = (prefix: string): DiscoveryCodes => ({
   keepsServiceCode: false,
-  pushFailed: 'DOKPLOY_PUSH_FAILED',
-  folderNotInitialized: 'DOKPLOY_FOLDER_NOT_INITIALIZED',
-  projectLookupFailed: 'DOKPLOY_PROJECT_LOOKUP_FAILED',
-  projectNameExists: 'DOKPLOY_PROJECT_NAME_EXISTS',
-  projectNotFound: 'DOKPLOY_PROJECT_NOT_FOUND',
-  initFailed: 'DOKPLOY_INIT_FAILED',
-  projectNameTooLong: 'DOKPLOY_PROJECT_NAME_TOO_LONG',
-  keyResolutionFailed: 'DOKPLOY_KEY_RESOLUTION_FAILED',
-  folderDirty: 'DOKPLOY_FOLDER_DIRTY',
-  branchProtected: 'DOKPLOY_BRANCH_PROTECTED',
-  keepMissing: 'DOKPLOY_KEEP_MISSING',
-  checkoutFailed: 'DOKPLOY_CHECKOUT_FAILED',
-  remoteUnreadable: 'DOKPLOY_REMOTE_UNREADABLE',
-  commitWouldMix: 'DOKPLOY_COMMIT_WOULD_MIX',
-  commitBranchInvalid: 'DOKPLOY_COMMIT_BRANCH_INVALID',
-  commitBranchExists: 'DOKPLOY_COMMIT_BRANCH_EXISTS',
-  gitIdentityMissing: 'DOKPLOY_GIT_IDENTITY_MISSING',
-  commitFailed: 'DOKPLOY_COMMIT_FAILED',
-};
+  pushFailed: `${prefix}_PUSH_FAILED`,
+  folderNotInitialized: `${prefix}_FOLDER_NOT_INITIALIZED`,
+  projectLookupFailed: `${prefix}_PROJECT_LOOKUP_FAILED`,
+  projectNameExists: `${prefix}_PROJECT_NAME_EXISTS`,
+  projectNotFound: `${prefix}_PROJECT_NOT_FOUND`,
+  initFailed: `${prefix}_INIT_FAILED`,
+  projectNameTooLong: `${prefix}_PROJECT_NAME_TOO_LONG`,
+  keyResolutionFailed: `${prefix}_KEY_RESOLUTION_FAILED`,
+  folderDirty: `${prefix}_FOLDER_DIRTY`,
+  branchProtected: `${prefix}_BRANCH_PROTECTED`,
+  keepMissing: `${prefix}_KEEP_MISSING`,
+  checkoutFailed: `${prefix}_CHECKOUT_FAILED`,
+  remoteUnreadable: `${prefix}_REMOTE_UNREADABLE`,
+  commitWouldMix: `${prefix}_COMMIT_WOULD_MIX`,
+  commitBranchInvalid: `${prefix}_COMMIT_BRANCH_INVALID`,
+  commitBranchExists: `${prefix}_COMMIT_BRANCH_EXISTS`,
+  gitIdentityMissing: `${prefix}_GIT_IDENTITY_MISSING`,
+  commitFailed: `${prefix}_COMMIT_FAILED`,
+});
+export const DOKPLOY_DISCOVERY_CODES = discoveryCodesFor('DOKPLOY');
 
 /** The provider-neutral spellings, for every provider other than Dokploy. */
 export const CONNECTOR_DISCOVERY_CODES: DiscoveryCodes = {

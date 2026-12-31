@@ -45,7 +45,7 @@ import {
   DiscoverySequenceDeps,
   GitRemoteRef,
   defaultDiscoveryProjectName,
-} from './dokployDiscovery';
+} from './discoveryPlan';
 import { PROJECT_FILE_COPY } from '../../core/projectFileCopy';
 
 export async function defaultConfirm(message: string, defaultValue: boolean): Promise<boolean> {

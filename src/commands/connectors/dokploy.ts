@@ -61,7 +61,7 @@ import { BaseUrlStore, Unanswered, offerSaveAskedBaseUrl, realBaseUrlStoreOpener
 import { syncFolder, type FolderSync, type GateOptions } from '../../sync/gate';
 import { fingerprint, ResolvedContext } from './shared';
 import { ConnectOpts, ConnectorModule, ConnectResult, ImportOutcome, ImportWarning, RotateResult } from './registry';
-import { reportDokployDiscovery } from './dokployReport';
+import { discoveryReporter } from './discoveryReport';
 import { DOKPLOY_DISCOVERY_CODES } from './discoveryCodes';
 import {
   ExistingProjectsSnapshot,
@@ -825,7 +825,7 @@ export function createDokployConnector(deps: DokployConnectorDeps = {}): Connect
   const connector: ConnectorModule = {
     name: 'dokploy',
     displayName: 'Dokploy',
-    reportDiscovery: reportDokployDiscovery,
+    reportDiscovery: discoveryReporter('Dokploy', 'dokployProject'),
     inputRefusals: ['DOKPLOY_SETTINGS_MISSING', 'DOKPLOY_CONFIRMATION_REQUIRED', 'DOKPLOY_TARGET_AMBIGUOUS'],
     // COPY-FLAG: new user-facing string, minimal/neutral wording.
     description: 'One-time import of env vars from a Dokploy Application or Compose service',
