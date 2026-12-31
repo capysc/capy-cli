@@ -4,7 +4,7 @@ import { resolveActiveUrl } from '../config/profileConfig';
 import { Auth, type KeyConnector, type Out } from '../flow/connector';
 import type { DeployAdapter, TargetConfig } from './adapter';
 import { connectorAdapter, placeFor } from './outAdapter';
-import { askForOptions } from './outSetup';
+import { setUpTarget } from './outSetup';
 import { getAdapter } from './registry';
 
 /** The sign-in to read Capy's catalog with. Null when none can be read here. */
@@ -31,7 +31,9 @@ export async function adapterForTarget(
   published: typeof publishedOut = publishedOut,
 ): Promise<DeployAdapter | null> {
   const connector = await published(kind, devMode);
-  return connector && placeFor(connector.out, options) ? connectorAdapter(connector, options) : getAdapter(kind);
+  if (connector && placeFor(connector.out, options)) return connectorAdapter(connector, options);
+  // Without a built-in adapter the connector still answers, because it can say what the target is missing.
+  return getAdapter(kind) ?? (connector && connectorAdapter(connector, options));
 }
 
 /** What sets up a target of this kind: the built-in adapter, or else Capy's connector, which says what to ask. */
@@ -39,9 +41,9 @@ export async function adapterForSetup(kind: string, devMode: boolean, published:
   const builtIn = getAdapter(kind);
   if (builtIn) return builtIn;
   const connector = await published(kind, devMode);
-  return connector && { ...connectorAdapter(connector, {}), setup: async ({ existingOpts }) => {
-    const options = await askForOptions(connector.out, connector.label, existingOpts);
-    return { options, adapter: connectorAdapter(connector, options) };
+  return connector && { ...connectorAdapter(connector, {}), setup: async input => {
+    const target = await setUpTarget(connector, input, devMode);
+    return { ...target, adapter: connectorAdapter(connector, target.options) };
   } };
 }
 

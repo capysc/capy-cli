@@ -1,8 +1,12 @@
-/** Asks a person for a new target's settings, with the questions its connector declares. Knows no provider. */
+/** Finds a new target in the provider's lists, or asks for its settings with the questions its connector declares. Knows no provider. */
 import inquirer from 'inquirer';
-import { OptionUse, type Out, type OutPlace } from '../flow/connector';
-import { placeFor } from './outAdapter';
-import { ownAddressProblem } from './outSend';
+import { OptionUse, type KeyConnector, type Out, type OutFind, type OutPlace } from '../flow/connector';
+import { ERROR_CODES } from '../types/index';
+import type { AdapterCallContext, TargetSetup } from './adapter';
+import { COMMON_OPTIONS, connectorAdapter, placeFor, type OutKey } from './outAdapter';
+import { START } from './outFind';
+import { askTheRest, confirmed, followLink, type Picked } from './outPick';
+import { outSender, ownAddressProblem, OutFailure, type OutSend } from './outSend';
 
 const usable = ({ options }: OutPlace): readonly string[] => Object.keys(options).filter(name => options[name] !== OptionUse.Unused);
 
@@ -12,7 +16,7 @@ function placeName(out: Out, place: OutPlace): string {
   return (own.length ? own : usable(place)).map(name => out.asks[name]).join(', ');
 }
 
-async function choosePlace(out: Out, label: string, existing: Readonly<Record<string, string>>): Promise<OutPlace> {
+async function choosePlace<P extends OutPlace>(out: Readonly<{ asks: Out['asks']; places: readonly P[] }> & Out, label: string, existing: Readonly<Record<string, string>>): Promise<P> {
   if (out.places.length === 1) return out.places[0];
   const current = placeFor(out, existing);
   const { place } = await inquirer.prompt([{ type: 'list', name: 'place', message: `Which setting names the place in ${label}?`,
@@ -26,7 +30,78 @@ export async function askForOptions(out: Out, label: string, existing: Readonly<
     if (!answer.trim()) return place.options[name] === OptionUse.Required ? 'this one is needed' : true;
     return typeof out.address !== 'string' && name === out.address.option ? ownAddressProblem(answer) ?? true : true;
   };
-  const answers: Record<string, string> = await inquirer.prompt(usable(place).map(name => ({
-    type: 'input', name, message: `${out.asks[name]}:`, default: existing[name], validate: (answer: string) => problem(name, answer) })) as never);
-  return Object.fromEntries(Object.entries(answers).map(([name, answer]) => [name, answer.trim()] as const).filter(([, answer]) => answer !== ''));
+  // An empty answer to a question with a default gives the default, so a saved optional setting is kept or dropped first.
+  const saved = usable(place).filter(name => place.options[name] === OptionUse.Optional && existing[name]);
+  const keeps: Record<string, boolean> = saved.length === 0 ? {} : await inquirer.prompt(saved.map(name => ({
+    type: 'confirm', name, message: `Keep "${existing[name]}"? (${out.asks[name]})`, default: true })) as never);
+  const kept = saved.filter(name => keeps[name]);
+  const answers: Record<string, string> = await inquirer.prompt(usable(place).filter(name => !kept.includes(name)).map(name => ({
+    type: 'input', name, message: `${out.asks[name]}:`, default: saved.includes(name) ? undefined : existing[name], validate: (answer: string) => problem(name, answer) })) as never);
+  const carried = [...kept, ...COMMON_OPTIONS].filter(name => Object.hasOwn(existing, name)).map(name => [name, existing[name]] as const);
+  return Object.fromEntries([...carried, ...Object.entries(answers).map(([name, answer]) => [name, answer.trim()] as const).filter(([, answer]) => answer !== '')]);
+}
+
+type Findable = OutPlace & Readonly<{ find: OutFind }>;
+const answerTo = async (question: Readonly<{ type: 'input' | 'confirm'; message: string; default?: unknown; validate?: (answer: string) => string | true }>, name: string): Promise<unknown> =>
+  (await inquirer.prompt([{ ...question, name }]) as Readonly<Record<string, unknown>>)[name];
+
+/** By link when it leads all the way, else from the lists. Null when there is nothing to pick. */
+async function pick(out: Out, label: string, places: readonly Findable[], send: OutSend): Promise<Readonly<{ place: Findable; picked: Picked }> | null> {
+  const link = String(await answerTo({ type: 'input', message: `Paste its link from ${label}, or press Enter to choose from a list:` }, 'link')).trim();
+  const ways = await places.reduce<Promise<readonly Readonly<{ place: Findable; way: Awaited<ReturnType<typeof followLink>> }>[]>>(async (before, place) =>
+    [...await before, { place, way: link ? await followLink(place.find, send, link) : { trail: START, left: place.find.steps } }], Promise.resolve([]));
+  const led = ways.find(({ way }) => way.left.length === 0);
+  const chosen = led?.place ?? await choosePlace({ ...out, places }, label, {});
+  const trail = await askTheRest(chosen.find, send, ways.find(({ place }) => place === chosen)!.way);
+  if (!trail) return null;
+  const picked = await confirmed(chosen.find, trail);
+  return picked ? { place: chosen, picked } : pick(out, label, places, send);
+}
+
+/** What the lists can't say. A setting that counts only in another environment isn't asked. */
+async function askWhatIsLeft(out: Out, place: Findable, options: Readonly<Record<string, string>>): Promise<Readonly<Record<string, string>>> {
+  const left = usable(place).filter(name => !Object.hasOwn(options, name) && !Object.hasOwn(place.find.options, name) &&
+    !place.records?.narrow.some(narrow => narrow.option === name && options[place.records!.environment.option] !== narrow.environment));
+  const answers: Record<string, string> = left.length === 0 ? {} : await inquirer.prompt(left.map(name => ({ type: 'input', name, message: `${out.asks[name]}:`,
+    validate: (answer: string) => answer.trim() || place.options[name] !== OptionUse.Required ? true : 'this one is needed' })) as never);
+  return { ...options, ...Object.fromEntries(Object.entries(answers).map(([name, answer]) => [name, answer.trim()] as const).filter(([, answer]) => answer !== '')) };
+}
+
+/** The key for the lists. The address was typed a moment ago, so a person can agree to it before one is saved. */
+async function keyForLists(connector: KeyConnector & Readonly<{ out: Out }>, options: Readonly<Record<string, string>>, ctx: AdapterCallContext): Promise<OutKey | undefined> {
+  const find = async (approved: boolean): Promise<OutKey | undefined> => {
+    const adapter = connectorAdapter(connector, options, { approved });
+    return (await adapter.resolveAccess!(adapter, { name: '', kind: connector.id, branch: '', vars: [], mode: 'ci', options }, ctx)).resolvedOutKey;
+  };
+  const key = await find(false);
+  if (!key || key.ok || key.code !== ERROR_CODES.SYSTEM_STORE_ADDRESS_MISSING || typeof connector.out.address === 'string') return key;
+  const host = new URL(options[connector.out.address.option]).host;
+  return await answerTo({ type: 'confirm', message: `Capy will send your ${connector.label} key to ${host} to list what is there. Continue?`, default: true }, 'send') ? find(true) : key;
+}
+
+/** Sets up a target. A saved one is edited as its settings, and so is a new one when the lists can't be read. */
+export async function setUpTarget(connector: KeyConnector & Readonly<{ out: Out }>, { existingOpts, orgId }: Pick<TargetSetup, 'existingOpts' | 'orgId'>, devMode: boolean): Promise<Readonly<{ options: Record<string, string>; productionBranch?: string }>> {
+  const { out, label } = connector;
+  const places = out.places.filter((place): place is Findable => place.find !== undefined);
+  if (places.length === 0 || placeFor(out, existingOpts)) return { options: await askForOptions(out, label, existingOpts) };
+  const own = typeof out.address === 'string' ? null : out.address.option;
+  const at: Record<string, string> = own === null ? {} : { [own]: String(await answerTo({ type: 'input', message: `${out.asks[own]}:`, default: existingOpts[own],
+    validate: answer => ownAddressProblem(answer) ?? true }, own)).trim() };
+  const typed = async (why: string) => {
+    console.log(`  ${why} Type the settings instead.`);
+    return { options: await askForOptions(out, label, { ...existingOpts, ...at }) };
+  };
+  // Never asks for a key and never saves one: this also runs for a preview.
+  const key = await keyForLists(connector, at, { orgId, devMode, interactive: false });
+  if (!key?.ok) return typed(`Capy can't list what is in ${label} yet${key ? `: ${key.reason}` : ''}.`);
+  const send = outSender(out, at, key.key, { sleep: ms => new Promise(done => setTimeout(done, ms)) });
+  try {
+    const found = await pick(out, label, places, send);
+    if (!found) return typed(`This key sees nothing there in ${label}.`);
+    const { place, picked } = found;
+    return { options: { ...await askWhatIsLeft(out, place, { ...at, ...picked.options }) }, ...(picked.branch !== undefined && { productionBranch: picked.branch }) };
+  } catch (error) {
+    if (error instanceof OutFailure) return typed(`Capy couldn't list what is in ${label} (${error.message}).`);
+    throw error;
+  }
 }

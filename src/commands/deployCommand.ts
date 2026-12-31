@@ -1678,6 +1678,7 @@ async function commitAndOpenDeployPr(
   baseBranch: string,
   msg: string,
   target: TargetConfig,
+  adapter: DeployAdapter,
   deployKeepContent: string,
 ): Promise<{ ok: true; prUrl?: string } | { ok: false }> {
   try {
@@ -1704,7 +1705,7 @@ async function commitAndOpenDeployPr(
     }
     console.log(`  ${GREEN('✓')} push    ${branchName} ${DIM(`(off origin/${baseBranch})`)}`);
     const title = `deploy: ${target.name} → ${target.branch} (${target.kind})`;
-    const body = buildDeployPrBody(target);
+    const body = buildDeployPrBody(target, adapter);
     const pr = createPr(wt, title, body, baseBranch);
     if (pr.ok) {
       console.log(`  ${GREEN('✓')} PR      ${pr.url ?? '(open)'}`);
@@ -1735,6 +1736,7 @@ async function openCiDeployPr(
   baseBranch: string,
   msg: string,
   target: TargetConfig,
+  adapter: DeployAdapter,
   deployKeepContent: string,
 ): Promise<{ ok: true } | { ok: false }> {
   const now = new Date();
@@ -1749,7 +1751,7 @@ async function openCiDeployPr(
     return { ok: false };
   }
 
-  const committed = await commitAndOpenDeployPr(cwd, wt, branchName, baseBranch, msg, target, deployKeepContent);
+  const committed = await commitAndOpenDeployPr(cwd, wt, branchName, baseBranch, msg, target, adapter, deployKeepContent);
   if (!committed.ok) return { ok: false };
 
   console.log('');
@@ -2438,7 +2440,7 @@ export async function deployCommand(
   // touched — no stash, no checkout-back, nothing to strand on failure.
   const prOutcome =
     mode === 'ci' && !options.dryRun && keepLockChanged
-      ? await openCiDeployPr(cwd, baseBranch, msg, target, deployKeepContent)
+      ? await openCiDeployPr(cwd, baseBranch, msg, target, adapter, deployKeepContent)
       : { ok: true as const };
   if (!prOutcome.ok) return 1;
 

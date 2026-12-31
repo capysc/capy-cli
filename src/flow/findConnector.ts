@@ -77,7 +77,8 @@ export async function targetsInCatalog(auth: AuthService): Promise<readonly Read
   if (response.status === 404) return [];
   const reply: unknown = response.ok ? await response.json().catch(() => null) : null;
   const targets = reply !== null && typeof reply === 'object' && 'targets' in reply ? reply.targets : null;
-  return Array.isArray(targets) && targets.every(t => typeof t?.id === 'string' && typeof t.label === 'string') ? targets : refuse(ConnectorIssue.Unavailable);
+  // They are printed as they are, so nothing that could steer a terminal gets in.
+  return Array.isArray(targets) && targets.every(t => typeof t?.id === 'string' && /^[a-z][a-z0-9_-]{0,62}$/.test(t.id) && typeof t.label === 'string' && /^[^\p{C}\p{Zl}\p{Zp}]{1,80}$/u.test(t.label)) ? targets : refuse(ConnectorIssue.Unavailable);
 }
 /** Only Capy's reviewed catalog can say that an organization may keep a provider's key. An agent's own connector can't. Answers that connector. */
 export async function checkKeyAllowed(auth: AuthService, { service, environment }: SavedKey): Promise<Published> {

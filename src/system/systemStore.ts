@@ -529,6 +529,15 @@ async function requireKeyAddress(ctx: SystemStoreContext, keyName: string, addre
   await commitSystemStore(ctx, setting(address.name, address.value));
 }
 
+/** Returns only when a key that isn't in the store may go to `address`. Asks and refuses the same way as for a saved key. */
+export async function checkKeyAddress(
+  keyName: string,
+  address: KeyAddress,
+  opts: Pick<GetDirectionalSecretOptions, 'orgId' | 'devMode' | 'interactive'>,
+): Promise<void> {
+  await requireKeyAddress(await openSystemStoreContext(opts), keyName, address, opts.interactive);
+}
+
 export interface GetDirectionalSecretOptions {
   orgId?: string;
   apiUrl?: string;

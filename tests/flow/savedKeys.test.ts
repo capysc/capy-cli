@@ -7,7 +7,7 @@ import { nextStep } from '../../src/flow/nextStep';
 import { OrganizationKey } from '../../src/flow/record';
 import { PlanIssue, readPlan } from '../../src/flow/plan';
 import { KeyEnvironment, parseSignInConnector, readConnector } from '../../src/flow/connector';
-import { checkKeyAllowed, fromCatalog } from '../../src/flow/findConnector';
+import { checkKeyAllowed, fromCatalog, targetsInCatalog } from '../../src/flow/findConnector';
 import { readSavedKey } from '../../src/flow/savedKey';
 import { savedKeys } from '../../src/flow/savedKeys';
 import { assertValidConnectorName } from '../../src/system/systemStore';
@@ -128,7 +128,10 @@ test('only the catalog can allow a key, for the environments it lists', async ()
   const served: readonly { id: string }[] = [keyConnector, web, single, { ...keyConnector, id: 'newer', service: 'newer', auth: 'not_yet_known' } as { id: string }];
   const real = globalThis.fetch;
   const before = { CAPY_API_URL: process.env.CAPY_API_URL, CAPY_KEEP_ORIGIN: process.env.CAPY_KEEP_ORIGIN };
+  const listed: string[] = [];
+  const labels = ['Boats', 'Boats\u001b[2J'];
   const answer = (async (url: string) => {
+    if (String(url).endsWith('/connector-releases')) return Response.json({ targets: [{ id: 'boats', label: labels[listed.push(url) - 1] }] });
     const connector = served.find(c => String(url).endsWith('/connector-releases/' + c.id));
     return connector ? new Response(JSON.stringify(connector)) : new Response('', { status: 404 });
   }) as never;
@@ -140,6 +143,9 @@ test('only the catalog can allow a key, for the environments it lists', async ()
     expect(await check('examplemail', 'sandbox')).toBe('accepted');
     expect(await check('single', null)).toBe('accepted');
     expect(await check('newer', 'live')).toBe('CLI_UPDATE_REQUIRED');
+    // Its names are printed as they are, so one that could steer a terminal is refused.
+    expect(await targetsInCatalog(auth)).toEqual([{ id: 'boats', label: 'Boats' }]);
+    expect(await refused(targetsInCatalog(auth))).toBe('CONNECTORS_UNAVAILABLE');
     for (const [service, environment] of [['examplemail', null], ['single', 'live'], ['boards', null], ['unknown', 'live']] as const)
       expect(await check(service, environment)).toBe('KEY_NOT_ALLOWED');
   } finally {

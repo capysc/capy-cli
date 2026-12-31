@@ -2,11 +2,10 @@
  * The deploy PR's description, shared by `capy deploy` (CI mode) and the batch
  * deploy (`batchDeploy.ts`). Names only: never a value.
  */
-import type { TargetConfig } from './adapter';
+import type { DeployAdapter, TargetConfig } from './adapter';
 import { getAdapter } from './registry';
 
-export function buildDeployPrBody(target: TargetConfig): string {
-  const adapter = getAdapter(target.kind);
+export function buildDeployPrBody(target: TargetConfig, adapter: Pick<DeployAdapter, 'label' | 'needsDeployToken'> | null = getAdapter(target.kind)): string {
   const adapterLabel = adapter ? adapter.label : target.kind;
   const optionsTable = Object.entries(target.options)
     .map(([k, v]) => `- \`${k}\`: \`${String(v)}\``)

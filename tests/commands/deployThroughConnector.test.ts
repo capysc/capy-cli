@@ -189,6 +189,16 @@ test('sets up a target, delivers every variable and deploys, then takes only its
   expect(JSON.parse(readFileSync(join(REPO, '.capy', 'deploy.json'), 'utf-8')).targets.boat).toEqual({
     name: 'boat', kind: 'boats', branch: 'main', vars: Object.keys(VALUES), knownVars: Object.keys(VALUES), mode: 'direct', options: { harbor: HOST, boatId: 'b_1' } });
   asked.mockClear();
+  // Editing can drop an optional setting, and leaves alone what a person wrote into the file for any provider.
+  const written = JSON.parse(readFileSync(join(REPO, '.capy', 'deploy.json'), 'utf-8')).targets.boat;
+  await quietly(async () => {
+    const edited = await runPicker(REPO, { orgId: 'org_1', projectId: 'proj_1', variables: Object.keys(VALUES), branches: ['main'] },
+      { ...written, options: { ...written.options, deck: '3', tokenEnv: 'MINE', timeoutSeconds: 30 } });
+    expect(edited!.options).toEqual({ harbor: HOST, boatId: 'b_1', tokenEnv: 'MINE', timeoutSeconds: 30 });
+    return 0;
+  });
+  expect(asked.mock.calls.flatMap(([all]) => all).filter(q => q.name === 'deck').map(q => [q.type, q.message])).toEqual([['confirm', 'Keep "3"? (Deck (leave blank for all))'], ['input', 'Deck (leave blank for all):']]);
+  asked.mockClear();
   const saved = readFileSync(join(REPO, '.capy', 'deploy.json'), 'utf-8');
   const deployed = await quietly(() => deployCommand('boat', { yes: true }, REPO));
   expect(deployed.shown).toContain('2 written');

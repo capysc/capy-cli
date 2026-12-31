@@ -99,14 +99,22 @@ type Match = Readonly<{ field: string; is: string | boolean }>;
 export type OutCheck = Readonly<{
   /** Absent: the reply that holds the variables. */
   read?: OutRequest;
-  /** The first of these fields that has a value counts. */
+  /** Checked only when this holds in the reply that holds the variables. */
+  when?: Match;
+  /** The first of these fields that has a value counts. Empty: the reply itself, for one that is a single text. */
   fields: readonly string[];
-  /** Without this or `fact`, the field only has to have a value. */
+  /** Without this, `atLeast` or `fact`, the field only has to have a value. */
   is?: string | boolean;
+  /** A version like 1.2.3, which the field has to reach. */
+  atLeast?: string;
   fact?: PullRequestFact;
   /** Only when a pull request is what starts the deployment. Always true with `fact`. */
   pullRequest: boolean;
   otherwise: string;
+  /** Shown with `otherwise`, for looking it up. Capy never decides anything by it. */
+  code?: string;
+  /** Say it and go on, even when the check couldn't be made. */
+  warn?: boolean;
 }>;
 /** The provider keeps all variables in one text, as NAME=value lines. Capy changes only its own marked part of it. */
 export type TextDelivery = Readonly<{
@@ -155,7 +163,37 @@ export type RecordDelivery = Readonly<{
 export type OutRelease = Readonly<{
   request: OutRequest;
   /** Ours is the first one that wasn't listed before the request. `items` is absent when the reply is the list itself. */
-  follow?: Readonly<{ list: OutRequest; items?: string; id: string; status: string; done: readonly string[]; failed: readonly string[] }>;
+  follow?: Readonly<{ list: OutRequest; items?: string; id: string; status: string; done: readonly string[]; failed: readonly string[];
+    /** Reads the log of a deployment that failed, as {deployment.id}. `field` is absent when the reply is the log itself. */
+    log?: Readonly<{ read: OutRequest; field?: string }> }>;
+}>;
+/** Where a step of `find` gets its rows. */
+export type FindSource =
+  /** Rows that are always there. `onlyWhenAlone`: finding targets passes over them when the same project has variables in any other row. */
+  | Readonly<{ rows: readonly Texts[]; onlyWhenAlone?: boolean }>
+  /** A list inside an earlier row, as STEP.FIELD. */
+  | Readonly<{ in: string }>
+  /** Without `items` the reply is the list, or the one row. `next` is the reply field that says where the next page starts, and the query it goes into. */
+  | Readonly<{ read: OutRequest; items?: string; next?: Readonly<{ field: string; query: string }> }>;
+/** Runs once for each row of the step before it, which it uses as {STEP.FIELD}. The first row with the same `id` field counts. */
+export type FindStep = Readonly<{ as: string; id?: string; from: readonly FindSource[] }>;
+/** What Capy knows how to show about a place, and to match with a repository. */
+export const FindColumn = {
+  Account: 'account', Project: 'project', Environment: 'environment', Name: 'name',
+  Owner: 'owner', Repo: 'repo', Branch: 'branch',
+  /** The folder that is built, from the top of the repository. */
+  Folder: 'folder',
+  /** A file in that folder, for a provider that names only the file. */
+  File: 'file',
+} as const;
+export type FindColumn = (typeof FindColumn)[keyof typeof FindColumn];
+/** Lists the places a key can see. A row of the last step is one place. */
+export type OutFind = Readonly<{
+  steps: readonly FindStep[];
+  /** The options a target gets for that row. One without a value is left out. */
+  options: Texts;
+  /** The first value that is there counts. `when` names a field as STEP.FIELD. */
+  shows: Readonly<Partial<Record<FindColumn, readonly Readonly<{ value: string; when?: Match }>[]>>>;
 }>;
 /** One kind of place values can go. A saved target belongs to the first that needs nothing the target lacks and knows everything it has. */
 export type OutPlace = Readonly<{
@@ -168,6 +206,8 @@ export type OutPlace = Readonly<{
   records?: RecordDelivery;
   /** Absent when the provider only deploys by itself, once a pull request is merged. */
   release?: OutRelease;
+  /** Absent: a person types the options. */
+  find?: OutFind;
 }>;
 /** How `capy deploy` delivers values to this provider. The key itself is never in here. */
 export type Out = Readonly<{
@@ -347,8 +387,47 @@ function readOutRequest(raw: unknown, inPath: (name: string) => boolean, inBody:
   return { method: readMethod(r.method), path, ...(query && { query }), ...(json && { json }) };
 }
 
-function readOutPlace(raw: unknown): OutPlace {
-  const p = only(raw, ['options', 'ref', 'checks', 'text', 'records', 'release']);
+function readFind(raw: unknown, wanted: Readonly<Record<string, OptionUse>>, addressOption: string | null): OutFind {
+  const f = only(raw, ['steps', 'options', 'shows']);
+  const steps = some(list(f.steps, 6));
+  const names = steps.map(step => text(row(step).as, /^[a-z][A-Za-z0-9]{0,31}$/));
+  // These already mean something else in a request.
+  if (new Set(names).size !== names.length || names.some(name => ['option', 'next', 'key'].includes(name))) return refuse();
+  const from = (earlier: readonly string[]) => (name: string): boolean => name.includes('.') && earlier.includes(name.split('.')[0]);
+  const column = (x: unknown, earlier: readonly string[]): string => { const path = fieldPath(x); return from(earlier)(path) ? path : refuse(); };
+  const readSource = (x: unknown, earlier: readonly string[]): FindSource => {
+    const s = only(x, ['rows', 'onlyWhenAlone', 'in', 'read', 'items', 'next']);
+    if (s.rows !== undefined) {
+      const { rows, onlyWhenAlone } = only(x, ['rows', 'onlyWhenAlone']);
+      return { rows: some(list(rows, 16)).map(texts), ...(onlyWhenAlone === undefined ? {} : { onlyWhenAlone: flag(onlyWhenAlone) }) };
+    }
+    if (s.in !== undefined) return { in: column(only(x, ['in']).in, earlier) };
+    const { read, items, next } = only(x, ['read', 'items', 'next']);
+    const request = readOutRequest(read, from(earlier));
+    if (request.method !== 'GET' || request.json !== undefined) return refuse();
+    const page = next === undefined ? undefined : only(next, ['field', 'query']);
+    return { read: request, ...(items === undefined ? {} : { items: fieldPath(items) }),
+      ...(page && { next: { field: fieldPath(page.field), query: text(page.query, /^[A-Za-z][\w-]{0,63}$/) } }) };
+  };
+  const options = texts(f.options);
+  const all = (value: string): string => fills(value, from(names)) && value.includes('{') ? value : refuse();
+  // The address is never found, because the list itself is asked for there.
+  if (Object.entries(options).some(([name, value]) => name === addressOption || !Object.hasOwn(wanted, name) || wanted[name] === OptionUse.Unused || !/^\{[^{}]*\}$/.test(all(value))) ||
+    Object.entries(wanted).some(([name, use]) => use === OptionUse.Required && name !== addressOption && !Object.hasOwn(options, name))) return refuse();
+  const shows = Object.fromEntries(Object.entries(row(f.shows)).map(([name, choices]) => [memberOf(FindColumn, name), some(list(choices, 4)).map(raw => {
+    const choice = only(raw, ['value', 'when']);
+    const match = choice.when === undefined ? undefined : readMatch(choice.when);
+    if (match) column(match.field, names);
+    return { value: all(text(choice.value, /^.{1,200}$/)), ...(match && { when: match }) };
+  })]));
+  return { options, shows, steps: steps.map((raw, i) => {
+    const step = only(raw, ['as', 'id', 'from']);
+    return { as: names[i], ...(step.id === undefined ? {} : { id: fieldPath(step.id) }), from: some(list(step.from, 4)).map(source => readSource(source, names.slice(0, i))) };
+  }) };
+}
+
+function readOutPlace(raw: unknown, addressOption: string | null): OutPlace {
+  const p = only(raw, ['options', 'ref', 'checks', 'text', 'records', 'release', 'find']);
   const options = Object.fromEntries(Object.entries(row(p.options)).map(([name, use]) => [optionName(name), memberOf(OptionUse, use)]));
   const used = (x: unknown): string => { const name = optionName(x); return Object.hasOwn(options, name) && options[name] !== OptionUse.Unused ? name : refuse(); };
   const known = (name: string): boolean => {
@@ -395,22 +474,30 @@ function readOutPlace(raw: unknown): OutPlace {
     };
   };
   const readCheck = (x: unknown): OutCheck => {
-    const k = only(x, ['read', 'fields', 'is', 'fact', 'pullRequest', 'otherwise']);
+    const k = only(x, ['read', 'when', 'fields', 'is', 'atLeast', 'fact', 'pullRequest', 'otherwise', 'code', 'warn']);
     const [fact, pullRequest] = [k.fact === undefined ? undefined : memberOf(PullRequestFact, k.fact), flag(k.pullRequest)];
     // The records reply is a list, so a check on it has no field to look at.
-    if ((k.is !== undefined && fact) || (fact && !pullRequest) || (k.read === undefined && p.text === undefined)) return refuse();
-    return { fields: some(list(k.fields, 4)).map(fieldPath), pullRequest, otherwise: sentence(k.otherwise), ...(fact && { fact }),
+    const fields = list(k.fields, 4).map(fieldPath);
+    if ([k.is, k.atLeast, fact].filter(rule => rule !== undefined).length > 1 || (fact && !pullRequest) || (!fields.length && k.read === undefined) ||
+      ((k.read === undefined || k.when !== undefined) && p.text === undefined)) return refuse();
+    return { fields, pullRequest, otherwise: sentence(k.otherwise), ...(fact && { fact }),
+      ...(k.when === undefined ? {} : { when: readMatch(k.when) }), ...(k.atLeast === undefined ? {} : { atLeast: text(k.atLeast, /^\d{1,9}\.\d{1,9}\.\d{1,9}$/) }),
+      ...(k.warn === undefined ? {} : { warn: flag(k.warn) }), ...(k.code === undefined ? {} : { code: text(k.code, /^[A-Z][A-Z0-9_]{0,63}$/) }),
       ...(k.read === undefined ? {} : { read: lookup(request(k.read)) }), ...(k.is === undefined ? {} : { is: typeof k.is === 'boolean' ? k.is : text(k.is, shortText) }) };
   };
   const readRelease = (x: unknown): OutRelease => {
     const r = only(x, ['request', 'follow']);
     const started = change(request(r.request));
     if (r.follow === undefined) return { request: started };
-    const f = only(r.follow, ['list', 'items', 'id', 'status', 'done', 'failed']);
+    const f = only(r.follow, ['list', 'items', 'id', 'status', 'done', 'failed', 'log']);
     const states = (raw: unknown) => some(list(raw, 8)).map(v => text(v, shortText));
     const [done, failed] = [states(f.done), states(f.failed)];
+    const readLog = (raw: unknown) => {
+      const l = only(raw, ['read', 'field']);
+      return { read: lookup(readOutRequest(l.read, also('deployment.id'))), ...(l.field === undefined ? {} : { field: fieldPath(l.field) }) };
+    };
     return { request: started, follow: { list: lookup(request(f.list)), id: fieldPath(f.id), status: fieldPath(f.status), done,
-      failed: failed.some(state => done.includes(state)) ? refuse() : failed, ...(f.items === undefined ? {} : { items: fieldPath(f.items) }) } };
+      failed: failed.some(state => done.includes(state)) ? refuse() : failed, ...(f.items === undefined ? {} : { items: fieldPath(f.items) }), ...(f.log === undefined ? {} : { log: readLog(f.log) }) } };
   };
 
   const ref = texts(p.ref);
@@ -418,7 +505,7 @@ function readOutPlace(raw: unknown): OutPlace {
     !Object.keys(ref).length || !Object.keys(ref).every(name => /^[a-z][A-Za-z0-9]{0,63}$/.test(name)) ||
     !fills(ref, known) || !Object.values(ref).every(value => /^\{[^{}]*\}$/.test(value))) return refuse();
   return { options, ref, checks: list(p.checks, 16).map(readCheck), ...(p.text === undefined ? { records: readRecords(p.records) } : { text: readText(p.text) }),
-    ...(p.release === undefined ? {} : { release: readRelease(p.release) }) };
+    ...(p.release === undefined ? {} : { release: readRelease(p.release) }), ...(p.find === undefined ? {} : { find: readFind(p.find, options, addressOption) }) };
 }
 
 function readOut(raw: unknown, id: string): Out {
@@ -441,7 +528,7 @@ function readOut(raw: unknown, id: string): Out {
   const key = { saved: saved(k.saved, ['_TARGET_']), shared: saved(k.shared, ['_CONNECTOR_']), variable: saved(k.variable, ['']),
     page: typeof address !== 'string' && typeof k.page === 'string' && k.page.startsWith('/') ? text(k.page, /^(\/[A-Za-z0-9_-]+)+$/) : page(k.page) };
   const headers = texts(o.headers);
-  const places = some(list(o.places, 8)).map(readOutPlace);
+  const places = some(list(o.places, 8)).map(place => readOutPlace(place, typeof address === 'string' ? null : address.option));
   const asks = Object.fromEntries(Object.entries(row(o.asks)).map(([name, ask]) => [optionName(name), sentence(ask)]));
   const asked = new Set(places.flatMap(({ options }) => Object.keys(options).filter(name => options[name] !== OptionUse.Unused)));
   if (Object.entries(headers).some(([name, value]) => !/^[A-Za-z0-9-]{1,64}$/.test(name) || !/^[ -~]+$/.test(value)) ||

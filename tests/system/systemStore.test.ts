@@ -707,6 +707,15 @@ describe('systemStore', () => {
         expect(await ask('https://dokploy.example.com')).toBe('primary-value');
         expect(promptedWith).toHaveLength(2);
       });
+
+      it('a key that is not in the store is held to the same address', async () => {
+        const { checkKeyAddress } = await import('../../src/system/systemStore');
+        const check = (value: string) => checkKeyAddress('MY_KEY', { name: ADDRESS, value }, { orgId: ORG_A, devMode: true, interactive: false });
+        await expect(check('https://dokploy.example.com')).rejects.toMatchObject({ code: 'SYSTEM_STORE_ADDRESS_MISSING' });
+        await setValue(ORG_A, ADDRESS, 'https://dokploy.example.com');
+        await check('https://dokploy.example.com/');
+        await expect(check('https://evil.test')).rejects.toMatchObject({ code: 'SYSTEM_STORE_ADDRESS_DIFFERS' });
+      });
     });
 
     it('the reverse direction (connect borrowing from deploy) uses the same function symmetrically', async () => {
