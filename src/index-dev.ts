@@ -396,6 +396,7 @@ const deploy = program
   .option('--yes', 'skip all prompts (CI); any difference between the folder and Capy stops the deploy with exit 3') // COPY-FLAG
   .option('--dry-run', 'preflight + show plan, push nothing (connector mode)')
   .option('--edit', 're-enter the picker for an existing connector target')
+  .option('--key <label>', 'use a key saved for your organization, by its label (never the key itself)') // COPY-FLAG
   .option('--connect', 'force connector mode (skip the token+docs path)')
   .option('--platform <id>', 'skip platform picker (token+docs flow; e.g. github-actions, vercel)')
   .option('--mode <mode>', 'skip mode picker: "connector" or "token"')
@@ -417,13 +418,14 @@ const deploy = program
     if (discoverCode !== undefined) process.exit(discoverCode);
 
     // CI/explicit connector path — go straight to the adapter flow (devMode).
-    if (options.target || options.connect || target) {
+    if (options.target || options.connect || options.key !== undefined || target) {
       const { deployCommand } = await import('./commands/deployCommand');
       const code = await deployCommand(target, {
         target: options.target,
         yes: options.yes ?? merged.yes,
         dryRun: options.dryRun ?? merged.dryRun,
         edit: options.edit,
+        key: options.key,
         devMode: true,
         conflictFlags: rawConflictFlagsOf(cmd),
       });
@@ -1319,6 +1321,7 @@ program
   .option('--application <id>', 'dokploy import: Application id (mutually exclusive with --compose)')
   .option('--compose <id>', 'dokploy import: Compose service id (mutually exclusive with --application)')
   .option('--token-env <name>', 'dokploy import: env var holding the API token')
+  .option('--key <label>', 'use a key saved for your organization, by its label (never the key itself)') // COPY-FLAG
   .option('--place <name=value>', 'import: names what to read at a provider that has no flag of its own here (repeatable)', collectRepeatable, [])
   .option('--json', 'emit machine-readable JSON instead of the human UI (import connectors)')
   .option(
@@ -1365,6 +1368,7 @@ program
       application: options.application,
       compose: options.compose,
       tokenEnv: options.tokenEnv,
+      key: options.key,
       json: options.json,
       dryRun: options.dryRun ?? merged.dryRun,
       discover: options.discover === true,

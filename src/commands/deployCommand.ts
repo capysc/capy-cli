@@ -147,6 +147,8 @@ export interface DeployCliOptions {
    * Off a terminal this is the only yes; without it such a deploy is refused (`VERCEL_SENSITIVE_REPLACE_UNCONFIRMED`).
    */
   replaceSensitive?: boolean;
+  /** `--key`: the label of the saved provider key to use. Never the key itself. */
+  key?: string;
   /**
    * `--resolve` / `--conflict` as typed (CAP-717): they decide the conflicts between the folder, Capy and the
    * platform off a terminal. Without them such a conflict stops the deploy (exit 3, the payload on stdout).
@@ -991,7 +993,7 @@ export async function runPicker(
   /** When set, skip adapter-selection (caller has already picked). */
   preselectedAdapterId?: string,
   /** `readOnly`: a dry run — a setup question that would save a key to the store does not ask. */
-  setup?: { readOnly?: boolean; devMode?: boolean },
+  setup?: { readOnly?: boolean; devMode?: boolean; key?: string },
 ): Promise<TargetConfig | null> {
   // Scope the picker to the ACTIVE branch's vars. keep.lock's `variables` is the
   // union across EVERY branch, so it would offer vars that only exist on
@@ -1040,7 +1042,7 @@ export async function runPicker(
   const detectedOpts = (detected.options ?? {}) as Record<string, string>;
   const existingOpts = (existing?.options ?? {}) as Record<string, string>;
   const configured = await adapter.setup?.({
-    cwd, branchVars, detectedOpts, existingOpts, orgId: keep.orgId, readOnly: setup?.readOnly,
+    cwd, branchVars, detectedOpts, existingOpts, orgId: keep.orgId, readOnly: setup?.readOnly, keyLabel: setup?.key,
   });
   const options = configured?.options ?? {};
 
@@ -1778,7 +1780,7 @@ async function buildAndSaveTarget(
   preselectedAdapterId: string | undefined,
   announceSaved: boolean,
   /** `readOnly`: a dry run — a setup question that would save a key to the store does not ask. */
-  setup?: { readOnly?: boolean; devMode?: boolean },
+  setup?: { readOnly?: boolean; devMode?: boolean; key?: string },
 ): Promise<StepResult<TargetConfig>> {
   const built = await runPicker(cwd, keep, existing, preselectedAdapterId, setup);
   if (!built) {
@@ -1870,7 +1872,7 @@ async function resolveTargetById(
   const sameKind = listTargets(cwd).filter((t) => t.kind === adapter.id);
   const chosen = await chooseSavedTarget(sameKind, adapter);
   if (chosen !== '__new__') return stepOk(chosen);
-  return buildAndSaveTarget(cwd, keep, undefined, adapter.id, true, { readOnly: !!options.dryRun, devMode: options.devMode });
+  return buildAndSaveTarget(cwd, keep, undefined, adapter.id, true, { readOnly: !!options.dryRun, devMode: options.devMode, key: options.key });
 }
 
 /** No name, no `--target`: picker on first use or `--edit`, the only saved target, or a list. */
@@ -1881,7 +1883,7 @@ async function resolveTargetInteractively(
 ): Promise<StepResult<TargetConfig>> {
   const targets = listTargets(cwd);
   if (targets.length === 0 || options.edit) {
-    return buildAndSaveTarget(cwd, keep, options.edit && targets.length === 1 ? targets[0] : undefined, undefined, true, { readOnly: !!options.dryRun, devMode: options.devMode });
+    return buildAndSaveTarget(cwd, keep, options.edit && targets.length === 1 ? targets[0] : undefined, undefined, true, { readOnly: !!options.dryRun, devMode: options.devMode, key: options.key });
   }
   if (targets.length === 1) return stepOk(targets[0]);
 
@@ -1901,7 +1903,7 @@ async function resolveTargetInteractively(
       ],
     },
   ]);
-  if (ans.name === '__new__') return buildAndSaveTarget(cwd, keep, undefined, undefined, false, { readOnly: !!options.dryRun, devMode: options.devMode });
+  if (ans.name === '__new__') return buildAndSaveTarget(cwd, keep, undefined, undefined, false, { readOnly: !!options.dryRun, devMode: options.devMode, key: options.key });
   return stepOk(targets.find((t) => t.name === ans.name)!);
 }
 
@@ -2053,7 +2055,7 @@ async function confirmOrEdit(
     return stepStop(0);
   }
   if (action === 'edit') {
-    const edited = await runPicker(cwd, keep, target, undefined, { readOnly: !!dryRun, devMode });
+    const edited = await runPicker(cwd, keep, target, undefined, { readOnly: !!dryRun, devMode, key: adapterCallCtx.keyLabel });
     if (!edited) {
       console.log('Cancelled.');
       return stepStop(0);
@@ -2152,6 +2154,10 @@ export async function deployCommand(
     console.error(`Unknown adapter "${resolved.value.kind}" in target "${resolved.value.name}".`);
     return 1;
   }
+  if (options.key !== undefined && !adapter.takesSavedKey) {
+    console.error(`${ERROR_CODES.CONNECTOR_OPTION_NOT_APPLICABLE}: --key does not apply to ${adapter.id}.`); // COPY-FLAG
+    return 1;
+  }
 
   const tracksPins = tracksKeepLock(cwd);
   if (!validDeploySource(cwd, resolved.value, tracksPins)) return 1;
@@ -2179,6 +2185,7 @@ export async function deployCommand(
     orgId: keep.orgId,
     devMode: options.devMode,
     interactive: process.stdin.isTTY === true && !options.yes && !options.dryRun,
+    ...(options.key !== undefined && { keyLabel: options.key }),
   };
   const adapterCallCtx: AdapterCallContext = {
     ...context,
@@ -2205,7 +2212,7 @@ export async function deployCommand(
     const action = await keypressConfirm({ message: 'Preflight failed. Press e to edit this target, c to check again, esc to cancel.' });
     if (action === 'confirm') return preflightOrEdit(t);
     if (action !== 'edit') return { ok: false };
-    const edited = await runPicker(cwd, keep, t, undefined, { readOnly: !!options.dryRun, devMode: options.devMode });
+    const edited = await runPicker(cwd, keep, t, undefined, { readOnly: !!options.dryRun, devMode: options.devMode, key: options.key });
     if (!edited) return { ok: false };
     upsertTarget(cwd, edited);
     console.log(GREEN(`✓ Saved target "${edited.name}" to .capy/deploy.json`));

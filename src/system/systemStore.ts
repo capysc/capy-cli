@@ -556,6 +556,8 @@ export interface GetDirectionalSecretOptions {
   missingWithFallbackCode: string;
   /** Where the key will be sent. Absent: the person gave the address themselves, or the provider has only one. */
   address?: KeyAddress;
+  /** The person named one of `otherKeys`, so neither name is looked at. */
+  onlyOtherKeys?: boolean;
   /** Keys kept under other names, for when neither name has one. Null when there are none. The address is settled before it picks one. */
   otherKeys?: (store: Pick<SystemStoreHandle, 'listNames' | 'get'>) => Promise<(() => Promise<string>) | null>;
 }
@@ -597,7 +599,7 @@ export async function getDirectionalConnectorSecret(
   assertValidConnectorName(fallbackName);
   const ctx = await openSystemStoreContext(opts);
   const neither = [primaryName, fallbackName].every((name) => !Object.hasOwn(ctx.plaintextEnv, name));
-  const pickOther = neither ? await opts.otherKeys?.({ listNames: () => listNamesFrom(ctx), get: (name) => getFrom(ctx, name) }) : null;
+  const pickOther = opts.onlyOtherKeys || neither ? await opts.otherKeys?.({ listNames: () => listNamesFrom(ctx), get: (name) => getFrom(ctx, name) }) : null;
   if (pickOther) {
     if (opts.address) await requireKeyAddress(ctx, primaryName, opts.address, opts.interactive);
     return pickOther();

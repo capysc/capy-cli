@@ -63,6 +63,12 @@ test('the only key is used and named where the target is chosen, and left to the
   expect(stopped).toMatchObject({ code: 'SAVED_KEY_CHOICE_REQUIRED', details: { labels: ['Mail sandbox', 'Mail live'] } });
   expect(String(stopped)).toContain('Mail sandbox (sandbox), Mail live (live)');
   expect(JSON.stringify(stopped) + String(stopped)).not.toContain('-value');
+  expect(await keyPicker(from, 'examplemail', { ...chosen, always: true, label: 'Mail live' })!()).toBe('live-value');
+  for (const service of ['examplemail', 'nokeys']) {
+    const wrong = await keyPicker(from, service, { ...chosen, label: 'sk-pasted' })!().catch((e: unknown) => e);
+    expect(wrong).toMatchObject({ code: 'SAVED_KEY_NOT_FOUND' });
+    expect(JSON.stringify(wrong) + String(wrong)).not.toMatch(/sk-pasted|-value/);
+  }
 });
 
 test('a key keeps who saved it and when, and one from before that says nobody', async () => {

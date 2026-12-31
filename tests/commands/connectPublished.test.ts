@@ -200,6 +200,10 @@ describe('a provider that keeps a text', () => {
     expect(JSON.stringify(stopped)).toContain('Main (live)');
     expect(JSON.stringify(stopped)).not.toContain('sk-');
     expect(lines()).toEqual([]);
+    const wrong = await run(boats, { named: { boat: 'b1' }, key: 'sk-pasted' }, fromSetup);
+    expect(code(wrong)).toBe(ERROR_CODES.SAVED_KEY_NOT_FOUND);
+    expect(JSON.stringify(wrong)).not.toContain('sk-');
+    expect(await run(boats, { named: { boat: 'b1' }, key: 'Main' }, fromSetup)).toMatchObject({ ok: true });
     answers.set('Which boats key:', 'Main (live)');
     answers.set('Which variables to import from Boats:', ['PLAIN']);
     expect(got(await run(boats, { ...atTerminal, named: { boat: 'b1' } }, fromSetup))).toEqual({ PLAIN: 'one' });

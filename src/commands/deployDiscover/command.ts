@@ -103,6 +103,8 @@ export interface DeployDiscoverOpts {
   readonly confirm?: string;
   /** `--base-url <url>` */
   readonly baseUrl?: string;
+  /** `--key <label>`: a saved provider key. */
+  readonly key?: string;
 }
 
 export type CapyReads = Pick<ServiceClient, 'getOrgRepos' | 'getSecretIndex'>;

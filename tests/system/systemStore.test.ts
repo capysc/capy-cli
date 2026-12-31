@@ -720,6 +720,10 @@ describe('systemStore', () => {
         await store.set(PRIMARY, 'primary-value');
         expect(await ask('https://dokploy.example.com')).toBe('primary-value');
         expect(pick).toHaveBeenCalledTimes(1);
+        // A key the person named wins over the older names, and is held to the same address.
+        const named = (value: string) => getDirectionalConnectorSecret(PRIMARY, FALLBACK, { orgId: ORG_A, devMode: true, interactive: false, missingWithFallbackCode, otherKeys, onlyOtherKeys: true, address: { name: ADDRESS, value } });
+        expect(await named('https://dokploy.example.com')).toBe('other-key');
+        await expect(named('https://evil.example')).rejects.toMatchObject({ code: 'SYSTEM_STORE_ADDRESS_DIFFERS' });
       });
 
       it('a key that is not in the store is held to the same address', async () => {

@@ -80,7 +80,7 @@ async function keyForLists(connector: KeyConnector & Readonly<{ out: Out }>, opt
 }
 
 /** Sets up a target. A saved one is edited as its settings, and so is a new one when the lists can't be read. */
-export async function setUpTarget(connector: KeyConnector & Readonly<{ out: Out }>, { existingOpts, orgId }: Pick<TargetSetup, 'existingOpts' | 'orgId'>, devMode: boolean): Promise<Readonly<{ options: Record<string, string>; productionBranch?: string }>> {
+export async function setUpTarget(connector: KeyConnector & Readonly<{ out: Out }>, { existingOpts, orgId, keyLabel }: Pick<TargetSetup, 'existingOpts' | 'orgId' | 'keyLabel'>, devMode: boolean): Promise<Readonly<{ options: Record<string, string>; productionBranch?: string }>> {
   const { out, label } = connector;
   const places = out.places.filter((place): place is Findable => place.find !== undefined);
   if (places.length === 0 || placeFor(out, existingOpts)) return { options: await askForOptions(out, label, existingOpts) };
@@ -92,7 +92,7 @@ export async function setUpTarget(connector: KeyConnector & Readonly<{ out: Out 
     return { options: await askForOptions({ ...out, places }, label, { ...existingOpts, ...at, ...options }), ...(branch !== undefined && { productionBranch: branch }) };
   };
   // Never asks for a key and never saves one: this also runs for a preview.
-  const key = await keyForLists(connector, at, { orgId, devMode, interactive: false });
+  const key = await keyForLists(connector, at, { orgId, devMode, interactive: false, ...(keyLabel !== undefined && { keyLabel }) });
   if (!key?.ok) return typed(`Capy can't list what is in ${label} yet${key ? `: ${key.reason}` : ''}.`);
   const send = outSender(out, at, key.key, { sleep: ms => new Promise(done => setTimeout(done, ms)) });
   const { place, picked, stopped } = await pick(out, label, places, send);

@@ -15,7 +15,7 @@ import { CapyError, ERROR_CODES } from '../types/index';
 import { noTerminalTyped, requestedOrg } from '../core/requestedOrg';
 import { isDevBuild } from '../config/prodPins';
 import { isInteractive } from '../ui/interactive';
-import { commandLine } from '../commands/agentConfirm';
+import { commandLine, typedWords } from '../commands/agentConfirm';
 import { binName } from '../commands/binName';
 import { refusalJson } from '../commands/refusal';
 import { scrub } from '../utils/scrub';
@@ -111,7 +111,7 @@ export function startAgentSignInAndExit(json: boolean, missingKeys = false, brin
   const answered = parsedAnswer(run.stdout ?? '');
   const exitCode = typeof run.status === 'number' ? run.status : 1;
   if (answered === undefined) {
-    const next = missingKeys ? `${binName(devMode)} pair --json` : scrub(commandLine(devMode, process.argv.slice(2)));
+    const next = missingKeys ? `${binName(devMode)} pair --json` : scrub(commandLine(devMode, typedWords()));
     const failed = {
       code: ERROR_CODES.AUTH_FAILED,
       message: `Keep could not start authentication. Retry \`${next}\`.`, // COPY-FLAG
@@ -123,7 +123,7 @@ export function startAgentSignInAndExit(json: boolean, missingKeys = false, brin
     return process.exit(1);
   }
   const started = answered.code === ERROR_CODES.PAIR_APPROVAL_PENDING;
-  const body = started ? { ...answered, error: AGENT_SIGN_IN_STARTED, rerun: scrub(commandLine(devMode, process.argv.slice(2))) } : answered;
+  const body = started ? { ...answered, error: AGENT_SIGN_IN_STARTED, rerun: scrub(commandLine(devMode, typedWords())) } : answered;
   if (json) console.log(JSON.stringify(body));
   else proseLines(body).forEach((line) => console.error(scrub(line)));
   return process.exit(exitCode);

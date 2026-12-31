@@ -2,10 +2,11 @@
  * an installed deployment adapter alone never authorizes remote discovery. */
 import type { publishedOut } from '../../deploy/findAdapter';
 
-type Plan = Readonly<{ dryRun: boolean; plan?: string; confirm?: string; baseUrl?: string }>;
+type Plan = Readonly<{ dryRun: boolean; plan?: string; confirm?: string; baseUrl?: string; key?: string }>;
 type Provider = Readonly<{
   id: string;
   acceptsBaseUrl: boolean;
+  takesSavedKey?: true;
   run: (input: Plan, devMode: boolean) => Promise<number>;
 }>;
 
@@ -18,6 +19,7 @@ export async function discoveryProvider(id: string, devMode: boolean, published?
   return {
     id,
     acceptsBaseUrl: typeof connector.out.address !== 'string',
+    takesSavedKey: true,
     run: async (input, dev) => (await import('./index')).deployConnectorDiscoverCommand(connector, input, dev),
   };
 }

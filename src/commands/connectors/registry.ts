@@ -152,6 +152,8 @@ export interface ConnectOpts {
   importEnvironments?: readonly string[];
   /** Every flag that names something at the provider, by its name (`--application`, `--place name=value`). Read by a published connector. */
   named?: Readonly<Record<string, string>>;
+  /** `--key`: the label of the saved provider key to use. Never the key itself. */
+  key?: string;
   /**
    * Dokploy DISCOVERY mode only, set INTERNALLY by `discover()`'s own
    * per-environment sequence — never a CLI flag, never read from
@@ -399,6 +401,8 @@ export interface ConnectorModule {
    * letting it be ignored.
    */
   acceptsImportEnvironments?: boolean;
+  /** Set when `--key` can name one of the organization's saved keys for this provider. */
+  takesSavedKey?: true;
   /**
    * Set when rotating runs an interactive auth step the user must complete by
    * hand (e.g. Stripe shells out to `stripe login`, which opens a browser).

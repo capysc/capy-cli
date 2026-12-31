@@ -1174,6 +1174,8 @@ export const ERROR_CODES = {
   DEPLOY_KEY_MISSING: 'DEPLOY_KEY_MISSING',
   /** A person has to choose which saved key to use, and nobody can say here. The message lists the labels. */
   SAVED_KEY_CHOICE_REQUIRED: 'SAVED_KEY_CHOICE_REQUIRED',
+  /** `--key` names no key saved for this provider. What was typed is never repeated: it can be a real key. */
+  SAVED_KEY_NOT_FOUND: 'SAVED_KEY_NOT_FOUND',
   /** The provider didn't accept the key. */
   DEPLOY_KEY_REJECTED: 'DEPLOY_KEY_REJECTED',
   /** The provider has nothing under the target's settings. */

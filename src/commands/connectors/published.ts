@@ -11,7 +11,7 @@ import { fieldAt, OutFailure, OutIssue, outSender, ownAddressProblem, present, t
 import type { KeyConnector, Out } from '../../flow/connector';
 import { CapyError, ERROR_CODES, type ConnectorMetadata } from '../../types/index';
 import { isInteractive } from '../../ui/interactive';
-import { confirmFromTerminalMessage, formElicitation, needsHumanChoice, needsHumanYes, rerunAdding, SHELL_SAFE_PATTERN, shellWord } from '../agentConfirm';
+import { confirmFromTerminalMessage, formElicitation, needsHumanChoice, needsHumanYes, rerunAdding, SHELL_SAFE_PATTERN, shellWord, typedWords } from '../agentConfirm';
 import { computeOverwritePlan, defaultConfirm, type OverwritePlan } from './discoverySteps';
 import type { ConnectFailure, ConnectOpts, ConnectorModule, ImportedVarEntry, ImportKept, ImportOutcome, ImportPlaceholder, ImportSkip, ImportWarning } from './registry';
 import { fingerprint, type ResolvedContext } from './shared';
@@ -186,7 +186,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
     const options = { ...asked.options, ...(asked.tokenEnv && { tokenEnv: asked.tokenEnv }) };
     const adapter = connectorAdapter(reading, options, { savedKey, approved: asked.approved, asksWhichKey: promptable, keyOpensList: true, ...(deps.env && { env: deps.env }), ...(deps.checkAddress && { checkAddress: deps.checkAddress }) });
     const target: TargetConfig = { name: '', kind: id, branch: '', vars: [], mode: 'ci', options };
-    return (await adapter.resolveAccess!(adapter, target, { orgId: ctx.orgId, devMode: !!opts.devMode, interactive: promptable && !opts.dryRun })).resolvedOutKey!;
+    return (await adapter.resolveAccess!(adapter, target, { orgId: ctx.orgId, devMode: !!opts.devMode, interactive: promptable && !opts.dryRun, ...(opts.key !== undefined && { keyLabel: opts.key }) })).resolvedOutKey!;
   };
 
   // ── Reading ─────────────────────────────────────────────────────────────
@@ -224,7 +224,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
     const pattern = `^(${choices.map(({ value }) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`;
     return refuse(`${upper(word)}_REQUIRED`, `Capy can't tell which ${word} in ${label} to import from (${names.join(', ')}). ${needsHumanChoice(command)}`, {
       elicitation: formElicitation({ question, rows: [[`In ${label}`, names.join(', ')]], details: { choices: names },
-        fields: [{ name: 'choice', type: 'string', pattern, question, options: choices }], rerun: rerunAdding(!!opts.devMode, words) }),
+        fields: [{ name: 'choice', type: 'string', pattern, question, options: choices }], rerun: rerunAdding(!!opts.devMode, words, typedWords(opts.key)) }),
     });
   };
 
@@ -246,7 +246,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
     const mayAsk = promptable && !opts.dryRun;
     const key = await findKey(ctx, asked, opts, promptable);
     if (!key.ok) return { ok: false, code: key.code === ERROR_CODES.DEPLOY_KEY_MISSING ? codeOf(Stop.TokenMissing) : key.code, message: `${key.reason}.`,
-      ...(key.code === ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED ? { remedy: `Run this in a terminal to choose it, or save the one to always use with \`capy system set ${out.key.shared}\`` } : keyHelp(asked)) };
+      ...(key.code === ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED || key.code === ERROR_CODES.SAVED_KEY_NOT_FOUND ? { remedy: 'Add --key <label> with one of the saved labels.' } : keyHelp(asked)) };
     const result = await read(ctx, asked, opts, promptable, outSender(out, asked.options, key.key, { sleep, ...(deps.fetch && { fetch: deps.fetch }) }));
     if (!(result instanceof OutFailure)) return result;
     const refusal = failed(result, asked);
@@ -335,7 +335,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
         const message = overwriteMessage(plan, named);
         if (!promptable) {
           return refuse(Stop.ConfirmationRequired, needsHumanYes(`${command} --overwrite`), { elicitation: confirmFromTerminalMessage(message, !!opts.devMode, {
-            import: plan.toImport.map(({ name }) => name), replace: plan.toReplace.map(({ name }) => name), clear: [...plan.toClear] }) });
+            import: plan.toImport.map(({ name }) => name), replace: plan.toReplace.map(({ name }) => name), clear: [...plan.toClear] }, typedWords(opts.key)) });
         }
         // A no changes nothing, so it records no names either.
         if (!await confirm(message, false)) return { ...base, placeholders: undefined, kept: undefined, imported: [], cleared: [], replacedNames: [], unchanged: plan.unchanged, skipped: [], warnings: warn([]) };
@@ -357,8 +357,8 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
 
   const onlyImports = async (): Promise<never> => { throw new CapyError(`${label} variables are imported once, so there is nothing to link or rotate here.`, ERROR_CODES.CONNECTOR_OPTION_NOT_APPLICABLE); };
   return {
-    name: id, displayName: label, kind: 'import', description: `One-time import of variables from ${label}`,
-    inputRefusals: [Stop.SettingsMissing, Stop.TargetAmbiguous, Stop.ConfirmationRequired, 'ENVIRONMENT_REQUIRED', ...places.flatMap(flagsOf).map(flag => `${upper(flag)}_REQUIRED`)].map(codeOf).concat(ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED),
+    name: id, displayName: label, kind: 'import', takesSavedKey: true, description: `One-time import of variables from ${label}`,
+    inputRefusals: [Stop.SettingsMissing, Stop.TargetAmbiguous, Stop.ConfirmationRequired, 'ENVIRONMENT_REQUIRED', ...places.flatMap(flagsOf).map(flag => `${upper(flag)}_REQUIRED`)].map(codeOf).concat(ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED, ERROR_CODES.SAVED_KEY_NOT_FOUND),
     connect: onlyImports, rotate: onlyImports, import: importValues,
   };
 }

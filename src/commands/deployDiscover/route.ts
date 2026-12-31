@@ -14,6 +14,7 @@ export interface DeployDiscoverFlags {
   readonly plan?: string;
   readonly confirm?: string;
   readonly baseUrl?: string;
+  readonly key?: string;
 }
 
 function printRefusal(code: string, error: string): number {
@@ -52,11 +53,12 @@ export async function routeDeployDiscover(
     const supported = discoveryProviders.filter(p => p.acceptsBaseUrl).map(p => p.id).join(' or ');
     return printRefusal(ERROR_CODES.INVALID_FORMAT, `--base-url is only for the ${supported} target.`);
   }
+  if (!provider.takesSavedKey && flags.key !== undefined) return printRefusal(ERROR_CODES.CONNECTOR_OPTION_NOT_APPLICABLE, `--key does not apply to ${provider.id}.`); // COPY-FLAG
   // Bare `capy` runs first, before anything is discovered, planned or written (docs/conflict-resolution.md). This run
   // writes no env: its only writes are `.capy/deploy.json` PRs into the discovered repos, through the GitHub API, so no
   // per-repo sync is needed beyond this one in the working directory. It never prompts, so a difference is reported
   // (exit 3, the payload alone on stdout) and answered by a rerun with `--resolve` + `--conflict`.
   conflictFlagsOrExit(conflictFlags, true);
   await gateFirst({ devMode, json: true, nonTty: true, conflictFlags, dryRun });
-  return provider.run({ dryRun, plan: flags.plan, confirm: flags.confirm, baseUrl: flags.baseUrl }, devMode);
+  return provider.run({ dryRun, plan: flags.plan, confirm: flags.confirm, baseUrl: flags.baseUrl, key: flags.key }, devMode);
 }

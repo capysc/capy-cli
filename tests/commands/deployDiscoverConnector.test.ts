@@ -75,7 +75,11 @@ test('a key saved through the setup is never chosen for the person, because it d
   expect(body).toMatchObject({ ok: false, code: ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED });
   expect(JSON.stringify(body)).toContain('Main (live)');
   expect(JSON.stringify(body)).not.toContain('sk-key');
+  const wrong = await run({ ...at, io: { ...at.io, deps: { ...at.io.deps, savedKey } } }, { key: 'sk-pasted' });
+  expect(wrong.body).toMatchObject({ ok: false, code: ERROR_CODES.SAVED_KEY_NOT_FOUND });
+  expect(JSON.stringify(wrong.body)).not.toMatch(/sk-/);
   expect(at.asks).not.toHaveBeenCalled();
+  expect((await run({ ...at, io: { ...at.io, deps: { ...at.io.deps, savedKey } } }, { key: 'Main' })).body.services).toHaveLength(3);
 });
 
 test('a confirmed plan writes the target, and running it again finds it there', async () => {

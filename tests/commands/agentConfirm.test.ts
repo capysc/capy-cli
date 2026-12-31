@@ -1,11 +1,24 @@
 import { describe, it, expect, spyOn } from 'bun:test';
-import { answerLine, commandLine, folderWords, refusePick, confirmFromTerminalMessage, needsHumanYes, prFlagWords, rerunWith } from '../../src/commands/agentConfirm';
+import { answerLine, commandLine, folderWords, refusePick, confirmFromTerminalMessage, needsHumanYes, prFlagWords, rerunWith, typedWords } from '../../src/commands/agentConfirm';
 
 describe('agentConfirm (CAP-909)', () => {
   it('rerunWith repeats the typed command, sets each flag once, and ends with --json', () => {
     expect(rerunWith(false, [['--yes']], ['connect', 'vercel', '--overwrite', '--json'])).toBe('capy connect vercel --overwrite --yes --json');
     expect(rerunWith(true, [['--yes']], ['connect', 'dokploy', '--discover', '--yes', '--non-tty'])).toBe('capy-dev connect dokploy --discover --yes --json');
     expect(rerunWith(false, [['--confirm', 'p2']], ['secrets', 'set', 'X', '--confirm', 'p1'])).toBe('capy secrets set X --confirm p2 --json');
+  });
+
+  it('what was typed after --key is never repeated, because it can be a real key', () => {
+    expect(typedWords(undefined, ['deploy', 'api', '--key', 'sk-pasted', '--yes'])).toEqual(['deploy', 'api', '--key', '<label>', '--yes']);
+    expect(typedWords(undefined, ['deploy', 'api', '--key=sk-pasted'])).toEqual(['deploy', 'api', '--key', '<label>']);
+    expect(typedWords('Main live', ['deploy', '--key', 'Main live'])).toEqual(['deploy', '--key', 'Main live']);
+    expect(typedWords(undefined, ['run', '--', 'tool', '--key', 'its own'])).toEqual(['run', '--', 'tool', '--key', 'its own']);
+    const typed = process.argv;
+    process.argv = ['node', 'capy', 'connect', 'boats', '--key', 'sk-pasted'];
+    try {
+      expect(confirmFromTerminalMessage('Sure?', false, {}).answer.yes).toBe("capy connect boats --key '<label>' --yes --json");
+      expect(rerunWith(false, [])).not.toContain('sk-');
+    } finally { process.argv = typed; }
   });
 
   it('commandLine quotes words the shell would split', () => {

@@ -90,12 +90,12 @@ async function factsOf({ find, text }: Listed, trail: Trail, ids: TargetIds, add
 }
 
 /** Every place the key can see. One at a time, because providers limit how fast a key may ask. */
-async function loadServices(connector: Delivering, address: Address, approved: boolean, io: ConnectorDiscoverIo, orgId: string): Promise<Step<readonly ConnectorServiceFacts[]>> {
+async function loadServices(connector: Delivering, address: Address, { approved, key: keyLabel }: Readonly<{ approved: boolean; key?: string }>, io: ConnectorDiscoverIo, orgId: string): Promise<Step<readonly ConnectorServiceFacts[]>> {
   const { out, label, id } = connector;
   const adapter = connectorAdapter(connector, address.options, { ...io.deps, env: io.env, approved, keyOpensList: true });
-  const key = (await adapter.resolveAccess!(adapter, { name: '', kind: id, branch: '', vars: [], mode: 'ci', options: address.options }, { orgId, devMode: io.devMode, interactive: false })).resolvedOutKey;
+  const key = (await adapter.resolveAccess!(adapter, { name: '', kind: id, branch: '', vars: [], mode: 'ci', options: address.options }, { orgId, devMode: io.devMode, interactive: false, ...(keyLabel !== undefined && { keyLabel }) })).resolvedOutKey;
   if (!key) return stop(refuse(ERROR_CODES.DEPLOY_TARGET_INCOMPLETE, `The ${label} address can't be used.`)); // COPY-FLAG
-  if (!key.ok) return stop(refuse(key.code, `${key.reason}.`, { hint: `Save a key with \`capy system set ${out.key.saved}\`.` })); // COPY-FLAG
+  if (!key.ok) return stop(refuse(key.code, `${key.reason}.`, { hint: key.code === ERROR_CODES.SAVED_KEY_CHOICE_REQUIRED || key.code === ERROR_CODES.SAVED_KEY_NOT_FOUND ? 'Add --key <label> with one of the saved labels.' : `Save a key with \`capy system set ${out.key.saved}\`.` })); // COPY-FLAG
   const send = outSender(out, address.options, key.key, { ...(io.deps?.fetch && { fetch: io.deps.fetch }), sleep: io.deps?.sleep ?? (ms => new Promise(next => setTimeout(next, ms))) });
   io.progress(`Reading ${label}…`); // COPY-FLAG
   try {
@@ -158,7 +158,7 @@ export async function runConnectorDiscover(connector: Delivering, opts: DeployDi
   if (parsed && opts.confirm !== undefined && opts.dryRun !== true && opts.confirm !== planId) {
     return refuse(ERROR_CODES.PLAN_CHANGED, 'The plan is not the one that was confirmed. Nothing was changed.', { plan_id: planId, plan: parsed.value.plan }); // COPY-FLAG
   }
-  const services = await loadServices(connector, address.value, Boolean(opts.baseUrl?.trim()), io, ctx.orgId);
+  const services = await loadServices(connector, address.value, { approved: Boolean(opts.baseUrl?.trim()), key: opts.key }, io, ctx.orgId);
   if (!services.ok) return services.result;
   const capy = await loadCapySide(io, ctx.client as CapyReads, ctx.orgId);
   if (!capy.ok) return capy.result;

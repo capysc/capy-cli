@@ -428,6 +428,7 @@ const deploy = program
   .option('--dry-run', 'preflight + show plan, push nothing (target mode)')
   .option('--force', 'redeploy even when no secret changed: touches Capy\'s project file to trigger CI')
   .option('--edit', 're-enter the picker for an existing target')
+  .option('--key <label>', 'use a key saved for your organization, by its label (never the key itself)') // COPY-FLAG
   .option('--connect', 'force target mode (skip the token+docs path)')
   .option('--platform <id>', 'skip platform picker (token+docs flow; e.g. github-actions, vercel)')
   .option('--mode <mode>', 'skip mode picker: "target" or "token" (also accepts the old "connector" spelling)')
@@ -455,13 +456,14 @@ const deploy = program
     if (discoverCode !== undefined) process.exit(discoverCode);
 
     // CI/explicit target path — go straight to the adapter flow.
-    if (options.target || options.connect || target) {
+    if (options.target || options.connect || options.key !== undefined || target) {
       const { deployCommand } = await import('./commands/deployCommand');
       const code = await deployCommand(target, {
         target: options.target,
         yes: options.yes ?? merged.yes,
         dryRun: options.dryRun ?? merged.dryRun,
         edit: options.edit,
+        key: options.key,
         // `--force` is also the program's `-f/--force` ("re-encrypt"), and commander gives
         // that flag to the program, never to `deploy`: only the merged view carries it.
         force: options.force ?? merged.force,
@@ -1286,6 +1288,7 @@ program
   .option('--token-env <name>', 'dokploy/vercel import: env var holding the API token')
   .option('--project <project>', 'vercel import: Vercel project id or name (under --discover: the project that wins a mapping collision)')
   .option('--team <team>', 'vercel import/discover: Vercel team slug or id (default: the token\'s only team)')
+  .option('--key <label>', 'use a key saved for your organization, by its label (never the key itself)') // COPY-FLAG
   .option('--place <name=value>', 'import: names what to read at a provider that has no flag of its own here (repeatable)', collectRepeatable, [])
   .option('--json', 'emit machine-readable JSON instead of the human UI (import connectors)')
   .option(
@@ -1343,6 +1346,7 @@ program
       application: options.application,
       compose: options.compose,
       tokenEnv: options.tokenEnv,
+      key: options.key,
       json: options.json,
       dryRun: options.dryRun ?? merged.dryRun,
       discover: options.discover === true,

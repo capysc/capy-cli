@@ -6,7 +6,7 @@ import { ServiceClient } from '../service/serviceClient';
 import { ProjectManager } from './projectManager';
 import { CapyError, ERROR_CODES } from '../types/index';
 import type { AuthResult, Organization } from '../types/index';
-import { ASK_FOR_CHOICE, formElicitation, rerunAdding, SHELL_SAFE_PATTERN } from '../commands/agentConfirm';
+import { ASK_FOR_CHOICE, formElicitation, rerunAdding, SHELL_SAFE_PATTERN, typedWords } from '../commands/agentConfirm';
 import { isInteractive } from '../ui/interactive';
 import { commandShape, noTerminalTyped, requestedOrg } from './requestedOrg';
 
@@ -38,7 +38,7 @@ export function orgElicitation(orgs: readonly Organization[], devMode: boolean) 
     rows: [['Organizations', orgs.map((o) => o.name).join(', ')]], // COPY-FLAG
     details: { orgs: orgs.map((o) => ({ id: o.id, name: o.name })) },
     fields: [{ name: 'org', type: 'string', pattern: SHELL_SAFE_PATTERN, question: ORG_QUESTION, options: orgs.map((o) => ({ value: o.id, label: o.name })) }],
-    rerun: rerunAdding(devMode, '--org <org>', argvWithoutOrg(process.argv.slice(2)), shape.json ? '--json' : shape.nonTty ? '--non-tty' : ''),
+    rerun: rerunAdding(devMode, '--org <org>', argvWithoutOrg(typedWords()), shape.json ? '--json' : shape.nonTty ? '--non-tty' : ''),
   });
 }
 

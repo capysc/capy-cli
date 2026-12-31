@@ -39,14 +39,21 @@ const entriesIn = (from: Pick<Store, 'listNames' | 'get'>): readonly Entry[] =>
 
 /**
  * Picks a key that was saved for a service, or null when there is none. With several the person says which, by label.
+ * `label`: the person named one, so nothing is asked.
  * `always`: the key decides what a person gets to see, so even the only one is theirs to choose. Otherwise the only one is used and named.
  */
-export function keyPicker(from: Pick<Store, 'listNames' | 'get'>, service: string, { canAsk, always }: Readonly<{ canAsk: boolean; always: boolean }>): (() => Promise<string>) | null {
+export function keyPicker(from: Pick<Store, 'listNames' | 'get'>, service: string, { canAsk, always, label }: Readonly<{ canAsk: boolean; always: boolean; label?: string }>): (() => Promise<string>) | null {
   const found = entriesIn(from).filter(({ key }) => key.service === service);
-  if (found.length === 0) return null;
+  if (found.length === 0 && label === undefined) return null;
   return async () => {
     const names = found.map(({ key }) => key.environment ? `${key.label} (${key.environment})` : key.label);
     // COPY-FLAG: minimal neutral wording, here and below.
+    if (label !== undefined) {
+      const named = found.find(({ key }) => key.label === label);
+      // A real key can end up here by mistake, so what was typed is never repeated.
+      if (!named) throw new CapyError(`--key names no saved ${service} key${names.length ? `. Saved: ${names.join(', ')}` : ''}`, ERROR_CODES.SAVED_KEY_NOT_FOUND, { labels: found.map(({ key }) => key.label) });
+      return named.value;
+    }
     if (found.length === 1 && !always) {
       console.error(`  Using the ${service} key ${names[0]}`);
       return found[0].value;

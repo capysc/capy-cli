@@ -18,20 +18,23 @@ export function commandLine(devMode: boolean, words: readonly string[]): string 
 }
 
 /**
- * This run's own command, as typed, with each `add` group (a flag, or a flag and its value) set once and `--json` at
- * the end: the command that answers the question. A group's flag already typed is replaced, not repeated. `argv` is
- * the words after the binary.
+ * The words typed after the binary, for a command that repeats them. A real key can follow `--key` by mistake, so
+ * what follows it is left out unless the caller has found it to be a saved `label`.
  */
+export function typedWords(label = '<label>', argv: readonly string[] = process.argv.slice(2)): readonly string[] {
+  const end = argv.indexOf('--');
+  const own = end === -1 ? argv : argv.slice(0, end);
+  return [...own.flatMap((word, i) => own[i - 1] === '--key' ? [label] : word.startsWith('--key=') ? ['--key', label] : [word]), ...argv.slice(own.length)];
+}
+
 /**
  * The program-level `--folder` as typed (`--folder X` or `--folder=X`, before or after the subcommand), for an answer
  * command built from scratch: without it the yes would run in the agent's own folder, on another project or org.
  */
 export function folderWords(argv: readonly string[] = process.argv.slice(2)): string[] {
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--folder' && i + 1 < argv.length) return ['--folder', argv[i + 1]];
-    if (argv[i].startsWith('--folder=')) return ['--folder', argv[i].slice('--folder='.length)];
-  }
-  return [];
+  const at = argv.findIndex((word, i) => (word === '--folder' && i + 1 < argv.length) || word.startsWith('--folder='));
+  if (at === -1) return [];
+  return ['--folder', argv[at] === '--folder' ? argv[at + 1] : argv[at].slice('--folder='.length)];
 }
 
 /** An answer command built from its words, repeating this run's `--folder` first so it acts on the same project. */
@@ -39,12 +42,17 @@ export function answerLine(devMode: boolean, words: readonly string[], argv: rea
   return commandLine(devMode, [...folderWords(argv), ...words]);
 }
 
-export function rerunWith(devMode: boolean, add: ReadonlyArray<readonly string[]>, argv: readonly string[] = process.argv.slice(2)): string {
-  let words = argv.filter((w) => w !== '--json' && w !== '--non-tty');
-  for (const group of add) {
-    const at = words.indexOf(group[0]);
-    if (at >= 0) words = [...words.slice(0, at), ...words.slice(at + group.length)];
-  }
+/**
+ * This run's own command, as typed, with each `add` group (a flag, or a flag and its value) set once and `--json` at
+ * the end: the command that answers the question. A group's flag already typed is replaced, not repeated. `argv` is
+ * the words after the binary.
+ */
+export function rerunWith(devMode: boolean, add: ReadonlyArray<readonly string[]>, argv: readonly string[] = typedWords()): string {
+  const typed = argv.filter((w) => w !== '--json' && w !== '--non-tty');
+  const words = add.reduce<readonly string[]>((left, group) => {
+    const at = left.indexOf(group[0]);
+    return at === -1 ? left : left.toSpliced(at, group.length);
+  }, typed);
   return commandLine(devMode, [...words, ...add.flat(), '--json']);
 }
 
@@ -81,10 +89,10 @@ export function prFlagWords(pr: { readonly pr?: boolean; readonly noPr?: boolean
  * A connector's yes/no, with nobody to ask: the terminal's multi-line message becomes the confirm. Its first line is
  * the question; every following line is one row of the table, as the terminal lists it.
  */
-export function confirmFromTerminalMessage(message: string, devMode: boolean, details: Readonly<Record<string, unknown>>): ElicitationConfirm {
+export function confirmFromTerminalMessage(message: string, devMode: boolean, details: Readonly<Record<string, unknown>>, argv: readonly string[] = typedWords()): ElicitationConfirm {
   const [question, ...lines] = message.split('\n');
   const rows = lines.map((l) => l.trim()).filter((l) => l.length > 0).map((l, i) => [String(i + 1), l] as const);
-  return confirmElicitation({ question, rows: rows.length > 0 ? rows : [['', question]], details, yes: rerunWith(devMode, [['--yes']]) });
+  return confirmElicitation({ question, rows: rows.length > 0 ? rows : [['', question]], details, yes: rerunWith(devMode, [['--yes']], argv) });
 }
 
 /** A typed answer that goes into a command line as it is: only characters a shell word keeps as they are. */
@@ -97,7 +105,7 @@ export const SHELL_SAFE_PATTERN = '^[A-Za-z0-9._:/@%+=,-]+$';
 export function rerunAdding(
   devMode: boolean,
   raw: string,
-  argv: readonly string[] = process.argv.slice(2),
+  argv: readonly string[] = typedWords(),
   tail: '--json' | '--non-tty' | '' = '--json',
 ): string {
   const base = rerunWith(devMode, [], argv);
@@ -151,7 +159,7 @@ export function refusePick(input: {
       rows: input.rows,
       details: input.details,
       fields: [{ name: input.field.name, type: 'string', pattern, question: input.field.question, options }],
-      rerun: rerunAdding(input.devMode, input.add, process.argv.slice(2), input.tail ?? '--json'),
+      rerun: rerunAdding(input.devMode, input.add, typedWords(), input.tail ?? '--json'),
     }),
   }, null, 2));
   process.exit(3);

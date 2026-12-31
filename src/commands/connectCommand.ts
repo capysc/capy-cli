@@ -117,6 +117,12 @@ export class ConnectCommand {
       return { linked: false };
     }
 
+    if (effective.key !== undefined && !mod.takesSavedKey) {
+      printFailure({ ok: false, code: ERROR_CODES.CONNECTOR_OPTION_NOT_APPLICABLE, message: `--key does not apply to ${provider}.` }, !!effective.json); // COPY-FLAG
+      process.exitCode = 1;
+      return { linked: false };
+    }
+
     // A bad --resolve / --conflict is refused before anything is read.
     conflictFlagsOrExit(effective.conflictFlags ?? {}, effective.json === true);
     // Discovery never prompts (it always answers like `--json --non-tty`), so its gate answers by protocol too.

@@ -45,6 +45,8 @@ export interface AdapterCallContext {
    * the system store is asked at most once, and an admin prompted at most once.
    */
   resolvedVercelToken?: ResolveVercelTokenResult;
+  /** `--key`: the label of the saved key a person wants used. */
+  keyLabel?: string;
   /** The key a connector's delivery uses, found once per command. */
   resolvedOutKey?: OutKey;
 }
@@ -256,6 +258,8 @@ export interface RemoveOfferContext extends AdapterCallContext {
 }
 
 export type TargetSetup = Readonly<{
+  /** `--key`: the label of the saved key a person wants used. */
+  keyLabel?: string;
   cwd: string;
   branchVars: string[];
   detectedOpts: Readonly<Record<string, string>>;
@@ -321,6 +325,8 @@ export interface DeployAdapter {
    * mode='ci' regardless of any saved or ad-hoc target mode. Vercel sets this.
    */
   ciOnly?: boolean;
+  /** Set when `--key` can name one of the organization's saved keys for this provider. */
+  readonly takesSavedKey?: true;
   /**
    * When true, the deploy flow mints a _SECRETS_BLOB + _DEPLOY_KEY and passes it
    * as `ctx.deployToken` (instead of decrypting individual vars into `ctx.env`).

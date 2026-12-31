@@ -163,6 +163,7 @@ capy deploy [target] [options]
 | `--dry-run` | preflight + show plan, push nothing (target mode) |  |
 | `--force` | redeploy even when no secret changed: touches Capy's project file to trigger CI |  |
 | `--edit` | re-enter the picker for an existing target |  |
+| `--key <label>` | use a key saved for your organization, by its label (never the key itself) |  |
 | `--connect` | force target mode (skip the token+docs path) |  |
 | `--platform <id>` | skip platform picker (token+docs flow; e.g. github-actions, vercel) |  |
 | `--mode <mode>` | skip mode picker: "target" or "token" (also accepts the old "connector" spelling) |  |
@@ -1183,6 +1184,7 @@ capy connect [provider] [options]
 | `--token-env <name>` | dokploy/vercel import: env var holding the API token |  |
 | `--project <project>` | vercel import: Vercel project id or name (under --discover: the project that wins a mapping collision) |  |
 | `--team <team>` | vercel import/discover: Vercel team slug or id (default: the token's only team) |  |
+| `--key <label>` | use a key saved for your organization, by its label (never the key itself) |  |
 | `--place <name=value>` | import: names what to read at a provider that has no flag of its own here (repeatable) | `[]` |
 | `--json` | emit machine-readable JSON instead of the human UI (import connectors) |  |
 | `--dry-run` | dokploy import/discover: preview the plan only — resolve settings + read Dokploy, write/push nothing |  |
@@ -1624,6 +1626,7 @@ Every refusal carries a stable `code` — branch on it, never on message text.
 - `DEPLOY_TARGET_INCOMPLETE`
 - `DEPLOY_KEY_MISSING`
 - `SAVED_KEY_CHOICE_REQUIRED`
+- `SAVED_KEY_NOT_FOUND`
 - `DEPLOY_KEY_REJECTED`
 - `DEPLOY_PLACE_NOT_FOUND`
 - `DEPLOY_PROVIDER_REFUSED`
