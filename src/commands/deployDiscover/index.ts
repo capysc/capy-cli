@@ -16,6 +16,7 @@ import { realGithub } from '../secretsSet';
 import { resolveSilentContext } from '../secretsSetCommand';
 import { createVercelClient } from '../../deploy/vercelApi';
 import { DeployDiscoverIo, DeployDiscoverOpts, runDeployDokployDiscover } from './command';
+import { runConnectorDiscover, type ConnectorDiscoverIo } from './connector';
 import { DeployVercelDiscoverIo, DeployVercelDiscoverOpts, runDeployVercelDiscover } from './vercel';
 
 export async function realDeployDiscoverIo(devMode: boolean, cwd: string = process.cwd()): Promise<DeployDiscoverIo> {
@@ -94,6 +95,42 @@ export async function deployVercelDiscoverCommand(
   io?: DeployVercelDiscoverIo,
 ): Promise<number> {
   const { exitCode, body } = await runDeployVercelDiscover(opts, io ?? (await realVercelDiscoverIo(devMode)));
+  console.log(JSON.stringify(body, null, 2));
+  return exitCode;
+}
+
+/** The real wiring of `capy deploy <provider> --discover` through a published connector. */
+export async function realConnectorDiscoverIo(id: string, devMode: boolean, cwd: string = process.cwd()): Promise<ConnectorDiscoverIo> {
+  const { openSystemStore } = await import('../../system/systemStore');
+  const { listTargets } = await import('../../deploy/config');
+  return {
+    devMode,
+    env: process.env,
+    readFile: (path) => readFileSync(path, 'utf-8'),
+    context: async () => {
+      const resolved = await resolveSilentContext(devMode);
+      // CAP-1039: a missing sign-in in an agent run starts the sign-in instead of stopping.
+      if (!resolved.ok) startAgentSignInInstead(noTerminalTyped(), resolved.code, resolved.reason);
+      return resolved.ok
+        ? { ok: true, orgId: resolved.context.orgId, client: resolved.context.client }
+        : { ok: false, code: resolved.code, message: resolved.message };
+    },
+    openStore: (orgId) => openSystemStore({ orgId, devMode }),
+    savedAddress: (kind, option) => {
+      const address = listTargets(cwd).find((t) => t.kind === kind)?.options[option];
+      return typeof address === 'string' ? address : undefined;
+    },
+    github: realGithub,
+    branchName: () => newPrBranchName(new Date(), undefined, `${id}-targets`),
+    progress: (line) => {
+      process.stderr.write(`${line}\n`);
+    },
+  };
+}
+
+/** Prints ONE JSON document on stdout, in a terminal or not, and returns the exit code. */
+export async function deployConnectorDiscoverCommand(connector: Parameters<typeof runConnectorDiscover>[0], opts: DeployDiscoverOpts, devMode: boolean = false): Promise<number> {
+  const { exitCode, body } = await runConnectorDiscover(connector, opts, await realConnectorDiscoverIo(connector.id, devMode));
   console.log(JSON.stringify(body, null, 2));
   return exitCode;
 }

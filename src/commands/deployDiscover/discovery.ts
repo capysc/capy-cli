@@ -248,7 +248,7 @@ interface BranchChoice {
  * `develop` to a `staging` environment, and calling that `production` would
  * point a staging service at production values. That choice is `needs_review`.
  */
-function chooseCapyBranch(
+export function chooseCapyBranch(
   gitBranch: string | null,
   defaultBranch: string | null | undefined,
   environment: string,

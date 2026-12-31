@@ -17,7 +17,7 @@ async function catalogAuth(devMode: boolean) {
 }
 
 /** The connector Capy publishes for this kind of target, when it can deliver. Null when there is none, or none can be read here. */
-async function publishedOut(kind: string, devMode: boolean): Promise<(KeyConnector & Readonly<{ out: Out }>) | null> {
+export async function publishedOut(kind: string, devMode: boolean): Promise<(KeyConnector & Readonly<{ out: Out }>) | null> {
   const auth = await catalogAuth(devMode);
   if (!auth) return null;
   const { fromCatalog } = await import('../flow/findConnector');

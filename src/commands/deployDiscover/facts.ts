@@ -146,8 +146,26 @@ export interface VercelServiceFacts {
   readonly env_var_names: readonly string[];
 }
 
+/** A place that a published connector lists. */
+export interface ConnectorServiceFacts {
+  /** What keep.lock records about the place, joined with `:`. */
+  readonly service_id: string;
+  readonly kind: 'connector';
+  readonly name: string;
+  readonly account?: string;
+  readonly project?: string;
+  readonly environment: string;
+  readonly repo: RepoOut | null;
+  readonly branch: string | null;
+  readonly path: string | null;
+  /** Names only: never a value. */
+  readonly env_var_names: readonly string[];
+  /** The options a target gets for this place. */
+  readonly options: Readonly<Record<string, string>>;
+}
+
 /** What matching, planning and writing read from a service. */
-export type ServiceFacts = DokployServiceFacts | VercelServiceFacts;
+export type ServiceFacts = DokployServiceFacts | VercelServiceFacts | ConnectorServiceFacts;
 
 const VERCEL_STANDARD_ENVS: readonly string[] = ['production', 'preview', 'development'];
 
@@ -258,6 +276,12 @@ export interface ExistingTarget {
   readonly service_id: string | null;
 }
 
+/** Reads the `service_id` back off a saved target of one kind. */
+export interface TargetIds {
+  readonly kind: string;
+  readonly of: (options: Readonly<Record<string, unknown>>) => string | null;
+}
+
 export type ParsedDeployJson =
   | { readonly ok: true; readonly targets: readonly ExistingTarget[]; readonly raw: Record<string, unknown> | null }
   | { readonly ok: false };
@@ -266,7 +290,7 @@ const asObject = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 
 /** Reads a `.capy/deploy.json` text. `null` (no file) is a valid, empty answer; anything that does not parse as a version-1 file is `ok: false`. */
-export function parseDeployJson(content: string | null): ParsedDeployJson {
+export function parseDeployJson(content: string | null, ids?: TargetIds): ParsedDeployJson {
   if (content === null) return { ok: true, targets: [], raw: null };
   try {
     const parsed = asObject(JSON.parse(content));
@@ -280,7 +304,7 @@ export function parseDeployJson(content: string | null): ParsedDeployJson {
         if (target === undefined) return [];
         const options = asObject(target.options) ?? {};
         const vercelProject = target.kind === 'vercel' && typeof options.projectId === 'string' && typeof options.vercelEnv === 'string';
-        const serviceId = vercelProject
+        const serviceId = ids !== undefined && target.kind === ids.kind ? ids.of(options) : vercelProject
           ? vercelServiceId(options.projectId as string, options.vercelEnv as string, typeof options.gitBranch === 'string' ? options.gitBranch : null)
           : (options.composeId ?? options.applicationId);
         return [
@@ -298,12 +322,16 @@ export function parseDeployJson(content: string | null): ParsedDeployJson {
   }
 }
 
-/** Is there already a Dokploy target for this service on this Capy branch? */
-export function configuredTarget(targets: readonly ExistingTarget[], serviceId: string, branch: string): ExistingTarget | undefined {
-  return targets.find((t) => t.kind === 'dokploy' && t.branch === branch && t.service_id === serviceId);
+/** Is there already a target of this kind for this service on this Capy branch? */
+export function configuredTargetOf(kind: string, targets: readonly ExistingTarget[], serviceId: string, branch: string): ExistingTarget | undefined {
+  return targets.find((t) => t.kind === kind && t.branch === branch && t.service_id === serviceId);
 }
+export const configuredTarget = (targets: readonly ExistingTarget[], serviceId: string, branch: string): ExistingTarget | undefined =>
+  configuredTargetOf('dokploy', targets, serviceId, branch);
 
-/** A Dokploy target on this Capy branch that points at a DIFFERENT service. */
-export function conflictingTarget(targets: readonly ExistingTarget[], serviceId: string, branch: string): ExistingTarget | undefined {
-  return targets.find((t) => t.kind === 'dokploy' && t.branch === branch && t.service_id !== serviceId);
+/** A target of this kind on this Capy branch that points at a DIFFERENT service. */
+export function conflictingTargetOf(kind: string, targets: readonly ExistingTarget[], serviceId: string, branch: string): ExistingTarget | undefined {
+  return targets.find((t) => t.kind === kind && t.branch === branch && t.service_id !== serviceId);
 }
+export const conflictingTarget = (targets: readonly ExistingTarget[], serviceId: string, branch: string): ExistingTarget | undefined =>
+  conflictingTargetOf('dokploy', targets, serviceId, branch);

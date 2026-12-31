@@ -59,6 +59,7 @@ import {
   CapyProjectFacts,
   ExistingTarget,
   ServiceFacts,
+  TargetIds,
   byText,
   capyProjectsOf,
   deployJsonPathOf,
@@ -307,10 +308,11 @@ async function readDeployJson(
   repo: RepoRef,
   path: string,
   ref: string,
+  ids?: TargetIds,
 ): Promise<readonly ExistingTarget[] | ReadFailure> {
   const read = await github.getFile(repo, path, ref);
   if (!read.ok) return { code: codeForApiFailure(read, ERROR_CODES.KEEP_PR_READ_FAILED) };
-  const parsed = parseDeployJson(read.value);
+  const parsed = parseDeployJson(read.value, ids);
   return parsed.ok ? parsed.targets : { code: ERROR_CODES.KEEP_PR_READ_FAILED };
 }
 
@@ -322,6 +324,7 @@ const isFailure = (v: readonly ExistingTarget[] | ReadFailure): v is ReadFailure
 export async function discoveryGithubFacts(
   io: Pick<CommonIo, 'github' | 'progress'>,
   world: World,
+  ids?: TargetIds,
 ): Promise<{
   readonly defaultBranches: Readonly<Record<string, string | null>>;
   readonly existingTargets: Readonly<Record<string, readonly ExistingTarget[]>>;
@@ -345,7 +348,7 @@ export async function discoveryGithubFacts(
   const reads = await readEach(fileKeys, async (key) => {
     const link = links.find((l) => fileKeyOf(l) === key) as OrgRepoLink;
     const ref = defaultBranches[repoKey(link)];
-    return { key, targets: ref === null ? ({ code: ERROR_CODES.KEEP_PR_BASE_UNRESOLVED } as ReadFailure) : await readDeployJson(github, repoRefOf(link), deployJsonPathOf(link.path), ref) };
+    return { key, targets: ref === null ? ({ code: ERROR_CODES.KEEP_PR_BASE_UNRESOLVED } as ReadFailure) : await readDeployJson(github, repoRefOf(link), deployJsonPathOf(link.path), ref, ids) };
   });
   const byFile = new Map(reads.map((r) => [r.key, r.targets] as const));
   // A project's targets are known only when EVERY one of its deploy.json files was read.
@@ -420,7 +423,7 @@ export function invalidPlan(errors: readonly PlanError[], extra: Readonly<Record
 }
 
 /** GitHub reads a plan needs: each repo's branches, each deploy.json at its repo's default branch. */
-export async function planGithubReads(io: Pick<CommonIo, 'github' | 'progress'>, needs: ReturnType<typeof githubNeeds>): Promise<GithubReads & { readonly defaultBranches: ReadonlyMap<string, string | null> }> {
+export async function planGithubReads(io: Pick<CommonIo, 'github' | 'progress'>, needs: ReturnType<typeof githubNeeds>, ids?: TargetIds): Promise<GithubReads & { readonly defaultBranches: ReadonlyMap<string, string | null> }> {
   const github = io.github();
   const unavailable: ReadFailure = { code: ERROR_CODES.KEEP_PR_GH_UNAVAILABLE };
   if (github === undefined || needs.repos.length === 0) {
@@ -442,7 +445,7 @@ export async function planGithubReads(io: Pick<CommonIo, 'github' | 'progress'>,
     const targets: readonly ExistingTarget[] | ReadFailure =
       ref === undefined || ref === null
         ? { code: defaults.ok ? ERROR_CODES.KEEP_PR_BASE_UNRESOLVED : defaults.code }
-        : await readDeployJson(github, file.repo, file.path, ref);
+        : await readDeployJson(github, file.repo, file.path, ref, ids);
     return [file.key, targets] as const;
   });
   return { branches: new Map(branchReads), deployJson: new Map(fileReads), defaultBranches };
@@ -513,7 +516,7 @@ export async function finishPlan(args: {
 
   const resolved = resolveEntries(entries, new Map(world.services.map((s) => [s.service_id, s])), world.projects, kind);
   const needs = githubNeeds(resolved);
-  const reads = await planGithubReads(io, needs);
+  const reads = await planGithubReads(io, needs, kind?.ids);
   const evaluation = evaluatePlan(resolved, reads, kind);
   if (evaluation.errors.length > 0) return invalidPlan(evaluation.errors, { plan_id: planId });
 

@@ -4,8 +4,8 @@
  *
  * Validate flags against the selected operation before any sync or API request.
  */
-import { discoveryProviders } from './providers';
-import { ERROR_CODES } from '../../types/index';
+import { discoveryProvider, discoveryProviders } from './providers';
+import { CapyError, ERROR_CODES } from '../../types/index';
 import { conflictFlagsOrExit, type RawConflictFlags } from '../../sync/conflicts';
 import { gateFirst } from '../../sync/gate';
 
@@ -35,7 +35,14 @@ export async function routeDeployDiscover(
   if (!discovering) {
     return printRefusal(ERROR_CODES.INVALID_FORMAT, '--plan, --confirm and --base-url need --discover.'); // COPY-FLAG
   }
-  const provider = discoveryProviders.find(({ id }) => id === target);
+  const found = await (target === undefined ? Promise.resolve(undefined) : discoveryProvider(target, devMode)).then(
+    provider => ({ ok: true as const, provider }),
+    (error: unknown) => ({ ok: false as const, error }));
+  if (!found.ok) {
+    if (!(found.error instanceof CapyError)) throw found.error;
+    return printRefusal(found.error.code, `Capy could not check how to list ${target}: ${found.error.message}`); // COPY-FLAG
+  }
+  const { provider } = found;
   if (!provider) {
     const names = discoveryProviders.map(({ id }) => id).join(' and ');
     const examples = discoveryProviders.map(({ id }) => `capy deploy ${id} --discover`).join(', ');

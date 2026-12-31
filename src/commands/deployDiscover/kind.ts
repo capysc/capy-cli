@@ -13,7 +13,7 @@
 import type { TargetConfig } from '../../deploy/adapter';
 import type { OrgRepoLink } from '../../service/serviceClient';
 import type { Confidence, PlanEntry, UnresolvedReason } from './discovery';
-import type { ExistingTarget, ServiceFacts } from './facts';
+import type { ExistingTarget, ServiceFacts, TargetIds } from './facts';
 
 /** A pointer into the `capy help --json` document. */
 export interface SchemaRef {
@@ -31,6 +31,8 @@ export interface KindOverrides {
   /** `capy deploy <provider> --discover`: what a next step tells the agent to run, up to the flags. */
   readonly command: string;
   readonly schemaRef: SchemaRef;
+  /** How a saved target names its service. Absent: the shared reading. */
+  readonly ids?: TargetIds;
   /** Mixed into `plan_id`, so a Dokploy plan and a Vercel plan never share one. */
   readonly planDomain: string;
   /** The Capy branch for a service, or `null` when the project has none that fits. */

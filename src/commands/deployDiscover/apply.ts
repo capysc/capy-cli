@@ -100,7 +100,7 @@ async function planFile(
     kind === undefined ? configuredTarget(existing, t.service.service_id, t.entry.branch) : kind.configured(existing, t.service, t.entry.branch);
   const read = await github.getFile(repo, path, base);
   if (!read.ok) return { ok: false, code: codeForApiFailure(read, ERROR_CODES.KEEP_PR_READ_FAILED) };
-  const parsed = parseDeployJson(read.value);
+  const parsed = parseDeployJson(read.value, kind?.ids);
   if (!parsed.ok) return { ok: false, code: ERROR_CODES.KEEP_PR_READ_FAILED };
   const already = targets.flatMap((t): AppliedAlready[] => {
     const hit = configured(parsed.targets, t);
