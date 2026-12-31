@@ -194,6 +194,8 @@ export type FindStep = Readonly<{ as: string; id?: string; from: readonly FindSo
 export const FindColumn = {
   Account: 'account', Project: 'project', Environment: 'environment', Name: 'name',
   Owner: 'owner', Repo: 'repo', Branch: 'branch',
+  /** Has a value when the place is linked to a repository, on any host. With no `owner` or `repo` beside it, Capy can't match that host. */
+  GitHost: 'gitHost',
   /** The folder that is built, from the top of the repository. */
   Folder: 'folder',
   /** A file in that folder, for a provider that names only the file. */
