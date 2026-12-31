@@ -4,10 +4,10 @@ import { parseConnector, type KeyConnector, type Out } from '../../src/flow/conn
 import { CapyError, ERROR_CODES } from '../../src/types/index';
 
 const answers = new Map<string, unknown>();
-type Question = Readonly<{ name: string; message: string; choices?: readonly Readonly<{ name: string; value: unknown }>[] }>;
+type Question = Readonly<{ name: string; message: string; default?: unknown; choices?: readonly Readonly<{ name: string; value: unknown }>[] }>;
 const asked = mock(async (questions: readonly Question[]) => Object.fromEntries(questions.map(q => {
   const given = answers.get(q.name === 'row' ? q.message : q.name);
-  return [q.name, q.choices ? q.choices.find(c => c.name === given)?.value : given ?? ''];
+  return [q.name, q.choices ? q.choices.find(c => c.name === given)?.value : given ?? q.default ?? ''];
 })));
 mock.module('inquirer', () => ({ default: { prompt: asked } }));
 const savedKey = mock(async (_name: string, _shared: string, opts: { address: { approved?: boolean } }): Promise<string> => {
@@ -60,7 +60,8 @@ globalThis.fetch = (async (at: string, init: RequestInit) => {
   asks(url, init);
   const [after, fault] = [url.searchParams.get('after'), answers.get('fault')];
   if (url.pathname === '/v2/clubs') return Response.json(fault === 'shape' ? { other: [] } : after === '2' && fault !== 'loops' ? { clubs: [club(3)], page: { after: null } } : { clubs: [club(1), club(2)], page: { after: 2 } });
-  if (url.pathname === '/v2/marinas') return Response.json(MARINAS[url.searchParams.get('club') ?? 'c1']);
+  if (url.pathname === '/v2/marinas') return Response.json(url.searchParams.get('club') === 'c1' && answers.get('marinas') || MARINAS[url.searchParams.get('club') ?? 'c1']);
+  if (fault === 'refused') return Response.json({}, { status: 403 });
   return Response.json({ cargo: 'A=secret-value', git: { host: url.pathname.endsWith('b1') ? 'hub' : 'lab', ref: 'main' } });
 }) as never;
 const HOST = 'https://boats.example';
@@ -123,4 +124,17 @@ test('without a list the settings are typed, and a refused address never gets th
   asked.mockClear();
   await setUp({ harbor: HOST, fleet: 'f1' });
   expect(messages()).not.toContain('Paste its link from Boats, or press Enter to choose from a list:');
+});
+test('a later list that can not be read keeps what was picked, as answers to the typed questions', async () => {
+  answers.set('fault', 'refused').set('link', 'https://boats.example/club-3/web/b3').set('place', 'Boat ID, Season').set('season', 'summer').set('club', true);
+  expect(await setUp()).toEqual({ options: { harbor: HOST, id: 'b3', club: 'c3', season: 'summer' } });
+  expect(messages().filter(m => m === 'Which setting names the place in Boats?')).toHaveLength(1);
+});
+test('one part of a link names one step only', async () => {
+  answers.set('link', 'https://boats.example/club-1/gone').set('place', 'Fleet ID').set('Choose one in club-1:', 'web');
+  const twin = MARINAS.c1.concat({ code: 'm9', title: 'club-1', berths: [], fleets: [{ id: 'f9' }] });
+  answers.set('marinas', twin);
+  expect((await setUp()).options).toEqual({ harbor: HOST, fleet: 'f1' });
+  answers.set('link', 'https://boats.example/club-1/club-1/f9');
+  expect((await setUp()).options).toEqual({ harbor: HOST, fleet: 'f9' });
 });

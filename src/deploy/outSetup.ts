@@ -5,8 +5,8 @@ import { ERROR_CODES } from '../types/index';
 import type { AdapterCallContext, TargetSetup } from './adapter';
 import { COMMON_OPTIONS, connectorAdapter, placeFor, type OutKey } from './outAdapter';
 import { START } from './outFind';
-import { askTheRest, confirmed, followLink, type Picked } from './outPick';
-import { outSender, ownAddressProblem, OutFailure, type OutSend } from './outSend';
+import { askTheRest, confirmed, followLink, pickedOf, type Picked, type Way } from './outPick';
+import { outSender, ownAddressProblem, type OutSend } from './outSend';
 
 const usable = ({ options }: OutPlace): readonly string[] => Object.keys(options).filter(name => options[name] !== OptionUse.Unused);
 
@@ -45,16 +45,16 @@ type Findable = OutPlace & Readonly<{ find: OutFind }>;
 const answerTo = async (question: Readonly<{ type: 'input' | 'confirm'; message: string; default?: unknown; validate?: (answer: string) => string | true }>, name: string): Promise<unknown> =>
   (await inquirer.prompt([{ ...question, name }]) as Readonly<Record<string, unknown>>)[name];
 
-/** By link when it leads all the way, else from the lists. Null when there is nothing to pick. */
-async function pick(out: Out, label: string, places: readonly Findable[], send: OutSend): Promise<Readonly<{ place: Findable; picked: Picked }> | null> {
+/** By link when it leads all the way, else from the lists. `stopped`: the lists ended before a whole place was picked. */
+async function pick(out: Out, label: string, places: readonly Findable[], send: OutSend): Promise<Readonly<{ place: Findable; picked: Picked; stopped?: Way }>> {
   const link = String(await answerTo({ type: 'input', message: `Paste its link from ${label}, or press Enter to choose from a list:` }, 'link')).trim();
-  const ways = await places.reduce<Promise<readonly Readonly<{ place: Findable; way: Awaited<ReturnType<typeof followLink>> }>[]>>(async (before, place) =>
+  const ways = await places.reduce<Promise<readonly Readonly<{ place: Findable; way: Way }>[]>>(async (before, place) =>
     [...await before, { place, way: link ? await followLink(place.find, send, link) : { trail: START, left: place.find.steps } }], Promise.resolve([]));
   const led = ways.find(({ way }) => way.left.length === 0);
   const chosen = led?.place ?? await choosePlace({ ...out, places }, label, {});
-  const trail = await askTheRest(chosen.find, send, ways.find(({ place }) => place === chosen)!.way);
-  if (!trail) return null;
-  const picked = await confirmed(chosen.find, trail);
+  const way = await askTheRest(chosen.find, send, ways.find(({ place }) => place === chosen)!.way);
+  if (way.left.length > 0) return { place: chosen, picked: pickedOf(chosen.find, way.trail), stopped: way };
+  const picked = await confirmed(chosen.find, way.trail);
   return picked ? { place: chosen, picked } : pick(out, label, places, send);
 }
 
@@ -87,21 +87,15 @@ export async function setUpTarget(connector: KeyConnector & Readonly<{ out: Out 
   const own = typeof out.address === 'string' ? null : out.address.option;
   const at: Record<string, string> = own === null ? {} : { [own]: String(await answerTo({ type: 'input', message: `${out.asks[own]}:`, default: existingOpts[own],
     validate: answer => ownAddressProblem(answer) ?? true }, own)).trim() };
-  const typed = async (why: string) => {
+  const typed = async (why: string, places: readonly OutPlace[] = out.places, { options, branch }: Picked = { options: {} }) => {
     console.log(`  ${why} Type the settings instead.`);
-    return { options: await askForOptions(out, label, { ...existingOpts, ...at }) };
+    return { options: await askForOptions({ ...out, places }, label, { ...existingOpts, ...at, ...options }), ...(branch !== undefined && { productionBranch: branch }) };
   };
   // Never asks for a key and never saves one: this also runs for a preview.
   const key = await keyForLists(connector, at, { orgId, devMode, interactive: false });
   if (!key?.ok) return typed(`Capy can't list what is in ${label} yet${key ? `: ${key.reason}` : ''}.`);
   const send = outSender(out, at, key.key, { sleep: ms => new Promise(done => setTimeout(done, ms)) });
-  try {
-    const found = await pick(out, label, places, send);
-    if (!found) return typed(`This key sees nothing there in ${label}.`);
-    const { place, picked } = found;
-    return { options: { ...await askWhatIsLeft(out, place, { ...at, ...picked.options }) }, ...(picked.branch !== undefined && { productionBranch: picked.branch }) };
-  } catch (error) {
-    if (error instanceof OutFailure) return typed(`Capy couldn't list what is in ${label} (${error.message}).`);
-    throw error;
-  }
+  const { place, picked, stopped } = await pick(out, label, places, send);
+  if (stopped) return typed(stopped.failure ? `Capy couldn't list everything in ${label} (${stopped.failure.message}).` : `This key sees nothing there in ${label}.`, [place], picked);
+  return { options: { ...await askWhatIsLeft(out, place, { ...at, ...picked.options }) }, ...(picked.branch !== undefined && { productionBranch: picked.branch }) };
 }
