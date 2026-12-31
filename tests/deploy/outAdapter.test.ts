@@ -30,7 +30,7 @@ const connector = parseConnector(JSON.stringify({
         { fields: ['watch'], fact: 'watches_lock', pullRequest: true, otherwise: 'Add keep.lock to the watch list.', code: 'BOAT_WATCH' },
         { read: get('/version'), when: { field: 'rig', is: 'schooner' }, fields: [], atLeast: '1.10.0', pullRequest: false, otherwise: 'Old schooners leak.', code: 'BOAT_OLD', warn: true },
       ],
-      text: { read: get('/boats/{option.boatId}', { deck: '{option.deck}' }), field: 'cargo.text', reserved: ['<<'],
+      text: { read: get('/boats/{option.boatId}', { deck: '{option.deck}' }), field: 'cargo.text', reserved: [{ text: '<<' }, { text: '%%', when: { field: 'rig', is: 'schooner' } }],
         write: { method: 'PUT', path: '/boats/{option.boatId}', json: { text: '{text}', sealed: '{read.cargo.sealed}', note: '{read.cargo.note}' } } },
       release: { request: { method: 'POST', path: '/boats/{option.boatId}/sail' },
         follow: { list: get('/trips'), items: 'trips', id: 'trip', status: 'state', done: ['arrived'], failed: ['sunk'], log: { read: get('/log', { trip: '{deployment.id}' }) } } },
@@ -205,6 +205,24 @@ describe('delivering', () => {
       expect(result.steps.at(-1)?.code).toBe(code);
       expect(writes()).toEqual([]);
     }
+  });
+  test('a part that only some places replace is refused only there, by name and never by value', async () => {
+    const values = { ...env, B: 'a %%b' };
+    expect((await setUp().run(target(), { env: values })).ok).toBe(true);
+    const { run, writes } = setUp({ rig: 'schooner', version: '2.0.0' });
+    const { code, detail } = (await run(target(), { env: values })).steps.at(-1)!;
+    expect(code).toBe(ERROR_CODES.DEPLOY_VALUE_UNSUPPORTED);
+    expect(detail).toContain('would change the value of B,');
+    expect(detail).not.toContain('%%');
+    expect(writes()).toEqual([]);
+  });
+  test('the connector says which variables start out ticked, and without a word that is all of them', () => {
+    const names = { buildTime: ['PUBLIC_B'], runtime: ['A'] };
+    const picks = (out: Out) => connectorAdapter({ ...connector, out }, {}).presumeVars?.(names);
+    expect(picks(connector.out)).toEqual(['A', 'PUBLIC_B']);
+    expect(picks({ ...connector.out, ticked: 'all' })).toEqual(['A', 'PUBLIC_B']);
+    // The setup then falls back to the ones that aren't public.
+    expect(picks({ ...connector.out, ticked: 'not_public' })).toBeUndefined();
   });
   test('a value changed at the provider is a conflict, not overwritten', async () => {
     const { run, writes } = setUp({ text: 'A=theirs\n' });

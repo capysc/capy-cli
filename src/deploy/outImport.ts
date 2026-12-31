@@ -6,7 +6,7 @@ import { hidesVariables, outsideText, RESERVED_RUNTIME_NAMES, splitManagedBlock 
 import { START, takeStep, type Trail } from './outFind';
 import { namesOf } from './outPick';
 import { readRecords, type FoundValue, type LeftOut } from './outRecords';
-import { fieldAt, filled, optionsFill, OutFailure, OutIssue, present, type OutSend } from './outSend';
+import { fieldAt, filled, optionsFill, OutFailure, OutIssue, present, reservedIn, type OutSend } from './outSend';
 
 export type ImportPlace = OutPlace & Readonly<{ find: OutFind; imports: OutImports }>;
 export const canImport = (place: OutPlace): place is ImportPlace => place.find !== undefined && place.imports !== undefined;
@@ -127,12 +127,14 @@ const notesOn = (value: string, reserved: readonly string[]): readonly TextNote[
     : [...(value.includes('$') ? [TextNote.Dollar] : []), ...(isQuoted(value) ? [TextNote.Quoted] : [])];
 
 /** The variables in a text, without the ones Capy put there. */
-async function readText({ read, field, reserved }: TextDelivery, options: Readonly<Record<string, string>>, send: OutSend, wanted?: readonly string[]): Promise<ValuesRead> {
-  const text = fieldAt(await send(read, optionsFill(options)), field);
+async function readText(delivery: TextDelivery, options: Readonly<Record<string, string>>, send: OutSend, wanted?: readonly string[]): Promise<ValuesRead> {
+  const reply = await send(delivery.read, optionsFill(options));
+  const text = fieldAt(reply, delivery.field);
   if (text !== null && typeof text !== 'string') throw new OutFailure(OutIssue.BadReply);
   const split = splitManagedBlock(text);
   // Without knowing which lines are Capy's own, an import with --overwrite could clear the wrong ones.
   if ('code' in split || hidesVariables(text)) throw new OutFailure(ERROR_CODES.DEPLOY_LIST_INCOMPLETE);
+  const reserved = reservedIn(delivery, reply);
   const all = Object.entries(parseDotenv(outsideText(split))).filter(([name]) => !RESERVED_RUNTIME_NAMES.includes(name) && (!wanted || wanted.includes(name)))
     .map(([name, value]) => ({ name, value, notes: notesOn(value, reserved) }));
   return {

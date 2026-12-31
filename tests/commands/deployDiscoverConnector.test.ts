@@ -82,6 +82,15 @@ test('a key saved through the setup is never chosen for the person, because it d
   expect((await run({ ...at, io: { ...at.io, deps: { ...at.io.deps, savedKey } } }, { key: 'Main' })).body.services).toHaveLength(3);
 });
 
+test('a place that hides its variables says so, instead of looking empty', async () => {
+  const at = world();
+  const hiding: ConnectorDiscoverIo = { ...at.io, deps: { ...at.io.deps, fetch: async url => Response.json(url.endsWith('/docks') ? { docks } : { cargo: { text: url.includes('/d2/') ? '[hidden]' : '# only a note' } }) } };
+  const { body } = await run({ ...at, io: hiding });
+  expect(body.notices).toEqual([{ code: ERROR_CODES.DEPLOY_LIST_INCOMPLETE, detail: 'd2:production' }]);
+  expect(body.services.map((s: any) => s.env_var_names)).toEqual([[], [], []]);
+  expect(JSON.stringify(body)).not.toContain('[hidden]');
+});
+
 test('a confirmed plan writes the target, and running it again finds it there', async () => {
   const entry = { project_id: P_API, branch: 'production', service_id: 'd1:production', git_branch: 'main', vars: ['API_KEY'] };
   const files = { 'plan.json': planFile([entry]) };

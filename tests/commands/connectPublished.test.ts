@@ -30,7 +30,7 @@ const boats = read({
     headers: { 'x-harbor': '{key}' },
     places: ['boat', 'raft'].map(kind => ({
       options: { harbor: 'required', [`${kind}Id`]: 'required' }, ref: { id: `{option.${kind}Id}` }, checks: [],
-      text: { read: get(`/${kind}s/{option.${kind}Id}`), field: 'cargo', reserved: ['<<'], write: { method: 'PUT', path: `/${kind}s/{option.${kind}Id}`, json: { cargo: '{text}' } } },
+      text: { read: get(`/${kind}s/{option.${kind}Id}`), field: 'cargo', reserved: [{ text: '<<' }, { text: '%%', when: { field: 'rig', is: 'schooner' } }], write: { method: 'PUT', path: `/${kind}s/{option.${kind}Id}`, json: { cargo: '{text}' } } },
       find: { shows: { project: [{ value: '{marina.title}' }], name: [{ value: `{${kind}.title}` }] }, options: { [`${kind}Id`]: `{${kind}.code}` },
         steps: [{ as: 'marina', id: 'code', from: [{ read: get('/marinas') }] }, { as: kind, id: 'code', from: [{ in: `marina.${kind}s` }], one: get(`/${kind}s/{given}`) }] },
       imports: { fields: { [`${kind}_id`]: `{${kind}.code}`, boat_name: `{${kind}.title}`, marina: '{marina.title}' }, flags: { [kind]: kind } },
@@ -240,6 +240,13 @@ describe('values the provider hides', () => {
     expect(code(await holding('[hidden]'))).toBe('BOATS_LIST_INCOMPLETE');
     expect(code(await holding('# only a note'))).toBe('ok');
   });
+  test('a value only some places fill in is named and left out only there', async () => {
+    const from = (rig: string) => run(boats, { named: { boat: 'b1' } }, { fetch: (async () => Response.json({ code: 'b1', title: 'Gull', rig, cargo: 'PLAIN=one\nFILLED=a%%b' })) as never });
+    expect(got(await from('sloop'))).toEqual({ PLAIN: 'one', FILLED: 'a%%b' });
+    const filled = await from('schooner');
+    expect(got(filled)).toEqual({ PLAIN: 'one' });
+    expect(filled.ok && filled.warnings).toContainEqual({ code: 'BOATS_REFERENCE_VALUE', names: ['FILLED'] });
+  });
   test('a record that arrives empty because it is hidden is not called empty', async () => {
     const blank = (async (at: string, init: RequestInit) => new URL(at).pathname.endsWith('/vars/v7') ? Response.json({ uid: 'v7', key: 'STUCK', text: '', shown: false }) : provider(at, init)) as never;
     expect(await run(kites, { named: { project: 'Red' } }, { fetch: blank })).toMatchObject({ placeholders: [{ name: 'SEALED' }, { name: 'STUCK', code: 'value_not_decrypted' }] });
@@ -292,6 +299,13 @@ describe('a provider that keeps records', () => {
     const refused = await run(kites, { named: { project: 'k1', club: 'c1' } });
     expect(refused).toMatchObject({ ok: false, code: 'KITES_AUTH_FAILED', message: 'Kites refused the key (HTTP 403). It may be wrong, or it may not have access to this project.' });
     expect(!refused.ok && refused.remedy).toStartWith("Use a key that has access to what you're importing.\n");
+    expect(!refused.ok && refused.remedy).not.toContain('--project');
+    // The lists can be refused to a key that may still read one project.
+    answers.set('Its ID in Kites, or press Enter to choose from a list:', '');
+    confirmed.mockResolvedValueOnce(false);
+    const unnamed = await run(kites, atTerminal);
+    expect(unnamed).toMatchObject({ code: 'KITES_AUTH_FAILED', message: expect.stringContaining('everything that has to be read') });
+    expect(!unnamed.ok && unnamed.remedy).toContain('Or name what to import: capy connect kites --project <id>\n');
     settings.set('status', 401);
     const wrong = await run(kites, { named: { project: 'k1', club: 'c1' } });
     expect(wrong).toMatchObject({ ok: false, code: 'KITES_AUTH_FAILED', message: "Kites didn't accept the key (HTTP 401)." });

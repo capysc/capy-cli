@@ -123,8 +123,8 @@ export type TextDelivery = Readonly<{
   field: string;
   /** Uses {text}, and {read.FIELD} for a field that has to be sent back as it was. */
   write: OutRequest;
-  /** A value with one of these in it is refused, because the provider would replace that part. */
-  reserved: readonly string[];
+  /** A value with one of these in it is refused, because the provider would replace that part. With `when`, only where that holds in the reply that holds the text. */
+  reserved: readonly Readonly<{ text: string; when?: Match }>[];
 }>;
 /** Holds when the record's field is `is`, or is none of `not`. Capy saves and shows `code`, and never decides anything by it. */
 export type ImportCase = Readonly<{ field: string; is?: string | boolean; not?: readonly string[]; code: string }>;
@@ -235,10 +235,19 @@ export type OutPlace = Readonly<{
   /** Absent: values only go there. Needs `find`. */
   imports?: OutImports;
 }>;
+/** Which variables start out ticked when a target is set up. The person can change them, and nothing else depends on it. */
+export const Ticked = {
+  All: 'all',
+  /** All but the ones build tools put in the browser. */
+  NotPublic: 'not_public',
+} as const;
+export type Ticked = (typeof Ticked)[keyof typeof Ticked];
 /** How `capy deploy` delivers values to this provider. The key itself is never in here. */
 export type Out = Readonly<{
   /** What Capy asks for each option when a person sets up a target. */
   asks: Texts;
+  /** Absent: all of them. */
+  ticked?: Ticked;
   /** Fixed for everyone, or each organization's own: named by `option`, and used only when it is the one saved with the key. */
   address: string | Readonly<{ option: string; saved: string; path: string }>;
   key: Readonly<{
@@ -508,10 +517,14 @@ function readOutPlace(raw: unknown, addressOption: string | null): OutPlace {
   const lookup = (r: OutRequest): OutRequest => r.method === 'GET' && r.json === undefined ? steady(r) : refuse();
   const change = (r: OutRequest): OutRequest => r.method === 'GET' ? refuse() : steady(r);
 
+  const readReserved = (x: unknown): TextDelivery['reserved'][number] => {
+    const r = only(x, ['text', 'when']);
+    return { text: text(r.text, shortText), ...(r.when === undefined ? {} : { when: readMatch(r.when) }) };
+  };
   const readText = (x: unknown): TextDelivery => {
     const t = only(x, ['read', 'field', 'write', 'reserved']);
     const write = change(readOutRequest(t.write, known, name => also('text')(name) || name.startsWith('read.')));
-    return { read: lookup(request(t.read)), field: fieldPath(t.field), reserved: list(t.reserved, 8).map(v => text(v, shortText)),
+    return { read: lookup(request(t.read)), field: fieldPath(t.field), reserved: list(t.reserved, 8).map(readReserved),
       write: textsIn(write.json).filter(v => v === '{text}').length === 1 ? write : refuse() };
   };
   const readRecords = (x: unknown): RecordDelivery => {
@@ -580,7 +593,7 @@ function readOutPlace(raw: unknown, addressOption: string | null): OutPlace {
 }
 
 function readOut(raw: unknown, id: string): Out {
-  const o = only(raw, ['asks', 'address', 'key', 'headers', 'places']);
+  const o = only(raw, ['asks', 'ticked', 'address', 'key', 'headers', 'places']);
   // The organization's store holds other providers' keys too, so a connector can only name its own. Only one published connector has this id.
   const own = id.toUpperCase().replaceAll('-', '_') + '_';
   const saved = (x: unknown, kinds: readonly string[]): string => {
@@ -606,7 +619,8 @@ function readOut(raw: unknown, id: string): Out {
     !fills(headers, name => name === 'key') || !uses(headers).length ||
     Object.keys(asks).length !== asked.size || !Object.keys(asks).every(name => asked.has(name)) ||
     (typeof address !== 'string' && (address.saved === key.saved || address.saved === key.shared || places.some(({ options }) => options[address.option] !== OptionUse.Required)))) return refuse();
-  return { asks, address, key, headers, places };
+  const ticked = o.ticked === undefined ? undefined : Object.values(Ticked).find(t => t === o.ticked) ?? refuse();
+  return { asks, ...(ticked && { ticked }), address, key, headers, places };
 }
 
 function readKeyConnector(c: Row): KeyConnector {

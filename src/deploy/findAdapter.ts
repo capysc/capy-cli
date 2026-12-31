@@ -46,8 +46,7 @@ export async function adapterForSetup(
   const connector = await published(kind, devMode);
   const covers = connector !== null && (Object.keys(options).length === 0 ? connector.out.places.every(({ find }) => find !== undefined) : placeFor(connector.out, options) !== null);
   if (builtIn && !covers) return builtIn;
-  // Every variable starts out picked: only the person knows which ones the provider needs while it builds.
-  return connector && { ...connectorAdapter(connector, {}), presumeVars: ({ buildTime, runtime }) => [...buildTime, ...runtime].toSorted(), setup: async input => {
+  return connector && { ...connectorAdapter(connector, {}), setup: async input => {
     const target = await setUpTarget(connector, input, devMode);
     return { ...target, adapter: connectorAdapter(connector, target.options) };
   } };

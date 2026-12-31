@@ -1,5 +1,5 @@
 /** Sends the requests of a connector's `out` section. The key goes only into its headers, and no reply's text is ever repeated. */
-import type { Out, OutRequest } from '../flow/connector';
+import type { Out, OutRequest, TextDelivery } from '../flow/connector';
 import { ERROR_CODES, type ErrorCode } from '../types/index';
 import { baseUrlProblem, parseUrl } from './serverUrl';
 
@@ -51,6 +51,10 @@ const TRIES = 3;
 export const fieldAt = (value: unknown, path: string): unknown =>
   path.split('.').reduce<unknown>((at, name) =>
     at !== null && typeof at === 'object' && Object.hasOwn(at, name) ? (at as Readonly<Record<string, unknown>>)[name] : undefined, value);
+
+/** What a value can't have in it at this place, going by the reply that holds the text. */
+export const reservedIn = ({ reserved }: TextDelivery, reply: unknown): readonly string[] =>
+  reserved.filter(({ when }) => when === undefined || fieldAt(reply, when.field) === when.is).map(({ text }) => text);
 
 const valueOf = (fill: Fill, name: string): unknown => Object.hasOwn(fill, name) ? fill[name] : fieldAt(fill, name);
 

@@ -59,7 +59,7 @@ const flagWords = (flag: string, value: string): string => OWN_FLAGS.includes(fl
 type Refused = ConnectFailure;
 type Asked = Readonly<{ ok: true; place: ImportPlace; named: Readonly<Record<string, string>>; options: Readonly<Record<string, string>>; tokenEnv?: string; approved: boolean; typed: boolean }>;
 /** What it takes to find the key and to say what went wrong. `place` is missing while everything is being listed. */
-type At = Pick<Asked, 'options' | 'tokenEnv' | 'approved'> & Readonly<{ place?: ImportPlace }>;
+type At = Pick<Asked, 'options' | 'tokenEnv' | 'approved'> & Readonly<{ place?: ImportPlace; named?: Asked['named'] }>;
 type Settings = Readonly<{ address: string; approved: boolean; typed: boolean }>;
 const answer = async (question: Readonly<Record<string, unknown>>): Promise<unknown> =>
   (await inquirer.prompt([{ ...question, name: 'answer' }] as never) as Readonly<{ answer: unknown }>).answer;
@@ -202,12 +202,13 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
   // ── Reading ─────────────────────────────────────────────────────────────
 
   const failed = ({ code, status }: OutFailure, asked: At): Refused => {
-    const wanted = asked.place && placeFlag(asked.place);
+    // Only what they named: until then a refusal can come from any of the lists.
+    const wanted = asked.place && asked.named?.[placeStep(asked.place).as] !== undefined ? placeFlag(asked.place) : undefined;
     const heard = status === undefined ? '' : ` (HTTP ${status})`;
     // The key can be fine and still not reach this one.
     if (status === 403) {
       const help = keyHelp(asked);
-      return refuse(Stop.AuthFailed, `${label} refused the key${heard}. It may be wrong, or it may not have access to ${wanted ? `this ${wanted}` : 'everything that has to be read'}.`, { ...help, remedy: `Use a key that has access to what you're importing.\n${help.remedy}` });
+      return refuse(Stop.AuthFailed, `${label} refused the key${heard}. It may be wrong, or it may not have access to ${wanted ? `this ${wanted}` : 'everything that has to be read'}.`, { ...help, remedy: `Use a key that has access to what you're importing.${wanted ? '' : `\nOr name what to import: ${places.map(place => `${command} ${flagWords(placeFlag(place), '<id>')}`).join(' or ')}`}\n${help.remedy}` });
     }
     if (status === 429) return refuse(Stop.RateLimited, `${label} asked Capy to slow down${heard}. Run this again in a few minutes.`);
     switch (code) {

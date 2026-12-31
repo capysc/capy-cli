@@ -1,7 +1,7 @@
 /** `capy deploy <provider> --discover` through the provider's published connector. Knows no provider. Names and ids only. */
 import { posix } from 'node:path';
 import { parse as parseDotenv } from 'dotenv';
-import { outsideText, RESERVED_RUNTIME_NAMES, splitManagedBlock } from '../../deploy/envBlock';
+import { hidesVariables, outsideText, RESERVED_RUNTIME_NAMES, splitManagedBlock } from '../../deploy/envBlock';
 import { connectorAdapter, placeFor, type OutDeps } from '../../deploy/outAdapter';
 import { settleAddress, type AddressStore } from '../../deploy/outAddress';
 import { findAll, optionsOf, shownOf, type Trail } from '../../deploy/outFind';
@@ -49,10 +49,11 @@ async function findAddress({ id, label, out }: Delivering, opts: DeployDiscoverO
   return done({ options: { [address.option]: value }, value, extras: { ...(saved && { saved: { base_url: true } }), ...(note && { notices }) }, notices });
 }
 
-/** The names in a provider's text, without Capy's own part. The values are dropped here. */
-async function namesIn({ read, field }: TextDelivery, options: Readonly<Record<string, string>>, send: OutSend): Promise<readonly string[]> {
+/** The names in a provider's text, without Capy's own part. Null when the provider shows a text but no names. The values are dropped here. */
+async function namesIn({ read, field }: TextDelivery, options: Readonly<Record<string, string>>, send: OutSend): Promise<readonly string[] | null> {
   const text = fieldAt(await send(read, optionsFill(options)), field);
   if (text !== null && typeof text !== 'string') throw new OutFailure(OutIssue.BadReply);
+  if (hidesVariables(text)) return null;
   const split = splitManagedBlock(text);
   return 'code' in split ? [] : uniqueSorted(Object.keys(parseDotenv(outsideText(split))).filter(name => !RESERVED_RUNTIME_NAMES.includes(name)));
 }
@@ -62,23 +63,26 @@ const idsOf = (connector: Delivering): TargetIds => ({
   of: options => placeFor(connector.out, options) ? Object.values(connectorAdapter(connector, options).deliveryRef!(options)!).join(':') : null,
 });
 
-async function factsOf({ find, text }: Listed, trail: Trail, ids: TargetIds, address: Address['options'], send: OutSend): Promise<ConnectorServiceFacts> {
+/** `hidden`: the provider didn't show the names. */
+type Seen = Readonly<{ facts: ConnectorServiceFacts; hidden: boolean }>;
+async function factsOf({ find, text }: Listed, trail: Trail, ids: TargetIds, address: Address['options'], send: OutSend): Promise<Seen> {
   const shown = shownOf(find, trail);
   const options = { ...address, ...optionsOf(find, trail) };
   const id = ids.of(options);
   if (!id) throw new OutFailure(OutIssue.BadReply);
   const repo = shown.owner && shown.repo ? { host: GITHUB_HOST, owner: shown.owner, name: shown.repo } : null;
-  return {
+  const names = await namesIn(text, options, send);
+  return { hidden: names === null, facts: {
     service_id: id, kind: 'connector', name: shown.name ?? id, environment: shown.environment ?? '',
     ...(shown.account && { account: shown.account }), ...(shown.project && { project: shown.project }),
     repo, branch: repo && shown.branch ? shown.branch : null,
     path: repo && relPathOf(posix.join(shown.folder ?? '.', posix.dirname(shown.file ?? '.'))),
-    env_var_names: await namesIn(text, options, send), options,
-  };
+    env_var_names: names ?? [], options,
+  } };
 }
 
 /** Every place the key can see. One at a time, because providers limit how fast a key may ask. */
-async function loadServices(connector: Delivering, address: Address, { approved, key: keyLabel }: Readonly<{ approved: boolean; key?: string }>, io: ConnectorDiscoverIo, orgId: string): Promise<Step<readonly ConnectorServiceFacts[]>> {
+async function loadServices(connector: Delivering, address: Address, { approved, key: keyLabel }: Readonly<{ approved: boolean; key?: string }>, io: ConnectorDiscoverIo, orgId: string): Promise<Step<readonly Seen[]>> {
   const { out, label, id } = connector;
   const adapter = connectorAdapter(connector, address.options, { ...io.deps, env: io.env, approved, keyOpensList: true });
   const key = (await adapter.resolveAccess!(adapter, { name: '', kind: id, branch: '', vars: [], mode: 'ci', options: address.options }, { orgId, devMode: io.devMode, interactive: false, ...(keyLabel !== undefined && { keyLabel }) })).resolvedOutKey;
@@ -88,9 +92,9 @@ async function loadServices(connector: Delivering, address: Address, { approved,
   io.progress(`Reading ${label}…`); // COPY-FLAG
   try {
     const ids = idsOf(connector);
-    const all = await out.places.filter(isListed).reduce<Promise<readonly ConnectorServiceFacts[]>>(async (before, place) => {
+    const all = await out.places.filter(isListed).reduce<Promise<readonly Seen[]>>(async (before, place) => {
       const found = await before;
-      return (await findAll(place.find, send)).reduce<Promise<readonly ConnectorServiceFacts[]>>(
+      return (await findAll(place.find, send)).reduce<Promise<readonly Seen[]>>(
         async (sofar, trail) => [...await sofar, await factsOf(place, trail, ids, address.options, send)], Promise.resolve(found));
     }, Promise.resolve([]));
     return done(all);
@@ -146,14 +150,15 @@ export async function runConnectorDiscover(connector: Delivering, opts: DeployDi
   if (parsed && opts.confirm !== undefined && opts.dryRun !== true && opts.confirm !== planId) {
     return refuse(ERROR_CODES.PLAN_CHANGED, 'The plan is not the one that was confirmed. Nothing was changed.', { plan_id: planId, plan: parsed.value.plan }); // COPY-FLAG
   }
-  const services = await loadServices(connector, address.value, { approved: Boolean(opts.baseUrl?.trim()), key: opts.key }, io, ctx.orgId);
-  if (!services.ok) return services.result;
+  const seen = await loadServices(connector, address.value, { approved: Boolean(opts.baseUrl?.trim()), key: opts.key }, io, ctx.orgId);
+  if (!seen.ok) return seen.result;
   const capy = await loadCapySide(io, ctx.client as CapyReads, ctx.orgId);
   if (!capy.ok) return capy.result;
-  const world = { orgId: ctx.orgId, services: services.value, ...capy.value };
+  const world = { orgId: ctx.orgId, services: seen.value.map(({ facts }) => facts), ...capy.value };
   const { value: scope, extras, notices } = address.value;
+  const unseen: readonly Notice[] = seen.value.filter(({ hidden }) => hidden).map(({ facts }) => ({ code: ERROR_CODES.DEPLOY_LIST_INCOMPLETE, detail: facts.service_id }));
   if (parsed) return finishPlan({ opts, io, parsed: parsed.value, planId: planId!, world, scope, extras, kind });
   const github = await discoveryGithubFacts(io, world, kind.ids);
-  const found = buildDeployDiscovery({ baseUrl: scope, ...world, defaultBranches: github.defaultBranches, existingTargets: github.existingTargets, notices: [...notices, ...github.notices] }, kind);
+  const found = buildDeployDiscovery({ baseUrl: scope, ...world, defaultBranches: github.defaultBranches, existingTargets: github.existingTargets, notices: [...notices, ...unseen, ...github.notices] }, kind);
   return { exitCode: 0, body: { ok: true, ...extras, ...found } };
 }

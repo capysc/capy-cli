@@ -1,13 +1,14 @@
 /** Turns a connector's `out` section into an ordinary deploy adapter, so `capy deploy` has one way of delivering. Knows no provider. */
-import { OptionUse, PullRequestFact, type KeyConnector, type Out, type OutCheck, type OutPlace, type OutRelease, type RecordDelivery, type TextDelivery } from '../flow/connector';
+import { OptionUse, PullRequestFact, Ticked, type KeyConnector, type Out, type OutCheck, type OutPlace, type OutRelease, type RecordDelivery, type TextDelivery } from '../flow/connector';
 import { parse as parseDotenv } from 'dotenv';
 import { CapyError, ERROR_CODES, type ErrorCode } from '../types/index';
 import { hiddenLog } from './hiddenLog';
 import type { AdapterCallContext, DeployAdapter, DeployContext, DeployResult, DeployStep, DeployWarning, PreflightResult, RemoveOfferContext, RemoveOfferResult, TargetConfig } from './adapter';
 import { envProblems, hasCommentedLines, hidesVariables, mergeValueLines, mismatchedDeliveredValues, quoteDotenvValue, removeManagedValuesBlock, splitManagedBlock } from './envBlock';
 import { repoRelPath } from './git';
-import { fieldAt, filled, optionsFill, outSender, ownAddressProblem, OutFailure, OutIssue, present, type FetchLike, type OutSend } from './outSend';
+import { fieldAt, filled, optionsFill, outSender, ownAddressProblem, OutFailure, OutIssue, present, reservedIn, type FetchLike, type OutSend } from './outSend';
 import { applyRecords, planRecords } from './outRecords';
+import type { Classification } from './classify';
 import { deliveredValuesFor, prepareDelivery } from './prepareDelivery';
 import { isAddressRefusal } from './serverUrl';
 import { watchPathsExcludeKeep } from './watchPaths';
@@ -173,7 +174,7 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
       case OutIssue.BadReply:
       case ERROR_CODES.DEPLOY_WRITE_REFUSED:
       case ERROR_CODES.DEPLOY_VALUE_NOT_KEPT: return `Check the variables in ${label}, then run this again`;
-      case ERROR_CODES.DEPLOY_VALUE_UNSUPPORTED: return `Change the value, or set it by hand in ${label}`;
+      case ERROR_CODES.DEPLOY_VALUE_UNSUPPORTED: return 'Change the value, or take the variable out of this target';
       default: return undefined;
     }
   };
@@ -388,8 +389,9 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     if (prepared.kind === 'stop') return prepared.result([], 'variables');
     const skipped = prepared.skipped.length ? { skipped: prepared.skipped } : {};
 
+    const reserved = reservedIn(text, current.reply);
     const lines = prepared.deliver.map(({ name, value }) => {
-      const quoted = text.reserved.some(part => value.includes(part)) ? null : quoteDotenvValue(value);
+      const quoted = reserved.some(part => value.includes(part)) ? null : quoteDotenvValue(value);
       return { name, line: quoted === null ? null : `${name}=${quoted}` };
     });
     const unusable = lines.filter(({ line }) => line === null).map(({ name }) => name);
@@ -457,6 +459,8 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
     label,
     description: `Delivers values to ${label}`,
     varKind: 'runtime',
+    // Without this, only the variables that aren't public start out ticked.
+    ...(out.ticked === Ticked.NotPublic ? {} : { presumeVars: ({ buildTime, runtime }: Classification) => [...buildTime, ...runtime].toSorted() }),
     defaultMode: 'ci',
     ...(start?.release ? {} : { ciOnly: true }),
     needsDeployToken: false,

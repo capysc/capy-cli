@@ -11,7 +11,7 @@ import { parseConnector } from '../../src/flow/connector';
 const get = (path: string) => ({ method: 'GET', path });
 const place = (kind: string, shows: object, root: boolean) => ({
   options: { harbor: 'required', [`${kind}Id`]: 'required' }, ref: { id: `{option.${kind}Id}` }, checks: [],
-  text: { read: get(`/${kind}s/{option.${kind}Id}`), field: 'cargo', reserved: ['<<'], write: { method: 'PUT', path: `/${kind}s/{option.${kind}Id}`, json: { cargo: '{text}' } } },
+  text: { read: get(`/${kind}s/{option.${kind}Id}`), field: 'cargo', reserved: [{ text: '<<' }], write: { method: 'PUT', path: `/${kind}s/{option.${kind}Id}`, json: { cargo: '{text}' } } },
   find: {
     steps: [{ as: 'marina', id: 'code', from: [{ read: get('/marinas') }] }, { as: 'dock', id: 'code', from: [{ in: 'marina.docks' }] }, { as: kind, id: 'code', from: [{ in: `dock.${kind}s` }], one: get(`/${kind}s/{given}`) }],
     options: { [`${kind}Id`]: `{${kind}.code}` },
