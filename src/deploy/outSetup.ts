@@ -70,7 +70,7 @@ async function askWhatIsLeft(out: Out, place: Findable, options: Readonly<Record
 /** The key for the lists. The address was typed a moment ago, so a person can agree to it before one is saved. */
 async function keyForLists(connector: KeyConnector & Readonly<{ out: Out }>, options: Readonly<Record<string, string>>, ctx: AdapterCallContext): Promise<OutKey | undefined> {
   const find = async (approved: boolean): Promise<OutKey | undefined> => {
-    const adapter = connectorAdapter(connector, options, { approved });
+    const adapter = connectorAdapter(connector, options, { approved, asksWhichKey: true });
     return (await adapter.resolveAccess!(adapter, { name: '', kind: connector.id, branch: '', vars: [], mode: 'ci', options }, ctx)).resolvedOutKey;
   };
   const key = await find(false);

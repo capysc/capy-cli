@@ -2,8 +2,10 @@
  * Provider keys a person saved once, so a flow can copy one into a project without another paste.
  * Kept in the organization's system store, which the service opens only for owners and admins.
  */
+import inquirer from 'inquirer';
 import { openSystemStore, type SystemStoreHandle } from '../system/systemStore';
 import { FlowRuntimeError } from '../errors/flowRuntimeError';
+import { CapyError, ERROR_CODES } from '../types/index';
 import { readKeySaved, readSavedKey, type KeySaved, type SavedKey } from './savedKey';
 
 type Entry = Readonly<{ key: SavedKey; value: string; saved: KeySaved | null }>;
@@ -31,6 +33,24 @@ function open(text: string | null): Entry | null {
   return key && { key, value: entry.value, saved: readKeySaved(entry.saved) };
 }
 
+const entriesIn = (from: Pick<Store, 'listNames' | 'get'>): readonly Entry[] =>
+  // A reference belongs to capy connect, and following a broken one throws.
+  from.listNames().filter(({ referencesName }) => !referencesName).flatMap(({ name }) => open(from.get(name)) ?? []);
+
+/** Picks a key that was saved for a service, or null when there is none. The only one is used. With several the person says which, by label. */
+export function keyPicker(from: Pick<Store, 'listNames' | 'get'>, service: string, canAsk: boolean): (() => Promise<string>) | null {
+  const found = entriesIn(from).filter(({ key }) => key.service === service);
+  if (found.length === 0) return null;
+  return async () => {
+    if (found.length === 1) return found[0].value;
+    const labels = found.map(({ key }) => key.label);
+    // COPY-FLAG: minimal neutral wording, here and below.
+    if (!canAsk) throw new CapyError(`several keys are saved for ${service} (${labels.join(', ')})`, ERROR_CODES.SAVED_KEY_AMBIGUOUS, { labels });
+    const { picked } = await inquirer.prompt([{ type: 'list', name: 'picked', message: `Which ${service} key:`, choices: labels.map((name, value) => ({ name, value })) }]);
+    return found[picked as number].value;
+  };
+}
+
 export function savedKeys(store: () => Promise<Store>): SavedKeys {
   const at = (from: Store, key: Pick<SavedKey, 'service' | 'label'>) => {
     const found = open(from.get(entryName(key)));
@@ -43,11 +63,7 @@ export function savedKeys(store: () => Promise<Store>): SavedKeys {
     return at(from, key)?.key.environment === key.environment || fail('SAVED_KEY_NOT_FOUND');
   };
   return {
-    list: async () => {
-      const from = await store();
-      // A reference belongs to capy connect, and following a broken one throws.
-      return from.listNames().filter(({ referencesName }) => !referencesName).flatMap(({ name }) => open(from.get(name))?.key ?? []);
-    },
+    list: async () => entriesIn(await store()).map(({ key }) => key),
     read: async (service, label) => at(await store(), { service, label }) ?? fail('SAVED_KEY_NOT_FOUND'),
     check: async (key, action) => {
       const from = await store();

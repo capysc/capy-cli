@@ -357,7 +357,7 @@ export function publishedImport(connector: Importer, deps: ImportDeps = {}): Con
   const onlyImports = async (): Promise<never> => { throw new CapyError(`${label} variables are imported once, so there is nothing to link or rotate here.`, ERROR_CODES.CONNECTOR_OPTION_NOT_APPLICABLE); };
   return {
     name: id, displayName: label, kind: 'import', description: `One-time import of variables from ${label}`,
-    inputRefusals: [Stop.SettingsMissing, Stop.TargetAmbiguous, Stop.ConfirmationRequired, 'ENVIRONMENT_REQUIRED', ...places.flatMap(flagsOf).map(flag => `${upper(flag)}_REQUIRED`)].map(codeOf),
+    inputRefusals: [Stop.SettingsMissing, Stop.TargetAmbiguous, Stop.ConfirmationRequired, 'ENVIRONMENT_REQUIRED', ...places.flatMap(flagsOf).map(flag => `${upper(flag)}_REQUIRED`)].map(codeOf).concat(ERROR_CODES.SAVED_KEY_AMBIGUOUS),
     connect: onlyImports, rotate: onlyImports, import: importValues,
   };
 }

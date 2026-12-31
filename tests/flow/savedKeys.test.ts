@@ -9,7 +9,7 @@ import { PlanIssue, readPlan } from '../../src/flow/plan';
 import { KeyEnvironment, parseSignInConnector, readConnector } from '../../src/flow/connector';
 import { checkKeyAllowed, fromCatalog, targetsInCatalog } from '../../src/flow/findConnector';
 import { readSavedKey } from '../../src/flow/savedKey';
-import { savedKeys } from '../../src/flow/savedKeys';
+import { keyPicker, savedKeys } from '../../src/flow/savedKeys';
 import { assertValidConnectorName } from '../../src/system/systemStore';
 import type { KeepFile } from '../../src/types/index';
 
@@ -37,6 +37,21 @@ test('a key is saved once, listed without its value, and copied exactly', async 
   expect(JSON.stringify(await keys.list())).not.toContain('value');
   expect(await keys.read('examplemail', 'Mail sandbox')).toMatchObject({ key: sandbox, value: 'sandbox-value' });
   expect(await refused(keys.read('examplemail', 'Mail'))).toBe('SAVED_KEY_NOT_FOUND');
+});
+
+test('a command uses the only key of a service, and never picks one of several by itself', async () => {
+  const { open } = store({ _CONNECTOR_EXAMPLEMAIL_API_KEY: 'from capy connect' });
+  const keys = savedKeys(open);
+  const from = await open();
+  expect(keyPicker(from, 'examplemail', false)).toBeNull();
+  await keys.save(sandbox, 'sandbox-value', 'add');
+  await keys.save({ service: 'example', label: 'Other', environment: null }, 'other-value', 'add');
+  expect(await keyPicker(from, 'examplemail', false)!()).toBe('sandbox-value');
+  await keys.save(live, 'live-value', 'add');
+  const stopped = await keyPicker(from, 'examplemail', false)!().catch((e: unknown) => e);
+  expect(stopped).toMatchObject({ code: 'SAVED_KEY_AMBIGUOUS', details: { labels: ['Mail sandbox', 'Mail live'] } });
+  expect(String(stopped)).toContain('Mail sandbox, Mail live');
+  expect(JSON.stringify(stopped) + String(stopped)).not.toContain('-value');
 });
 
 test('a key keeps who saved it and when, and one from before that says nobody', async () => {

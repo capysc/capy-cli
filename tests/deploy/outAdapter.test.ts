@@ -244,6 +244,24 @@ describe('the key and the address', () => {
     await run();
     expect(asked).toEqual([['_TARGET_BOATS_KEY', '_CONNECTOR_BOATS_KEY', { name: '_CONNECTOR_BOATS_URL', value: HOST }]]);
   });
+  test('a key saved through the setup is sent as the key itself, and several stop with their labels', async () => {
+    const entry = (label: string, value: string) => [`_CONNECTOR_BOATS_KEY_${label.toUpperCase()}`, JSON.stringify({ savedKey: 1, key: { service: 'boats', label, environment: null }, value, saved: null })] as const;
+    const deployWith = async (...entries: readonly (readonly [string, string])[]) => {
+      const names = Object.fromEntries(entries);
+      const { run, calls } = setUp({}, { savedKey: async (_name, _shared, { otherKeys }) => {
+        const pick = await otherKeys!({ listNames: () => Object.keys(names).map(name => ({ name })), get: name => names[name] ?? null });
+        return pick ? pick() : null;
+      } });
+      const { steps } = await run();
+      return { sent: [...new Set(calls.map(c => c.headers['x-harbor']))], steps };
+    };
+    expect((await deployWith(entry('Main', KEY))).sent).toEqual(['Key ' + KEY]);
+    const several = await deployWith(entry('Main', KEY), entry('Spare', 'other-key'));
+    expect(several.sent).toEqual([]);
+    expect(several.steps[0].code).toBe(ERROR_CODES.SAVED_KEY_AMBIGUOUS);
+    expect(several.steps[0].detail).toContain('Main, Spare');
+    expect(JSON.stringify(several.steps)).not.toContain(KEY);
+  });
   test('a refused address stops before any request, and a key found for one server never goes to another', async () => {
     const refuse = async () => { throw new CapyError('no', ERROR_CODES.SYSTEM_STORE_ADDRESS_DIFFERS); };
     const { run, calls } = setUp({}, { savedKey: refuse });

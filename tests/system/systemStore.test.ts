@@ -708,6 +708,20 @@ describe('systemStore', () => {
         expect(promptedWith).toHaveLength(2);
       });
 
+      it('keys under other names: only when neither name has one, and only after the address is settled', async () => {
+        const store = await openSystemStore({ orgId: ORG_A, devMode: true });
+        await store.set(ADDRESS, 'https://dokploy.example.com');
+        const pick = mock(async () => 'other-key');
+        const otherKeys = async () => pick;
+        const ask = (value: string) => getDirectionalConnectorSecret(PRIMARY, FALLBACK, { orgId: ORG_A, devMode: true, interactive: false, missingWithFallbackCode, otherKeys, address: { name: ADDRESS, value } });
+        expect(await ask('https://dokploy.example.com')).toBe('other-key');
+        await expect(ask('https://evil.example')).rejects.toMatchObject({ code: 'SYSTEM_STORE_ADDRESS_DIFFERS' });
+        expect(pick).toHaveBeenCalledTimes(1);
+        await store.set(PRIMARY, 'primary-value');
+        expect(await ask('https://dokploy.example.com')).toBe('primary-value');
+        expect(pick).toHaveBeenCalledTimes(1);
+      });
+
       it('a key that is not in the store is held to the same address', async () => {
         const { checkKeyAddress } = await import('../../src/system/systemStore');
         const check = (value: string) => checkKeyAddress('MY_KEY', { name: ADDRESS, value }, { orgId: ORG_A, devMode: true, interactive: false });
