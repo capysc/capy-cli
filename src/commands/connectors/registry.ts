@@ -150,6 +150,8 @@ export interface ConnectOpts {
    * `--discover`. See `vercelEnvironmentMap.ts`.
    */
   importEnvironments?: readonly string[];
+  /** Every flag that names something at the provider, by its name (`--application`, `--place name=value`). Read by a published connector. */
+  named?: Readonly<Record<string, string>>;
   /**
    * Dokploy DISCOVERY mode only, set INTERNALLY by `discover()`'s own
    * per-environment sequence — never a CLI flag, never read from
@@ -299,7 +301,7 @@ export type ImportOutcome =
        */
       applicationId?: string;
       /** Dokploy import only: which Dokploy object this import read from. */
-      source?: DokployImportSource | VercelImportSource;
+      source?: DokployImportSource | VercelImportSource | Readonly<{ kind: string; id: string }>;
       imported: readonly ImportedVarEntry[];
       unchanged: readonly string[];
       skipped: readonly ImportSkip[];
@@ -460,6 +462,12 @@ export function listProviders(): { name: string; description: string }[] {
     // COPY-FLAG: new user-facing string, minimal/neutral wording.
     { name: 'vercel', description: 'One-time import of env vars from a Vercel project' },
   ];
+}
+
+/** The import Capy's published connector describes for this provider. Null when it describes none, or none can be read here. */
+export async function loadPublished(name: string, devMode: boolean): Promise<ConnectorModule | null> {
+  const connector = await (await import('../../deploy/findAdapter')).publishedOut(name, devMode);
+  return connector && (await import('./published')).publishedImport(connector);
 }
 
 export async function loadProvider(name: string): Promise<ConnectorModule> {

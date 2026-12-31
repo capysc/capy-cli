@@ -46,7 +46,7 @@
  */
 import { SHELL_SAFE_PATTERN, confirmFromTerminalMessage, formElicitation, needsHumanChoice, needsHumanYes, rerunAdding } from '../agentConfirm';
 import { syncFolder, type FolderSync, type GateOptions } from '../../sync/gate';
-import { classifyImportCandidates } from '../../deploy/dokployApi';
+import { classifyImportCandidates } from '../../deploy/importConflicts';
 import {
   DEFAULT_VERCEL_TOKEN_ENV,
   VERCEL_TARGET_SECRET_NAME,

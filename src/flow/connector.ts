@@ -126,6 +126,8 @@ export type TextDelivery = Readonly<{
   /** A value with one of these in it is refused, because the provider would replace that part. */
   reserved: readonly string[];
 }>;
+/** Holds when the record's field is `is`, or is none of `not`. Capy saves and shows `code`, and never decides anything by it. */
+export type ImportCase = Readonly<{ field: string; is?: string | boolean; not?: readonly string[]; code: string }>;
 /** The provider keeps one record for each variable, and a record can serve several environments. */
 export type RecordDelivery = Readonly<{
   list: OutRequest;
@@ -145,7 +147,13 @@ export type RecordDelivery = Readonly<{
     lookup?: Readonly<{ read: OutRequest; option?: string; id: string; field: string }>;
   }>;
   /** A field that limits a record further, which counts only for one fixed environment. */
-  narrow: readonly Readonly<{ field: string; option: string; environment: string }>[];
+  narrow: readonly Readonly<{ field: string; option: string; environment: string;
+    /** Why an import leaves out a record that is limited further than the place. */
+    code?: string }>[];
+  /** Records an import leaves out. The first that holds counts, before `narrow`. */
+  skip?: readonly ImportCase[];
+  /** Values the provider has but won't show. An import keeps the name without a value. Checked after `narrow`. */
+  unreadable?: readonly ImportCase[];
   /** Reads one record with its value, as {record.id}. */
   read: OutRequest;
   /** The value can be compared only when one of these holds. Otherwise it is written, and reported as not verified. */
@@ -176,7 +184,9 @@ export type FindSource =
   /** Without `items` the reply is the list, or the one row. `next` is the reply field that says where the next page starts, and the query it goes into. */
   | Readonly<{ read: OutRequest; items?: string; next?: Readonly<{ field: string; query: string }> }>;
 /** Runs once for each row of the step before it, which it uses as {STEP.FIELD}. The first row with the same `id` field counts. */
-export type FindStep = Readonly<{ as: string; id?: string; from: readonly FindSource[] }>;
+export type FindStep = Readonly<{ as: string; id?: string; from: readonly FindSource[];
+  /** Reads the one row a person named, as {given}, for a key that can't list them all. */
+  one?: OutRequest }>;
 /** What Capy knows how to show about a place, and to match with a repository. */
 export const FindColumn = {
   Account: 'account', Project: 'project', Environment: 'environment', Name: 'name',
@@ -195,6 +205,13 @@ export type OutFind = Readonly<{
   /** The first value that is there counts. `when` names a field as STEP.FIELD. */
   shows: Readonly<Partial<Record<FindColumn, readonly Readonly<{ value: string; when?: Match }>[]>>>;
 }>;
+/** Lets a person bring the values of a place into Capy. Nothing at the provider changes. */
+export type OutImports = Readonly<{
+  /** What keep.lock records with each variable: one {STEP.FIELD}, or {record.FIELD} for a provider that keeps records. One without a value is left out. */
+  fields: Texts;
+  /** Flags of the command, and the step of `find` whose row each one names. */
+  flags: Texts;
+}>;
 /** One kind of place values can go. A saved target belongs to the first that needs nothing the target lacks and knows everything it has. */
 export type OutPlace = Readonly<{
   options: Readonly<Record<string, OptionUse>>;
@@ -208,6 +225,8 @@ export type OutPlace = Readonly<{
   release?: OutRelease;
   /** Absent: a person types the options. */
   find?: OutFind;
+  /** Absent: values only go there. Needs `find`. */
+  imports?: OutImports;
 }>;
 /** How `capy deploy` delivers values to this provider. The key itself is never in here. */
 export type Out = Readonly<{
@@ -392,9 +411,13 @@ function readFind(raw: unknown, wanted: Readonly<Record<string, OptionUse>>, add
   const steps = some(list(f.steps, 6));
   const names = steps.map(step => text(row(step).as, /^[a-z][A-Za-z0-9]{0,31}$/));
   // These already mean something else in a request.
-  if (new Set(names).size !== names.length || names.some(name => ['option', 'next', 'key'].includes(name))) return refuse();
+  if (new Set(names).size !== names.length || names.some(name => ['option', 'next', 'key', 'given', 'record'].includes(name))) return refuse();
   const from = (earlier: readonly string[]) => (name: string): boolean => name.includes('.') && earlier.includes(name.split('.')[0]);
   const column = (x: unknown, earlier: readonly string[]): string => { const path = fieldPath(x); return from(earlier)(path) ? path : refuse(); };
+  const lookup = (x: unknown, known: (name: string) => boolean): OutRequest => {
+    const request = readOutRequest(x, known);
+    return request.method === 'GET' && request.json === undefined ? request : refuse();
+  };
   const readSource = (x: unknown, earlier: readonly string[]): FindSource => {
     const s = only(x, ['rows', 'onlyWhenAlone', 'in', 'read', 'items', 'next']);
     if (s.rows !== undefined) {
@@ -403,10 +426,8 @@ function readFind(raw: unknown, wanted: Readonly<Record<string, OptionUse>>, add
     }
     if (s.in !== undefined) return { in: column(only(x, ['in']).in, earlier) };
     const { read, items, next } = only(x, ['read', 'items', 'next']);
-    const request = readOutRequest(read, from(earlier));
-    if (request.method !== 'GET' || request.json !== undefined) return refuse();
     const page = next === undefined ? undefined : only(next, ['field', 'query']);
-    return { read: request, ...(items === undefined ? {} : { items: fieldPath(items) }),
+    return { read: lookup(read, from(earlier)), ...(items === undefined ? {} : { items: fieldPath(items) }),
       ...(page && { next: { field: fieldPath(page.field), query: text(page.query, /^[A-Za-z][\w-]{0,63}$/) } }) };
   };
   const options = texts(f.options);
@@ -421,13 +442,37 @@ function readFind(raw: unknown, wanted: Readonly<Record<string, OptionUse>>, add
     return { value: all(text(choice.value, /^.{1,200}$/)), ...(match && { when: match }) };
   })]));
   return { options, shows, steps: steps.map((raw, i) => {
-    const step = only(raw, ['as', 'id', 'from']);
-    return { as: names[i], ...(step.id === undefined ? {} : { id: fieldPath(step.id) }), from: some(list(step.from, 4)).map(source => readSource(source, names.slice(0, i))) };
+    const step = only(raw, ['as', 'id', 'from', 'one']);
+    const earlier = names.slice(0, i);
+    return { as: names[i], ...(step.id === undefined ? {} : { id: fieldPath(step.id) }), from: some(list(step.from, 4)).map(source => readSource(source, earlier)),
+      ...(step.one === undefined ? {} : { one: lookup(step.one, name => name === 'given' || from(earlier)(name)) }) };
   }) };
 }
 
+/** Capy fills these in itself for every import. */
+const importNames = ['provider', 'source', 'created_at', 'fingerprint', 'imported_at'];
+const importCode = (x: unknown): string => text(x, /^[a-z][a-z0-9_]{0,63}$/);
+const readCase = (x: unknown): ImportCase => {
+  const c = only(x, ['field', 'is', 'not', 'code']);
+  if ((c.is === undefined) === (c.not === undefined)) return refuse();
+  return { field: fieldPath(c.field), code: importCode(c.code),
+    ...(c.not === undefined ? { is: typeof c.is === 'boolean' ? c.is : text(c.is, shortText) } : { not: some(list(c.not, 16)).map(v => text(v, shortText)) }) };
+};
+function readImports(raw: unknown, find: OutFind | undefined, records: RecordDelivery | undefined): OutImports {
+  const { fields, flags } = only(raw, ['fields', 'flags']);
+  const [named, given] = [Object.entries(texts(fields)), Object.entries(texts(flags))];
+  const steps = find?.steps ?? refuse();
+  const known = (name: string): boolean => name.includes('.') && (steps.some(({ as }) => as === name.split('.')[0]) || (records !== undefined && name.startsWith('record.')));
+  if (!named.length || named.some(([name, value]) => !heldName.test(name) || importNames.includes(name) || !/^\{[^{}]*\}$/.test(value) || !fills(value, known)) ||
+    // Naming a row needs something to name it by.
+    !given.length || given.some(([, as]) => !steps.some(step => step.as === as && step.id !== undefined)) || new Set(given.map(([, as]) => as)).size !== given.length ||
+    // Without these an import couldn't say why it left a variable out.
+    (records && (!records.skip || !records.unreadable || records.narrow.some(({ code }) => code === undefined)))) return refuse();
+  return { fields: Object.fromEntries(named), flags: Object.fromEntries(given.map(([name, as]) => [optionName(name), as])) };
+}
+
 function readOutPlace(raw: unknown, addressOption: string | null): OutPlace {
-  const p = only(raw, ['options', 'ref', 'checks', 'text', 'records', 'release', 'find']);
+  const p = only(raw, ['options', 'ref', 'checks', 'text', 'records', 'release', 'find', 'imports']);
   const options = Object.fromEntries(Object.entries(row(p.options)).map(([name, use]) => [optionName(name), memberOf(OptionUse, use)]));
   const used = (x: unknown): string => { const name = optionName(x); return Object.hasOwn(options, name) && options[name] !== OptionUse.Unused ? name : refuse(); };
   const known = (name: string): boolean => {
@@ -449,7 +494,7 @@ function readOutPlace(raw: unknown, addressOption: string | null): OutPlace {
       write: textsIn(write.json).filter(v => v === '{text}').length === 1 ? write : refuse() };
   };
   const readRecords = (x: unknown): RecordDelivery => {
-    const r = only(x, ['list', 'items', 'complete', 'id', 'name', 'value', 'environment', 'narrow', 'read', 'readable', 'hidden', 'create', 'failed', 'edit']);
+    const r = only(x, ['list', 'items', 'complete', 'id', 'name', 'value', 'environment', 'narrow', 'read', 'readable', 'hidden', 'create', 'failed', 'edit', 'skip', 'unreadable']);
     const [complete, environment] = [only(r.complete, ['next', 'zero']), only(r.environment, ['option', 'fixed', 'lookup'])];
     const fixed = only(environment.fixed, ['names', 'field']);
     const names = some(list(fixed.names, 16)).map(n => text(n, shortText));
@@ -465,12 +510,14 @@ function readOutPlace(raw: unknown, addressOption: string | null): OutPlace {
       environment: { option: options[option] === OptionUse.Required ? option : refuse(), fixed: { names, field: fieldPath(fixed.field) },
         ...(environment.lookup === undefined ? {} : { lookup: readLookup(environment.lookup) }) },
       narrow: list(r.narrow, 4).map(raw => {
-        const n = only(raw, ['field', 'option', 'environment']);
-        return { field: fieldPath(n.field), option: used(n.option), environment: names.find(name => name === n.environment) ?? refuse() };
+        const n = only(raw, ['field', 'option', 'environment', 'code']);
+        return { field: fieldPath(n.field), option: used(n.option), environment: names.find(name => name === n.environment) ?? refuse(),
+          ...(n.code === undefined ? {} : { code: importCode(n.code) }) };
       }),
       read: lookup(readOutRequest(r.read, also('record.id'))), readable: list(r.readable, 4).map(readMatch),
       create: change(readOutRequest(r.create, known, also('name', 'value'))), edit: change(readOutRequest(r.edit, also('record.id'), also('record.id', 'value'))),
       ...(r.hidden === undefined ? {} : { hidden: readMatch(r.hidden) }), ...(r.failed === undefined ? {} : { failed: fieldPath(r.failed) }),
+      ...(r.skip === undefined ? {} : { skip: list(r.skip, 8).map(readCase) }), ...(r.unreadable === undefined ? {} : { unreadable: list(r.unreadable, 8).map(readCase) }),
     };
   };
   const readCheck = (x: unknown): OutCheck => {
@@ -504,8 +551,11 @@ function readOutPlace(raw: unknown, addressOption: string | null): OutPlace {
   if ((p.text === undefined) === (p.records === undefined) || !Object.values(options).includes(OptionUse.Required) ||
     !Object.keys(ref).length || !Object.keys(ref).every(name => /^[a-z][A-Za-z0-9]{0,63}$/.test(name)) ||
     !fills(ref, known) || !Object.values(ref).every(value => /^\{[^{}]*\}$/.test(value))) return refuse();
-  return { options, ref, checks: list(p.checks, 16).map(readCheck), ...(p.text === undefined ? { records: readRecords(p.records) } : { text: readText(p.text) }),
-    ...(p.release === undefined ? {} : { release: readRelease(p.release) }), ...(p.find === undefined ? {} : { find: readFind(p.find, options, addressOption) }) };
+  const records = p.records === undefined ? undefined : readRecords(p.records);
+  const find = p.find === undefined ? undefined : readFind(p.find, options, addressOption);
+  return { options, ref, checks: list(p.checks, 16).map(readCheck), ...(records ? { records } : { text: readText(p.text) }),
+    ...(p.release === undefined ? {} : { release: readRelease(p.release) }), ...(find && { find }),
+    ...(p.imports === undefined ? {} : { imports: readImports(p.imports, find, records) }) };
 }
 
 function readOut(raw: unknown, id: string): Out {

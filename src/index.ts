@@ -1286,6 +1286,7 @@ program
   .option('--token-env <name>', 'dokploy/vercel import: env var holding the API token')
   .option('--project <project>', 'vercel import: Vercel project id or name (under --discover: the project that wins a mapping collision)')
   .option('--team <team>', 'vercel import/discover: Vercel team slug or id (default: the token\'s only team)')
+  .option('--place <name=value>', 'import: names what to read at a provider that has no flag of its own here (repeatable)', collectRepeatable, [])
   .option('--json', 'emit machine-readable JSON instead of the human UI (import connectors)')
   .option(
     '--dry-run',
@@ -1329,7 +1330,9 @@ program
     // merge globals so `capy --dry-run connect dokploy` and
     // `capy connect dokploy --dry-run` both work, same pattern as `deploy`.
     const merged = command.optsWithGlobals();
+    const { placesNamed } = await import('./commands/connectors/published');
     await cmd.execute(provider, {
+      named: placesNamed(options),
       live: options.live,
       var: options.var,
       account: options.account,

@@ -1,6 +1,6 @@
 import { resolveContext, writeAndSync, writeImportOutcome, ResolvedContext } from './connectors/shared';
 import { keptReport, placeholderSetCommand, placeholdersReport } from '../core/placeholder';
-import { listProviders, loadProvider, ConnectFailure, ConnectOpts, ConnectorModule } from './connectors/registry';
+import { listProviders, loadProvider, loadPublished, providers, ConnectFailure, ConnectOpts, ConnectorModule } from './connectors/registry';
 import { formatKeyHelp } from '../deploy/keyHelp';
 import { EXIT_NEEDS_INPUT, isInteractive } from '../ui/interactive';
 import { resolveOrgContext } from '../core/orgContext';
@@ -73,8 +73,11 @@ export class ConnectCommand {
   }
 
   /** Loads the named connector; an unknown provider exits 1 with a pointer back to the catalogue. */
-  private async resolveProvider(provider: string): Promise<ConnectorModule> {
+  private async resolveProvider(provider: string, discover: boolean): Promise<ConnectorModule> {
     try {
+      const published = await loadPublished(provider, this.devMode);
+      // Discovery stays with the built-in connector until the published one has its own.
+      if (published && (!discover || published.discover || !Object.hasOwn(providers, provider))) return published;
       return await loadProvider(provider);
     } catch (err) {
       console.error(`\n  ${(err as Error).message}`);
@@ -104,7 +107,7 @@ export class ConnectCommand {
     // exiting two screens later.
     const effective: ConnectOpts = { ...opts, devMode: this.devMode };
 
-    const mod = await this.resolveProvider(provider);
+    const mod = await this.resolveProvider(provider, effective.discover === true);
 
     // An option the connector does not take is refused here, before any request, never silently ignored.
     if ((effective.importEnvironments ?? []).length > 0 && !mod.acceptsImportEnvironments) {

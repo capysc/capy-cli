@@ -16,7 +16,7 @@ import type { GetDirectionalSecretOptions } from '../system/systemStore';
 type Options = Readonly<Record<string, unknown>>;
 /** The key for one command. `address` is the server it was checked for, and null when that doesn't apply. */
 export type OutKey =
-  | Readonly<{ ok: true; key: string; address: string | null }>
+  | Readonly<{ ok: true; key: string; address: string | null; saved?: true }>
   | Readonly<{ ok: false; code: ErrorCode; reason: string }>;
 
 export type OutDeps = Readonly<{
@@ -90,7 +90,7 @@ export function connectorAdapter(connector: KeyConnector & Readonly<{ out: Out }
         ...(typeof out.address === 'string' ? {} : { address: { name: out.address.saved, value: address!, ...(deps.approved && { approved: true }) }, helpBaseUrl: address! }),
       });
       // COPY-FLAG: minimal neutral wording, here and below.
-      return key ? { ok: true, key, address } : { ok: false, code: ERROR_CODES.DEPLOY_KEY_MISSING, reason: `no ${label} key is saved for this organization` };
+      return key ? { ok: true, key, address, saved: true } : { ok: false, code: ERROR_CODES.DEPLOY_KEY_MISSING, reason: `no ${label} key is saved for this organization` };
     } catch (error) {
       if (error instanceof CapyError) return { ok: false, code: error.code as ErrorCode, reason: error.message };
       throw error;

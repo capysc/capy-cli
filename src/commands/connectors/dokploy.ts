@@ -46,13 +46,13 @@ import {
   DokployImportSource,
   DokploySystemStoreCallOptions,
   FetchLike,
-  classifyImportCandidates,
   createDokployClient,
   describeDokployTokenProblem,
   dokploySecretsMayPrompt,
   listImportableEntries,
   resolveDokployApiKey,
 } from '../../deploy/dokployApi';
+import { classifyImportCandidates } from '../../deploy/importConflicts';
 import { ConnectorMetadata, ERROR_CODES } from '../../types/index';
 import { isInteractive } from '../../ui/interactive';
 import { listOrgProjectsOrUnavailable } from '../capyCommand';
@@ -971,11 +971,11 @@ export function createDokployConnector(deps: DokployConnectorDeps = {}): Connect
       const selected = candidates.filter((e) => selectedNames.includes(e.name));
 
       // Same rule the discovery apply step uses (CAP-657 follow-up) — see
-      // `classifyImportCandidates`'s own doc in `dokployApi.ts`.
+      // `classifyImportCandidates`'s own doc in `importConflicts.ts`.
       const { unchanged, skipped, toImport, wouldAsk } = await classifyImportCandidates(
         selected.map((e) => ({ name: e.name, value: e.value })),
         ctx.localPlaintext,
-        { dryRun, interactive, confirm },
+        { dryRun, interactive, confirm, providerLabel: 'Dokploy' },
       );
 
       const importedAt = now().toISOString();

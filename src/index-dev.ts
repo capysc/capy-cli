@@ -1319,6 +1319,7 @@ program
   .option('--application <id>', 'dokploy import: Application id (mutually exclusive with --compose)')
   .option('--compose <id>', 'dokploy import: Compose service id (mutually exclusive with --application)')
   .option('--token-env <name>', 'dokploy import: env var holding the API token')
+  .option('--place <name=value>', 'import: names what to read at a provider that has no flag of its own here (repeatable)', collectRepeatable, [])
   .option('--json', 'emit machine-readable JSON instead of the human UI (import connectors)')
   .option(
     '--dry-run',
@@ -1351,7 +1352,9 @@ program
       await cmd.list();
       return;
     }
+    const { placesNamed } = await import('./commands/connectors/published');
     await cmd.execute(provider, {
+      named: placesNamed(options),
       live: options.live,
       var: options.var,
       account: options.account,

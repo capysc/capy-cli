@@ -1183,6 +1183,7 @@ capy connect [provider] [options]
 | `--token-env <name>` | dokploy/vercel import: env var holding the API token |  |
 | `--project <project>` | vercel import: Vercel project id or name (under --discover: the project that wins a mapping collision) |  |
 | `--team <team>` | vercel import/discover: Vercel team slug or id (default: the token's only team) |  |
+| `--place <name=value>` | import: names what to read at a provider that has no flag of its own here (repeatable) | `[]` |
 | `--json` | emit machine-readable JSON instead of the human UI (import connectors) |  |
 | `--dry-run` | dokploy import/discover: preview the plan only — resolve settings + read Dokploy, write/push nothing |  |
 | `--discover` | dokploy/vercel: find every Dokploy service / Vercel project matching a repo under cwd, instead of one named --application/--compose/--project |  |

@@ -5,7 +5,7 @@
  * environment off a shared record and gives it a record of its own. It never deletes a record. Nothing here returns a value.
  */
 import { ERROR_CODES, type ErrorCode } from '../types/index';
-import type { RecordDelivery } from '../flow/connector';
+import type { ImportCase, RecordDelivery } from '../flow/connector';
 import { OutFailure, type OutSend } from './outSend';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -143,6 +143,52 @@ async function holds({ delivery, send }: RecordTarget, record: EnvRecord, value:
   const held = at(reply, delivery.value);
   const shown = !isHidden(delivery, reply) && delivery.readable.some(({ field, is }) => at(reply, field) === is);
   return shown && typeof held === 'string' ? held === value : undefined;
+}
+
+// ── Importing ──────────────────────────────────────────────────────────────
+
+/** Reasons that hold for every provider. keep.lock keeps the first two, so they never change. */
+export const LeftCode = { NotDecrypted: 'value_not_decrypted', NotFound: 'value_not_found', Empty: 'empty_value', Duplicate: 'duplicate_key' } as const;
+/** `unreadable`: the provider has a value there and won't show it. `limit`: what narrows the record further than the place. */
+export type LeftOut = Readonly<{ name: string; code: string; unreadable: boolean; limit?: Readonly<Record<string, string>> }>;
+export type FoundValue = Readonly<{ name: string; value: string; record?: Row }>;
+
+const applies = (raw: Row) => ({ field, is, not }: ImportCase): boolean => (not ? !not.some((value) => value === at(raw, field)) : at(raw, field) === is);
+
+/** The values one environment gets, and why the rest is left out. Names in `wanted` only, when there are some. */
+export async function readRecords(target: RecordTarget, wanted?: readonly string[]): Promise<Readonly<{ values: readonly FoundValue[]; left: readonly LeftOut[] }>> {
+  const { delivery, send } = target;
+  const place = await findPlace(target);
+  const here = (await readAll(target)).filter(({ name, serves }) => serves.some(isPlace(place)) && (!wanted || wanted.includes(name)));
+  const whyNot = ({ name, raw }: EnvRecord): LeftOut | null => {
+    const skip = delivery.skip?.find(applies(raw));
+    if (skip) return { name, code: skip.code, unreadable: false };
+    const limit = narrowing(delivery, place).find((n) => (at(raw, n.field) ?? '') !== optionOf(target, n.option));
+    if (limit) return { name, code: limit.code!, unreadable: false, limit: { [limit.option]: String(at(raw, limit.field) ?? '') } };
+    const hidden = delivery.unreadable?.find(applies(raw));
+    return hidden ? { name, code: hidden.code, unreadable: true } : null;
+  };
+  const sorted = here.map((record) => ({ record, left: whyNot(record) }));
+  const open = sorted.flatMap(({ record, left }) => (left ? [] : [record]));
+  const first = open.filter(({ name }, i) => open.findIndex((other) => other.name === name) === i);
+  const shows = (reply: unknown): boolean => delivery.readable.some(({ field, is }) => at(reply, field) === is);
+  const read = await inOrder(first, async ({ id, name, raw }): Promise<FoundValue | LeftOut> => {
+    const reply = await settle(shows(raw) ? Promise.resolve<unknown>(raw) : send(delivery.read, { record: { id } }));
+    if (!reply.ok && reply.failure.status === 404) return { name, code: LeftCode.NotFound, unreadable: true };
+    if (!reply.ok) throw reply.failure;
+    const value = at(reply.value, delivery.value) ?? '';
+    if (typeof value !== 'string') return unexpected();
+    if (value === '') return { name, code: LeftCode.Empty, unreadable: false };
+    return shows(reply.value) ? { name, value, record: raw } : { name, code: LeftCode.NotDecrypted, unreadable: true };
+  });
+  return {
+    values: read.flatMap((found) => ('value' in found ? [found] : [])),
+    left: [
+      ...sorted.flatMap(({ left }) => (left ? [left] : [])),
+      ...open.filter((record) => !first.includes(record)).map(({ name }) => ({ name, code: LeftCode.Duplicate, unreadable: false })),
+      ...read.flatMap((found) => ('code' in found ? [found] : [])),
+    ],
+  };
 }
 
 // ── Planning ───────────────────────────────────────────────────────────────

@@ -57,6 +57,7 @@ ISOLATED_FILES=(
   tests/commands/deployCiTargetsRecord.test.ts
   tests/commands/deployThroughConnector.test.ts
   tests/deploy/outFind.test.ts
+  tests/commands/connectPublished.test.ts
   tests/commands/deployTargetConflict.test.ts
   tests/commands/deployRevokeWiring.test.ts
   tests/commands/deployDirectModeTiming.test.ts

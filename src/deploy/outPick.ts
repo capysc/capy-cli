@@ -17,6 +17,10 @@ const added = (find: OutFind, { as }: FindStep, trail: Trail): readonly string[]
   return NAMING.filter(column => now[column] !== undefined && now[column] !== before[column]).map(column => now[column]!);
 };
 
+/** What a person can call the row this step just added: its names, and its id. */
+export const namesOf = (find: OutFind, step: FindStep, trail: Trail): readonly string[] =>
+  [...added(find, step, trail), ...(step.id === undefined ? [] : [String(fieldAt(trail.rows[step.as], step.id) ?? '')])].filter(name => name !== '');
+
 /** `failure`: why the next list couldn't be read. */
 export type Way = Readonly<{ trail: Trail; left: readonly FindStep[]; failure?: OutFailure }>;
 /** The rows of the next step, or why they can't be read. */
@@ -42,12 +46,19 @@ async function follow(find: OutFind, send: OutSend, parts: readonly string[], wa
   if (rows instanceof OutFailure) return way;
   if (rows.length === 1 && added(find, step, rows[0]).length === 0) return follow(find, send, parts, { trail: rows[0], left });
   const partFor = (trail: Trail): number => {
-    const names = [...added(find, step, trail), ...(step.id === undefined ? [] : [String(fieldAt(trail.rows[step.as], step.id) ?? '')])];
+    const names = namesOf(find, step, trail);
     return parts.findIndex(part => names.includes(part));
   };
   const named = rows.filter(trail => partFor(trail) !== -1);
   // A part names one step only, or a project called like its account could be taken for one that isn't there.
   return named.length === 1 ? follow(find, send, parts.toSpliced(partFor(named[0]), 1), { trail: named[0], left }) : way;
+}
+
+export async function chooseRow(find: OutFind, step: FindStep, trail: Trail, rows: readonly Trail[]): Promise<Trail> {
+  const within = nameOf(shownOf(find, trail));
+  const { row } = await inquirer.prompt([{ type: 'list', name: 'row', message: within ? `Choose one in ${within}:` : 'Choose one:', pageSize: 15,
+    choices: rows.map((value, i) => ({ name: added(find, step, value).map(plain).join(' / ') || '(no name)', value: i })) }]);
+  return rows[row];
 }
 
 /** Asks for each step that is left. It stops early, with steps left, at a list that is empty or can't be read. */
@@ -58,9 +69,7 @@ export async function askTheRest(find: OutFind, send: OutSend, way: Way): Promis
   if (rows instanceof OutFailure) return { ...way, failure: rows };
   if (rows.length === 0) return way;
   if (rows.length === 1) return askTheRest(find, send, { trail: rows[0], left });
-  const { row } = await inquirer.prompt([{ type: 'list', name: 'row', message: nameOf(shownOf(find, trail)) ? `Choose one in ${nameOf(shownOf(find, trail))}:` : 'Choose one:', pageSize: 15,
-    choices: rows.map((value, i) => ({ name: added(find, step, value).map(plain).join(' / ') || '(no name)', value: i })) }]);
-  return askTheRest(find, send, { trail: rows[row], left });
+  return askTheRest(find, send, { trail: await chooseRow(find, step, trail, rows), left });
 }
 
 export type Picked = Readonly<{ options: Readonly<Record<string, string>>; branch?: string }>;
