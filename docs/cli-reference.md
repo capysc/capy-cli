@@ -1374,6 +1374,7 @@ JSON Schemas of the files commands read, as published under `schemas` in `capy h
 Every refusal carries a stable `code` — branch on it, never on message text.
 
 - `AUTH_FAILED`
+- `NOT_SIGNED_IN`
 - `NO_ENV_FILE`
 - `NO_KEEP_FILE`
 - `PERMISSION_DENIED`
