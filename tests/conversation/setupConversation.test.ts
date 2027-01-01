@@ -27,6 +27,7 @@ import { outcomeLine } from '../../src/commands/setupConversation';
 const USER = 'user_conv_test';
 /** CAP-952: the setup summary the CLI builds, which Keep draws at the end. */
 const SUMMARY = { project: 'billing', org: 'Acme', branch: 'development', variable_count: 3, services: [{ id: 'stripe', label: 'Stripe', logo: 'stripe', names: ['STRIPE_SECRET_KEY'] }], other: ['LOG_LEVEL', 'TZ'], deployments: [] };
+
 const ORG = 'org_conv_test';
 const TRANSPORT = '0b1c2d3e-4f50-4617-8a9b-0c1d2e3f4a5b';
 
@@ -193,23 +194,23 @@ describe('capy setup through the Keep conversation', () => {
     expect(w.b64u(w.pinFor(id, w.unb64u(state.cliPub)))).toBe(state.k);
     expect(elicitation.fingerprint).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
     expect(elicitation.answer.wait).toBe(`capy setup --wait --folder /repo --flow ${id} --json`);
-    expect(goals[0]).toMatchObject({ id: 'pair', status: 'succeeded' });
+    expect(goals[0]).toMatchObject({ id: 'folder', status: 'pending' });
     expect(JSON.stringify(outcome)).not.toContain(state.cliPrivate);
   });
 
-  test('a step answered in chat before Keep opens is done in the goals, and the preview lists the steps Keep asks (run 19)', async () => {
+  test('a step answered as a flag before Keep opens is done in the goals, and the preview lists the steps Keep asks (run 19)', async () => {
     const outcome = await openSetupConversation(projectForm, deps, { folder: 'api' });
     if (outcome.kind !== 'refusal') throw new Error('expected the link');
     const { goals, preview } = outcome.refusal.extra as { goals: { id: string; status: string }[]; preview: { steps: string[] } };
-    expect(goals.map((g) => `${g.id}:${g.status}`)).toEqual(['pair:succeeded', 'folder:succeeded', 'choose:succeeded', 'project:pending', 'apply:pending', 'summary:pending']);
-    expect(preview.steps).toEqual(['Choose the folder', 'Project Configuration', 'Choose the project, branch and sharing', 'Set up the folder', 'Summary']);
+    expect(goals.map((g) => `${g.id}:${g.status}`)).toEqual(['folder:succeeded', 'discover:pending', 'setup:pending', 'summary:pending']);
+    expect(preview.steps).toEqual(['Choose the folder', 'Discover', 'Set up', 'Summary']);
   });
 
   test('a typed --encrypt-env never shows the folder as set up before setup runs', async () => {
     const outcome = await openSetupConversation(folderForm, deps, { encrypt: 'yes' } as FolderAnswers);
     if (outcome.kind !== 'refusal') throw new Error('expected the link');
     const { goals } = outcome.refusal.extra as { goals: { id: string; status: string }[] };
-    expect(goals.find((g) => g.id === 'apply')?.status).toBe('pending');
+    expect(goals.find((g) => g.id === 'setup')?.status).toBe('pending');
     expect(goals.find((g) => g.id === 'summary')?.status).toBe('pending');
   });
 
@@ -252,18 +253,64 @@ describe('capy setup through the Keep conversation', () => {
     expect(store.list(USER)[0]!.answers).toMatchObject({ folder: '.' });
   });
 
-  test('a question that is not the folder form stays in chat; a machine that cannot hold a conversation says why', async () => {
+  test('a stop that is not a question is handed back as it is; a machine that cannot hold a conversation says why and asks nothing', async () => {
     const other: Refusal = { code: 'PROJECT_AMBIGUOUS', message: 'x', exitCode: 3 };
     expect(await openSetupConversation(other, deps, {})).toEqual({ kind: 'refusal', refusal: other });
     deps = { ...deps, identity: async () => null, unavailableReason: () => 'no_transport_record' };
     const outcome = await openSetupConversation(folderForm, deps, {});
     if (outcome.kind !== 'refusal') throw new Error('expected a refusal');
-    // The same question, to ask in chat, under a code that says why: never the chat form passed off silently.
-    expect(outcome.refusal.code).toBe('CONVERSATION_ASK_IN_CHAT');
-    expect(outcome.refusal.exitCode).toBe(3);
+    // Setup asks only in Keep: the reason and what to run, never the folder question to ask in chat.
+    expect(outcome.refusal.code).toBe('CONVERSATION_UNAVAILABLE');
+    expect(outcome.refusal.exitCode).toBe(1);
     expect(outcome.refusal.message).toContain('which Transport');
-    expect(outcome.refusal.extra).toMatchObject({ ...folderForm.extra, conversation_unavailable: { reason: 'no_transport_record', asked_as: folderForm.code } });
+    expect(outcome.refusal.message).toContain('Never ask them in chat');
+    expect(outcome.refusal.extra).toEqual({ conversation_unavailable: { reason: 'no_transport_record', asked_as: folderForm.code } });
     expect(store.files.size).toBe(0);
+  });
+
+  test('Discover shows its card and asks how to proceed; Choose another folder goes back, Setup Capy in Folder goes on', async () => {
+    const card = { folder: 'api', repo: null, services: [{ id: 'stripe', label: 'Stripe', names: ['STRIPE_SECRET_KEY'] }], deployments: [{ id: 'cloudflare', label: 'Cloudflare' }] };
+    const scanned: string[] = [];
+    deps = { ...deps, discover: async () => { scanned.push('scan'); return card; }, inFolder: async (_path, step) => step() };
+    const state = await open();
+    await wait();
+    const page = fakePage(state, kLocal, service);
+    page.hello();
+    await wait();
+    const folderQ = page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn;
+    page.send('answer', { v: 1, turn: folderQ.id, values: { folder: 'api' } });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    await wait();
+    // The goal with its working line, the card, then the two actions: nothing set up yet.
+    const turns = page.read().map((r) => r.body.turn).filter((t) => t !== undefined);
+    const discover = turns.filter((t) => t.kind === 'goal' && t.goal.id === 'discover').at(-1)!;
+    expect(discover.goal).toMatchObject({ status: 'started', working: DISCOVERY_COPY.working });
+    expect(turns.find((t) => t.kind === 'discovery')).toMatchObject({ goal: 'discover', discovery: card });
+    const confirm = turns.filter((t) => t.kind === 'question').at(-1)!;
+    expect(confirm.elicitation).toEqual({ kind: 'confirm', question: 'How would you like to proceed?', details: {}, approve: 'Setup Capy in Folder', decline: 'Choose another folder' });
+    expect(calls.every((c) => c.manageAnswer === undefined)).toBe(true);
+    const before = calls.length;
+
+    // Choose another folder: the folder is cleared and asked again; nothing ran with a yes.
+    page.send('answer', { v: 1, turn: confirm.id, yes: false });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    await wait();
+    expect(store.load(USER, state.id)!.answers).not.toHaveProperty('folder');
+    expect(store.load(USER, state.id)!.answers).not.toHaveProperty('manage');
+    const again = page.read().map((r) => r.body.turn).filter((t) => t?.kind === 'question').at(-1)!;
+    expect(again.elicitation.question).toBe('Which folder contains your project?');
+
+    // Setup Capy in Folder: the setup step runs with the yes.
+    page.send('answer', { v: 1, turn: again.id, values: { folder: 'api' } });
+    await wait();
+    await wait();
+    const confirmAgain = page.read().map((r) => r.body.turn).filter((t) => t?.kind === 'question').at(-1)!;
+    expect(confirmAgain.elicitation.kind).toBe('confirm');
+    page.send('answer', { v: 1, turn: confirmAgain.id, yes: true });
+    expect(codeOf(await wait())).toBe('CONVERSATION_STEP_DONE');
+    await wait();
+    expect(calls.slice(before).some((c) => c.manageAnswer === 'yes' && c.folder === 'api')).toBe(true);
+    expect(scanned.length).toBeGreaterThanOrEqual(2);
   });
 
   test('the whole setup: hello checked, questions in Keep, answers become the flags, the summary ends it and the key is erased', async () => {
@@ -305,7 +352,7 @@ describe('capy setup through the Keep conversation', () => {
     expect(service.flows.get(state.id)!.state).toBe('done');
     // Every goal has its outcome at the end: answered ones succeeded, one never asked (this form had no choice) skipped.
     expect((done.result.conversation as { goals: { id: string; status: string }[] }).goals.map((g) => `${g.id}:${g.status}`))
-      .toEqual(['pair:succeeded', 'folder:succeeded', 'choose:skipped', 'project:succeeded', 'apply:succeeded', 'summary:succeeded']);
+      .toEqual(['folder:succeeded', 'discover:skipped', 'setup:succeeded', 'summary:succeeded']);
   });
 
   test('CAP-971: with discovery to do, the Summary step waits for the agent\'s findings, which end it with the summary', async () => {
@@ -313,13 +360,13 @@ describe('capy setup through the Keep conversation', () => {
       const r = await scriptedSetup(calls)(answers);
       if (r.kind !== 'done') return r;
       const { summary: _summary, ...rest } = r.result;
-      return { kind: 'done', result: { ...rest, discover: { instructions: 'i', command: 'capy summary --findings - --json', variables: [], suggestions: {} } } };
+      return { kind: 'done', result: { ...rest, discover: { instructions: 'i', command: 'capy summary --findings - --json', variables: [], suggestions: {} }, files_changed: [{ path: '.env', change: 'encrypted' }] } };
     } };
     const state = await open();
     const page = fakePage(state, kLocal, service);
     page.hello();
     await wait();
-    page.send('answer', { v: 1, turn: page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn.id, values: { folder: '.' } });
+    page.send('answer', { v: 1, turn: page.read().find((r) => r.body.turn?.kind === 'question')!.body.turn.id, values: { folder: 'api' } });
     await wait();
     await wait();
     page.send('answer', { v: 1, turn: page.read().filter((r) => r.body.turn?.kind === 'question').at(-1)!.body.turn.id, values: { project: 'new', name: 'billing' } });
@@ -335,11 +382,12 @@ describe('capy setup through the Keep conversation', () => {
     expect(summaryTurn).toMatchObject({ id: 'summary', status: 'started', working: DISCOVERY_COPY.working });
     expect(store.load(USER, state.id)!.goals.find((g) => g.id === 'summary')).not.toHaveProperty('working');
 
-    const ended = await endWithSummary(deps, { org: { id: ORG }, project: { id: 'prj_1', name: 'billing' }, branch: { name: 'development' }, summary: SUMMARY });
+    // The agent hands in its findings from the subfolder the person chose, and the files setup changed are still there.
+    const ended = await endWithSummary({ ...deps, folder: '/repo/api' }, { org: { id: ORG }, project: { id: 'prj_1', name: 'billing' }, branch: { name: 'development' }, summary: SUMMARY });
     expect(ended).toBe(state.id);
     const last = page.read().at(-1)!;
     expect(last.kind).toBe('end');
-    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' }, setup: 'complete', setup_summary: SUMMARY } });
+    expect(last.body).toMatchObject({ outcome: 'succeeded', summary: { project: { name: 'billing' }, setup: 'complete', setup_summary: { ...SUMMARY, files: [{ path: '.env', change: 'encrypted' }] } } });
     expect(store.files.size).toBe(0);
     // Nothing is waiting any more: a second submit ends nothing.
     expect(await endWithSummary(deps, { summary: SUMMARY })).toBeNull();
@@ -475,14 +523,53 @@ describe('capy setup through the Keep conversation', () => {
     const elapsed = { ...deps, engine: { ...deps.engine, now: () => end }, now: () => end };
     expect(codeOf(await waitSetupConversation({ answers: {} }, elapsed))).toBe('CONVERSATION_NOT_OPENED');
     const refused = await openSetupConversation(folderForm, withDates(later, 'garbage'), {});
-    expect(refused.kind === 'refusal' && refused.refusal.code).toBe('CONVERSATION_ASK_IN_CHAT');
+    expect(refused.kind === 'refusal' && refused.refusal.code).toBe('CONVERSATION_UNAVAILABLE');
     expect(refused.kind === 'refusal' && refused.refusal.extra?.conversation_unavailable).toEqual({ reason: 'refused', asked_as: folderForm.code });
     expect(store.files.size).toBe(0);
   });
 
-  test('a form that asks the org stays in chat: the conversation is bound to one org', async () => {
-    const orgForm: Refusal = { ...folderForm, extra: { elicitation: { kind: 'form', question: 'Which org?', fields: [{ name: 'org', type: 'string', pattern: '^.+$', options: [{ value: 'a', label: 'A' }] }], answer: { rerun: 'x' } } } };
-    expect(await openSetupConversation(orgForm, deps, {})).toEqual({ kind: 'refusal', refusal: orgForm });
+  describe('a person in several organizations', () => {
+    const A = { id: ORG, name: 'Acme' };
+    const B = { id: 'org_other', name: 'Other' };
+    const orgForm: Refusal = { ...folderForm, extra: { elicitation: { kind: 'form', question: 'Which org?', fields: [{ name: 'org', type: 'string', pattern: '^.+$', options: [{ value: 'a', label: 'A' }] }, { name: 'share', type: 'string', pattern: '^.+$' }], answer: { rerun: 'x' } } } };
+    const inOrgs = (paired: readonly (typeof A)[], asked: (string | undefined)[] = []): ConversationSetupDeps => ({
+      ...deps,
+      organizations: async () => ({ userId: USER, all: [B, A], paired }),
+      identity: async (orgId) => { asked.push(orgId); return { userId: USER, orgId: orgId ?? B.id, transportId: TRANSPORT }; },
+    });
+    const fieldsOf = (outcome: SetupOutcome): readonly string[] => (outcome.kind === 'refusal' ? (outcome.refusal.extra?.elicitation as { fields?: { name: string }[] }).fields ?? [] : []).map((f) => f.name);
+
+    test('is not asked which one: the organization this machine is paired into is used, and the wait never asks it again', async () => {
+      const asked: (string | undefined)[] = [];
+      const multi = inOrgs([A], asked);
+      for (const question of [folderForm, orgForm]) expect(codeOf(await openSetupConversation(question, multi, {}))).toBe('CONVERSATION_OPEN');
+      const state = store.list(USER)[0]!;
+      expect(state.orgId).toBe(ORG);
+      fakePage(state, kLocal, service).hello();
+      await waitSetupConversation({ answers: {}, waitSeconds: 1 }, multi);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every((answers) => answers.org === ORG)).toBe(true);
+      // The wait signs in to the conversation's organization, not the one the session happens to be on.
+      expect(asked.at(-1)).toBe(ORG);
+    });
+
+    test('paired into several, is asked before Keep opens, with nothing else in the form; the answer opens it', async () => {
+      const both = inOrgs([A, B]);
+      const outcome = await openSetupConversation(orgForm, both, {});
+      expect(codeOf(outcome)).toBe('INIT_INPUT_REQUIRED');
+      expect(fieldsOf(outcome)).toEqual(['org']);
+      expect(store.files.size).toBe(0);
+      expect(codeOf(await openSetupConversation(folderForm, both, { org: B.id }))).toBe('CONVERSATION_OPEN');
+      expect(store.list(USER)[0]!.orgId).toBe(B.id);
+      // Running setup again resumes it instead of asking.
+      expect(codeOf(await openSetupConversation(folderForm, both, {}))).toBe('CONVERSATION_OPEN');
+      expect(store.list(USER)).toHaveLength(1);
+    });
+
+    test('a typed organization that is not theirs is refused, and nothing opens', async () => {
+      expect(codeOf(await openSetupConversation(folderForm, inOrgs([A]), { org: 'nope' }))).toBe('ORG_NOT_FOUND');
+      expect(store.files.size).toBe(0);
+    });
   });
 
   test('a wait for a conversation opened in another folder does not run setup here', async () => {
@@ -531,7 +618,7 @@ describe('capy setup through the Keep conversation', () => {
     const first = await open();
     const again = await openSetupConversation(folderForm, deps, {});
     if (again.kind !== 'refusal') throw new Error('expected the link');
-    // A second `setup --conversation` in the same folder hands back the open one: never two side by side.
+    // A second `capy setup` in the same folder hands back the open one: never two side by side.
     expect(again.refusal.extra).toMatchObject({ flow_id: first.id, resumed: true });
     expect((again.refusal.extra as { elicitation: { url: string } }).elicitation.url).toBe(`https://keep.example/flow/conversation?f=${first.id}#k=${first.k}`);
     expect(store.list(USER)).toHaveLength(1);
@@ -544,14 +631,14 @@ describe('capy setup through the Keep conversation', () => {
     expect(codeOf(gone)).toBe('CONVERSATION_NOT_FOUND');
     // Starting again still goes to Keep.
     if (gone.kind !== 'refusal') throw new Error('expected a refusal');
-    expect(gone.refusal.extra?.next_command).toBe('capy setup --conversation --json');
+    expect(gone.refusal.extra?.next_command).toBe('capy setup --json');
   });
 
-  test('a stop hands back a restart that keeps --conversation and the agent\'s title and description', async () => {
+  test('a stop hands back a plain `capy setup` restart with the agent\'s title and description', async () => {
     const { restartCommand } = await import('../../src/commands/setupConversation');
-    expect(restartCommand('capy')).toBe('capy setup --conversation --json');
+    expect(restartCommand('capy')).toBe('capy setup --json');
     expect(restartCommand('capy', { title: "Set up Bob's API", description: 'Import api/.env' }))
-      .toBe(`capy setup --conversation --title 'Set up Bob'\\''s API' --description 'Import api/.env' --json`);
+      .toBe(`capy setup --title 'Set up Bob'\\''s API' --description 'Import api/.env' --json`);
   });
 });
 
@@ -698,7 +785,7 @@ describe('CAP-957: every refusal reaches Keep, and conversations resume', () => 
     const expired = await waitSetupConversation({ answers: {} }, deps);
     expect(codeOf(expired)).toBe('CONVERSATION_EXPIRED');
     if (expired.kind !== 'refusal') throw new Error('expected a refusal');
-    expect(expired.refusal.extra?.next_command).toBe('capy setup --conversation --folder . --project new --name api --share-setup no --json');
+    expect(expired.refusal.extra?.next_command).toBe('capy setup --folder . --project new --name api --share-setup no --json');
   });
 });
 
@@ -794,24 +881,18 @@ describe('the recovery file', () => {
   });
 });
 
-describe('--conversation on a machine that pairs first', () => {
-  test('every setup command the pairing hands back keeps --conversation; other commands are left alone', async () => {
-    const { withConversationFlag } = await import('../../src/commands/setupCommand');
+describe('a machine that pairs first (setup always asks in Keep)', () => {
+  test('every setup command the pairing hands back is plain `capy setup`, with the agent\'s title and description; other commands are left alone', async () => {
+    const { withIntentFlags } = await import('../../src/commands/setupCommand');
     const r: Refusal = { code: 'PAIR_APPROVAL_PENDING', message: 'x', exitCode: 3, extra: {
       next_command: 'capy setup --json',
-      elicitation: { kind: 'link', answer: { wait: 'capy setup --folder api --json', other: 'capy pair --json', done: 'capy setup --conversation --json' } },
+      elicitation: { kind: 'link', answer: { wait: 'capy setup --folder api --json', other: 'capy pair --json' } },
     } };
-    expect(withConversationFlag(r, 'capy').extra).toEqual({
-      next_command: 'capy setup --conversation --json',
-      elicitation: { kind: 'link', answer: { wait: 'capy setup --conversation --folder api --json', other: 'capy pair --json', done: 'capy setup --conversation --json' } },
+    expect(withIntentFlags(r, 'capy', { title: 'Shop API', description: 'Set up api/' }).extra).toEqual({
+      next_command: "capy setup --json --title 'Shop API' --description 'Set up api/'",
+      elicitation: { kind: 'link', answer: { wait: "capy setup --folder api --json --title 'Shop API' --description 'Set up api/'", other: 'capy pair --json' } },
     });
-  });
-
-  test('a question asked in chat because Keep could not be used this time keeps --conversation and the title (run 19)', async () => {
-    const { withConversationFlag } = await import('../../src/commands/setupCommand');
-    const r: Refusal = { code: 'CONVERSATION_ASK_IN_CHAT', message: 'x', exitCode: 3, extra: { next_command: 'capy setup --folder api --json' } };
-    expect(withConversationFlag(r, 'capy', { title: 'Shop API', description: 'Set up api/' }).extra?.next_command)
-      .toBe("capy setup --conversation --folder api --json --title 'Shop API' --description 'Set up api/'");
+    expect(withIntentFlags(r, 'capy').extra).toEqual(r.extra);
   });
 });
 

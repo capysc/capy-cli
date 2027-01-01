@@ -60,6 +60,7 @@ import { binName } from './binName';
 import { PROTECTED_YES, createRefusalFor, existingProjectNamed, suggestedName } from './projectCreateCommand';
 import type { ElicitationForm } from '../ui/elicitation';
 import { SHARE_NO, SHARE_YES, setupForm, type EncryptQuestion } from './setupForm';
+import { SETUP_COPY } from '../core/setupCopy';
 import { YES, NOT_NOW_MESSAGE, choiceFitProblem, fittingChoices, offeredChoices, typedSetUp, type SetupChoice } from '../core/setupChoice';
 import { folderScriptPlan, runReport, wireScripts, type WiredScripts } from '../core/runScripts';
 
@@ -87,6 +88,8 @@ export interface AgentSetupDeps {
     keep: KeepFile,
     project: ProjectInitResult,
     auth: AuthResult,
+    /** False when the human chose "Skip for now": the values are sent, the .env gets only its header. */
+    encrypt: boolean,
   ) => Promise<PushOutcome>;
   /** Sets keep.lock's Git tracking before the first write: `share` commits it, otherwise it stays in this folder only. */
   readonly configureFolder: (share: boolean) => void;
@@ -237,6 +240,11 @@ interface RunContext {
   readonly share: boolean;
   /** CAP-936: the Set up step was answered, which is the yes to encrypting the .env: its confirm is not asked again. */
   readonly encryptConsented?: boolean;
+  /**
+   * Whether the local .env is rewritten encrypted. Only "Skip for now" on "Encrypt your
+   * local secrets?" leaves it plain (with its header written); with no local scripts to ask about it is encrypted.
+   */
+  readonly encryptLocal?: boolean;
 }
 
 /** The first branch's name and protection, as every JSON result reports it. */
@@ -252,7 +260,7 @@ const identityKeep = (project: ProjectInitResult): KeepFile => ({
 });
 
 type PushedEnv =
-  | { readonly ok: true; readonly pushed: number }
+  | { readonly ok: true; readonly pushed: number; readonly encrypted?: boolean }
   | { readonly ok: false; readonly refusal: Refusal };
 
 /**
@@ -270,10 +278,11 @@ async function pushFolderEnv(
   if (ctx.env.variables === 0) return { ok: true, pushed: 0 };
   const prepared = await settle(async () => deps.decryptLocalEnv(deps.fileManager.readEnvFile(deps.options.envPath), encryptionKey));
   if (!prepared.ok) return { ok: false, refusal: refusalFor(prepared.error) };
-  const result = await deps.pushEnv(prepared.value, encryptionKey, branch, keep, project, ctx.auth);
+  const encrypt = ctx.encryptLocal !== false;
+  const result = await deps.pushEnv(prepared.value, encryptionKey, branch, keep, project, ctx.auth, encrypt);
   if (!result.ok) return { ok: false, refusal: refusalFor(result.error) };
 
-  return { ok: true, pushed: Object.keys(prepared.value).length };
+  return { ok: true, pushed: Object.keys(prepared.value).length, encrypted: encrypt };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -370,6 +379,10 @@ async function finishSetup(
       branch: branchJson(plan.branch, plan.isProtected),
       pushed: pushed.pushed,
       env_found: ctx.env.exists,
+      // What this run wrote, as facts for the summary's Files Changed: keep.lock always, and the .env
+      // rewritten encrypted when it had values to push (pushAndEncryptLocalEnv writes it after the push).
+      keep_lock_written: true,
+      env_encrypted: pushed.pushed > 0 && pushed.encrypted !== false,
     },
   };
 }
@@ -765,7 +778,7 @@ async function withOrg(deps: AgentSetupDeps, setup: SetupOptions, env: EnvFacts,
   const ctx: RunContext = { org, auth: scoped.auth, userId, env, dryRun, ...sharing };
   const gated = setUpStep(deps, setup, ctx, projects);
   if (gated.kind === 'stop') return gated.outcome;
-  const acted = await act(deps, gated.setup, { ...ctx, encryptConsented: true }, projects, gated.choice === 'import' ? 'existing' : 'new');
+  const acted = await act(deps, gated.setup, { ...ctx, encryptConsented: true, encryptLocal: encryptsLocal(gated.setup) }, projects, gated.choice === 'import' ? 'existing' : 'new');
   const outcome = dryRun ? acted : withScripts(acted, gated.setup, binName(deps.devMode === true));
   return withEnvHistoryWarning(withSetUp(committed(deps, outcome, sharing.share, dryRun, setup.prAnswer), gated.choice, gated.setup), env);
 }
@@ -794,6 +807,7 @@ type SetUpGate =
  * Import links an existing project, so only existing projects are offered after it.
  */
 function setUpStep(deps: AgentSetupDeps, given: SetupOptions, ctx: RunContext, projects: readonly ProjectRef[]): SetUpGate {
+  if (given.manageAnswer === YES) return managedSetUp(deps, given, ctx, projects);
   const variables = ctx.env.variables;
   const setup = withAnsweredFixedChoice(given, variables, projects.length);
   if (setup.choice === undefined) {
@@ -838,6 +852,47 @@ function setUpStep(deps: AgentSetupDeps, given: SetupOptions, ctx: RunContext, p
   return { kind: 'go', choice, setup };
 }
 
+/** "Skip for now" on "Encrypt your local secrets?" (the run_scripts field's `no`). */
+const RUN_SCRIPTS_SKIP = 'no';
+
+/**
+ * The .env is encrypted, except when Keep's "Encrypt your local secrets?" was answered "Skip for now". Outside Keep
+ * the same field only asks about the scripts, so `--no-run-scripts` alone never leaves the .env in plain text.
+ */
+function encryptsLocal(setup: SetupOptions): boolean {
+  return !(setup.manageAnswer === YES && setup.runScriptsAnswer === RUN_SCRIPTS_SKIP && (scriptsQuestion().scripts ?? []).length > 0);
+}
+
+/**
+ * Discover's "Setup Capy in Folder" in a Keep conversation. The project is always made
+ * from this folder (existing secrets or none), keep.lock is written and the encrypted secrets are sent; services and
+ * deployments are what Discover showed. Set up asks only name, branch, sharing and the local scripts, one at a time.
+ */
+function managedSetUp(deps: AgentSetupDeps, given: SetupOptions, ctx: RunContext, projects: readonly ProjectRef[]): SetUpGate {
+  const choice = fittingChoices(ctx.env.variables, 0)[0]!;
+  const setup: SetupOptions = { ...given, choice, discoverAnswer: YES, deploymentsAnswer: YES };
+  const scripts = scriptsQuestion().scripts ?? [];
+  const gaps = newProjectGaps(setup);
+  const open = hasGaps(gaps) || ctx.askShare || (scripts.length > 0 && setup.runScriptsAnswer === undefined);
+  if (!open) return { kind: 'go', choice, setup };
+  const isTaken = (candidate: string) => existingProjectNamed(listedIn(ctx.org, projects), ctx.org.id, candidate) !== undefined;
+  return {
+    kind: 'stop',
+    outcome: needsInput(setupForm({
+      org: ctx.org,
+      setUp: { offered: [], fixed: choice, managed: true, newProject: { gaps, suggestedName: suggestedName(isTaken) }, ...(scripts.length > 0 ? { scripts } : {}) },
+      askShare: ctx.askShare,
+      answers: setup,
+      variables: ctx.env.variables,
+      envPath: deps.options.envPath,
+      dryRun: ctx.dryRun,
+      devMode: deps.devMode,
+      folder: process.cwd(),
+      inGit: ctx.inGit,
+    })),
+  };
+}
+
 /** Skip, or "Not now": nothing is created and the .env is left as it is. Signed in, with this machine's keys. */
 function notNowOutcome(ctx: RunContext): AgentOutcome {
   return {
@@ -859,19 +914,24 @@ function scriptsQuestion(): { readonly scripts?: readonly string[] } {
  */
 function withScripts(outcome: AgentOutcome, setup: SetupOptions, bin: string): AgentOutcome {
   if (outcome.kind !== 'done' || outcome.result.created === false && outcome.result.skipped === true) return outcome;
-  let scripts: WiredScripts | undefined;
-  let notWired: StepFailure | undefined;
+  const wired = wiredOrFailure(setup, bin);
+  const scripts = wired.ok ? wired.scripts : undefined;
+  const notWired = wired.ok ? undefined : wired.failure;
+  // A .env "Skip for now" left in plain text runs as it always did, so the run line says so.
+  const run = outcome.result.env_encrypted === false && outcome.result.pushed !== 0 ? { command: null, message: SETUP_COPY.run.plain } : runReport(scripts, bin);
+  return { kind: 'done', result: { ...outcome.result, ...(scripts === undefined ? {} : { scripts }), ...(notWired === undefined ? {} : { scripts_not_wired: notWired }), run } };
+}
+
+/** package.json's scripts wired (or left) as answered; a package.json that can't be read or written is not a failed setup. */
+function wiredOrFailure(setup: SetupOptions, bin: string): { readonly ok: true; readonly scripts?: WiredScripts } | { readonly ok: false; readonly failure?: StepFailure } {
   try {
-    scripts = wireScripts(process.cwd(), bin, setup.runScriptsAnswer === YES);
+    return { ok: true, scripts: wireScripts(process.cwd(), bin, setup.runScriptsAnswer === YES) };
   } catch (err) {
-    // An unreadable or unwritable package.json is not a failed setup: the result still says how to run the app.
-    scripts = undefined;
-    // CAP-980: but when the person said yes to wrapping the scripts, the result says it did not happen.
-    if (setup.runScriptsAnswer === YES) {
-      notWired = stepFailure(err instanceof CapyError ? err.code : ERROR_CODES.PERMISSION_DENIED, STEP_FAILURE_COPY.scriptsNotWired, bin, `${bin} setup --run-scripts yes --json`);
-    }
+    // CAP-980: when the person said yes to wrapping the scripts, the result says it did not happen.
+    return setup.runScriptsAnswer === YES
+      ? { ok: false, failure: stepFailure(err instanceof CapyError ? err.code : ERROR_CODES.PERMISSION_DENIED, STEP_FAILURE_COPY.scriptsNotWired, bin, `${bin} setup --run-scripts yes --json`) }
+      : { ok: false };
   }
-  return { kind: 'done', result: { ...outcome.result, ...(scripts === undefined ? {} : { scripts }), ...(notWired === undefined ? {} : { scripts_not_wired: notWired }), run: runReport(scripts, bin) } };
 }
 
 /** Every result of a run that answered the Set up step says what was chosen and what is in scope. */
@@ -880,7 +940,7 @@ function withSetUp(outcome: AgentOutcome, choice: SetupChoice, setup: SetupOptio
   const scope = typedSetUp(setup);
   return {
     kind: 'done',
-    result: { ...outcome.result, setup_choice: choice, scope: { encrypt: true, discover: scope?.discover ?? true, deployments: scope?.deployments ?? true, run_scripts: scope?.runScripts ?? false } },
+    result: { ...outcome.result, setup_choice: choice, scope: { encrypt: encryptsLocal(setup), discover: scope?.discover ?? true, deployments: scope?.deployments ?? true, run_scripts: scope?.runScripts ?? false } },
   };
 }
 

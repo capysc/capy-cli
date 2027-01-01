@@ -103,6 +103,8 @@ export interface ConversationState {
   readonly outputCut?: boolean;
   /** CAP-930: scrubbed output written before the page's hello, sent once it has said hello. Never a value. */
   readonly pendingOutput?: readonly PendingOutput[];
+  /** The files setup changed (paths and kinds), kept for the summary that follows the agent's findings. */
+  readonly filesChanged?: readonly unknown[];
 }
 
 export interface RecoveryStore {

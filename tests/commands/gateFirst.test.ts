@@ -79,6 +79,8 @@ mock.module('inquirer', () => ({
 mock.module('../../src/commands/pipedValue', () => ({
   ...realPipedValue,
   readPipedValue: async () => ({ ok: true, value: 'a-value' }),
+  // CAP-908: piped add and edit read stdin this way (no byte at all would open Keep instead).
+  readPipedOrNothing: async () => ({ ok: true, value: 'a-value' }),
 }));
 mock.module('../../src/ui/keypressConfirm', () => ({
   keypressConfirm: async () => {

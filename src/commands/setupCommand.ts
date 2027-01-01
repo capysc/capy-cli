@@ -17,12 +17,16 @@
 import type { StepFailure } from '../core/stepFailure';
 import { readPendingPairGrant } from '../auth/pairing/pendingGrant';
 import { isLocalOnly } from '../config/profileConfig';
-import { CATALOG, discover, type Discovery } from '../core/discovery/scan';
+import { CATALOG, discover, type Catalog, type Discovery } from '../core/discovery/scan';
 import { walkFolder } from '../core/discovery/walk';
 import { DISCOVERY_COPY, discoverStep, type Findings } from '../core/discovery/findings';
 import { foundServicesByVariable } from '../core/discovery/foundServices';
 import type { DiscoveredService } from './connectors/shared';
 import { setupSummary, summaryMarkdown, type SetupSummary } from '../core/summary';
+import { VARIABLE_NAME, type Discovered } from '../conversation/protocol';
+import { githubRepoOf } from '../git/setupPullRequest';
+import { basename, join } from 'path';
+import { existsSync, readFileSync } from 'fs';
 import { FileManager } from '../files/fileManager';
 import { CapyError, ERROR_CODES, type CliOptions, type SetupOptions } from '../types/index';
 import type { AgentOutcome } from './agentSetup';
@@ -30,7 +34,7 @@ import { resolveRepoRoot, writeAgentsBlock, type AgentsFileResult } from './agen
 import { binName } from './binName';
 import { STEP_FAILURE_COPY, stepFailure } from '../core/stepFailure';
 import { shellWord } from './setupForm';
-import { withFormAsk, withSetupGuidance } from './setupGuidance';
+import { withFormAsk } from './setupGuidance';
 import type { PairAgentOutcome } from './pairAgentCommand';
 import { refusalFor } from './projectLifecycleCommand';
 import { refuse, settle, type Refusal } from './refusal';
@@ -46,8 +50,6 @@ export interface SetupCommandOptions {
   readonly dryRun?: boolean;
   readonly devMode?: boolean;
   readonly apiUrl?: string;
-  /** CAP-921: ask the folder questions in a Keep conversation instead of in chat (opt-in until the Keep page ships). */
-  readonly conversation?: boolean;
   /** CAP-921: one bounded wait on the open conversation (`--wait`), or `--cancel`, `--note -` and `--wait-seconds` with it. */
   readonly conversationWait?: { readonly flow?: string; readonly waitSeconds?: number; readonly note?: string; readonly cancel?: boolean };
 }
@@ -137,7 +139,7 @@ export interface LinkedFolder {
   readonly pendingSetup?: { readonly branch: string; readonly protected: boolean };
 }
 
-export type FolderAnswers = Pick<SetupOptions, 'org' | 'project' | 'name' | 'branch' | 'protectedAnswer' | 'shareAnswer' | 'encryptAnswer' | 'folder' | 'choice' | 'discoverAnswer' | 'deploymentsAnswer' | 'prAnswer' | 'runScriptsAnswer'>;
+export type FolderAnswers = Pick<SetupOptions, 'org' | 'project' | 'name' | 'branch' | 'protectedAnswer' | 'shareAnswer' | 'encryptAnswer' | 'folder' | 'choice' | 'discoverAnswer' | 'deploymentsAnswer' | 'prAnswer' | 'runScriptsAnswer' | 'manageAnswer'>;
 
 export type FolderOutcome = AgentOutcome | { readonly kind: 'sync'; readonly ignoredFlags?: readonly string[] } | undefined;
 
@@ -271,10 +273,7 @@ async function finish(options: SetupCommandOptions, deps: SetupDeps, folder: Rea
   if (folder.skipped === true) return { kind: 'done', result: { ok: true, setup: 'skipped', ...rest } };
   const files = await settle(async () => deps.agentsFiles(!dryRun));
   if (!files.ok) return refusal(refusalFor(files.error));
-  const scan = scanOrDefault<Discovery>(() => deps.discovery(), {
-    catalog_version: CATALOG.version, services: [], unmapped: [], infrastructure: [],
-    scanned: { files: 0, truncated: false, names_capped: false },
-  });
+  const scan = scanOrDefault<Discovery>(() => deps.discovery(), NOTHING_FOUND);
   const discovery = inScope(scan.value, options.answers);
   const env = scanOrDefault<readonly string[]>(() => deps.envNames?.() ?? [], []);
   const names = env.value;
@@ -462,6 +461,68 @@ export function realDeps(options: SetupCommandOptions): SetupDeps {
   };
 }
 
+/** The folder's .gitignore as it is on disk, or null when it has none. */
+function gitignoreText(folder: string): string | null {
+  const file = join(folder, '.gitignore');
+  return existsSync(file) ? readFileSync(file, 'utf8') : null;
+}
+
+/** What a file in the summary's Files Changed had done to it. Keep branches on it, never on the path. */
+export type FileChange = 'encrypted' | 'scripts_wrapped' | 'ignore_rules_added' | 'written';
+
+/**
+ * The files a finished setup changed, for the summary's Files Changed, from the run's own facts: the .env when
+ * it was rewritten encrypted (an .env left as it was is never listed), package.json when scripts were wrapped, the
+ * .gitignore when this run changed it, and keep.lock when it was written.
+ */
+export function filesChanged(result: Readonly<Record<string, unknown>>, gitignoreChanged: boolean): ReadonlyArray<{ readonly path: string; readonly change: FileChange; readonly scripts?: readonly string[] }> {
+  const scripts = result.scripts as { readonly file?: unknown; readonly wrapped?: unknown } | undefined;
+  const wrapped = Array.isArray(scripts?.wrapped) ? scripts.wrapped.filter((n): n is string => typeof n === 'string') : [];
+  return [
+    ...(result.env_encrypted === true ? [{ path: '.env', change: 'encrypted' as const }] : []),
+    ...(gitignoreChanged ? [{ path: '.gitignore', change: 'ignore_rules_added' as const }] : []),
+    ...(wrapped.length > 0 ? [{ path: typeof scripts?.file === 'string' ? scripts.file : 'package.json', change: 'scripts_wrapped' as const, scripts: wrapped }] : []),
+    ...(result.keep_lock_written === true ? [{ path: 'keep.lock', change: 'written' as const }] : []),
+    ...agentsFilesWritten(result.agents_files),
+  ];
+}
+
+/** The agent instructions files (AGENTS.md, CLAUDE.md) this run created or changed, by the action their writer reported. */
+const AGENTS_FILE_WRITTEN: ReadonlySet<unknown> = new Set<AgentsFileResult['action']>(['created', 'updated']);
+function agentsFilesWritten(files: unknown): ReadonlyArray<{ readonly path: string; readonly change: FileChange }> {
+  if (!Array.isArray(files)) return [];
+  return files.flatMap((f) => (isRecord(f) && typeof f.path === 'string' && AGENTS_FILE_WRITTEN.has(f.action) ? [{ path: f.path, change: 'written' as const }] : []));
+}
+
+/** A finished setup carries the files it changed, for its summary (now, or once the agent's findings are in). */
+function withFilesChanged(outcome: Outcome, gitignoreChanged: boolean): Outcome {
+  if (outcome.kind !== 'done' || (outcome.result.summary === undefined && outcome.result.discover === undefined)) return outcome;
+  return { kind: 'done', result: { ...outcome.result, files_changed: filesChanged(outcome.result, gitignoreChanged) } };
+}
+
+/**
+ * The Discover step's card for the current folder: the catalog's services with the .env names each claims,
+ * and the deploy targets found, before anything is saved. Names and ids only. An unreadable scan shows nothing found.
+ */
+export function discoveryCard(deps: Pick<SetupDeps, 'discovery' | 'envNames'>, folder: string = process.cwd(), catalog: Catalog = CATALOG): Discovered {
+  const discovery = scanOrDefault<Discovery>(() => deps.discovery(), NOTHING_FOUND).value;
+  const names = scanOrDefault<readonly string[]>(() => deps.envNames?.() ?? [], []).value;
+  const summary = setupSummary({ project: null, org: null, branch: null, names, discovery }, catalog);
+  const repo = githubRepoOf(folder);
+  return {
+    folder: basename(folder),
+    repo: repo === null ? null : `${repo.owner}/${repo.name}`,
+    // Keep refuses a card with any other name or id: .env files may hold names like A.b, and catalog ids may hold a _.
+    services: summary.services.map((s) => ({ id: s.id.replaceAll('_', '-'), label: s.label, names: s.names.filter((name) => VARIABLE_NAME.test(name)) })),
+    deployments: summary.deployments.map((d) => ({ id: d.id, label: d.label })),
+  };
+}
+
+const NOTHING_FOUND: Discovery = {
+  catalog_version: CATALOG.version, services: [], unmapped: [], infrastructure: [],
+  scanned: { files: 0, truncated: false, names_capped: false },
+};
+
 /** Discovery is optional. Keep the first failure code alongside the fallback result. */
 function scanOrDefault<T>(read: () => T, fallback: T) {
   try {
@@ -471,53 +532,61 @@ function scanOrDefault<T>(read: () => T, fallback: T) {
   }
 }
 
+/** What opening the conversation answers itself; any other refusal is a step that comes before it. */
+const OPENING_CODES: ReadonlySet<string> = new Set([ERROR_CODES.CONVERSATION_OPEN, ERROR_CODES.CONVERSATION_UNAVAILABLE]);
+
 /**
- * CAP-921: a wait on the conversation, or setup with its folder questions moved into a new conversation when the run
- * asked for one. Anything else is setup as it was.
+ * `capy setup` asks its folder questions only in a Keep conversation. A wait (`--wait`) carries on the open one;
+ * otherwise setup runs up to its first question and opens a conversation for it.
  */
 async function conversationOrSetup(options: SetupCommandOptions, deps: SetupDeps): Promise<Outcome> {
   const wait = options.conversationWait;
-  if (wait === undefined && options.conversation !== true) {
-    // CAP-940: on the chat path each stop says how to ask it and what is still to come.
-    const outcome = await setupOutcome(options, deps);
-    return outcome.kind === 'refusal' ? { kind: 'refusal', refusal: withSetupGuidance(outcome.refusal, binName(options.devMode === true), intentOf(options.intent)) } : outcome;
-  }
-  const { realConversationDeps, waitSetupConversation, openSetupConversation } = await import('./setupConversation');
+  const { aboutOf, realConversationDeps, restartCommand, setupQuestion, waitSetupConversation, openSetupConversation } = await import('./setupConversation');
   const conversation = await realConversationDeps({
     devMode: options.devMode === true,
     ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
-    setup: (answers) => {
-      const withAnswers: SetupCommandOptions = { ...options, answers, conversation: false, conversationWait: undefined };
-      return setupOutcome(withAnswers, realDeps(withAnswers));
+    setup: async (answers) => {
+      const withAnswers: SetupCommandOptions = { ...options, answers, conversationWait: undefined };
+      const before = gitignoreText(process.cwd());
+      return withFilesChanged(await setupOutcome(withAnswers, realDeps(withAnswers)), before !== gitignoreText(process.cwd()));
     },
+    discover: async () => discoveryCard(realDeps(options)),
   });
   // The wait's `--folder` only finds the conversation (the run has entered it): it never answers the folder question.
   if (wait !== undefined) return waitSetupConversation({ ...wait, answers: { ...options.answers, folder: undefined } }, conversation);
   const outcome = await setupOutcome(options, deps);
-  if (outcome.kind !== 'refusal' || options.dryRun === true) return outcome;
-  const initial = await openSetupConversation(outcome.refusal, conversation, options.answers, options.intent);
-  const missingSession = initial.kind === 'refusal' && initial.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT
-    && (initial.refusal.extra?.conversation_unavailable as { readonly reason?: string } | undefined)?.reason === 'not_signed_in';
-  const signedOut = missingSession ? await deps.session(undefined) : undefined;
-  const opened = signedOut && needsPairing(signedOut)
-    ? await pairThenFolder(options, deps, signedOut, { mayPair: true, resumed: false })
-    : initial;
-  // A stop before the folder questions (pairing first, on a fresh machine) hands back commands that still ask for the
-  // conversation, so the questions go to Keep once the machine is paired. So does a question asked in chat because
-  // Keep could not be used this time: the next run tries Keep again (run 19).
-  const keep = opened.kind === 'refusal' && (!opened.refusal.code.startsWith('CONVERSATION_') || opened.refusal.code === ERROR_CODES.CONVERSATION_ASK_IN_CHAT);
-  return opened.kind === 'refusal' && keep
-    ? { kind: 'refusal', refusal: withFormAsk(withConversationFlag(opened.refusal, binName(options.devMode === true), options.intent)) } : opened;
+  if (outcome.kind !== 'refusal') return outcome;
+  const bin = binName(options.devMode === true);
+  if (options.dryRun === true) {
+    if (setupQuestion(outcome.refusal) === null) return outcome;
+    const folder = options.answers.folder;
+    const next = restartCommand(bin, aboutOf(options.intent), folder === undefined ? {} : { folder });
+    return { kind: 'done', result: { ok: true, setup: 'dry_run', created: false, message: `Setup asks its questions in Keep, and a dry run opens nothing there. Nothing was changed. Run \`${next}\` to set up.`, next_command: next } }; // COPY-FLAG
+  }
+  const opened = await pairedIfSignedOut(options, deps, await openSetupConversation(outcome.refusal, conversation, options.answers, options.intent));
+  // A stop before the folder questions (pairing first, on a fresh machine, or the org) hands back `capy setup` commands
+  // with the agent's title and description, so the conversation the next run opens is described too.
+  return opened.kind === 'refusal' && !OPENING_CODES.has(opened.refusal.code)
+    ? { kind: 'refusal', refusal: withFormAsk(withIntentFlags(forSetup(opened.refusal, bin), bin, options.intent)) } : opened;
 }
 
-/** Every `capy setup` command a refusal hands back, with `--conversation` kept. */
-export function withConversationFlag(r: Refusal, bin: string, intent?: { readonly title?: string; readonly description?: string }): Refusal {
+/**
+ * CAP-957 (spec 3m "An unpaired machine"): when Keep can't ask because nobody is signed in, setup pairs first, with the
+ * same unlock link and intent; once paired, the next run opens the conversation. Any other outcome is kept as it is.
+ */
+async function pairedIfSignedOut(options: SetupCommandOptions, deps: SetupDeps, opened: Outcome): Promise<Outcome> {
+  if (opened.kind !== 'refusal' || opened.refusal.code !== ERROR_CODES.CONVERSATION_UNAVAILABLE
+    || (opened.refusal.extra?.conversation_unavailable as { reason?: string } | undefined)?.reason !== 'not_signed_in') return opened;
+  const signedOut = await deps.session(undefined);
+  return signedOut !== undefined && needsPairing(signedOut) ? pairThenFolder(options, deps, signedOut, { mayPair: true, resumed: false }) : opened;
+}
+
+/** Every `capy setup` command a refusal hands back, with the agent's title and description kept. */
+export function withIntentFlags(r: Refusal, bin: string, intent?: { readonly title?: string; readonly description?: string }): Refusal {
   const prefix = `${bin} setup`;
-  // The agent's title and description ride along, so the conversation a later run opens is described too.
   const described = (command: string): string => `${command}${intent?.title !== undefined && !/ --title /.test(command) ? ` --title ${shellWord(intent.title)}` : ''}${
     intent?.description !== undefined && !/ --description /.test(command) ? ` --description ${shellWord(intent.description)}` : ''}`;
-  const add = (command: unknown): unknown => (typeof command === 'string' && (command === prefix || command.startsWith(`${prefix} `))
-    && !/ --conversation( |$)/.test(command) ? described(`${prefix} --conversation${command.slice(prefix.length)}`) : command);
+  const add = (command: unknown): unknown => (typeof command === 'string' && (command === prefix || command.startsWith(`${prefix} `)) ? described(command) : command);
   const extra = r.extra;
   if (!extra) return r;
   const elicitation = extra.elicitation;

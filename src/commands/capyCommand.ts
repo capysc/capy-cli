@@ -399,7 +399,7 @@ export class CapyCommand {
       fileManager: this.fileManager,
       keyServiceOps: this.keyServiceOps(),
       decryptLocalEnv: (raw, key) => this.resolveDecryptedLocalEnv(raw, key),
-      pushEnv: (localEnv, key, branch, keep, project, auth) => this.pushAndEncryptLocalEnv(localEnv, key, branch, keep, project, auth),
+      pushEnv: (localEnv, key, branch, keep, project, auth, encrypt) => this.pushAndEncryptLocalEnv(localEnv, key, branch, keep, project, auth, encrypt),
       configureFolder: (share) => configureSetupTracking(process.cwd(), share),
       prepareSharedSetup: (prAnswer) => {
         const ready = sharedSetupFiles(process.cwd());
@@ -1125,7 +1125,7 @@ export class CapyCommand {
     return this.resolveSetUpScreen({ offered, fixed: offered.length === 0 ? fitting[0] : undefined, variables, ...this.scriptsRow() });
   }
 
-  /** CAP-960: the Set up step's "Make your local app work with encrypted secrets" row, when package.json has local scripts to wrap. */
+  /** CAP-960: the Set up step's "Encrypt your local secrets" row, when package.json has local scripts to wrap. */
   private scriptsRow(): { readonly scripts?: readonly string[]; readonly bin?: string } {
     const wrap = folderScriptPlan(process.cwd())?.wrap ?? [];
     return wrap.length === 0 ? {} : { scripts: wrap, bin: binName(this.devMode) };
@@ -1278,6 +1278,7 @@ export class CapyCommand {
     keep: KeepFile,
     projectResult: ProjectInitResult,
     authResult: AuthResult,
+    encrypt = true,
   ): Promise<
     | { ok: true }
     | { ok: false; error: unknown; pushedToKeep: boolean; backupWritten: boolean; envRewritten: boolean }
@@ -1334,6 +1335,16 @@ export class CapyCommand {
         });
       } catch (error) {
         return { ok: false, error, pushedToKeep: true, backupWritten: false, envRewritten: false };
+      }
+
+      // "Skip for now": the values reached Capy, the .env keeps them in plain text and gets only its header.
+      if (!encrypt) {
+        try {
+          this.fileManager.writeEnvHeader(updatedKeep, initBranch, this.options.envPath);
+        } catch (error) {
+          return { ok: false, error, pushedToKeep: true, backupWritten: false, envRewritten: false };
+        }
+        return { ok: true };
       }
 
       try {

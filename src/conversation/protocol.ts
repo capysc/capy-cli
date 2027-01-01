@@ -31,11 +31,13 @@
  *     agent is told from the outcome alone, never from the page's `code`. The CLI's end carries `summary`
  *     (org, project, branch, setup, discovery, and `setup_summary` when the record has room; CAP-968), names and ids
  *     only.
- *   - A p2c kind the CLI does not know is counted and ignored. `confirm` answers (`yes`) are defined for later turns;
- *     setup sends no confirm question yet.
+ *   - A p2c kind the CLI does not know is counted and ignored. Setup's Discover step is a `confirm`,
+ *     answered with `yes`.
  */
 import type { ElicitationConfirm, ElicitationField, ElicitationForm } from '../ui/elicitation';
 
+/** The variable names Keep accepts in a turn. */
+export const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export const PROTOCOL_VERSION = 1;
 export const MAX_NOTE_CHARS = 2_000;
 /** Plaintext is padded up to a multiple of this, so a record's length says little about what it holds. */
@@ -60,13 +62,27 @@ export interface Goal {
 }
 
 /** A question as Keep shows it: the CLI's own elicitation, without the command an agent would run. */
-export type QuestionElicitation = Omit<ElicitationForm, 'answer'> | Omit<ElicitationConfirm, 'answer'>;
+export type QuestionElicitation = Omit<ElicitationForm, 'answer'> | ConfirmElicitation;
+
+/** A confirm with the CLI's own button labels; Keep says Yes and No without them, and answers `{ yes }`. */
+export type ConfirmElicitation = Omit<ElicitationConfirm, 'answer' | 'display'> & { readonly display?: string; readonly approve?: string; readonly decline?: string };
+
+/** What setup's Discover step found in the folder, before anything is saved. Names and catalog ids only, never a value. */
+export interface DiscoveryRow { readonly id: string; readonly label: string; readonly names?: readonly string[] }
+export interface Discovered {
+  readonly folder: string;
+  /** The origin as `owner/name`, or null when the folder has none. */
+  readonly repo: string | null;
+  readonly services: readonly DiscoveryRow[];
+  readonly deployments: readonly DiscoveryRow[];
+}
 
 export type Turn =
   | { readonly kind: 'question'; readonly id: string; readonly goal: string; readonly secret: false; readonly elicitation: QuestionElicitation }
   | { readonly kind: 'goal'; readonly flowContract?: 1; readonly flowPlan?: import('../flow/plan').FlowPlan; readonly goal: Goal; readonly goals: readonly Goal[] }
   | { readonly kind: 'note'; readonly id: string; readonly text: string }
-  | { readonly kind: 'display'; readonly id: string; readonly display: string };
+  | { readonly kind: 'display'; readonly id: string; readonly display: string }
+  | { readonly kind: 'discovery'; readonly id: string; readonly goal: string; readonly discovery: Discovered };
 
 export interface HelloBody { readonly v: 1; readonly unlock: Unlock; readonly protection: Protection; readonly tag: string }
 export interface CliHelloBody { readonly v: 1; readonly tag: string }

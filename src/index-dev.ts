@@ -585,7 +585,6 @@ program
   .option('--no-deployments', 'Do not look for deployment targets') // COPY-FLAG
   .option('--run-scripts [yes|no]', SETUP_COPY.runScriptsFlag) // COPY-FLAG
   .option('--no-run-scripts', SETUP_COPY.runScriptsNoFlag) // COPY-FLAG
-  .option('--conversation', 'ask the folder questions in a Keep conversation instead of in chat: setup opens one and returns its link') // COPY-FLAG
   .option('--wait', 'wait once on the open Keep conversation, for the length of --wait-seconds, then exit; run it again whenever it exits 3') // COPY-FLAG
   .option('--flow <id>', 'the conversation to wait on (needed only when more than one is open for this folder)') // COPY-FLAG
   .option('--wait-seconds <n>', 'how long one --wait waits, in seconds (default 280, at most 300)') // COPY-FLAG
@@ -1447,10 +1446,9 @@ registerBareSetupOptions(program, process.argv);
 program.parse(process.argv);
 
 /** CAP-921: the Keep conversation flags of `capy setup`. `--note -` reads the note from stdin. */
-async function conversationFlagsFrom(options: Record<string, unknown>): Promise<{ conversation?: boolean; conversationWait?: { flow?: string; waitSeconds?: number; note?: string; cancel?: boolean } }> {
+async function conversationFlagsFrom(options: Record<string, unknown>): Promise<{ conversationWait?: { flow?: string; waitSeconds?: number; note?: string; cancel?: boolean } }> {
   const waiting = options.wait === true || options.cancel === true || options.note !== undefined || options.flow !== undefined;
-  // CAP-957 experiment: the capy-staging-conversation build sets CAPY_SETUP_CONVERSATION=1, so setup asks in Keep by default.
-  if (!waiting) return options.conversation === true || process.env.CAPY_SETUP_CONVERSATION === '1' ? { conversation: true } : {};
+  if (!waiting) return {};
   let note = typeof options.note === 'string' ? options.note : undefined;
   if (note === '-') {
     // Read at most 64 KiB: the note is cut to 2,000 characters anyway, and stdin may never end.

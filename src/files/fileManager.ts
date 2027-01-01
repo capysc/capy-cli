@@ -8,7 +8,7 @@ import { Encryptor } from '../crypto/encryptor';
 import { deriveResourceId } from '../crypto/resourceId';
 import { debug } from '../ui/debug';
 import { healPreview, snippetWithEncryption } from './valuePreview';
-import { upsertEnvText, EnvHeader, type EnvNotes } from './envUpsert';
+import { upsertEnvHeader, upsertEnvText, EnvHeader, type EnvNotes } from './envUpsert';
 import { placeholderEnvNote, placeholderEnvNoteVariants, placeholdersOnBranch } from '../core/placeholder';
 import { keepLockTracking } from '../git/keepTracking';
 import { installKeepLockMergeDriver } from '../git/keepLockMergeInstall';
@@ -248,6 +248,16 @@ export class FileManager {
         { cause: error, path: envPath }
       );
     }
+  }
+
+  /**
+   * Writes only the `# capy:` header into the .env (org, project, branch); the values stay as they are, in
+   * plain text. Used when the human chose not to encrypt the local secrets.
+   */
+  writeEnvHeader(keep: KeepFile, branch: string, path?: string): void {
+    const envPath = path || join(this.projectRoot, '.env');
+    const existing = existsSync(envPath) ? readFileSync(envPath, 'utf-8') : '';
+    writeFileSync(envPath, upsertEnvHeader(existing, { org_id: keep.org_id, project_id: keep.project_id, branch }), { encoding: 'utf-8', mode: 0o600 });
   }
 
   /**

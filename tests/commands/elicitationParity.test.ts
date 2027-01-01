@@ -1,12 +1,12 @@
 /**
  * CAP-942: a form is asked the same way everywhere. A local agent's question tool, a chat card and plain chat all offer
- * the choices the CLI works out in `askOf`, and `capy help` and a setup form's `instructions` state
- * the same rules from the same sentences. This file fails when any of them drift apart.
+ * the choices the CLI works out in `askOf`, and `capy help` states the same rules from the same
+ * sentences. This file fails when any of them drift apart.
  */
 import { describe, expect, test } from 'bun:test';
 import type { Refusal } from '../../src/commands/refusal';
 import { setupForm, type SetupFormInput } from '../../src/commands/setupForm';
-import { formInstructions, withFormAsk, withSetupGuidance } from '../../src/commands/setupGuidance';
+import { withFormAsk } from '../../src/commands/setupGuidance';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SETUP_COPY } from '../../src/core/setupCopy';
@@ -41,13 +41,12 @@ const SETUP_FORMS: Readonly<Record<string, SetupFormInput>> = {
 };
 const guided = (input: SetupFormInput) => {
   const r: Refusal = { code: ERROR_CODES.INIT_INPUT_REQUIRED, message: 'm', exitCode: 3, extra: { elicitation: { ...setupForm(input), answer: { rerun: 'capy setup --json' } } } };
-  return (withSetupGuidance(r, 'capy').extra?.elicitation) as { fields: ElicitationField[]; instructions: string };
+  return (withFormAsk(r).extra?.elicitation) as { fields: ElicitationField[] };
 };
 
 describe('the rules are stated once', () => {
-  test('capy help and setup instructions use the shared sentences', () => {
+  test('capy help uses the shared sentences', () => {
     expect(ELICITATION_HELP).toContain(ASK_RULES_TEXT);
-    expect(formInstructions(setupForm(SETUP_FORMS.newProject!).fields)).toContain(ASK_RULES_TEXT);
     expect(readFileSync('docs/cli-reference.md', 'utf-8')).toContain(ASK_RULES.ask);
   });
 
@@ -127,10 +126,6 @@ describe('every setup form carries its ask', () => {
           expect(ask.choices.length).toBeGreaterThanOrEqual(2);
           expect(ask.choices.length).toBeLessThanOrEqual(QUESTION_TOOL_MAX_CHOICES);
         }
-        // The instructions split a form the question tool can't hold in one call.
-        if (e.fields.filter((x) => x.ask!.in === 'question_tool').length > 4) expect(e.instructions).toContain('in a second call straight after');
-        // The instructions send a chat field to chat by name.
-        if (ask.in === 'chat') expect(e.instructions).toContain(`\`${f.name}\``);
       }
     });
   }
@@ -171,7 +166,8 @@ describe('CAP-951: setup copy has one source, and everything has a description',
       for (const f of guided(input).fields) {
         // The choice's options carry the descriptions; its own sentence was cut (Vincent, 2026-11-30: "useless sentence").
         // The folder question's sentence was cut too (Vincent, 2026-12-01, ebb9673); its options carry the descriptions (CAP-982).
-        if (!f.description && f.name !== 'choice' && f.name !== 'folder') problems.push(`${shape}.${f.name}: no description`);
+        // And the share question's (Vincent, 2026-12-15: "Remove it completely"); its two options carry the descriptions.
+        if (!f.description && f.name !== 'choice' && f.name !== 'folder' && f.name !== 'share') problems.push(`${shape}.${f.name}: no description`);
         for (const c of f.ask!.choices) {
           // The scope questions' choices say it all in their labels, with nothing under them (Vincent, 2026-12-01).
           if (!c.description) {
@@ -186,9 +182,9 @@ describe('CAP-951: setup copy has one source, and everything has a description',
 });
 
 describe('the conversation path', () => {
-  test('a form asked in chat because Keep could not be used carries its ask too', () => {
+  test('a form the agent asks itself (the org, before the conversation opens) carries its ask too', () => {
     const form = setupForm(SETUP_FORMS.folderShort!);
-    const r = withFormAsk({ code: ERROR_CODES.CONVERSATION_ASK_IN_CHAT, message: 'm', exitCode: 3, extra: { elicitation: { ...form, answer: { rerun: 'x' } } } });
+    const r = withFormAsk({ code: ERROR_CODES.INIT_INPUT_REQUIRED, message: 'm', exitCode: 3, extra: { elicitation: { ...form, answer: { rerun: 'x' } } } });
     expect(((r.extra?.elicitation) as { fields: ElicitationField[] }).fields.map((f) => f.ask)).toEqual(form.fields.map(askOf));
   });
 });

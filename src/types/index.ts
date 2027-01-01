@@ -461,8 +461,10 @@ export interface SetupAnswers {
   readonly deploymentsAnswer?: string;
   /** `--pr` / `--no-pr` as typed, as `yes` or `no` (CAP-954): whether a shared setup opens a pull request. No: "Commit without a pull request". */
   readonly prAnswer?: string;
-  /** `--run-scripts` / `--no-run-scripts` as typed, as `yes` or `no` (CAP-960): the Set up step's "Make your local app work with encrypted secrets". */
+  /** `--run-scripts` / `--no-run-scripts` as typed, as `yes` or `no` (CAP-960): the Set up step's "Encrypt your local secrets". */
   readonly runScriptsAnswer?: string;
+  /** Discover's "Setup Capy in Folder" in a Keep conversation (`yes`): create the project from this folder. Never a flag. */
+  readonly manageAnswer?: string;
 }
 
 export interface SetupOptions extends SetupAnswers {
@@ -1094,7 +1096,7 @@ export const ERROR_CODES = {
   SETUP_CHOICE_UNAVAILABLE: 'SETUP_CHOICE_UNAVAILABLE',
   /** `capy setup` is about to start a pairing and the agent gave no `--title` / `--description` for Keep's unlock request. Nothing is started. Exit 1. */
   SETUP_INTENT_REQUIRED: 'SETUP_INTENT_REQUIRED',
-  // CAP-921: the Keep conversation (capy setup --conversation, --wait --flow).
+  // CAP-921: the Keep conversation (capy setup, and capy setup --wait --flow).
   CONVERSATION_OPEN: 'CONVERSATION_OPEN',
   CONVERSATION_WAITING: 'CONVERSATION_WAITING',
   /** CAP-983 (spec 3o): Keep was to open the conversation by itself in the pairing tab and has not within 45 seconds. Show the link now. Exit 3. */
@@ -1117,7 +1119,6 @@ export const ERROR_CODES = {
   CONVERSATION_NOTE_INVALID: 'CONVERSATION_NOTE_INVALID',
   CONVERSATION_LOCAL_KEY_MISSING: 'CONVERSATION_LOCAL_KEY_MISSING',
   CONVERSATION_UNAVAILABLE: 'CONVERSATION_UNAVAILABLE',
-  CONVERSATION_ASK_IN_CHAT: 'CONVERSATION_ASK_IN_CHAT',
   /** `capy projects rename`: the service renamed the project but this folder's keep.lock could not be rewritten. The refusal carries the renamed project. Exit 1. */
   KEEP_LOCK_UPDATE_FAILED: 'KEEP_LOCK_UPDATE_FAILED',
   /** A command that acts on "the active organization" has none (no keep.lock here) and the person belongs to several, with nobody to ask. Exit 3. */

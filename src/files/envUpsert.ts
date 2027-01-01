@@ -117,6 +117,27 @@ function headerLineKey(content: string): (typeof HEADER_KEYS)[number] | null {
 }
 
 /**
+ * Only the `# capy:` header lines set (replaced where present, the missing ones put first). Every other line,
+ * and every value, is left exactly as it was: the .env Skip leaves unencrypted still says which project it belongs to.
+ */
+export function upsertEnvHeader(existing: string, header: EnvHeader): string {
+  const lines = splitLines(existing);
+  const headerValues = HEADER_KEYS.flatMap((k) => (header[k] ? [[k, header[k] as string] as const] : []));
+  if (headerValues.length === 0) return existing;
+  if (lines.length === 0) return `${headerValues.map(([k, v]) => `# capy:${k}=${v}`).join('\n')}\n`;
+  const eol = dominantEol(lines);
+  const headerMap = new Map(headerValues);
+  const present = new Set(lines.map((l) => headerLineKey(l.content)).filter((k): k is (typeof HEADER_KEYS)[number] => k !== null));
+  const kept = lines.map((line) => {
+    const hk = headerLineKey(line.content);
+    return hk && headerMap.has(hk) ? `# capy:${hk}=${headerMap.get(hk)}${line.eol}` : line.content + line.eol;
+  });
+  const missing = headerValues.filter(([k]) => !present.has(k)).map(([k, v]) => `# capy:${k}=${v}${eol}`);
+  const block = missing.length > 0 ? missing.join('') + (headerLineKey(lines[0].content) !== null ? '' : eol) : '';
+  return block + kept.join('');
+}
+
+/**
  * `entries` is the complete desired set, in order, with each value already
  * rendered as it should appear after `=`.
  */

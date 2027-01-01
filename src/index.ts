@@ -793,8 +793,8 @@ program
   .command('setup')
   .description('Set this folder up with Capy in one command, for agents: pair, choose the organization, project and branch, write the agent instructions, and list the services and deployment targets found. Always answers in JSON; run it again after every stop until it says "setup": "complete"') // COPY-FLAG
   .option('--code <code>', 'the one-time code Keep shows the person who approved the pairing; ask them for it') // COPY-FLAG
-  .option('--title <text>', 'your short summary of what you are setting up and why, shown to the human on Keep\'s unlock request (max 120 chars); needed when setup starts a pairing. With --conversation it is also kept, sealed, as the conversation\'s title') // COPY-FLAG
-  .option('--description <text>', 'what you will do once the request is approved, shown under the title (max 600 chars). With --conversation it is also kept, sealed, with the conversation') // COPY-FLAG
+  .option('--title <text>', 'your short summary of what you are setting up and why, shown to the human on Keep\'s unlock request (max 120 chars); needed when setup starts a pairing. It is also kept, sealed, as the Keep conversation\'s title') // COPY-FLAG
+  .option('--description <text>', 'what you will do once the request is approved, shown under the title (max 600 chars). It is also kept, sealed, with the Keep conversation') // COPY-FLAG
   .option('--org <id|name>', 'the organization to set this folder up in (asked when you belong to more than one)') // COPY-FLAG
   .option('--project <id|name>', 'link this folder to an existing project in the organization, or "new" to create one') // COPY-FLAG
   .option('--name <name>', 'the name of a new project') // COPY-FLAG
@@ -814,7 +814,6 @@ program
   .option('--no-deployments', 'Do not look for deployment targets') // COPY-FLAG
   .option('--run-scripts [yes|no]', SETUP_COPY.runScriptsFlag) // COPY-FLAG
   .option('--no-run-scripts', SETUP_COPY.runScriptsNoFlag) // COPY-FLAG
-  .option('--conversation', 'ask the folder questions in a Keep conversation instead of in chat: setup opens one and returns its link') // COPY-FLAG
   .option('--wait', 'wait once on the open Keep conversation, for the length of --wait-seconds, then exit; run it again whenever it exits 3') // COPY-FLAG
   .option('--flow <id>', 'the conversation to wait on (needed only when more than one is open for this folder)') // COPY-FLAG
   .option('--wait-seconds <n>', 'how long one --wait waits, in seconds (default 280, at most 300)') // COPY-FLAG
@@ -1410,9 +1409,9 @@ registerBareSetupOptions(program, process.argv);
 program.parse(process.argv);
 
 /** CAP-921: the Keep conversation flags of `capy setup`. `--note -` reads the note from stdin. */
-async function conversationFlagsFrom(options: Record<string, unknown>): Promise<{ conversation?: boolean; conversationWait?: { flow?: string; waitSeconds?: number; note?: string; cancel?: boolean } }> {
+async function conversationFlagsFrom(options: Record<string, unknown>): Promise<{ conversationWait?: { flow?: string; waitSeconds?: number; note?: string; cancel?: boolean } }> {
   const waiting = options.wait === true || options.cancel === true || options.note !== undefined || options.flow !== undefined;
-  if (!waiting) return options.conversation === true ? { conversation: true } : {};
+  if (!waiting) return {};
   let note = typeof options.note === 'string' ? options.note : undefined;
   if (note === '-') {
     // Read at most 64 KiB: the note is cut to 2,000 characters anyway, and stdin may never end.

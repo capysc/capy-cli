@@ -3,11 +3,11 @@
  * command to run next. The steps themselves (pairing, the folder, the agent instructions) have their own tests; here
  * they are stand-ins that record what was asked of them. Nothing is prefilled for the human: a stop is passed on as it is.
  */
-import { describe, expect, test } from 'bun:test';
-import { asSetupCommand, forSetup, setupOutcome, type FolderOutcome, type LinkedFolder, type PendingPair, type SetupCommandOptions, type SetupDeps } from '../../src/commands/setupCommand';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { asSetupCommand, discoveryCard, forSetup, setupCommand, setupOutcome, type FolderOutcome, type LinkedFolder, type PendingPair, type SetupCommandOptions, type SetupDeps } from '../../src/commands/setupCommand';
 import type { PairAgentOutcome } from '../../src/commands/pairAgentCommand';
 import type { Refusal } from '../../src/commands/refusal';
-import type { Discovery } from '../../src/core/discovery/scan';
+import { CATALOG, type Discovery } from '../../src/core/discovery/scan';
 import { DISCOVERY_COPY } from '../../src/core/discovery/findings';
 import { CapyError, ERROR_CODES } from '../../src/types/index';
 
@@ -567,5 +567,35 @@ describe('the discovery step (CAP-971)', () => {
     const outcome = await setupOutcome({ ...OPTIONS, answers: { discoverAnswer: 'no' } }, made);
     if (outcome.kind !== 'done') throw new Error('expected done');
     expect((outcome.result.discover as { instructions: string }).instructions).toContain('Leave `services` empty');
+  });
+});
+
+describe('setup asks only in Keep', () => {
+  test('a dry run that reaches a question hands back no form to ask in chat: it says so and names the real command', async () => {
+    const { made } = deps({ folder: [{ kind: 'refusal', refusal: FOLDER_FORM }] });
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await setupCommand({ ...OPTIONS, dryRun: true, answers: { folder: 'apps/web' } }, made);
+      const printed = JSON.parse(String(log.mock.calls[0]![0])) as Record<string, unknown>;
+      expect(printed).toMatchObject({ ok: true, setup: 'dry_run', created: false });
+      expect(printed.elicitation).toBeUndefined();
+      expect(printed.next_command).toBe(`capy setup --title '${INTENT.title}' --description '${INTENT.description}' --folder apps/web --json`);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test('the Discover card holds only what Keep accepts: an .env name like A.old or A-B is left out, and an id has no underscore', () => {
+    const catalog = { ...CATALOG, services: [{ id: 'sample_api', label: 'Sample', env: ['^SAMPLE_'] }] };
+    const card = discoveryCard({ discovery: () => DISCOVERY, envNames: () => ['SAMPLE_KEY', 'SAMPLE_KEY.old', 'SAMPLE_KEY-B'] }, '/code/web', catalog);
+    expect(card.services).toEqual([{ id: 'sample-api', label: 'Sample', names: ['SAMPLE_KEY'] }]);
+  });
+
+  test("Discover's yes still hands the agent its discovery: the summary waits for the agent's findings", async () => {
+    const { made } = deps({});
+    const outcome = await setupOutcome({ ...OPTIONS, answers: { manageAnswer: 'yes' } }, made);
+    if (outcome.kind !== 'done') throw new Error('expected done');
+    expect(outcome.result.discover).toBeDefined();
+    expect(outcome.result.summary).toBeUndefined();
   });
 });

@@ -72,6 +72,11 @@ export interface SetUpQuestion {
   readonly newProject?: { readonly gaps: NewProjectGaps; readonly suggestedName?: string };
   /** CAP-960: package.json's local scripts that setup can wrap with `capy run`; the question is asked only when there are some. */
   readonly scripts?: readonly string[];
+  /**
+   * Discover's yes in a Keep conversation already chose to create the project from this folder, so Set up
+   * asks only what is still open: name, branch, sharing, then the local scripts, in that order.
+   */
+  readonly managed?: true;
 }
 
 /** The folder question's choices: this folder (its full path) and every project subfolder, with what marks each. */
@@ -184,6 +189,12 @@ function nameField(suggestedName: string | undefined): ElicitationField {
   };
 }
 
+/** A Set up field as Keep asks it: its own short question, with nothing under it. */
+function conversationField(field: ElicitationField, question: string): ElicitationField {
+  const { description: _description, ...rest } = field;
+  return { ...rest, question };
+}
+
 function branchField(answers: SetupAnswers): ElicitationField {
   return {
     name: 'branch',
@@ -254,7 +265,6 @@ function shareField(): ElicitationField {
     type: 'string',
     pattern: `^(${SHARE_YES}|${SHARE_NO})$`,
     question: SETUP_SHARING_QUESTION,
-    description: SETUP_COPY.share.description,
     options: [
       { value: SHARE_NO, label: SHARE_CHOICE.folderOnly.label, description: SHARE_CHOICE.folderOnly.description },
       { value: SHARE_YES, label: SHARE_CHOICE.shared.label, description: SHARE_CHOICE.shared.description },
@@ -304,7 +314,7 @@ function scopeField(name: 'discover' | 'deployments'): ElicitationField {
   };
 }
 
-/** CAP-960: "Make your local app work with encrypted secrets"; on by default like the scope boxes. */
+/** CAP-960: "Encrypt your local secrets?"; on by default like the scope boxes. */
 function runScriptsField(scripts: readonly string[], bin: string): ElicitationField {
   const copy = SCOPE_COPY.runScripts;
   return {
@@ -324,6 +334,15 @@ function fieldsOf(input: SetupFormInput): readonly ElicitationField[] {
   if (input.folderChoices !== undefined) return [folderField(input.folderChoices)];
   // The Set up step decides which project questions follow, so it is asked alone too.
   // CAP-941: with the new project's name, first branch and sharing in the same form, so they are one round trip.
+  if (input.setUp?.managed === true) {
+    const np = input.setUp.newProject;
+    return [
+      ...(np?.gaps.name === true ? [conversationField(nameField(np.suggestedName), SETUP_COPY.conversation.name)] : []),
+      ...(np?.gaps.branch === true ? [conversationField(branchField(input.answers), SETUP_COPY.conversation.branch)] : []),
+      ...(input.askShare === true ? [shareField()] : []),
+      ...((input.setUp.scripts?.length ?? 0) > 0 && input.answers.runScriptsAnswer === undefined ? [runScriptsField(input.setUp.scripts ?? [], binName(input.devMode === true))] : []),
+    ];
+  }
   if (input.setUp !== undefined) {
     const np = input.setUp.newProject;
     return [

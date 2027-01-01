@@ -9,7 +9,7 @@
  */
 import { describe, test, expect, mock, beforeEach, afterEach, spyOn } from 'bun:test';
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { SETUP_COPY } from '../../src/core/setupCopy';
@@ -296,6 +296,8 @@ describe('every answer given: create, then link, then push', () => {
       branch: { name: 'development', protected: true },
       pushed: 2,
       env_found: true,
+      keep_lock_written: true,
+      env_encrypted: true,
       setup_choice: 'existing',
       scope: { encrypt: true, discover: true, deployments: true, run_scripts: false },
       run: { command: null, message: SETUP_COPY.run.prefix('capy') },
@@ -1273,6 +1275,37 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     const out = await run({ ...ALL_ANSWERS, shareAnswer: 'no', runScriptsAnswer: 'no' });
     expect(readFileSync(folder('package.json'), 'utf-8')).toBe(text);
     expect(out.json).toMatchObject({ ok: true, scripts: { wrapped: [] }, run: { command: 'capy run -- npm run dev' } });
+  });
+
+  test('"Skip for now" sends the values to Capy and writes keep.lock, but the .env keeps them in plain text with only its header added', async () => {
+    writeFileSync(folder('package.json'), `${JSON.stringify({ scripts: { dev: 'next dev' } }, null, 2)}\n`);
+    writeFileSync(folder('.env'), `# mine\nAPI_KEY=${SENTINEL}\nDB_URL="two words"\n`, 'utf-8');
+    const calls = fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, manageAnswer: 'yes', shareAnswer: 'no', runScriptsAnswer: 'no' });
+    expect(calls.events()).toContain('pushSecrets');
+    expect(out.json).toMatchObject({ scope: { encrypt: false } });
+    expect(existsSync(folder('keep.lock'))).toBe(true);
+    expect(readFileSync(folder('.env'), 'utf-8')).toBe(`# capy:org_id=${ORG.id}\n# capy:project_id=proj-new\n# capy:branch=development\n\n# mine\nAPI_KEY=${SENTINEL}\nDB_URL="two words"\n`);
+    expect(out.json).toMatchObject({ ok: true, pushed: 2, env_encrypted: false, keep_lock_written: true, run: { command: null, message: SETUP_COPY.run.plain } });
+    expect(readdirSync(process.cwd()).some((name) => name.startsWith('.env.') && name !== '.env.example')).toBe(false);
+  });
+
+  test('--no-run-scripts outside Keep only leaves package.json alone: the .env is still encrypted', async () => {
+    writeFileSync(folder('package.json'), `${JSON.stringify({ scripts: { dev: 'next dev' } }, null, 2)}\n`);
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'no', runScriptsAnswer: 'no' });
+    expect(readFileSync(folder('.env'), 'utf-8')).not.toContain(SENTINEL);
+    expect(out.json).toMatchObject({ ok: true, env_encrypted: true, scope: { encrypt: true } });
+  });
+
+  test('"Yes, update my app" encrypts the .env as before', async () => {
+    writeFileSync(folder('package.json'), `${JSON.stringify({ scripts: { dev: 'next dev' } }, null, 2)}\n`);
+    writeFileSync(folder('.env'), `API_KEY=${SENTINEL}\n`, 'utf-8');
+    fakeWorld();
+    const out = await run({ ...ALL_ANSWERS, shareAnswer: 'no', runScriptsAnswer: 'yes' });
+    expect(readFileSync(folder('.env'), 'utf-8')).not.toContain(SENTINEL);
+    expect(out.json).toMatchObject({ ok: true, env_encrypted: true });
   });
 
   test('CAP-960: the Set up step asks run_scripts only when package.json has scripts to wrap, naming them in details', async () => {

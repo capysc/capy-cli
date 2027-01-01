@@ -56,16 +56,19 @@ export const SETUP_COPY = {
     /** CAP-960: asked only when package.json has local scripts to wrap. Vincent chose wrapping in place (2026-11-30). */
     runScripts: {
       /** So the app still runs locally once its secrets are encrypted; Capy changes its start scripts (Vincent, 2026-12-01). */
-      label: 'Make your local app work with encrypted secrets',
+      /** Vincent, 2026-12-16: "Encrypt your local secrets?" (was "Make your local app work with encrypted secrets"). */
+      label: 'Encrypt your local secrets', // COPY-FLAG
       description: 'Capy changes your app\'s start commands so it can read your encrypted secrets when you run it locally.',
       /** The choices' own words, with nothing under them (Vincent, 2026-12-01). */
-      choices: { yes: 'Yes, update my app', no: 'Skip for now' },
+      choices: { yes: 'Yes, update my app (Recommended)', no: 'Skip for now' }, // COPY-FLAG (Vincent, 2026-12-16: "(Recommended)")
     },
   },
   /** CAP-960: what every finished setup says about running the app (terminal line, JSON `run`, AGENTS block). */
   run: {
     wrapped: (scripts: readonly string[], bin: string): string => `Your app reads its encrypted variables through ${bin} run: ${listOf(scripts)} in package.json now start with it.`,
     prefix: (bin: string): string => `Your variables are now encrypted. To run your app with them decrypted, start it with ${bin} run -- <your command>.`,
+    /** "Skip for now": the values reached Capy and the .env stays in plain text. */
+    plain: 'Your variables are in Capy. Your .env is not encrypted, so your app runs as it did.', // COPY-FLAG
     skipped: (scripts: readonly string[], bin: string): string => `Not changed, because ${scripts.length === 1 ? 'it chains' : 'they chain'} several shell commands: ${listOf(scripts)}. Put ${bin} run -- in front of the command that needs the secrets.`,
     agentsLine: 'To start the app, its tests or any command that reads the .env, use the package.json script when it already starts with `capy run`; otherwise run it as `capy run -- <command>` (for example `capy run -- npm run dev`, `capy run -- make dev`, `capy run -- python app.py`). Without it the app gets ciphertext. Never decrypt the .env any other way.',
   },
@@ -112,9 +115,20 @@ export const SETUP_COPY = {
     protected: 'Invite-only: only people added to the branch can use its secrets',
     description: 'A protected branch is invite-only: only people added to the branch can read or change its secrets.',
   },
+  /** The Keep conversation's steps, and Discover's question under its findings. */
+  conversation: {
+    goals: { folder: 'Choose the folder', discover: 'Discover', setup: 'Set up', summary: 'Summary' }, // COPY-FLAG
+    /** Set up's questions in Keep, one at a time, with nothing under them (Vincent, 2026-12-15). */
+    name: 'Name your project', // COPY-FLAG
+    branch: 'Name your branch', // COPY-FLAG
+    discover: {
+      question: 'How would you like to proceed?', // COPY-FLAG
+      approve: 'Setup Capy in Folder', // COPY-FLAG
+      decline: 'Choose another folder', // COPY-FLAG
+    },
+  },
   share: {
     question: 'How would you like to set up Capy for this project?',
-    description: 'Capy keeps this project\'s setup in sync either way. The choice is whether Git carries it as well.',
     folderOnly: {
       label: 'Sync through Capy',
       description: 'Capy keeps this project\'s setup in sync. It isn\'t committed to Git, so a teammate setting up their own copy of the code picks this project in Capy.',

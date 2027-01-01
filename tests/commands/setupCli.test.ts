@@ -58,7 +58,7 @@ describe.each(ENTRY_POINTS)('capy setup, %s entry point', (_name, cli, bin) => {
     expect(existsSync(join(run.folder, 'CLAUDE.md'))).toBe(false);
   });
 
-  test('the rerun a folder form names parses: root options after the subcommand, and every answer flag', () => {
+  test('the commands setup names parse: root options after the subcommand, and every answer flag', () => {
     const run = setup(cli, ['--folder', '.', '--env-path', 'app/.env', '--dry-run', '--share-setup', 'no', '--encrypt-env', 'yes', '--org', 'org_1', '--project', 'new', '--name', 'web', '--branch', 'development', '--protected', 'yes', '--json']);
     const body = JSON.parse(run.stdout);
     // Nobody is signed in and a dry run starts no pairing: the refusal points back at setup.
@@ -67,11 +67,11 @@ describe.each(ENTRY_POINTS)('capy setup, %s entry point', (_name, cli, bin) => {
     expect(run.code).toBe(1);
     const open = setup(cli, ['--folder', '.', '--dry-run', '--name', 'web', '--no-protected', '--no-share-setup', '--no-encrypt-env', '--json']);
     expect(JSON.parse(open.stdout)).toMatchObject({ ok: false, code: 'AUTH_FAILED' });
-    // With no --folder, the folder is asked first, and its rerun parses too.
+    // With no --folder the folder would be asked, in Keep: a dry run asks nothing and names the real command, which parses too.
     const asked = JSON.parse(setup(cli, ['--dry-run', '--json']).stdout);
-    expect(asked).toMatchObject({ ok: false, code: 'INIT_INPUT_REQUIRED' });
-    expect(asked.elicitation.answer.rerun).toBe(`${bin} setup --folder <folder> --dry-run --json`);
-    const typed = setup(cli, asked.elicitation.answer.rerun.split(' ').slice(2).map((w: string) => (w === '<folder>' ? '.' : w)));
+    expect(asked).toMatchObject({ ok: true, setup: 'dry_run', created: false, next_command: `${bin} setup --json` });
+    expect(asked.elicitation).toBeUndefined();
+    const typed = setup(cli, [...asked.next_command.split(' ').slice(2), '--folder', '.', '--dry-run']);
     expect(JSON.parse(typed.stdout)).toMatchObject({ ok: false, code: 'AUTH_FAILED' });
   });
 
