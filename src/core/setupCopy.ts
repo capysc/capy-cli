@@ -128,7 +128,7 @@ export const SETUP_COPY = {
     },
   },
   share: {
-    question: 'How would you like to set up Capy for this project?',
+    question: 'How should Capy keep this project in sync across users and devices?',
     folderOnly: {
       label: 'Sync through Capy',
       description: 'Capy keeps this project\'s setup in sync. It isn\'t committed to Git, so a teammate setting up their own copy of the code picks this project in Capy.',

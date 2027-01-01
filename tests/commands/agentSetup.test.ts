@@ -1162,7 +1162,7 @@ describe('which folder, and this folder only or shared through Git (spec 3l, CAP
     expect(out.exitCode).toBe(3);
     expect(fieldNames(out.json)).toEqual(['share']);
     const [field] = out.json!.elicitation.fields;
-    expect(field.question).toBe('How would you like to set up Capy for this project?');
+    expect(field.question).toBe('How should Capy keep this project in sync across users and devices?');
     expect(field.default).toBeUndefined();
     expect(field.options).toEqual([
       { value: 'no', label: 'Sync through Capy', description: "Capy keeps this project's setup in sync. It isn't committed to Git, so a teammate setting up their own copy of the code picks this project in Capy." },
